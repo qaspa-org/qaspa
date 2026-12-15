@@ -4,7 +4,7 @@ import os
 import signal
 import threading
 
-from SourceFollower import SourceFollower, SOURCE_ERRORS
+from SourceFollower import SourceFollower
 from config import config
 from TxAddrMappingUpdater import TxAddrMappingUpdater
 from VirtualChainProcessor import VirtualChainProcessor
@@ -120,7 +120,7 @@ async def main(start_workers=start_mapper):
     vcp = VirtualChainProcessor(client, start_hash)
     follower = SourceFollower(client, vcp)
 
-    # SIGTERM/SIGINT: stop polling, store the queued partial cluster and apply acceptance once more, then exit.
+    # SIGTERM/SIGINT: stop polling, store the queued partial cluster and try acceptance once more (bounded), then exit.
     # (signal.signal handlers alone only set the thread's event; the asyncio loop never stopped.)
     main_task = asyncio.current_task()
     loop = asyncio.get_running_loop()
@@ -138,15 +138,7 @@ async def main(start_workers=start_mapper):
     try:
         await follower.run(start_hash)
     except asyncio.CancelledError:
-        bp = follower.bp
-        if bp is not None and bp.blocks_to_add:
-            await bp.commit_all()
-        if vcp._task and not vcp._task.done():
-            await vcp._task
-        try:
-            await vcp.yield_to_database()
-        except SOURCE_ERRORS:  # stopped while no verified source answers: nothing more to apply
-            _logger.info('No verified source for a final acceptance pass.')
+        await follower.shutdown()  # the queued cluster, then one acceptance attempt within a bound
         _logger.info('Shutdown complete.')
     except Exception:
         _logger.exception('Exception occured and script crashed..')

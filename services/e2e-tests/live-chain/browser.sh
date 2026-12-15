@@ -1,5 +1,5 @@
 # Socket server, explorer builds and the Playwright live-chain suite, shared by run.sh and integrated.sh.
-# Source after setting (and defining stop_pids): services, work, pids (array), PYTHON, MINER_BIN, API_PORT, SOCKET_PORT, indexer_env (array).
+# Source after procs.sh (spawn, stop_pids) and after setting: services, work, pids (array), PYTHON, MINER_BIN, API_PORT, SOCKET_PORT, indexer_env (array).
 
 # start_socket_server <node rpc port>: the existing socket image on loopback; sets socket_container
 start_socket_server() {
@@ -8,24 +8,24 @@ start_socket_server() {
     # loopback using host networking and the existing gunicorn entrypoint; Docker Desktop uses its host alias.
     if [[ "$(uname -s)" == Linux ]]; then
         socket_container=$(docker run -d --rm --network host --no-healthcheck \
-            -e KASPAD_HOST_1="127.0.0.1:$1" qaspa-socket-live:dev \
+            -e KASPAD_HOST_1="127.0.0.1:$1" -e EXPECTED_GENESIS_HASH="$EXPECTED_GENESIS_HASH" qaspa-socket-live:dev \
             gunicorn -b "127.0.0.1:$SOCKET_PORT" -w 1 -k uvicorn.workers.UvicornWorker main:app --timeout 120)
     else
         socket_container=$(docker run -d --rm -p "127.0.0.1:$SOCKET_PORT:8081" \
-            -e KASPAD_HOST_1="host.docker.internal:$1" qaspa-socket-live:dev)
+            -e KASPAD_HOST_1="host.docker.internal:$1" -e EXPECTED_GENESIS_HASH="$EXPECTED_GENESIS_HASH" qaspa-socket-live:dev)
     fi
 }
 
 # start_explorer <port> <api_port>: production build (the API URL is baked in at build time), then react-router-serve
 start_explorer() {
     (cd "$services/explorer" && VITE_API_BASE="http://127.0.0.1:$2" VITE_SOCKET_URL="http://127.0.0.1:$SOCKET_PORT" \
-        npx react-router build) >"$work/explorer-$1-build.log" 2>&1 || { tail -20 "$work/explorer-$1-build.log"; exit 1; }
+        npm run build) >"$work/explorer-$1-build.log" 2>&1 || { tail -20 "$work/explorer-$1-build.log"; exit 1; }
     # copied under node_modules so the server bundle still resolves its dependencies; react-router-serve
     # finds build/client relative to its working directory
     local out="$services/explorer/node_modules/.live-explorer-$1"
     rm -rf "$out" && mkdir -p "$out" && cp -R "$services/explorer/build" "$out/build"
-    (cd "$out" && HOST=127.0.0.1 PORT=$1 \
-        exec "$services/explorer/node_modules/.bin/react-router-serve" build/server/index.js) >"$work/explorer-$1.log" 2>&1 &
+    spawn in_dir "$out" env HOST=127.0.0.1 PORT="$1" \
+        "$services/explorer/node_modules/.bin/react-router-serve" build/server/index.js >"$work/explorer-$1.log" 2>&1
     pids+=($!)
 }
 
@@ -44,17 +44,20 @@ browser_tests() {
         || { docker logs "$socket_container" 2>&1 | tail -20; tail -20 "$work/indexer.log"; curl -sS "http://127.0.0.1:$API_PORT/ready" || true; return 1; }
 }
 
+# miner_after_baseline <node rpc port>: (spawned) waits for the live browser's initial balance, then mines
+miner_after_baseline() {
+    wait_for 120 "browser baseline" test -s "$work/start-browser-miner" || exit 1
+    exec "$MINER_BIN" --node-url "grpc://127.0.0.1:$1" --payout-address "$PAYOUT_ADDRESS" \
+        --threads 2 --target-bps 1 --stats-port 0
+}
+
 # browser_qualification <node rpc port>: live socket-hint tests while real mining resumes, then the money/UI tests at
 # a closed, verified checkpoint. The indexer must already be running. Prints the executed browser test counts.
 browser_qualification() {
     local rpc_port=$1
     # Start real mining only when a live browser has captured its initial balance.
     rm -f "$work/start-browser-miner"
-    (
-        wait_for 120 "browser baseline" test -s "$work/start-browser-miner"
-        exec "$MINER_BIN" --node-url "grpc://127.0.0.1:$rpc_port" --payout-address "$PAYOUT_ADDRESS" \
-            --threads 2 --target-bps 1 --stats-port 0
-    ) >>"$work/miner.log" 2>&1 &
+    spawn miner_after_baseline "$rpc_port" >>"$work/miner.log" 2>&1
     local browser_miner=$!
     pids+=($browser_miner)
     local live_pattern='socket block hints refresh|missed real socket hints recover|explicit reload after missed socket hints|dashboard indexed supply follows'

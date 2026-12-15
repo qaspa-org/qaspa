@@ -14,6 +14,9 @@ _logger = logging.getLogger(__name__)
 RECONNECT_MIN_SECONDS = 1
 RECONNECT_MAX_SECONDS = 30
 SOURCE_ERRORS = (NoAvailableKaspadError, KaspadCommunicationError)
+# On SIGTERM the final acceptance attempt ends within this bound, well below the operator's stop wait
+# (release-bundle pilot.sh: stop_service indexer 120); what it does not apply resumes from the durable cursor.
+SHUTDOWN_ACCEPTANCE_SECONDS = 60
 
 
 class SourceFollower(object):
@@ -60,3 +63,26 @@ class SourceFollower(object):
                 return
             delay = min(delay * 2, RECONNECT_MAX_SECONDS)
             _logger.info("No verified kaspad yet (%s); next attempt in %ss", self.client.status, delay)
+
+    async def shutdown(self, deadline=SHUTDOWN_ACCEPTANCE_SECONDS):
+        """
+        After the raw loop was cancelled: store the queued partial cluster (database only), then make at most one
+        acceptance attempt, bounded by ``deadline``. A pass still running, or the one the commit just woke, waits on
+        its RPC and applies nothing before the response; it is cancelled and its pending wake-up dropped, since the
+        final attempt starts after every commit and sees all stored blocks.
+        """
+        bp = self.bp
+        if bp is not None and bp.blocks_to_add:
+            await bp.commit_all()
+        self.vcp._pending = False
+        task = self.vcp._task
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        try:
+            await asyncio.wait_for(self.vcp.yield_to_database(), deadline)
+        except SOURCE_ERRORS:  # stopped while no verified source answers: nothing more to apply
+            _logger.info("No verified source for a final acceptance pass.")
+        except asyncio.TimeoutError:
+            _logger.warning("Final acceptance pass did not finish within %ss; it resumes from the durable cursor",
+                            deadline)

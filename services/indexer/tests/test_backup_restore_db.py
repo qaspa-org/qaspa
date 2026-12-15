@@ -9,12 +9,15 @@ Commands used (printed with measured durations):
   pg_restore --no-owner --exit-on-error --dbname=<separate restore url>  < backup
 """
 import asyncio
+from contextlib import contextmanager
 import os
 import re
 import shlex
 import shutil
 import subprocess
 import time
+from unittest.mock import MagicMock
+from uuid import uuid4
 
 import pytest
 
@@ -32,11 +35,10 @@ TOOLS_URL = os.getenv("INDEXER_TEST_PG_TOOLS_URL", TEST_URL)
 if not TOOLS and not (shutil.which("pg_dump") and shutil.which("pg_restore")):
     pytest.skip("pg_dump/pg_restore not available (set INDEXER_TEST_PG_TOOLS)", allow_module_level=True)
 
-RESTORE_NAME = "qaspa_indexer_restore_test"
-
-
-def restore_url(url):
-    return re.sub(r"/[A-Za-z0-9_]+$", "/" + RESTORE_NAME, url)
+def restore_url(url, name):
+    if not re.fullmatch(r"postgres(ql)?://[^/?]+/[A-Za-z0-9_]+_test", url):
+        raise RuntimeError("refusing restore: source URL must name a disposable _test database without a query string")
+    return url.rsplit("/", 1)[0] + "/" + name
 
 
 def timed(args, data=None):
@@ -45,17 +47,24 @@ def timed(args, data=None):
     return out, time.monotonic() - started
 
 
+@contextmanager
 def backup_and_restore():
-    """Dumps the test database and restores it into a fresh, separate database. Returns the restored URL."""
+    """Restore into a database owned by this invocation, and remove only that database."""
+    name = f"qaspa_restore_{uuid4().hex}_test"
+    url = restore_url(TEST_URL, name)
+    tools_url = restore_url(TOOLS_URL, name)
+    if url == TEST_URL or tools_url == TOOLS_URL or TEST_URL.rsplit("/", 1)[1] != TOOLS_URL.rsplit("/", 1)[1]:
+        raise RuntimeError("refusing restore: source and tool database names must match and differ from the restore target")
     dump, dump_s = timed(["pg_dump", "--format=custom", "--no-owner", f"--dbname={TOOLS_URL}"])
     with dbsession.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
-        c.execute(text(f"DROP DATABASE IF EXISTS {RESTORE_NAME} WITH (FORCE)"))
-        c.execute(text(f"CREATE DATABASE {RESTORE_NAME}"))
-    _, restore_s = timed(["pg_restore", "--no-owner", "--exit-on-error", f"--dbname={restore_url(TOOLS_URL)}"],
-                         data=dump)
-    print(f"pg_dump {len(dump)} bytes in {dump_s:.2f}s; pg_restore in {restore_s:.2f}s")
-    return restore_url(TEST_URL)
-
+        c.execute(text(f"CREATE DATABASE {name}"))
+    try:
+        _, restore_s = timed(["pg_restore", "--no-owner", "--exit-on-error", f"--dbname={tools_url}"], data=dump)
+        print(f"pg_dump {len(dump)} bytes in {dump_s:.2f}s; pg_restore in {restore_s:.2f}s")
+        yield url
+    finally:
+        with dbsession.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+            c.execute(text(f"DROP DATABASE {name}"))
 
 class use_database:
     """Points every indexer session at another database (the restored copy) for the duration of the block."""
@@ -109,8 +118,7 @@ def test_restored_copy_resumes_from_its_cursor_and_matches_a_clean_replay(node):
     mapping_pass()
     source = snapshot()
 
-    url = backup_and_restore()
-    with use_database(url):
+    with backup_and_restore() as url, use_database(url):
         verify_before_start(node.identity)
         assert snapshot() == source
         assert KeyValueStore.get("last_id_counter_outputs") == "3"
@@ -132,7 +140,7 @@ def test_restored_incomplete_history_backup_stays_incomplete(node):
     accept(node)
     assert KeyValueStore.get(KeyValueStore.INCOMPLETE_KEY) == "backfill_in_progress"
 
-    with use_database(backup_and_restore()):
+    with backup_and_restore() as url, use_database(url):
         verify_before_start(node.identity)
         assert KeyValueStore.get(KeyValueStore.INCOMPLETE_KEY) == "backfill_in_progress"
         assert capabilities()["accepted_transactions"] == "incomplete"
@@ -149,7 +157,7 @@ def test_restored_partial_index_keeps_expected_genesis_and_rejects_reconfigurati
     KeyValueStore.initialize_chain_identity("test", start, False, expected_genesis=GENESIS)
     KeyValueStore.set("vspc_last_start_hash", start)
     before = snapshot()
-    with use_database(backup_and_restore()):
+    with backup_and_restore() as url, use_database(url):
         assert KeyValueStore.chain_identity() == ("test", start)
         KeyValueStore.verify_expected_genesis(GENESIS)
         with pytest.raises(RuntimeError, match="expected Genesis"):
@@ -174,7 +182,7 @@ def test_restored_partial_history_backup_keeps_its_coverage_partial():
     assert capabilities() == partial
     source = snapshot()
 
-    with use_database(backup_and_restore()):
+    with backup_and_restore() as url, use_database(url):
         assert KeyValueStore.chain_identity()[0] == "test"
         KeyValueStore.verify_expected_genesis(GENESIS)
         assert snapshot() == source
@@ -193,7 +201,7 @@ def test_restored_copy_with_a_wrong_chain_endpoint_stays_not_ready_and_intact(no
     node.select(CHAIN_PAY)
     accept(node)
 
-    with use_database(backup_and_restore()):
+    with backup_and_restore() as url, use_database(url):
         verify_before_start(node.identity)
         restored = snapshot()
         node.observed.append("B4")
@@ -202,3 +210,29 @@ def test_restored_copy_with_a_wrong_chain_endpoint_stays_not_ready_and_intact(no
             asyncio.run(via([Endpoint(node, "other", network="other")]).yield_to_database())
         assert snapshot() == dict(restored, incomplete="source_wrong_chain")
         assert capabilities()["accepted_transactions"] == "incomplete"
+
+
+def test_restore_create_failure_never_drops_existing_database(monkeypatch):
+    engine = MagicMock()
+    connection = engine.connect.return_value.execution_options.return_value.__enter__.return_value
+    connection.execute.side_effect = RuntimeError("database already exists")
+    monkeypatch.setattr(dbsession, "engine", engine)
+    monkeypatch.setitem(globals(), "timed", MagicMock(return_value=(b"dump", 0)))
+    with pytest.raises(RuntimeError, match="already exists"):
+        with backup_and_restore():
+            pytest.fail("restore target was not created")
+    statements = [str(call.args[0]) for call in connection.execute.call_args_list]
+    assert len(statements) == 1 and statements[0].startswith("CREATE DATABASE ")
+
+
+def test_restore_failure_cleans_only_created_database(monkeypatch):
+    engine = MagicMock()
+    connection = engine.connect.return_value.execution_options.return_value.__enter__.return_value
+    monkeypatch.setattr(dbsession, "engine", engine)
+    monkeypatch.setitem(globals(), "timed", MagicMock(side_effect=[(b"dump", 0), RuntimeError("restore failed")]))
+    with pytest.raises(RuntimeError, match="restore failed"):
+        with backup_and_restore():
+            pytest.fail("restore was not completed")
+    statements = [str(call.args[0]) for call in connection.execute.call_args_list]
+    assert len(statements) == 2 and statements[0].startswith("CREATE DATABASE qaspa_restore_")
+    assert statements[1] == statements[0].replace("CREATE DATABASE", "DROP DATABASE", 1)

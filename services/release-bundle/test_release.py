@@ -40,6 +40,10 @@ def git(repo, *args):
                            "commit.gpgsign=false", *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
+# what Vite inlines from release.EXPLORER_ENV into the client assets (the build command's endpoints)
+EXPLORER_CLIENT = b'<script>const c={api:{baseUrl:"http://127.0.0.1:8080",socketUrl:"http://127.0.0.1:8081"}}</script>'
+
+
 class Fixture(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="g9-release-"))
@@ -54,7 +58,7 @@ class Fixture(unittest.TestCase):
         for name, path, kind, _, _ in release.COMPONENTS:
             if kind == "elf":
                 self.put(path, elf(payload=name.encode()))
-        self.put("services/explorer/build/client/index.html", b"<html></html>")
+        self.put("services/explorer/build/client/index.html", EXPLORER_CLIENT)
         self.put("services/explorer/build/server/index.js", b"export {};")
         self.put("toolchain.txt", TOOLCHAIN.encode())
         self.manifest = release.generate(self.repo, self.bundle)
@@ -62,6 +66,8 @@ class Fixture(unittest.TestCase):
     def put(self, name, data):
         (self.bundle / name).parent.mkdir(parents=True, exist_ok=True)
         (self.bundle / name).write_bytes(data)
+        if data.startswith(b"\x7fELF"):  # staged build outputs are executable, as `cargo build` leaves them
+            (self.bundle / name).chmod(0o755)
 
     def reseal(self):
         """Recompute the closed SHA-256 set, as a careless or hostile packager would; semantic checks must still fail."""
@@ -102,6 +108,24 @@ class GenerateTest(Fixture):
         (self.repo / "Cargo.lock").write_text("changed\n")
         with self.assertRaisesRegex(release.Rejected, "not clean"):
             release.generate(self.repo, self.bundle)
+
+    def test_explorer_package_files_without_the_build_are_refused(self):
+        for missing in ("services/explorer/build/server/index.js", "services/explorer/build/client/index.html"):
+            with self.subTest(missing=missing):
+                (self.bundle / missing).unlink()
+                with self.assertRaisesRegex(release.Rejected, "missing Explorer build"):
+                    release.generate(self.repo, self.bundle)
+                self.put(missing, b"restored")
+
+    def test_explorer_built_for_other_endpoints_is_refused(self):
+        """Staged assets built without the release's VITE_* values fall back to other endpoints (app/config.ts)."""
+        for client, missing in ((b'{baseUrl:"https://api.qaspa.org",socketUrl:"https://api.qaspa.org"}', "8080"),
+                                (b'{baseUrl:"http://127.0.0.1:8080",socketUrl:"https://api.qaspa.org"}', "8081"),
+                                (b'{baseUrl:"http://127.0.0.1:38080",socketUrl:"http://127.0.0.1:8081"}', "8080")):
+            with self.subTest(client=client):
+                self.put("services/explorer/build/client/index.html", client)
+                with self.assertRaisesRegex(release.Rejected, f"Explorer build does not target .*:{missing}"):
+                    release.generate(self.repo, self.bundle)
 
     def test_missing_build_output_is_refused(self):
         (self.bundle / "built-cli/kaspa-cli").unlink()
@@ -205,6 +229,22 @@ class VerifyTest(Fixture):
         self.reseal()
         self.rejects("kaspad is not an x86_64 binary")
 
+    def test_binary_without_execute_permission(self):
+        # same bytes, same SHA-256: only the mode differs, and the runbook executes kaspad directly
+        (self.bundle / "built-cli/kaspad").chmod(0o644)
+        self.rejects("kaspad is not executable: built-cli/kaspad")
+        with self.assertRaisesRegex(release.Rejected, "kaspad is not executable"):
+            release.generate(self.repo, self.bundle)
+
+    def test_component_omitted_with_its_manifest_entry(self):
+        # a packager that drops services/bin/api and its manifest entry still matches its own reseal
+        (self.bundle / "services/bin/api").unlink()
+        self.edit_manifest(lambda m: m["components"].remove(next(c for c in m["components"] if c["name"] == "api")))
+        self.rejects("component inventory differs from the release definition: missing [('api', 'services/bin/api'")
+        self.edit_manifest(lambda m: m["components"].append(
+            {**next(c for c in m["components"] if c["name"] == "kaspad"), "name": "kaspad-copy"}))
+        self.rejects("unexpected [('kaspad-copy'")
+
     def test_unsupported_feature(self):
         self.edit_manifest(lambda m: m["build"]["features"].append("devnet-prealloc"))
         self.rejects("unsupported feature(s) ['devnet-prealloc']")
@@ -228,6 +268,18 @@ class VerifyTest(Fixture):
         self.put("services/socket/extra.py", b"")
         self.reseal()
         self.rejects("source component socket file set differs")
+
+    def test_explorer_package_files_without_the_build(self):
+        """A bundle whose Explorer component is only package.json and package-lock.json (consistently sealed)."""
+        shutil.rmtree(self.bundle / "services/explorer/build")
+        self.edit_manifest(lambda m: [c.update(files=[f for f in c["files"] if "/build/" not in f])
+                                      for c in m["components"] if c["name"] == "explorer"])
+        self.rejects("missing Explorer build")
+
+    def test_explorer_built_for_other_endpoints(self):
+        self.put("services/explorer/build/client/index.html", b'{baseUrl:"https://api.qaspa.org"}')
+        self.reseal()
+        self.rejects("Explorer build does not target")
 
     def test_explorer_runtime_lockfile(self):
         self.put("services/explorer/package-lock.json", b"{}")

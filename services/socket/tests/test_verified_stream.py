@@ -1,0 +1,122 @@
+import unittest
+import grpc
+from kaspad import messages_pb2_grpc
+from kaspad.messages_pb2 import KaspadMessage
+from kaspad.KaspadThread import KaspadThread, KaspadCommunicationError
+from kaspad.dag_observation import dag_observation
+
+GENESIS = "a"*64
+BLOCK = "b"*64
+
+class FakeNode(messages_pb2_grpc.RPCServicer):
+    def __init__(self, genesis=GENESIS, network="kaspa-devnet", notification_first=False):
+        self.genesis, self.network = genesis, network
+        self.notification_first = notification_first
+        self.streams = []
+
+    async def MessageStream(self, requests, context):
+        received = []
+        self.streams.append(received)
+        async for req in requests:
+            kind = req.WhichOneof("payload")
+            received.append(kind)
+            response = KaspadMessage()
+            if kind == "getBlockRequest":
+                block = response.getBlockResponse.block
+                block.header.SetInParent()
+                block.verboseData.hash = self.genesis
+            elif kind == "getBlockDagInfoRequest":
+                response.getBlockDagInfoResponse.networkName = self.network
+            elif kind == "notifyBlockAddedRequest":
+                response.notifyBlockAddedResponse.SetInParent()
+                if not self.notification_first:
+                    yield response
+                event = KaspadMessage()
+                block = event.blockAddedNotification.block
+                block.verboseData.hash = BLOCK
+                block.header.daaScore = 9007199254740993
+                block.header.timestamp = 123
+                block.header.parents.add().parentHashes.append(GENESIS)
+                yield event
+                if self.notification_first:
+                    yield response
+                return
+            yield response
+
+class VerifiedStreamTest(unittest.IsolatedAsyncioTestCase):
+    async def run_node(self, node):
+        server = grpc.aio.server()
+        messages_pb2_grpc.add_RPCServicer_to_server(node, server)
+        port = server.add_insecure_port("127.0.0.1:0")
+        await server.start()
+        thread = KaspadThread("127.0.0.1", port)
+        events = []
+        async def collect(event):
+            events.append(event)
+        try:
+            await thread.notify_verified_devnet(GENESIS, collect)
+        finally:
+            await thread.channel.close()
+            await server.stop(0)
+        return events
+
+    async def test_same_stream_verified_before_exact_header(self):
+        node = FakeNode()
+        events = await self.run_node(node)
+        self.assertEqual(node.streams, [["getBlockRequest", "getBlockDagInfoRequest", "notifyBlockAddedRequest"]])
+        observed = dag_observation(events[1]["blockAddedNotification"]["block"], GENESIS, "f"*32)
+        self.assertEqual(observed["hash"], BLOCK)
+        self.assertEqual(observed["daaScore"], "9007199254740993")
+        self.assertEqual(observed["parents"], [GENESIS])
+        self.assertEqual(observed["timestampMs"], "123")
+
+    async def test_wrong_genesis_and_wrong_network_never_subscribe(self):
+        for node in (FakeNode(genesis="c"*64), FakeNode(network="kaspa-mainnet")):
+            with self.assertRaises(KaspadCommunicationError):
+                await self.run_node(node)
+            self.assertNotIn("notifyBlockAddedRequest", node.streams[0])
+
+    def test_invalid_parent_rejected(self):
+        block={"header":{"daaScore":"1","timestamp":"1","parents":[{"parentHashes":[BLOCK]}]},"verboseData":{"hash":BLOCK}}
+        self.assertIsNone(dag_observation(block,GENESIS,"f"*32))
+
+    async def test_notification_before_acknowledgement(self):
+        events = await self.run_node(FakeNode(notification_first=True))
+        self.assertIn("notifyBlockAddedResponse", events[0])
+        self.assertEqual(events[1]["blockAddedNotification"]["block"]["verboseData"]["hash"], BLOCK)
+
+    async def test_failover_past_unverified_endpoint(self):
+        from kaspad.KaspadMultiClient import KaspadMultiClient
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        client = KaspadMultiClient([])
+        async def correct(genesis, callback):
+            await callback({"notifyBlockAddedResponse": {}})
+        bad = SimpleNamespace(is_utxo_indexed=True, is_synced=True,
+                              notify_verified_devnet=AsyncMock(side_effect=KaspadCommunicationError("wrong chain")))
+        good = SimpleNamespace(is_utxo_indexed=True, is_synced=True, notify_verified_devnet=AsyncMock(side_effect=correct))
+        client.kaspads = [bad, good]
+        callback = AsyncMock()
+        await client.notify_verified_devnet(GENESIS, callback)
+        bad.notify_verified_devnet.assert_awaited_once()
+        good.notify_verified_devnet.assert_awaited_once()
+        callback.assert_awaited_once_with({"notifyBlockAddedResponse": {}})
+
+    async def test_next_attempt_starts_after_an_endpoint_whose_established_stream_ended(self):
+        from kaspad.KaspadMultiClient import KaspadMultiClient
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        async def ack_then_close(genesis, callback):
+            await callback({"notifyBlockAddedResponse": {}})
+        async def ack_then_fail(genesis, callback):
+            await callback({"notifyBlockAddedResponse": {}})
+            raise KaspadCommunicationError("stream lost")
+        a, b = (SimpleNamespace(is_utxo_indexed=True, is_synced=True, notify_verified_devnet=AsyncMock(side_effect=f))
+                for f in (ack_then_close, ack_then_fail))
+        client = KaspadMultiClient([])
+        client.kaspads = [a, b]
+        await client.notify_verified_devnet(GENESIS, AsyncMock())  # A acknowledges, then closes normally
+        with self.assertRaises(KaspadCommunicationError):  # the next attempt starts at B, which fails after its ack
+            await client.notify_verified_devnet(GENESIS, AsyncMock())
+        await client.notify_verified_devnet(GENESIS, AsyncMock())  # and the one after that at A again
+        self.assertEqual((a.notify_verified_devnet.await_count, b.notify_verified_devnet.await_count), (2, 1))

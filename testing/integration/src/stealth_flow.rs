@@ -95,12 +95,13 @@ pub struct StealthTestEnv {
 }
 
 impl StealthTestEnv {
-    async fn from_args(args: Args) -> Self {
+    async fn from_args(mut args: Args) -> Self {
         init_allocator_with_default_settings();
         kaspa_core::log::try_init_logger("INFO");
-        unsafe {
-            std::env::set_var("KASPA_DISABLE_STEALTH_POLICY", "1");
-        }
+
+        // Preserve the historical fixture policy per daemon, without mutating
+        // process-global environment inherited by unrelated parallel tests.
+        args.disable_stealth_policy_for_tests = true;
 
         let total_fd_limit = 10;
 

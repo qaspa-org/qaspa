@@ -54,7 +54,8 @@ abstract class _MinersStore with Store {
   int get runningCount => miners.where((m) => m.status == 'running').length;
 
   @computed
-  int get stoppedCount => miners.where((m) => m.status == 'stopped').length;
+  // Everything not running: stopped, exited, or `unreachable` (pilot source).
+  int get stoppedCount => miners.where((m) => m.status != 'running').length;
 
   @computed
   double get totalHashrate {

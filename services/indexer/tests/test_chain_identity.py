@@ -218,6 +218,19 @@ def test_primary_fails_and_secondary_is_valid():
     assert used(c) == "secondary"
 
 
+def test_the_endpoint_in_use_is_logged_once_per_change(caplog):
+    """The integrated recovery check proves which source served the index from these lines (not from startup)."""
+    caplog.set_level("INFO", logger="kaspad.KaspadMultiClient")
+    primary, secondary = FakeNode("primary"), FakeNode("secondary")
+    c = client(primary, secondary)
+    assert [used(c), used(c)] == ["primary", "primary"]
+    primary.up = False
+    assert used(c) == "secondary"
+    using = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Using kaspad ")]
+    assert [m.split(" (")[0] for m in using] == ["Using kaspad primary:1", "Using kaspad secondary:1"]
+    assert "session primary-1" in using[0] and "session secondary-1" in using[1]
+
+
 def test_both_endpoints_unavailable():
     primary, secondary = FakeNode("primary"), FakeNode("secondary")
     c = client(primary, secondary)
@@ -411,3 +424,179 @@ def test_overlapping_stream_classifications_publish_only_their_own_peer(replacem
             await asyncio.gather(older, *([newer] if newer is not None else []), return_exceptions=True)
 
     asyncio.run(run())
+
+
+def test_a_failed_attempt_moves_to_another_verified_endpoint():
+    """
+    Regression: classification streams of the first address reach peer A (verified), its operation streams reach
+    peer B. The peer check refuses B, but reclassification marks the address ok again, so every retry chose it and the
+    operation failed without trying the healthy second endpoint. A retry now prefers an untried verified endpoint.
+    """
+    a, b = FakeNode("peer-a"), FakeNode("peer-b")
+    split = FakeNode("split")
+    # _classify opens k.stream() (no timeout); _operation opens k.stream(timeout=...)
+    split.stream = lambda timeout=None: (a if timeout is None else b).stream(timeout or 60)
+    secondary = FakeNode("secondary")
+    c = client(split, secondary)
+    assert split.state == "ok"
+    assert used(c) == "secondary"
+    assert split.state == "ok"  # still verified: a later operation may try it first again
+
+
+class RejectingNode(FakeNode):
+    """Verified like any other endpoint, but answers getBlocks with an error response (e.g. pruned low-hash data)."""
+
+    async def request(self, command, params=None, timeout=60, retry=0):
+        if command == "getBlocksRequest":
+            self.rejected = getattr(self, "rejected", 0) + 1
+            return {"getBlocksResponse": {"error": {"message": "cannot serve lowHash"}, "blockHashes": []}}
+        return await super().request(command, params, timeout, retry)
+
+
+def test_a_getblocks_error_response_moves_to_another_verified_endpoint():
+    """
+    Regression: a verified endpoint that rejects getBlocks at the durable cursor returned the error as a successful
+    RPC; the raw loop failed, the follower reconnected and the next operation chose the same endpoint again, forever,
+    while a second verified endpoint could serve the page. An error response is now a failed attempt.
+    """
+    first, second = RejectingNode("rejecting"), FakeNode("serving")
+    c = client(first, second)
+    assert (first.state, second.state) == ("ok", "ok")
+    assert asyncio.run(c.request("getBlocksRequest", {"lowHash": ANCHOR}))["node"] == "serving"
+    assert first.rejected == 1
+
+
+def test_getblocks_rejected_by_every_endpoint_fails_closed_with_the_node_error():
+    c = client(RejectingNode("only"))
+    with pytest.raises(NoAvailableKaspadError, match="cannot serve lowHash"):
+        asyncio.run(c.request("getBlocksRequest", {"lowHash": ANCHOR}))
+
+
+def test_other_error_responses_are_still_returned_to_the_caller():
+    """Only getBlocks and the selected-chain delta fail over on an error response."""
+    class MempoolError(FakeNode):
+        async def request(self, command, params=None, timeout=60, retry=0):
+            if command == "getMempoolEntriesRequest":
+                return {"getMempoolEntriesResponse": {"error": {"message": "x"}}}
+            return await super().request(command, params, timeout, retry)
+    c = client(MempoolError("one"), FakeNode("two"))
+    response = asyncio.run(c.request("getMempoolEntriesRequest", {}))
+    assert response["getMempoolEntriesResponse"]["error"] == {"message": "x"}
+
+
+VSPC = "getVirtualSelectedParentChainFromBlockRequest"
+
+
+class VspcErrorNode(FakeNode):
+    """Verified like any other endpoint, but answers the selected-chain delta with an error response."""
+
+    def __init__(self, *args, message="consensus is currently in a transitional ibd state", **kwargs):
+        super().__init__(*args, **kwargs)
+        self.message, self.rejected = message, 0
+
+    async def request(self, command, params=None, timeout=60, retry=0):
+        if command == VSPC:
+            self.rejected += 1
+            return {"getVirtualSelectedParentChainFromBlockResponse": {"error": {"message": self.message}}}
+        return await super().request(command, params, timeout, retry)
+
+
+def test_a_source_local_acceptance_error_moves_to_another_verified_endpoint():
+    """
+    Review P2: a verified node in a transitional IBD state answers the selected-chain delta with
+    ConsensusInTransitionalIbdState (rpc/service/src/service.rs). Before, the error went back to the acceptance pass,
+    whose next poll chose the same node first again, while another verified endpoint could serve the delta.
+    """
+    first, second = VspcErrorNode("ibd"), FakeNode("serving")
+    c = client(first, second)
+    assert asyncio.run(c.request(VSPC, {"startHash": ANCHOR}))["node"] == "serving"
+    assert first.rejected == 1 and (first.state, second.state) == ("ok", "ok")
+
+
+def test_an_acceptance_error_on_every_endpoint_fails_closed_never_as_empty_success():
+    c = client(VspcErrorNode("a"), VspcErrorNode("b"))
+    with pytest.raises(NoAvailableKaspadError, match="transitional ibd state"):
+        asyncio.run(c.request(VSPC, {"startHash": ANCHOR}))
+    assert [k.rejected for k in c.kaspads] == [2, 1]  # bounded: ATTEMPTS, untried endpoint first
+
+
+def test_an_invalid_acceptance_request_is_returned_not_failed_over():
+    """Every node answers a malformed request the same way: the caller records the error, nothing fails over."""
+    first, second = VspcErrorNode("a", message="Hex parsing error: Odd number of digits"), FakeNode("b")
+    c = client(first, second)
+    response = asyncio.run(c.request(VSPC, {"startHash": "0"}))
+    assert response[VSPC.replace("Request", "Response")]["error"]["message"].startswith("Hex parsing error")
+    assert first.rejected == 1
+
+
+class BodylessNode(FakeNode):
+    """Verified like any other endpoint, but serves getBlocks successfully without a block body it does not store."""
+
+    async def request(self, command, params=None, timeout=60, retry=0):
+        if command == "getBlocksRequest":
+            self.served = getattr(self, "served", 0) + 1
+            return {"getBlocksResponse": {"node": self.kaspad_host, "complete": False}}
+        return await super().request(command, params, timeout, retry)
+
+
+def complete(response):
+    return response.get("getBlocksResponse", {}).get("complete", True)
+
+
+def test_a_verified_response_missing_required_data_moves_to_another_verified_endpoint():
+    """
+    Regression: a successful response is accepted from the first verified endpoint even when the caller finds a
+    required block body missing; only an error moved an operation elsewhere. Now the same bounded operation asks
+    another verified endpoint, and returns the complete response.
+    """
+    first, second = BodylessNode("pruned"), FakeNode("archive")
+    c = client(first, second)
+    response = asyncio.run(c.request("getBlocksRequest", {"lowHash": ANCHOR}, complete=complete))
+    assert response["node"] == "archive"
+    assert first.served == 1 and (first.state, second.state) == ("ok", "ok")  # still verified, not refused
+
+
+def test_when_no_verified_endpoint_serves_it_complete_the_first_verified_response_is_returned():
+    """
+    Every verified endpoint is asked once (no repeat of an endpoint already asked); the first incomplete answer, which
+    named what is missing, goes back to the caller, which records the gap.
+    """
+    first, second = BodylessNode("a"), BodylessNode("b")
+    c = client(first, second)
+    response = asyncio.run(c.request("getBlocksRequest", {"lowHash": ANCHOR}, complete=complete))
+    assert response["getBlocksResponse"] == {"node": "a", "complete": False}
+    assert (first.served, second.served) == (1, 1)
+    alone = client(BodylessNode("only"))
+    assert asyncio.run(alone.request("getBlocksRequest", {}, complete=complete))["getBlocksResponse"]["node"] == "only"
+    assert alone.kaspads[0].served == 1
+
+
+def test_a_served_cursor_header_does_not_admit_a_source_whose_sink_is_behind():
+    """
+    Review P1 4915605673: a node in header-first IBD serves the cursor header (and may report isSynced) while its
+    processed selected sink is still behind the cursor. It was classified ok on the header alone; its selected-chain
+    delta could then remove applied blocks for a shorter competing prefix. Identity is still proven (not wrong_chain
+    or unknown); it is lagging until its sink reaches the cursor.
+    """
+    behind, current = FakeNode("behind", daa=10), FakeNode("current")  # both serve ANCHOR; anchor DAA 50
+    c = client(behind, current)
+    assert (behind.state, current.state) == ("lagging", "ok")
+    assert asyncio.run(c.request(VSPC, {"startHash": ANCHOR}))["node"] == "current"
+    alone = client(FakeNode("behind", daa=10))
+    unusable(alone, "lagging")
+
+
+def test_acceptance_rechecks_the_sink_on_its_own_stream_at_request_time():
+    """A source admitted earlier whose sink has fallen behind the cursor (restart into IBD) is not asked."""
+    first, second = FakeNode("first"), FakeNode("second")
+    c = client(first, second)
+    assert (first.state, second.state) == ("ok", "ok")
+    first.daa = 10  # e.g. restarted into header-first IBD at the same address and session
+    asked = []
+    first.during_request = lambda n: asked.append(n.kaspad_host)
+    assert asyncio.run(c.request(VSPC, {"startHash": ANCHOR}))["node"] == "second"
+    assert asked == [] and first.state == "lagging"
+    assert used(c) == "second"  # other operations also skip it until it catches up
+    first.daa = 100
+    asyncio.run(c.initialize_all())
+    assert used(c) == "first"

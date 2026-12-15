@@ -62,9 +62,13 @@ python -m pytest tests
 
 The socket server uses its own `Pipfile`/`Pipfile.lock`. Review the component
 Dockerfiles and shared Compose configuration for runtime dependencies. From the
-repository root, inspect the development stack before starting it:
+repository root, inspect the development stack before starting it. Compose
+requires the Genesis hash of the network the `qaspad` service runs (see
+[services/README.md](../services/README.md)):
 
 ```sh
+# Replace the placeholder with the 64 lowercase hex Genesis hash of the network qaspad runs:
+export EXPECTED_GENESIS_HASH='REPLACE_WITH_GENESIS_HASH'
 docker compose -f services/docker-compose.yml config --quiet
 # Starts local development infrastructure and persistent volumes:
 docker compose -f services/docker-compose.yml up --build

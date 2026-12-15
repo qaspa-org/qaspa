@@ -266,6 +266,42 @@ class LifecycleLock(unittest.TestCase):
             os.kill(pid, 9)
 
 
+@unittest.skipUnless(BOOT_ID.exists(), "Linux /proc required (the bundle's platform)")
+class CatchUpProbeDeadline(unittest.TestCase):
+    """pilot.sh caught_up: PILOT_CATCHUP_SECONDS bounds the whole probe. Before, the deadline was checked only between
+    attempts, so a read of `vars` blocked on a lock (or a stuck RPC) kept `start`, and its lifecycle lock, waiting."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        indexer = self.home / "bundle/services/indexer"
+        for name, text in {
+            "helper/__init__.py": "",
+            "helper/KeyValueStore.py": "import time\ndef get(key):\n    time.sleep(300)  # a read blocked on a lock\n",
+            "tests/__init__.py": "",
+            "tests/live_check.py": "def rpc(command, params=None):\n    raise AssertionError('not reached')\n",
+        }.items():
+            (indexer / name).parent.mkdir(parents=True, exist_ok=True)
+            (indexer / name).write_text(text)
+
+    def tearDown(self):
+        subprocess.run(["rm", "-rf", str(self.home)])
+
+    def test_a_blocked_database_read_ends_at_the_deadline(self):
+        text = (HERE / "pilot.sh").read_text()
+        start = text.index("caught_up() {\n")
+        function = text[start:text.index("\nPY\n}\n", start) + len("\nPY\n}\n")]
+        script = (f'B="{self.home}/bundle"; PY_INDEXER=python3\n'
+                  'indexer_py() { (cd "$B/services/indexer" && "$PY_INDEXER" "$@"); }\n'
+                  f'{function}caught_up 2 $$')
+        began = time.monotonic()
+        try:
+            r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            self.fail("caught_up blocked past PILOT_CATCHUP_SECONDS on a blocked database read")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertLess(time.monotonic() - began, 10)
+
+
 WRITER_LOCK_ID = 0x7161737061_00
 DB_URL = os.getenv("PREFLIGHT_TEST_DATABASE_URL")
 

@@ -97,7 +97,12 @@ the process state and the indexer log of that start.
   `not_ready` (`incomplete_reason` `source_unavailable`, `node_chain` `unverified`); the indexer and the API retry
   with backoff (1 s doubling to at most 30 s), verify the node's network and Genesis again, and the indexer resumes
   from its stored cursor. `/ready` is `ready` again once it has caught up. A node of another chain is refused.
-- **Node replacement:** follow RUNBOOK.md §9. `$P start` reruns the identity preflight.
+- **Node replacement:** the pilot's node endpoints come from `pilot.env`, not from `services.env` (`$P start` refuses
+  a `services.env` that differs from it). Keep the old node's appdir and logs; the C/N launcher starts the replacement
+  of the same profile. Then `$P stop` (running services keep the endpoints they started with); set `PILOT_NODEn_RPC`
+  (for node 1 also `PILOT_NODE1_BORSH` and `PILOT_NODE1_APPDIR`) in `pilot.env`; `$P configure` (writes them into
+  `services.env`, previous copy in `backups/`, static preflight); `$P start` (reruns the identity preflight: same
+  Genesis and network, the node knows the stored cursor); `$P status`.
 - **Backup of the service database:** RUNBOOK.md §6 `backup` (the indexer may keep running).
 
 **Node binaries.** Place the node binaries of a verified bundle once per release, then set the C/N launcher's
@@ -141,12 +146,19 @@ Participants may run `kaspa-cli` from there too.
 4. Check `pilot status` and `$P status`. Keep the previous `node-bin` directory until the new binaries have run well.
    To roll back, point `binary_dir` back and restart the same way.
 
-**Compatible bundle update.** "Compatible" means the same profile, Genesis and Chain ID, and the same or a newer
-`db_schema` that `api migrate` upgrades. Anything else is a new instance (§4).
+**Compatible bundle update.** "Compatible" means the same profile, Genesis and Chain ID, and the same
+`db_schema.version` in the installed bundle, the candidate and the live service database. A different schema, newer
+or older, is not supported by this update until a qualified migration path exists: it is a new instance (§4), like
+any other difference.
 
 The block runs in its own `set -euo pipefail` subshell: a rejected bundle (`BUNDLE REJECTED`) or a failed initial
 check ends it before anything is stopped or moved, whatever the options of your shell. `verify_bundle` is the verified
-extraction of RUNBOOK.md §1, taken from the installed (verified, read-only) bundle.
+extraction of RUNBOOK.md §1, taken from the installed (verified, read-only) bundle. Before the Services stop, the
+block also refuses a candidate whose `db_schema.version` differs from the installed bundle's (`not compatible:
+db_schema`, a downgrade included), and a service database whose applied schema (`goose_db_version`) is not that
+version (`nothing stopped`). A refused candidate stays in `bundle.next` for inspection; remove it (`chmod -R u+w`
+first) before another attempt. After the stop, the block runs RUNBOOK.md §6 `backup` of the installed bundle
+(`runbook_step backup`) and goes on only if it succeeds.
 
 The update stops only the Services. Nodes and miners keep running. `require_bundle_unused` refuses the update, before
 anything is stopped or moved, while any process other than the Services' own runs an executable from inside
@@ -171,8 +183,17 @@ verify_bundle "$NEW_BUNDLE_TAR" "$QASPA_HOME/bundle.next" "$NEW_SEAL" "$NEW_COMM
 python3.11 -c 'import json, sys; a, b = (json.load(open(f"{d}/release-manifest.json"))["profile"] for d in sys.argv[1:])
 assert (a["genesis_hash"], a["chain_id"]) == (b["genesis_hash"], b["chain_id"]), "not compatible: new instance"' \
     "$QASPA_HOME/bundle" "$QASPA_HOME/bundle.next"
+schema=$(python3.11 -c 'import json, sys; a, b = (json.load(open(f"{d}/release-manifest.json"))["db_schema"]["version"] for d in sys.argv[1:])
+assert a == b, f"not compatible: db_schema {a} -> {b}; only the same schema is supported (new instance, PILOT.md §4)"
+print(b)' "$QASPA_HOME/bundle" "$QASPA_HOME/bundle.next")
+load_services_env
+live=$(PGCONNECT_TIMEOUT=5 psql "$DATABASE_URL" -X -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied') \
+    || { echo "update refused: cannot read the schema of the service database; nothing stopped" >&2; exit 1; }
+[ "$live" = "$schema" ] || {
+    echo "update refused: the service database has schema ${live:-none}, the bundles have $schema; nothing stopped" >&2
+    exit 1
+}
 bash "$B/services/release-bundle/pilot.sh" stop
-# RUNBOOK §6 `backup` here
 chmod -R a-w "$QASPA_HOME/bundle.next"
 for service in indexer api socket explorer; do
     [ "$(service_state "$service")" = stopped ] || {
@@ -180,6 +201,10 @@ for service in indexer api socket explorer; do
         exit 1
     }
 done
+if ! runbook_step backup; then   # RUNBOOK.md §6 `backup` of the installed bundle, on the stopped service database
+    echo "update refused: the backup failed; Services stopped, installed bundle unchanged; pilot.sh start restarts them" >&2
+    exit 1
+fi
 if ! require_bundle_unused; then
     echo "late update refusal: Services stop already ran; installed bundle unchanged; inspect status and bundle.next" >&2
     exit 1
@@ -190,12 +215,75 @@ mv "$QASPA_HOME/bundle.next" "$QASPA_HOME/bundle"
 "$QASPA_HOME/venv-socket/bin/pip" install --quiet --no-cache-dir --require-hashes -r "$B/services/socket/requirements.txt"
 rm -rf "$QASPA_HOME/explorer" && cp -R "$B/services/explorer" "$QASPA_HOME/explorer" && chmod -R u+w "$QASPA_HOME/explorer"
 (cd "$QASPA_HOME/explorer" && npm ci --omit=dev --no-audit --no-fund)
-bash "$B/services/release-bundle/pilot.sh" start   # migrates, resumes from the stored cursor
+bash "$B/services/release-bundle/pilot.sh" start || {   # migrates, resumes from the stored cursor
+    echo "update failed after the swap: services this start already launched may still run; run the rollback step" >&2
+    exit 1
+}
 )
 ```
 
 Nodes, miners and wallets are not affected. The new bundle's node binaries are rolled out only through the node
 binary update above.
+
+**If the update fails after the swap** (a `pip`/`npm` install or `pilot.sh start` fails), the candidate bundle is
+installed and the service database keeps the same schema, so the previous bundle can open it again. The Services are
+not necessarily stopped: `pilot.sh start` launches the indexer, then the API, Socket.IO and the Explorer one by one
+and does not stop what it already launched when a later check fails (indexer not caught up, `/ready` not reached, a
+service that does not answer). Such a candidate service runs from `$QASPA_HOME/bundle` and the shared venvs. Do not
+rename bundles or reinstall the venvs or the Explorer by hand. Run the `rollback` step below. It does the following:
+
+- It prints `pilot.sh status` of the candidate, so you can see what the failed start left running.
+- It runs `pilot.sh stop` and then checks that every service is verifiably `stopped`. If a service is `running` or
+  `unverified` (a pid file it cannot match to the process it started), it refuses and leaves both bundles where they
+  are; stop or identify that process first (`ps -fp <pid>`), then run the step again.
+- It refuses, before it moves anything, when the live service database is not at the previous bundle's
+  `db_schema.version` (same-schema boundary; never an older bundle against a newer schema), and while another process
+  runs from inside the bundle (`require_bundle_unused`).
+- Only then does it move the candidate aside to `bundle.failed-<time>` (kept read-only for inspection), rename the
+  newest `bundle.prev-<time>` back to `bundle`, repeat the two `pip install` lines and the Explorer copy and `npm ci`
+  with that bundle, and run `pilot.sh start`.
+
+<!-- step: rollback -->
+```bash
+( set -euo pipefail
+. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+prev=$(find "$QASPA_HOME" -maxdepth 1 -name 'bundle.prev-*' -type d | sort | tail -n 1)
+[ -n "$prev" ] || { echo "rollback refused: no bundle.prev-* to return to; nothing changed" >&2; exit 1; }
+bash "$B/services/release-bundle/pilot.sh" status || true   # what the failed start left running
+bash "$B/services/release-bundle/pilot.sh" stop || {
+    echo "rollback refused: pilot.sh stop failed; installed bundle unchanged, inspect status" >&2
+    exit 1
+}
+for service in indexer api socket explorer; do
+    [ "$(service_state "$service")" = stopped ] || {
+        echo "rollback refused: $service is $(service_state "$service"), not stopped; installed bundle unchanged" >&2
+        exit 1
+    }
+done
+schema=$(python3.11 -c 'import json, sys; print(json.load(open(sys.argv[1]))["db_schema"]["version"])' \
+    "$prev/release-manifest.json")
+load_services_env
+live=$(PGCONNECT_TIMEOUT=5 psql "$DATABASE_URL" -X -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied') \
+    || { echo "rollback refused: cannot read the schema of the service database; installed bundle unchanged" >&2; exit 1; }
+[ "$live" = "$schema" ] || {
+    echo "rollback refused: the service database has schema ${live:-none}, $prev has $schema; installed bundle" \
+        "unchanged (a schema downgrade is unsupported: restore the update's backup, RUNBOOK.md §7-§8)" >&2
+    exit 1
+}
+require_bundle_unused
+mv "$QASPA_HOME/bundle" "$QASPA_HOME/bundle.failed-$(date -u +%Y%m%dT%H%M%SZ)"
+mv "$prev" "$QASPA_HOME/bundle"
+"$QASPA_HOME/venv-indexer/bin/pip" install --quiet --no-cache-dir -r "$B/services/indexer/requirements.txt"
+"$QASPA_HOME/venv-socket/bin/pip" install --quiet --no-cache-dir --require-hashes -r "$B/services/socket/requirements.txt"
+rm -rf "$QASPA_HOME/explorer" && cp -R "$B/services/explorer" "$QASPA_HOME/explorer" && chmod -R u+w "$QASPA_HOME/explorer"
+(cd "$QASPA_HOME/explorer" && npm ci --omit=dev --no-audit --no-fund)
+bash "$B/services/release-bundle/pilot.sh" start
+)
+```
+
+If the service database itself is in doubt, restore the dump this update wrote (`backups/latest.dump`) into an
+isolated database (RUNBOOK.md §7) and make it the live one (RUNBOOK.md §8). Never restore over the live database and
+never run an older bundle against a newer schema: a schema downgrade is unsupported (RUNBOOK.md §15).
 
 ## 4. Reset
 
@@ -206,16 +294,19 @@ A second such command on the same instance is refused while one runs, and change
 - It refuses unless the argument and a typed confirmation both equal `PILOT_INSTANCE`, and while any service runs.
 - The per-home lock and pid checks cover only this installation, so it also checks the database itself. Before the
   prompt it shows the database it would empty (name, oid, server address and port) and refuses while an indexer of
-  any installation holds that database's writer lock, or while any other session uses that database (for example
-  another installation's API configured with the same database).
+  any installation holds that database's writer lock, or while another session is connected to it at that moment
+  (for example another installation's API configured with the same database; a sample, see below).
 - It first copies logs, pid files, `services.env`/`pilot.env`, the node DAG states, `vars` and the schema version into
   `$QASPA_HOME/reset-<instance>-<time>/`.
 - It then writes a `pg_dump` into `backups/` and checks that the dump is readable.
 - Only then, after checking again that every service is stopped, does it drop and recreate the `public` schema of
   that database, in one transaction. That transaction first checks again that it is the confirmed database, that no
-  other session uses it, and takes the indexer writer lock, which it holds until the DDL commits. If any check or
+  other session is connected at that moment, and takes the indexer writer lock, which it holds until the DDL commits. If any check or
   the DDL fails, nothing is dropped and the dump is kept. That removes every
-  index row and the cursor. The lifecycle lock is held from before the confirmation to the end. (PostgreSQL 15 or newer, database owned by the service role, RUNBOOK §0.)
+  index row and the cursor. The session check is a sample taken inside that transaction, not an admission lock:
+  only indexers are excluded until the commit (writer lock). A client that connects after the sample, such as the
+  API of another installation wrongly configured with this database, is not refused; it waits for the DDL and then
+  sees the empty schema. Keep the service database private to this instance (RUNBOOK §0); the dump stays. The lifecycle lock is held from before the confirmation to the end. (PostgreSQL 15 or newer, database owned by the service role, RUNBOOK §0.)
 - Run `$P start` afterwards. It migrates and re-indexes from Genesis.
 
 Use it for a corrupt or abandoned index. It is not needed after an ordinary stop or crash.

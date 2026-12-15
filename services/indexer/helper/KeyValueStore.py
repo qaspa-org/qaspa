@@ -129,6 +129,23 @@ def initialize_chain_identity(network, start_hash, from_genesis, target_daa=None
 
 
 INCOMPLETE_KEY = "index_incomplete_reason"
+# The blocks whose bodies the raw walk owes ("" or absent when none): a verified endpoint served each without its
+# body and its block is not committed yet. The value is the owed block hashes, sorted and joined by "," (one hash alone
+# is the single-hash value earlier versions wrote). The walk stops before an owed block and requests the same page
+# again; a hash is removed only once its block is committed (in that transaction). Acceptance reports RAW_GAP_REASON
+# while any is owed (VirtualChainProcessor).
+RAW_GAP_KEY = "raw_body_unavailable_block"
+RAW_GAP_REASON = "raw_body_unavailable"
+
+
+def raw_gaps(value):
+    """The owed block hashes of a RAW_GAP_KEY value (None, "", one hash or a ","-joined list)."""
+    return frozenset(b for b in (value or "").split(",") if b)
+
+
+def format_raw_gaps(hashes):
+    """The RAW_GAP_KEY value of the owed block hashes: sorted and ","-joined, "" when none."""
+    return ",".join(sorted(hashes))
 BACKFILL_TARGET_KEY = "backfill_target_daa"
 # views whose coverage gaps /ready reports through index_incomplete_reason, in this order
 COVERAGE_VIEWS = ("acceptance", "backfill", "address_mapping")
@@ -145,8 +162,7 @@ def set_coverage(view, reason, session=None):
             set_coverage(view, reason, s)
             s.commit()
         return
-    session.execute(pg_insert(KeyValueModel).values(key=INCOMPLETE_KEY, value="").on_conflict_do_nothing())
-    session.execute(select(KeyValueModel.value).where(KeyValueModel.key == INCOMPLETE_KEY).with_for_update())
+    lock_coverage(session)
     _set(session, f"coverage_{view}", reason)
     gaps = dict(session.execute(select(KeyValueModel.key, KeyValueModel.value).where(
         KeyValueModel.key.in_([f"coverage_{v}" for v in COVERAGE_VIEWS]))).all())
@@ -155,6 +171,12 @@ def set_coverage(view, reason, session=None):
     _set(session, CAPABILITIES_KEY, json.dumps(capabilities(
         get_in(session, "history_start_hash"), get_in(session, "history_from_genesis") == "true",
         {v: gaps.get(f"coverage_{v}") or "" for v in COVERAGE_VIEWS}), sort_keys=True))
+
+
+def lock_coverage(session):
+    """Lock the aggregate coverage row until the caller's transaction ends (every coverage writer takes it first)."""
+    session.execute(pg_insert(KeyValueModel).values(key=INCOMPLETE_KEY, value="").on_conflict_do_nothing())
+    session.execute(select(KeyValueModel.value).where(KeyValueModel.key == INCOMPLETE_KEY).with_for_update())
 
 
 CAPABILITIES_KEY = "history_capabilities"

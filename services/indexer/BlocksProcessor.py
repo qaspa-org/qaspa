@@ -1,11 +1,12 @@
 # encoding: utf-8
 
 import asyncio
+import binascii
 import logging
 import time
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from dbsession import session_maker, check_writer_lock
 from helper import KeyValueStore
@@ -16,6 +17,7 @@ from models.TransactionBlock import TransactionBlock
 from models.Stealth import StealthOutput, SCRIPT_VERSION_STEALTH
 from stealth_enricher import StealthEnricher, is_stealth_output, get_script_type
 from config import config
+from kaspad.KaspadMultiClient import NoAvailableKaspadError, ErrorResponse
 from utils.Event import Event
 
 _logger = logging.getLogger(__name__)
@@ -32,6 +34,55 @@ IDLE_POLL_SECONDS = 2
 MAX_QUEUE_SECONDS = 10
 FLUSH_BOUND_SECONDS = MAX_QUEUE_SECONDS + IDLE_POLL_SECONDS + CLUSTER_WAIT_SECONDS
 _now = time.monotonic
+
+
+def _transaction_payload(transaction):
+    """The indexer's gRPC RpcTransaction.payload is a hex string, including "" for known empty.
+    Missing data stays NULL; do not interpret application bytes as text.
+    """
+    raw = transaction.get("payload")
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ValueError("transaction payload is not a gRPC hex string")
+    return binascii.unhexlify(raw)
+
+
+RAW_GAP_KEY, RAW_GAP_REASON = KeyValueStore.RAW_GAP_KEY, KeyValueStore.RAW_GAP_REASON
+
+
+def _body_unavailable(block):
+    """
+    getBlocks serves every block even if only its header is stored (rpc/service get_blocks_call uses
+    get_block_even_if_header_only): a header-only status (verboseData.isHeaderOnly) yields no transactions, and a body
+    deleted under another status yields an empty list too. A valid body always holds its coinbase, so a node block
+    without transactions is not a full observation. Node responses always carry isHeaderOnly (KaspadThread keeps
+    zero-valued fields); a block without the field makes no availability claim and is taken as observed.
+    """
+    verbose = block.get("verboseData") or {}
+    if "isHeaderOnly" not in verbose:
+        return False
+    return bool(verbose["isHeaderOnly"]) or not block.get("transactions")
+
+
+def _malformed(page, low_hash):
+    """
+    Why a successful getBlocks page cannot be what the node's get_blocks_call builds (rpc/service/src/service.rs), or
+    None: that page is inclusive of the requested low hash (prepended first, never repeated), lists each hash once and
+    carries one block per hash, in order, whose verboseData.hash is that hash. Nothing of a malformed page is staged:
+    it could skip a required observation or attach a body to the wrong block.
+    """
+    hashes, blocks = page.get("blockHashes") or [], page.get("blocks") or []
+    if not hashes or hashes[0] != low_hash:
+        return f"getBlocks page does not start at the requested low hash {low_hash}"
+    if len(set(hashes)) != len(hashes):
+        return "getBlocks page repeats a block hash"
+    if len(blocks) != len(hashes):
+        return f"getBlocks page carries {len(blocks)} blocks for {len(hashes)} hashes"
+    for i, (block_hash, block) in enumerate(zip(hashes, blocks)):
+        if not isinstance(block, dict) or (block.get("verboseData") or {}).get("hash") != block_hash:
+            return f"getBlocks block {i} is not {block_hash}"
+    return None
 
 
 def _topological(response):
@@ -79,6 +130,13 @@ class BlocksProcessor(object):
         # Lock for protecting shared state (txs, blocks_to_add, etc.)
         self._state_lock = asyncio.Lock()
 
+        # the owed blocks this process last wrote to RAW_GAP_KEY, to write each change once
+        self._raw_gap = None
+        # blocks a verified endpoint served without their required body, until the body is staged: another endpoint's
+        # page that simply omits one (another sink or anticone, a shorter page) does not discharge it. Durably, every
+        # one of them stays in RAW_GAP_KEY until its block is committed (_report_raw_gap, commit_all).
+        self._missing = set()
+
     async def loop(self, start_point):
         # go through each block added to DAG
         async for block_hash, block in self.blockiter(start_point):
@@ -111,6 +169,11 @@ class BlocksProcessor(object):
             self._add_stealth_outputs(session)
             if self.blocks_to_add:  # raw progress, distinct from the acceptance cursor (restart resumes from that)
                 KeyValueStore.set("raw_last_block_hash", self.blocks_to_add[-1].hash, session=session)
+                owed = KeyValueStore.raw_gaps(KeyValueStore.get_in(session, RAW_GAP_KEY))
+                left = owed - {b.hash for b in self.blocks_to_add}  # their bodies are stored with this cluster
+                if left != owed:  # only these: another owed body is never discharged by this commit
+                    KeyValueStore.set(RAW_GAP_KEY, KeyValueStore.format_raw_gaps(left), session=session)
+                    self._raw_gap = None
             session.commit()
         _logger.debug(f'Stored {len(self.blocks_to_add)} blocks and {len(self.txs)} transactions')
 
@@ -123,21 +186,56 @@ class BlocksProcessor(object):
         generator for iterating the blocks added to the blockDAG
         """
         low_hash = start_point
+        self._missing.update(self._recorded_gaps())  # gaps reported before a restart are still owed their bodies
         while True:
+            # a page missing a required body is not served complete: another verified endpoint is asked for it
             resp = await self.client.request("getBlocksRequest",
                                              params={
                                                  "lowHash": low_hash,
                                                  "includeTransactions": True,
                                                  "includeBlocks": True
                                              },
-                                             timeout=60)
+                                             timeout=60,
+                                             complete=lambda r, low=low_hash: self._served_complete(
+                                                 r["getBlocksResponse"], low, start_point))
+            error = resp["getBlocksResponse"].get("error")
+            if error:
+                # Not an idle poll: e.g. a replacement node that does not know this page's lowHash (raw ingestion runs
+                # ahead of the durable cursor). SourceFollower reconnects and resumes from the durable cursor.
+                raise NoAvailableKaspadError(f"getBlocks from lowHash {low_hash} failed: "
+                                             f"{error.get('message', error) if isinstance(error, dict) else error}")
+            malformed = _malformed(resp["getBlocksResponse"], low_hash)
+            if malformed:  # a source error, like an error response: never an idle poll or a partial write
+                raise NoAvailableKaspadError(malformed)
 
             # if it's not synced, get the tiphash, which has to be found for getting synced
             if not self.synced:
                 daginfo = await self.client.request("getBlockDagInfoRequest", {})
 
-            # go through each block and yield, ancestors first (see _topological)
-            for i, _ in _topological(resp["getBlocksResponse"]):
+            # A body this page lists without serving it is owed durably before anything of this page can commit (with
+            # small clusters every yielded block may commit at once): a failed commit or termination after a prefix
+            # commit then cannot lose the obligation.
+            page_gap = self._page_gap(resp["getBlocksResponse"], low_hash, start_point)
+            if page_gap is not None:
+                self._missing.add(page_gap)
+                self._report_raw_gap(page_gap)
+
+            # an owed body this page does not serve (getBlocks pages are bounded: it may lie on a later page, or before
+            # the cursor the walk restarted at) is looked up by its hash on the verified endpoints; with its parents
+            # stored or queued it is staged first (located, owed until that commit)
+            located = set()
+            async for owed_hash, owed_block in self._lookup_owed(resp["getBlocksResponse"], low_hash, start_point,
+                                                                 located):
+                yield owed_hash, owed_block
+
+            # go through each block and yield, ancestors first (see _topological), up to the first missing body; a
+            # page that omits an owed body no verified endpoint serves stages nothing and the walk stays at this low
+            # hash
+            gap = self._required_gap(resp["getBlocksResponse"], low_hash, start_point, located)
+            if gap is not None and gap != page_gap:
+                self._report_raw_gap(gap)  # an owed body this page omits: recorded already, kept with the others
+            listed = gap is None or gap in resp["getBlocksResponse"]["blockHashes"]
+            for i, _ in _topological(resp["getBlocksResponse"]) if listed else ():
 
                 if not self.synced:
                     tip_hashes = daginfo.get("getBlockDagInfoResponse", {}).get("tipHashes", [])
@@ -149,11 +247,22 @@ class BlocksProcessor(object):
                 if _ == low_hash and _ != start_point:
                     continue
 
-                # yield blockhash and it's data
-                yield _, resp["getBlocksResponse"]["blocks"][i]
+                if _ == gap:
+                    # A required body is missing on every verified endpoint: stop before it (later blocks in this
+                    # order may be its descendants) and request the same page again; low_hash does not move past it.
+                    break
+                block = resp["getBlocksResponse"]["blocks"][i]
+                if _body_unavailable(block) and self._body_stored(_):
+                    continue  # proven earlier (its appearances are stored or queued): nothing new to stage
 
+                # yield blockhash and it's data
+                yield _, block
+
+            if gap is not None:
+                yield None, None  # store the complete prefix (the gap is recorded); the acceptance pass reports it
+                await asyncio.sleep(IDLE_POLL_SECONDS)
             # new low hash is the last hash of previous response
-            if len(resp["getBlocksResponse"].get("blockHashes", [])) > 1:
+            elif len(resp["getBlocksResponse"].get("blockHashes", [])) > 1:
                 low_hash = resp["getBlocksResponse"]["blockHashes"][-1]
             else:
                 yield None, None  # nothing new (also before sync): lets the caller flush a partial cluster
@@ -163,6 +272,137 @@ class BlocksProcessor(object):
             if self.synced:
                 _logger.debug(f'Waiting for the next blocks request. ({len(self.blocks_to_add)}/{CLUSTER_SIZE_SYNCED})')
                 await asyncio.sleep(CLUSTER_WAIT_SECONDS)
+
+    def _served_complete(self, page, low_hash, start_point):
+        """
+        For the verified client: a malformed page is rejected like an error response (another verified endpoint is
+        tried, then the operation fails); a page missing a required body is incomplete (another one is asked first).
+        """
+        malformed = _malformed(page, low_hash)
+        if malformed:
+            raise ErrorResponse(malformed)
+        return self._required_gap(page, low_hash, start_point) is None
+
+    def _omitted_owed(self, page, low_hash, start_point):
+        """The owed blocks, not staged yet, whose bodies this page does not serve because it does not list them."""
+        listed = set(page.get("blockHashes") or [])
+        return [b for b in sorted(self._missing) if not self._body_stored(b)
+                and (b not in listed or (b == low_hash and b != start_point))]
+
+    async def _lookup_owed(self, page, low_hash, start_point, located):
+        """
+        Yields the owed blocks this page omits whose bodies a verified endpoint serves by hash (getBlock with
+        transactions, failing over like getBlocks) and whose parents are stored or queued, ancestors first; adds every
+        omitted owed block whose body was served to ``located``. A located block whose parents are not stored yet is
+        not a gap of this page: the walk goes on to the page that lists it (or to its parents) and it stays owed.
+        An omitted owed body that no verified endpoint serves stays a gap (_required_gap).
+        """
+        bodies = {}
+        for block_hash in self._omitted_owed(page, low_hash, start_point):
+            block = await self._owed_body(block_hash)
+            if block is not None:
+                bodies[block_hash] = block
+                located.add(block_hash)
+        progress = True
+        while bodies and progress:  # an owed block can be the parent of another
+            progress = False
+            for block_hash, block in sorted(bodies.items()):
+                parents = [p for level in block["header"].get("parents", [])[:1] for p in level.get("parentHashes", [])]
+                if all(any(b.hash == p for b in self.blocks_to_add) or KeyValueStore.block_stored(p) for p in parents):
+                    del bodies[block_hash]
+                    progress = True
+                    _logger.info("Owed body of block %s served by hash; staging it", block_hash)
+                    yield block_hash, block
+                    break
+
+    async def _owed_body(self, block_hash):
+        """The block with its body as a verified endpoint serves it by hash, or None if none does."""
+        def served(r):
+            block = (r.get("getBlockResponse") or {}).get("block") or {}
+            verbose = block.get("verboseData") or {}
+            # a valid body holds its coinbase: a block without transactions or header-only is no body
+            return (not (r.get("getBlockResponse") or {}).get("error") and verbose.get("hash") == block_hash
+                    and isinstance(block.get("header"), dict) and not verbose.get("isHeaderOnly")
+                    and bool(block.get("transactions")))
+        resp = await self.client.request("getBlockRequest", params={"hash": block_hash, "includeTransactions": True},
+                                         timeout=60, complete=lambda r: served(r))
+        return resp["getBlockResponse"]["block"] if served(resp) else None
+
+    def _required_gap(self, page, low_hash, start_point, located=()):
+        """
+        The block whose required body this page does not serve, or None: the first one it lists without its body
+        (remembered as owed), else an owed body it omits that no verified endpoint served by hash (``located``). An
+        owed body is discharged only once it is staged (its appearances are queued or stored), never because another
+        page does not list the block.
+        """
+        gap = self._page_gap(page, low_hash, start_point)
+        if gap is not None:
+            self._missing.add(gap)
+            return gap
+        listed = set(page.get("blockHashes") or [])
+        for block_hash in sorted(self._missing):
+            if self._body_stored(block_hash):
+                self._missing.discard(block_hash)
+            elif block_hash in located:
+                continue  # served by hash: it is staged, or the walk goes on towards it; it stays owed until committed
+            elif block_hash not in listed or (block_hash == low_hash and block_hash != start_point):
+                return block_hash  # not served here (a listed low hash is not staged again)
+        return None
+
+    def _page_gap(self, page, low_hash, start_point):
+        """
+        The first block of a getBlocks page, ancestors first, whose body is required but not served, or None. A body
+        is not required if it was proven earlier (_body_stored) or for the start of a partial history: its header
+        anchors the range, its body is before the range.
+        """
+        for i, block_hash in _topological(page):
+            if block_hash == low_hash and block_hash != start_point:
+                continue  # processed with the previous page
+            if (_body_unavailable(page["blocks"][i]) and not self._body_stored(block_hash)
+                    and not (block_hash == start_point and self._partial_history_anchor(block_hash))):
+                return block_hash
+        return None
+
+    def _body_stored(self, block_hash):
+        """Its body was observed: a valid body holds a coinbase, so an appearance is stored or queued for it."""
+        if any(tb.block_hash == block_hash for tb in self.tx_blocks_to_add):
+            return True
+        with session_maker() as s:
+            return s.execute(select(TransactionBlock.block_hash)
+                             .where(TransactionBlock.block_hash == block_hash).limit(1)).first() is not None
+
+    @staticmethod
+    def _recorded_gaps():
+        return KeyValueStore.raw_gaps(KeyValueStore.get(RAW_GAP_KEY))
+
+    @staticmethod
+    def _partial_history_anchor(block_hash):
+        """The bound start of a history that does not begin at Genesis (a pruning point)."""
+        return (KeyValueStore.get("history_start_hash") == block_hash
+                and KeyValueStore.get("history_from_genesis") != "true")
+
+    def _report_raw_gap(self, block_hash):
+        """
+        Durably name the unobserved body and mark acceptance coverage incomplete, once per change. RAW_GAP_KEY keeps
+        every owed block, not only this page's gap: the ones recorded before (an owed body that another page omits, or
+        one staged but not committed yet) and the ones this process holds, except those whose blocks are committed. A
+        different gap never replaces an owed one, so a restart still waits for each of them.
+        """
+        check_writer_lock()
+        with session_maker() as session:
+            recorded = KeyValueStore.raw_gaps(KeyValueStore.get_in(session, RAW_GAP_KEY))
+            owed = recorded | self._missing | {block_hash}
+            committed = set(session.execute(select(TransactionBlock.block_hash).distinct()
+                                            .where(TransactionBlock.block_hash.in_(owed))).scalars())
+            owed = frozenset(owed - committed)
+            if owed == recorded and self._raw_gap == owed:
+                return
+            _logger.warning("Block %s is served without its body; raw ingestion waits at the verified boundary for it "
+                            "(owed bodies: %d)", block_hash, len(owed))
+            KeyValueStore.set(RAW_GAP_KEY, KeyValueStore.format_raw_gaps(owed), session=session)
+            KeyValueStore.set_coverage("acceptance", RAW_GAP_REASON, session=session)
+            session.commit()
+        self._raw_gap = owed
 
     async def __add_tx_to_queue(self, block_hash, block):
         """
@@ -176,6 +416,7 @@ class BlocksProcessor(object):
         for transaction in block["transactions"]:
             tx_id = transaction["verboseData"]["transactionId"]
             is_coinbase = transaction.get("subnetworkId") == COINBASE_SUBNETWORK
+            payload = _transaction_payload(transaction)
 
             # Check, that the transaction isn't prepared yet. Otherwise ignore
             # Often transactions are added in more than one block
@@ -184,6 +425,7 @@ class BlocksProcessor(object):
                 self.txs[tx_id] = Transaction(subnetwork_id=transaction["subnetworkId"],
                                               transaction_id=transaction["verboseData"]["transactionId"],
                                               hash=transaction["verboseData"]["hash"],
+                                              payload=payload,
                                               mass=transaction["verboseData"].get("mass"),
                                               block_time=int(transaction["verboseData"]["blockTime"]))
 
@@ -240,7 +482,13 @@ class BlocksProcessor(object):
                         sequence=tx_in.get("sequence", 0)))
 
             else:
-                # If the TX is already in the Queue, just add another transaction-block relationship
+                # Transaction ID commits to payload, independently of the witness variant.
+                # Fill only previously unavailable bytes and refuse contradictory observations.
+                queued = self.txs[tx_id]
+                if payload is not None:
+                    if queued.payload is not None and queued.payload != payload:
+                        raise ValueError("conflicting payload for observed transaction")
+                    queued.payload = payload
                 self.tx_blocks_to_add.append(TransactionBlock(
                     transaction_id=tx_id,
                     block_hash=block_hash
@@ -274,11 +522,20 @@ class BlocksProcessor(object):
     def _add_txs(self, session):
         """
         Stages queued transactions that are not stored yet, each with all its outputs and inputs. A stored transaction
-        is left untouched, so re-observation never resets its accepted/spent state; spends are marked only by
-        VirtualChainProcessor once the spending transaction is accepted.
+        retains its accepted/spent state; only missing payload bytes may be filled on re-observation.
+        Spends are marked only by VirtualChainProcessor once the spending transaction is accepted.
         """
-        stored = set(session.execute(select(Transaction.transaction_id).where(
-            Transaction.transaction_id.in_(list(self.txs)))).scalars()) if self.txs else set()
+        stored = dict(session.execute(select(Transaction.transaction_id, Transaction.payload).where(
+            Transaction.transaction_id.in_(list(self.txs)))).all()) if self.txs else {}
+        for tx_id, previous in stored.items():
+            payload = self.txs[tx_id].payload
+            if payload is None:
+                continue
+            if previous is None:
+                session.execute(update(Transaction).where(
+                    Transaction.transaction_id == tx_id, Transaction.payload.is_(None)).values(payload=payload))
+            elif bytes(previous) != payload:
+                raise ValueError("conflicting payload for stored transaction")
         new = {tx_id: t for tx_id, t in self.txs.items() if tx_id not in stored}
         session.add_all(new.values())
         session.flush()

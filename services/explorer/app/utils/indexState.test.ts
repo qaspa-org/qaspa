@@ -7,6 +7,7 @@ import {
   INDEX_STATE_TEXT,
   indexState,
   indexStateText,
+  onIndexedAnswer,
   QUERY_DEFAULTS,
   READY_QUERY,
   REFRESHING_TEXT,
@@ -604,5 +605,65 @@ describe("a first load already reading the old cursor when /ready advances", () 
     expect(shown()).toEqual({ balance: "100000000", label: undefined });
     unsubscribe();
     done();
+  });
+});
+
+describe("an unchanged answer after a new cursor", () => {
+  // Regression: at a new cursor the checkpoint hides the supply (and labels a balance "refreshing") until the view
+  // answers again. When that answer equals the previous one, query-core keeps the same `data` reference, so the
+  // Dashboard's observer (which tracks only `data`) was not notified and the current, unchanged supply stayed hidden
+  // until an unrelated render. useIndexState now renders again on every indexed answer (onIndexedAnswer).
+  it("is reported as an answer, and certifies the view, although a data-only observer is not notified", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { ...QUERY_DEFAULTS.queries, retry: false } } });
+    const refresher = createIndexRefresher(client, 1500);
+    const supply = new QueryObserver(client, {
+      queryKey: ["coinSupply"],
+      queryFn: async () => ({ circulatingSompi: "500000000000" }),
+      notifyOnChangeProps: ["data"], // what `const { data: supply } = useQuery(...)` tracks in Dashboard.tsx
+    });
+    let dataNotifications = 0;
+    const unsubscribe = supply.subscribe(() => dataNotifications++);
+    await supply.refetch();
+    const first = supply.getCurrentResult().data;
+    dataNotifications = 0;
+
+    const answers: string[] = [];
+    const stop = onIndexedAnswer(client, () => answers.push("answer"));
+    const at = (cursor: string) => ({ status: "ready", checks: {}, coverage: { cursor } }) as ReadyResponse;
+    const current = (cursor: string) =>
+      atCheckpoint(
+        client.getQueryData<IndexCheckpoint>(CHECKPOINT_KEY),
+        at(cursor),
+        client.getQueryCache().find({ queryKey: ["coinSupply"], exact: true }),
+      );
+    refresher.onCursor("c2"); // records the checkpoint and refetches the supply; the checkpoint itself is no answer
+    expect(current("c2")).toBe(false);
+    await vi.waitFor(() => expect(answers).toEqual(["answer"]));
+    expect(current("c2")).toBe(true);
+    expect(supply.getCurrentResult().data).toBe(first); // same reference: nothing a data-only observer sees changed
+    expect(dataNotifications).toBe(0);
+
+    stop();
+    await supply.refetch();
+    expect(answers).toEqual(["answer"]);
+    refresher.cancel();
+    unsubscribe();
+    client.clear();
+  });
+
+  it("ignores /ready, the checkpoint and failed requests", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const answers: string[] = [];
+    const stop = onIndexedAnswer(client, () => answers.push("answer"));
+    await client.fetchQuery({ ...READY_QUERY, queryFn: async () => ready("ready", {}) });
+    client.setQueryData<IndexCheckpoint>(CHECKPOINT_KEY, { cursor: "c1", answers: {} });
+    await expect(
+      client.fetchQuery({ queryKey: ["coinSupply"], queryFn: async () => Promise.reject(new Error("down")) }),
+    ).rejects.toThrow("down");
+    expect(answers).toEqual([]);
+    await client.fetchQuery({ queryKey: ["addresses", { address: "a" }], queryFn: async () => ({ balance: "0" }) });
+    expect(answers).toEqual(["answer"]);
+    stop();
+    client.clear();
   });
 });

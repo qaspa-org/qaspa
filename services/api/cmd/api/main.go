@@ -217,8 +217,7 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 
 	// Readiness: the indexed view is current for the expected chain (/health and /ping only report liveness)
 	nodeDAACache := &daaCache{ttl: 2 * time.Second, now: time.Now}
-	r.Get("/ready", func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
+	checkReadiness := func(ctx context.Context) (readiness, int) {
 		dbErr := database.Health(ctx)
 		var st indexState
 		if dbErr == nil {
@@ -240,7 +239,10 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 				}
 			}
 		}
-		body, code := evaluateReadiness(dbErr, st, cfg.Readiness.ExpectedGenesisHash, nodeDAA, cfg.Readiness.MaxDAALag)
+		return evaluateReadiness(dbErr, st, cfg.Readiness.ExpectedGenesisHash, nodeDAA, cfg.Readiness.MaxDAALag)
+	}
+	r.Get("/ready", func(w http.ResponseWriter, r *http.Request) {
+		body, code := checkReadiness(r.Context())
 		httpserver.JSON(w, code, body)
 	})
 
@@ -333,6 +335,20 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 
 	infoHandler := infoHttp.NewHandler(getBlockDAGUC, getCoinSupplyUC, getNetworkUC, getHashRateUC, feeEstimator, logger.Named("info-handler"))
 	infoHandler.RegisterRoutes(r)
+	if cfg.Readiness.AddressProfile == "pq-devnet-1" && validDAGHash(cfg.Readiness.ExpectedGenesisHash) {
+		// Same node estimator used by the Info feature; avoid a rate cached
+		// across a connection epoch for this identity-verified projection.
+		var readRate landingMetricReader
+		epoch := func() uint64 { return 0 }
+		if kaspadClient != nil {
+			epoch = kaspadClient.ConnectionEpoch
+			readRate = func(ctx context.Context) (uint64, error) {
+				return kaspadClient.GetVerifiedNetworkHashRate(ctx, "kaspa-devnet", cfg.Readiness.ExpectedGenesisHash, infoApp.DefaultHashRateWindowSize)
+			}
+		}
+		r.Get("/api/landing-dag", newLandingDAGHandler(database.Pool, cfg.Readiness.ExpectedGenesisHash, checkReadiness,
+			epoch, readRate, logger.Named("landing-dag")))
+	}
 
 	// Wire up Search feature
 	searchUC := searchApp.NewSearchUseCase(

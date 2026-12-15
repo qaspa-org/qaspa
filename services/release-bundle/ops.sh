@@ -20,8 +20,24 @@ export PYTHONDONTWRITEBYTECODE=1     # the bundle is read-only; Python must not 
 NODE_ARGS=(--pq-devnet --utxoindex --enable-unsynced-mining --disable-upnp --nodnsseed --appdir="$QASPA_HOME/node"
     --rpclisten="$NODE_RPC" --rpclisten-borsh="$NODE_BORSH" --listen="$NODE_P2P")
 
-# load_services_env: export services.env (mode 600; holds the database credentials) into this shell only
-load_services_env() { set -a; . "$QASPA_HOME/services.env"; set +a; }
+# load_services_env: export services.env (mode 600; holds the database credentials) into this shell only. The database
+# URLs come from the file alone: an inherited SQL_URI or DATABASE_URL is dropped first, so the indexer (SQL_URI before
+# DATABASE_URL) and the API (DATABASE_URL) open the database that file-only preflight checked.
+load_services_env() { unset SQL_URI DATABASE_URL; set -a; . "$QASPA_HOME/services.env"; set +a; }
+
+# with_database_url <env file> <url>: that env file with DATABASE_URL and SQL_URI set to the url, written literally
+# inside double quotes, so that `load_services_env` (bash) and preflight.py both read exactly the url (`&`, `|`, `;`,
+# `?` and spaces included). Refuses, writing nothing, an empty url and one with a character that double quotes do not
+# keep literally (" $ ` \ or a newline): percent-encode those in the url.
+with_database_url() {
+    case $2 in
+        '' | *[\"\$\`\\]* | *$'\n'*)
+            echo "database URL is empty or contains \" \$ \` \\ or a newline; percent-encode them; nothing written" >&2
+            return 1 ;;
+    esac
+    QASPA_URL=$2 awk '/^(DATABASE_URL|SQL_URI)=/ { sub(/=.*/, ""); print $0 "=\"" ENVIRON["QASPA_URL"] "\""; next }
+        { print }' "$1"
+}
 
 # pg_tools_match <database url>: pg_dump and pg_restore on PATH are of that server's major version. PostgreSQL does
 # not promise that a newer client's dump restores into an older server (a PostgreSQL 17 dump sets
@@ -275,11 +291,82 @@ require_bundle_unused() {
     return 1
 }
 
-# wait_until <seconds> <description> <command...>
+# runbook_step <name>: run the `<!-- step: NAME -->` block of the installed RUNBOOK.md exactly as written, in a fresh
+# `bash -euo pipefail` (extracted as rehearse.sh does). Fails when the step is missing, not unique, or fails.
+runbook_step() {
+    local file rc=0
+    file=$(mktemp) || return 1
+    awk -v marker="<!-- step: $1 -->" '
+        $0 == marker { found++; armed = 1; next }
+        armed && /^```bash$/ { inside = 1; armed = 0; next }
+        inside && /^```$/ { inside = 0; next }
+        inside { print }
+        END { if (found != 1) exit 3 }' "$B/services/release-bundle/RUNBOOK.md" >"$file" && [ -s "$file" ] || {
+        rm -f "$file"
+        echo "RUNBOOK.md has no single step $1" >&2
+        return 1
+    }
+    bash -euo pipefail "$file" || rc=$?
+    rm -f "$file"
+    return "$rc"
+}
+
+# stop_tree <pid>: freezes that process and its descendants with SIGSTOP, parents before their children, and prints
+# their pids. A stopped process can neither fork nor exit, so the list is complete and stays valid until resumed.
+stop_tree() {
+    local child
+    kill -STOP "$1" 2>/dev/null || return 0
+    echo "$1"
+    for child in $(pgrep -P "$1"); do stop_tree "$child"; done
+}
+
+# tree_alive <pid...>: succeeds while one of those processes has not exited (a zombie counts as exited)
+tree_alive() {
+    local state
+    for state in $(ps -o stat= -p "$*" 2>/dev/null); do
+        case $state in Z*) ;; *) return 0 ;; esac
+    done
+    return 1
+}
+
+# kill_tree <pid> [grace seconds]: ends that process and all its descendants in bounded time, signalling only them:
+# the tree is frozen and listed (stop_tree), sent SIGTERM and resumed, given <grace> seconds (default 5) to exit;
+# whatever still runs then is frozen and listed again (with any child forked meanwhile) and sent SIGKILL. Fails when a
+# process of the tree is still alive 2 seconds after SIGKILL (uninterruptible sleep); it never waits longer.
+kill_tree() {
+    local grace=${2:-5} pid i
+    local -a pids
+    mapfile -t pids < <(stop_tree "$1")
+    [ "${#pids[@]}" != 0 ] || return 0
+    { kill -TERM "${pids[@]}"; kill -CONT "${pids[@]}"; } 2>/dev/null || true
+    for ((i = 0; i < grace * 10; i++)); do tree_alive "${pids[@]}" || return 0; sleep 0.1; done
+    mapfile -t pids < <(for pid in "${pids[@]}"; do stop_tree "$pid"; done)
+    [ "${#pids[@]}" = 0 ] || kill -KILL "${pids[@]}" 2>/dev/null || true
+    for ((i = 0; i < 20; i++)); do tree_alive "${pids[@]}" || return 0; sleep 0.1; done
+    echo "probe process(es) ${pids[*]} still alive after SIGKILL" >&2
+    return 1
+}
+
+# wait_until <seconds> <description> <command...>: retries the probe (a command or a function) once a second until it
+# succeeds, for <seconds> in all. Each probe is bounded by the time left: a probe still running at the deadline (a
+# listener that accepts but never answers, a stuck RPC, one that ignores SIGTERM) is ended with its descendants by
+# kill_tree, within its grace period, and the caller gets its timeout; never a success after the deadline.
 wait_until() {
-    local t=$1 d=$2
+    local t=$1 d=$2 end pid
     shift 2
-    for _ in $(seq "$t"); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done
+    end=$((SECONDS + t))
+    while [ "$SECONDS" -lt "$end" ]; do
+        "$@" >/dev/null 2>&1 </dev/null &
+        pid=$!
+        while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do sleep 0.1; done
+        if kill -0 "$pid" 2>/dev/null; then
+            # wait reaps the probe only once it has exited; a probe kill_tree could not end is left, never awaited
+            if kill_tree "$pid"; then wait "$pid" 2>/dev/null || true; fi
+            break
+        fi
+        wait "$pid" && return 0
+        sleep 1
+    done
     echo "timeout after ${t}s waiting for $d" >&2
     return 1
 }

@@ -36,3 +36,10 @@ class KaspadClient(object):
         # the channel is closed when the stream ends or fails, so a resubscription never leaks the previous one
         async with KaspadThread(self.kaspad_host, self.kaspad_port, async_thread=True) as t:
             return await t.notify(command, params, callback)
+
+    async def notify_verified_devnet(self, genesis, callback):
+        thread = KaspadThread(self.kaspad_host, self.kaspad_port, async_thread=True)
+        try:
+            return await thread.notify_verified_devnet(genesis, callback)
+        finally:
+            await thread.channel.close()

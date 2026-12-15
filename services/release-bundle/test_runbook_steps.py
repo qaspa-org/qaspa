@@ -12,6 +12,12 @@ Nodes outside the bundle: the PILOT.md compatible update refuses, before anythin
 other than the Services runs an executable from inside the bundle, and replaces the bundle under a node that runs from
 a `node-bin` directory outside it. The PILOT.md `node-bin` step places sealed, read-only copies of the node binaries.
 
+Same schema only: the PILOT.md compatible update refuses, before the Services stop, a candidate whose db_schema differs
+from the installed bundle's (newer or older) and a live database at another schema; it runs RUNBOOK.md `backup` after
+the stop and swaps the bundle only once that backup succeeded. A candidate start that fails after it launched a service
+leaves that service running; the PILOT.md `rollback` step observes status and renames the previous bundle back only
+after every service is verifiably stopped and the live schema is the previous bundle's.
+
 Hot backup: the identity receipt of RUNBOOK.md `backup` belongs to the dump's snapshot, so `restore` accepts a dump
 taken while acceptance advances (PostgreSQL on PREFLIGHT_TEST_DATABASE_URL's server). Backup and restore refuse
 pg_dump/pg_restore of another major version than the server's before writing or creating anything.
@@ -70,7 +76,7 @@ def make_tar(path, files, links=(), traversal=False):
     with tarfile.open(path, "w") as tar:
         for name, data in files.items():
             info = tarfile.TarInfo(name)
-            info.size, info.mode = len(data), 0o755 if name.endswith(".py") else 0o644
+            info.size, info.mode = len(data), 0o755 if name.endswith(".py") or "/bin/" in name else 0o644
             tar.addfile(info, io.BytesIO(data))
         for name, target in links:
             info = tarfile.TarInfo(name)
@@ -219,21 +225,43 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
     update refuses, before anything is stopped or moved, while a process other than the Services runs an executable
     from inside the bundle; with the node outside it, the update replaces the bundle under the running node."""
     COMMIT = "d" * 40
+    SCHEMA = 7
+    # pilot.sh stand-in: start records which bundle started; with STUB_START_FAIL it launches the indexer from the
+    # installed bundle and then fails, like a start whose later readiness check fails
     STUB = (b'. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"\n'
-            b'case $1 in stop) stop_service api 10 ;; start) echo "$1" >>"$QASPA_HOME/pilot-start" ;; esac\n')
+            b'case $1 in\n'
+            b'stop) cat "$QASPA_HOME/bundle/marker" >>"$QASPA_HOME/pilot-stop"\n'
+            b'    for s in explorer socket api indexer; do stop_service "$s" 10 || exit 1; done ;;\n'
+            b'status) for s in indexer api socket explorer; do echo "$s $(service_state "$s")"; done ;;\n'
+            b'start) cat "$QASPA_HOME/bundle/marker" >>"$QASPA_HOME/pilot-start"\n'
+            b'    [ -z "${STUB_START_FAIL:-}" ] || { start_service indexer "$QASPA_HOME" "$B/services/bin/api" 300\n'
+            b'        echo "API /ready not reached" >&2; exit 1; } ;;\n'
+            b'esac\n')
+    # RUNBOOK.md of the installed bundle: a `backup` stand-in that records which bundle was installed when it ran
+    RUNBOOK = (b"<!-- step: backup -->\n```bash\n"
+               b'[ -z "${STUB_BACKUP_FAIL:-}" ] || exit 1\n'
+               b'cat "$QASPA_HOME/bundle/marker" >>"$QASPA_HOME/backup-ran"\n```\n')
+
+    @staticmethod
+    def manifest(schema):
+        return f'{{"db_schema": {{"version": {schema}}}, "profile": {{"genesis_hash": "g", "chain_id": "c"}}}}\n'.encode()
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.home = self.tmp / "home"
         self.procs = []
-        manifest = b'{"profile": {"genesis_hash": "g", "chain_id": "c"}}\n'
+        manifest = self.manifest(self.SCHEMA)
         sleep = Path(shutil.which("sleep")).read_bytes()
         installed = {
             "services/release-bundle/ops.sh": (HERE / "ops.sh").read_bytes(),
             "services/release-bundle/pilot.sh": self.STUB,
+            "services/release-bundle/RUNBOOK.md": self.RUNBOOK,
             "release-manifest.json": manifest,
             "built-cli/kaspad": sleep,
             "services/bin/api": sleep,
+            "services/indexer/requirements.txt": b"",
+            "services/socket/requirements.txt": b"",
+            "services/explorer/package.json": b"{}\n",
             "marker": b"A\n",
         }
         for name, data in installed.items():
@@ -241,29 +269,40 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
             (self.home / "bundle" / name).write_bytes(data)
         for name in ("built-cli/kaspad", "services/bin/api"):
             (self.home / "bundle" / name).chmod(0o755)
-        files, self.seal = sealed({
-            "services/release-bundle/release.py": b"pass\n",  # the verifier stand-in
-            "services/release-bundle/ops.sh": (HERE / "ops.sh").read_bytes(),
-            "services/release-bundle/pilot.sh": self.STUB,
-            "services/indexer/requirements.txt": b"",
-            "services/socket/requirements.txt": b"",
-            "services/explorer/package.json": b"{}\n",
-            "release-manifest.json": manifest,
-            "marker": b"B\n",
-        })
-        self.tar = self.tmp / "b.tar"
-        make_tar(self.tar, files)
         stubs = [self.home / "venv-indexer/bin/pip", self.home / "venv-socket/bin/pip", self.tmp / "bin/npm"]
         for stub in stubs:
             stub.parent.mkdir(parents=True, exist_ok=True)
             stub.write_text("#!/bin/sh\nexit 0\n")
             stub.chmod(0o755)
-        self.env = {**os.environ, "QASPA_HOME": str(self.home), "NEW_BUNDLE_TAR": str(self.tar), "NEW_SEAL": self.seal,
-                    "NEW_COMMIT": self.COMMIT, "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}"}
+        # the live service database: services.env and a psql stand-in that answers its applied schema version
+        (self.home / "services.env").write_text("DATABASE_URL=postgresql://stub@127.0.0.1:1/qaspa\n")
+        (self.home / "live-schema").write_text(f"{self.SCHEMA}\n")
+        (self.tmp / "bin/psql").write_text('#!/bin/sh\ncat "$QASPA_HOME/live-schema"\n')
+        (self.tmp / "bin/psql").chmod(0o755)
+        self.env = {**os.environ, "QASPA_HOME": str(self.home), "NEW_COMMIT": self.COMMIT,
+                    "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}"}
+        self.candidate(self.SCHEMA)
         # the Services' own api runs from the bundle and is stopped by the update itself
         r = self.ops('mkdir -p "$RUN" "$LOGS"; start_service api "$QASPA_HOME" "$B/services/bin/api" 300')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.api = int((self.home / "run" / "api.pid").read_text())
+
+    def candidate(self, schema):
+        """The bundle B to update to, with db_schema.version `schema`; NEW_BUNDLE_TAR and NEW_SEAL name it."""
+        files, seal = sealed({
+            "services/release-bundle/release.py": b"pass\n",  # the verifier stand-in
+            "services/release-bundle/ops.sh": (HERE / "ops.sh").read_bytes(),
+            "services/release-bundle/pilot.sh": self.STUB,
+            "services/bin/api": Path(shutil.which("sleep")).read_bytes(),
+            "services/indexer/requirements.txt": b"",
+            "services/socket/requirements.txt": b"",
+            "services/explorer/package.json": b"{}\n",
+            "release-manifest.json": self.manifest(schema),
+            "marker": b"B\n",
+        })
+        self.tar = self.tmp / f"b-{schema}.tar"
+        make_tar(self.tar, files)
+        self.env.update(NEW_BUNDLE_TAR=str(self.tar), NEW_SEAL=seal)
 
     def tearDown(self):
         for p in self.procs:
@@ -316,8 +355,8 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         # Pause the literal update in its stop step, after verification and the initial process scan.
         pilot = self.home / "bundle/services/release-bundle/pilot.sh"
         pilot.write_bytes(self.STUB.replace(
-            b"stop) stop_service api 10 ;;",
-            b'stop) stop_service api 10 || exit $?; touch "$QASPA_HOME/update-stopped"; '
+            b'    for s in explorer socket api indexer; do stop_service "$s" 10 || exit 1; done ;;',
+            b'    stop_service api 10 || exit $?; touch "$QASPA_HOME/update-stopped"; '
             b'for i in $(seq 1 600); do [ ! -e "$QASPA_HOME/continue-update" ] || exit 0; '
             b'sleep 0.05; done; exit 1 ;;'))
         update = subprocess.Popen(["bash", "-c", step(HERE / "PILOT.md", "update")],
@@ -361,10 +400,123 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((self.home / "bundle" / "marker").read_text(), "B\n")
         self.assertEqual(len(list(self.home.glob("bundle.prev-*"))), 1)
-        self.assertEqual((self.home / "pilot-start").read_text(), "start\n")
+        self.assertEqual((self.home / "pilot-start").read_text(), "B\n")
+        self.assertEqual((self.home / "backup-ran").read_text(), "A\n", "no backup of the installed instance")
         self.assertEqual(self.ops("service_state api").stdout.strip(), "stopped")
         self.assertIsNone(node.poll(), "the update stopped the node")
         self.assertEqual(os.path.realpath(f"/proc/{node.pid}/exe"), str(binary.resolve()))
+
+    def assert_refused_before_stop(self, r, message):
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(message, r.stderr)
+        self.assertEqual(self.ops("service_state api").stdout.strip(), "running", "the services were stopped")
+        self.assertEqual((self.home / "bundle" / "marker").read_text(), "A\n")
+        self.assertFalse(list(self.home.glob("bundle.prev-*")))
+        self.assertFalse((self.home / "pilot-start").exists())
+        self.assertFalse((self.home / "backup-ran").exists())
+
+    def test_update_refuses_another_db_schema_before_stopping_the_services(self):
+        """Same schema only: a newer candidate (no qualified migration path yet) and a downgrade are both refused."""
+        for schema in (self.SCHEMA + 1, self.SCHEMA - 1):
+            with self.subTest(candidate_schema=schema):
+                self.candidate(schema)
+                r = self.update()
+                self.assert_refused_before_stop(r, f"not compatible: db_schema {self.SCHEMA} -> {schema}")
+                subprocess.run(["chmod", "-R", "u+w", str(self.home / "bundle.next")])
+                shutil.rmtree(self.home / "bundle.next")  # the documented cleanup of a refused candidate
+
+    def test_update_refuses_a_live_database_at_another_schema_before_stopping_the_services(self):
+        for live in (str(self.SCHEMA + 1), str(self.SCHEMA - 1), ""):
+            with self.subTest(live_schema=live):
+                (self.home / "live-schema").write_text(f"{live}\n")
+                r = self.update()
+                self.assert_refused_before_stop(r, "nothing stopped")
+                self.assertIn(f"has schema {live or 'none'}, the bundles have {self.SCHEMA}", r.stderr)
+                subprocess.run(["chmod", "-R", "u+w", str(self.home / "bundle.next")])
+                shutil.rmtree(self.home / "bundle.next")
+
+    def test_update_swaps_nothing_when_the_backup_fails(self):
+        self.env["STUB_BACKUP_FAIL"] = "1"
+        r = self.update()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("update refused: the backup failed", r.stderr)
+        self.assertEqual((self.home / "bundle" / "marker").read_text(), "A\n")
+        self.assertFalse(list(self.home.glob("bundle.prev-*")))
+        self.assertFalse((self.home / "pilot-start").exists())
+
+    def rollback(self):
+        return subprocess.run(["bash", "-c", step(HERE / "PILOT.md", "rollback")], env=self.env, capture_output=True,
+                              text=True, timeout=120)
+
+    def failed_start_after_the_indexer(self):
+        """The literal update with a candidate whose start launches the indexer and then fails: the indexer runs on."""
+        self.env["STUB_START_FAIL"] = "1"
+        r = self.update()
+        del self.env["STUB_START_FAIL"]
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("run the rollback step", r.stderr)
+        self.assertEqual((self.home / "bundle/marker").read_text(), "B\n")
+        self.assertEqual(self.ops("service_state indexer").stdout.strip(), "running", "PILOT.md: may still run")
+        pid = int((self.home / "run/indexer.pid").read_text())
+        self.addCleanup(subprocess.run, ["kill", "-KILL", str(pid)], capture_output=True)
+        self.assertEqual(os.path.realpath(f"/proc/{pid}/exe"), str((self.home / "bundle/services/bin/api").resolve()))
+        return pid
+
+    def test_rollback_after_a_partial_start_stops_the_candidate_services_before_renaming_back(self):
+        """PILOT.md `rollback`: a start that failed after the indexer started leaves it running from the candidate.
+        The rollback observes status, stops it (verified), then returns to the previous bundle and starts it."""
+        pid = self.failed_start_after_the_indexer()
+        r = self.rollback()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("indexer running", r.stdout, "status was not observed before the stop")
+        self.assertFalse(Path(f"/proc/{pid}").exists() and
+                         Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0] not in "ZX",
+                         "the candidate indexer still runs")
+        self.assertEqual(self.ops("service_state indexer").stdout.strip(), "stopped")
+        # stopped with the candidate installed (update stop: A; rollback stop: B), then renamed back and started
+        self.assertEqual((self.home / "pilot-stop").read_text(), "A\nB\n")
+        self.assertEqual((self.home / "pilot-start").read_text(), "B\nA\n")
+        self.assertEqual((self.home / "bundle/marker").read_text(), "A\n")
+        failed = list(self.home.glob("bundle.failed-*"))
+        self.assertEqual(len(failed), 1)
+        self.assertEqual((failed[0] / "marker").read_text(), "B\n")
+        self.assertFalse(list(self.home.glob("bundle.prev-*")))
+
+    def test_rollback_refuses_to_rename_back_until_every_candidate_service_is_verifiably_stopped(self):
+        pid = self.failed_start_after_the_indexer()
+        identity = self.home / "run/indexer.id"
+        record = identity.read_text()
+        identity.unlink()  # a live pid this instance cannot verify: never signalled, so never confirmed stopped
+        r = self.rollback()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("rollback refused: pilot.sh stop failed", r.stderr)
+        self.assertTrue(Path(f"/proc/{pid}").exists(), "an unverified process was signalled")
+        self.assertEqual((self.home / "bundle/marker").read_text(), "B\n")
+        self.assertEqual(len(list(self.home.glob("bundle.prev-*"))), 1)
+        self.assertFalse(list(self.home.glob("bundle.failed-*")))
+        self.assertEqual((self.home / "pilot-start").read_text(), "B\n")
+        # same-schema boundary: a live database at another schema than the previous bundle's is refused after the
+        # verified stop, before anything is moved
+        identity.write_text(record)
+        (self.home / "live-schema").write_text(f"{self.SCHEMA + 1}\n")
+        r = self.rollback()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"the service database has schema {self.SCHEMA + 1}", r.stderr)
+        self.assertEqual(self.ops("service_state indexer").stdout.strip(), "stopped")
+        self.assertEqual((self.home / "bundle/marker").read_text(), "B\n")
+        self.assertEqual(len(list(self.home.glob("bundle.prev-*"))), 1)
+        self.assertFalse(list(self.home.glob("bundle.failed-*")))
+        self.assertEqual((self.home / "pilot-start").read_text(), "B\n")
+
+    def test_runbook_step_runs_the_documented_block(self):
+        """ops.sh runbook_step extracts exactly the block that rehearse.sh and these tests extract."""
+        shutil.copy(HERE / "RUNBOOK.md", self.home / "bundle/services/release-bundle/RUNBOOK.md")
+        r = self.ops('bash() { cat "$3"; }; runbook_step backup')  # what it would run
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, step(HERE / "RUNBOOK.md", "backup"))
+        r = self.ops("runbook_step no-such-step")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("RUNBOOK.md has no single step no-such-step", r.stderr)
 
     def test_pilot_harness_runs_the_miner_only_from_a_verified_node_bin(self):
         """The CI stand-in for the C/N launcher follows PILOT.md: binary_dir is the node-bin directory, never the bundle."""
@@ -448,6 +600,184 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (self.home / "node-bin").iterdir()), [self.COMMIT])
 
 
+@unittest.skipUnless(LINUX and shutil.which("curl") and shutil.which("pgrep"), "Linux with curl and pgrep required")
+class WaitUntilBoundsEachProbe(unittest.TestCase):
+    """ops.sh wait_until: a probe that never returns (a listener that accepts and stays silent, a stuck function)
+    is ended at the deadline with its children; before, the first attempt could block past the advertised timeout."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.env = {**os.environ, "QASPA_HOME": str(self.home)}
+
+    def tearDown(self):
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def ops(self, script, timeout=60):
+        start = time.monotonic()
+        r = subprocess.run(["bash", "-euo", "pipefail", "-c", f'. "{HERE / "ops.sh"}"; {script}'], env=self.env,
+                           capture_output=True, text=True, timeout=timeout)
+        return r, time.monotonic() - start
+
+    def test_silent_listener_times_out_on_time(self):
+        import socket
+        listener = socket.socket()
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)  # accepts connections (kernel backlog) but never sends a byte
+        r, took = self.ops(f'wait_until 2 "silent" curl -fsS http://127.0.0.1:{listener.getsockname()[1]}/')
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("timeout after 2s waiting for silent", r.stderr)
+        self.assertLess(took, 6)
+
+    def test_stuck_function_probe_is_ended_with_its_children(self):
+        inner = self.home / "inner.pid"
+        r, took = self.ops(f'stuck() {{ (sh -c \'echo $$ >"$0"; exec sleep 300\' "{inner}"); }}; wait_until 2 stuck stuck')
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertLess(took, 6)
+        pid = int(inner.read_text())
+        for _ in range(50):
+            if not Path(f"/proc/{pid}").exists():
+                break
+            time.sleep(0.1)
+        self.assertFalse(Path(f"/proc/{pid}").exists(), "the probe's child outlived wait_until")
+
+    def test_probe_that_ignores_sigterm_is_ended_within_a_bounded_grace(self):
+        """A non-cooperative probe (it and its child ignore SIGTERM; the child keeps forking) is ended with SIGKILL
+        after kill_tree's grace period. Before, wait_until sent SIGTERM and then waited for it without bound. A
+        sibling of the probe in the same process group (started by the same shell) is never signalled."""
+        inner, sibling = self.home / "inner.pid", self.home / "sibling.pid"
+        script = (f'sleep 300 >/dev/null 2>&1 & echo $! >"{sibling}"; '
+                  f'stubborn() {{ trap "" TERM; sh -c \'trap "" TERM; echo $$ >"$0"; while :; do sleep 1; done\' '
+                  f'"{inner}"; }}; wait_until 2 stubborn stubborn')
+        try:
+            r, took = self.ops(script, timeout=30)
+        except subprocess.TimeoutExpired:
+            r = None
+        sibling_pid = int(sibling.read_text())
+        self.addCleanup(subprocess.run, ["kill", str(sibling_pid)], capture_output=True)
+        inner_pid = int(inner.read_text())
+        self.addCleanup(subprocess.run, ["kill", "-KILL", str(inner_pid)], capture_output=True)
+        self.assertIsNotNone(r, "wait_until blocked past its deadline on a probe that ignores SIGTERM")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("timeout after 2s waiting for stubborn", r.stderr)
+        self.assertLess(took, 2 + 5 + 4, "deadline + kill_tree grace + margin")
+        for _ in range(50):
+            if not Path(f"/proc/{inner_pid}").exists():
+                break
+            time.sleep(0.1)
+        self.assertFalse(Path(f"/proc/{inner_pid}").exists(), "the probe's child outlived wait_until")
+        # the sibling is alive and was neither stopped nor killed
+        state = Path(f"/proc/{sibling_pid}/stat").read_text().rsplit(") ", 1)[1].split()[0]
+        self.assertEqual(state, "S", "an unrelated process was signalled")
+
+    def test_probe_that_succeeds_later_returns_at_once(self):
+        r, took = self.ops(f'n=0; probe() {{ echo x >>"$QASPA_HOME/tries"; [ "$(wc -l <"$QASPA_HOME/tries")" -ge 3 ]; }}; '
+                           'wait_until 30 "third try" probe')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len((self.home / "tries").read_text().splitlines()), 3)
+        self.assertLess(took, 10)
+
+
+class ServicesEnvAloneNamesTheDatabase(unittest.TestCase):
+    """ops.sh load_services_env: an SQL_URI or DATABASE_URL exported by the operator's shell must not survive when
+    services.env does not set it. Before, an inherited SQL_URI=B with DATABASE_URL=A in the file passed file-only
+    preflight (A) while the indexer, which prefers SQL_URI, opened B and the API opened A."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
+
+    def load(self, services_env):
+        (self.home / "services.env").write_text(services_env)
+        env = {**os.environ, "QASPA_HOME": str(self.home), "SQL_URI": "postgresql://inherited/b",
+               "DATABASE_URL": "postgresql://inherited/c"}
+        r = subprocess.run(["bash", "-euo", "pipefail", "-c", f'. "{HERE / "ops.sh"}"; load_services_env; '
+                            'bash -c \'echo "${DATABASE_URL-unset} ${SQL_URI-unset}"\''],
+                           env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_inherited_database_urls_are_dropped(self):
+        self.assertEqual(self.load('DATABASE_URL="postgresql://file/a"\n'), "postgresql://file/a unset")
+
+    def test_urls_set_by_the_file_are_kept(self):
+        self.assertEqual(self.load('DATABASE_URL="postgresql://file/a"\nSQL_URI="postgresql://file/a"\n'),
+                         "postgresql://file/a postgresql://file/a")
+
+
+class DatabaseUrlsAreWrittenLiterally(unittest.TestCase):
+    """RUNBOOK.md `configure` and `restore` write the database URL into an env file that bash sources and preflight
+    parses. Before, `sed s|...|$URL|` turned `&` into the matched text and broke on `|`, and an unquoted `&` or `;`
+    ran as shell syntax when the file was sourced. Executed literally, with stand-ins for the tools around them."""
+    URL = "postgresql://qaspa:p%40ss&w|rd;x@127.0.0.1:5432/qaspa?sslmode=disable&application_name=qaspa"
+    RESTORE = URL.replace("/qaspa?", "/qaspa_restored?")
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        installed = self.home / "bundle" / "services" / "release-bundle"
+        installed.mkdir(parents=True)
+        for name in ("ops.sh", "services.env.example", "preflight.py"):
+            shutil.copy(HERE / name, installed / name)
+        (self.home / "backups").mkdir()
+        (self.home / "backups" / "latest-identity.txt").write_text("")
+        (self.home / "backups" / "latest.dump").write_text("")
+        bin_dir, venv = self.home / "bin", self.home / "venv-indexer" / "bin"
+        bin_dir.mkdir()
+        venv.mkdir(parents=True)
+        stubs = {
+            venv / "python": f'#!/bin/sh\nprintf "%s\\n" "$@" >"{self.home}/preflight.args"\n',  # preflight stand-in
+            # the PostgreSQL tools of a server 15; restore's identity query returns nothing (empty receipt above)
+            bin_dir / "psql": '#!/bin/sh\ncase "$*" in *server_version_num*) echo 150000 ;; esac\n',
+            bin_dir / "pg_dump": '#!/bin/sh\necho "pg_dump (PostgreSQL) 15.1"\n',
+            bin_dir / "pg_restore": '#!/bin/sh\n[ "$1" = --version ] && echo "pg_restore (PostgreSQL) 15.1"; exit 0\n',
+        }
+        for path, text in stubs.items():
+            path.write_text(text)
+            path.chmod(0o755)
+        self.env = {**os.environ, "QASPA_HOME": str(self.home), "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                    "QASPA_DATABASE_URL": self.URL, "QASPA_RESTORE_DATABASE_URL": self.RESTORE}
+
+    def tearDown(self):
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def run_step(self, name):
+        return subprocess.run(["bash", "-euo", "pipefail", "-c", step(HERE / "RUNBOOK.md", name)], env=self.env,
+                              capture_output=True, text=True, timeout=60)
+
+    def read_back(self, env_file):
+        """(DATABASE_URL, SQL_URI) as bash sources the file, and as preflight.py parses it."""
+        sourced = subprocess.run(["bash", "-c", f'set -a; . "{env_file}"; set +a; printf "%s\\n%s" '
+                                                '"$DATABASE_URL" "$SQL_URI"'],
+                                 capture_output=True, text=True, timeout=60, check=True).stdout.split("\n")
+        import preflight  # this directory is on the import path, as for test_preflight.py
+        parsed = preflight.read_env(env_file)[0]
+        return tuple(sourced), (parsed["DATABASE_URL"], parsed["SQL_URI"])
+
+    def test_configure_and_restore_keep_ampersand_and_pipe_in_the_url(self):
+        r = self.run_step("configure")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.read_back(self.home / "services.env"), ((self.URL, self.URL), (self.URL, self.URL)))
+        self.assertEqual(oct((self.home / "services.env").stat().st_mode & 0o777), "0o600")
+        r = self.run_step("restore")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        restored = self.home / "services.restore.env"
+        self.assertEqual(self.read_back(restored), ((self.RESTORE, self.RESTORE), (self.RESTORE, self.RESTORE)))
+        self.assertIn(str(restored), (self.home / "preflight.args").read_text())  # restore reached preflight
+        # everything else is the configured file, unchanged
+        strip = lambda f: [l for l in f.read_text().splitlines() if not l.startswith(("DATABASE_URL=", "SQL_URI="))]
+        self.assertEqual(strip(restored), strip(self.home / "services.env"))
+
+    def test_configure_refuses_a_url_that_double_quotes_would_change(self):
+        for bad in ('postgresql://q:pa"ss@h/q', "postgresql://q:pa$HOME@h/q", "postgresql://q:pa`id`@h/q",
+                    "postgresql://q:pa\\ss@h/q", ""):
+            with self.subTest(url=bad):
+                self.env["QASPA_DATABASE_URL"] = bad
+                r = self.run_step("configure")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("percent-encode them; nothing written", r.stderr)
+                self.assertFalse((self.home / "services.env").exists())
+
+
 def psql(url, *sql):
     args = ["psql", url, "-X", "-q", "-tA", "-v", "ON_ERROR_STOP=1"] + [a for q in sql for a in ("-c", q)]
     return subprocess.run(args, capture_output=True, text=True, check=True, timeout=60).stdout.strip()
@@ -493,6 +823,8 @@ class HotBackupReceipt(unittest.TestCase):
     def tearDown(self):
         for name in (self.NAME, self.NAME + "_restored"):
             psql(DB_URL, f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+        for name in psql(DB_URL, f"SELECT datname FROM pg_database WHERE datname LIKE '{self.NAME}%?%'").splitlines():
+            psql(DB_URL, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')  # left by a step that kept the ?options
         shutil.rmtree(self.home, ignore_errors=True)
 
     def run_step(self, name):
@@ -512,6 +844,18 @@ class HotBackupReceipt(unittest.TestCase):
         self.assertEqual(psql(self.restored, "SELECT value FROM vars WHERE key = 'vspc_last_start_hash'"),
                          "cursor-at-dump")
         self.assertIn("preflight.py", (self.home / "preflight.args").read_text())  # restore reached preflight
+
+    def test_restore_creates_the_database_the_url_names_without_its_options(self):
+        """The restore URL may carry ?options and percent-encoding; libpq connects to the decoded path. Before, the
+        step created a database literally named `..._restored?application_name=...` and pg_restore then failed."""
+        base = DB_URL.rsplit("/", 1)[0]
+        self.env["QASPA_RESTORE_DATABASE_URL"] = f"{base}/{self.NAME}%5Frestored?application_name=qaspa_restore"
+        self.assertEqual(self.run_step("backup").returncode, 0)
+        r = self.run_step("restore")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(psql(self.restored, "SELECT value FROM vars WHERE key = 'vspc_last_start_hash'"),
+                         "cursor-at-dump")
+        self.assertEqual(psql(DB_URL, f"SELECT count(*) FROM pg_database WHERE datname LIKE '{self.NAME}%?%'"), "0")
 
     def stub_client(self, tool, major):
         """A `tool` that reports another major version and would otherwise run the real one."""

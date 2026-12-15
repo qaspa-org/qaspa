@@ -31,7 +31,7 @@ class StatusBadge extends StatelessWidget {
       'running' => StatusType.running,
       'starting' => StatusType.starting,
       'stopped' => StatusType.stopped,
-      'failed' || 'error' => StatusType.failed,
+      'failed' || 'error' || 'unreachable' => StatusType.failed,
       'syncing' => StatusType.syncing,
       'success' => StatusType.success,
       'warning' => StatusType.warning,

@@ -1,4 +1,5 @@
 import 'package:admin_design_system/admin_design_system.dart';
+import 'package:admin_domain/admin_domain.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:get_it/get_it.dart';
@@ -160,11 +161,17 @@ class _NodesContentState extends State<_NodesContent> {
                           ),
                         ],
                       ),
-                      ElevatedButton.icon(
-                        onPressed: () => _showAddNodeDialog(context),
-                        icon: const Icon(Icons.add, size: 18),
-                        label: const Text('Add Node'),
-                      ),
+                      if (kAdminWatchOnly)
+                        const Chip(
+                          avatar: Icon(Icons.visibility_outlined, size: 16),
+                          label: Text('Watch-only'),
+                        )
+                      else
+                        ElevatedButton.icon(
+                          onPressed: () => _showAddNodeDialog(context),
+                          icon: const Icon(Icons.add, size: 18),
+                          label: const Text('Add Node'),
+                        ),
                     ],
                   ),
                 ),
@@ -173,13 +180,17 @@ class _NodesContentState extends State<_NodesContent> {
                 SliverFillRemaining(
                   child: EmptyState(
                     title: 'No nodes yet',
-                    message: 'Add a node to get started with your testnet',
+                    message: kAdminWatchOnly
+                        ? 'The controller reports no nodes'
+                        : 'Add a node to get started with your testnet',
                     icon: Icons.dns_outlined,
-                    action: ElevatedButton.icon(
-                      onPressed: () => _showAddNodeDialog(context),
-                      icon: const Icon(Icons.add, size: 18),
-                      label: const Text('Add Node'),
-                    ),
+                    action: kAdminWatchOnly
+                        ? null
+                        : ElevatedButton.icon(
+                          onPressed: () => _showAddNodeDialog(context),
+                          icon: const Icon(Icons.add, size: 18),
+                          label: const Text('Add Node'),
+                        ),
                   ),
                 )
               else

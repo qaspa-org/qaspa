@@ -2,9 +2,9 @@ name: Services Python
 on:
   push:
     branches: [master, mvp/services]
-    paths: ['services/indexer/**', 'services/socket/**', 'services/release-bundle/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
+    paths: ['services/indexer/**', 'services/socket/**', 'services/docker-compose.yml', 'services/release-bundle/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
   pull_request:
-    paths: ['services/indexer/**', 'services/socket/**', 'services/release-bundle/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
+    paths: ['services/indexer/**', 'services/socket/**', 'services/docker-compose.yml', 'services/release-bundle/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -96,7 +96,7 @@ jobs:
           grep -Eq '^Ran [1-9][0-9]* tests' release-tests.log
           if grep -Eq 'skipped|^OK \(skipped' release-tests.log; then echo 'release-bundle tests skipped a case' >&2; exit 1; fi
   socket:
-    name: Socket syntax and node-restart tests (in-process gRPC node)
+    name: Socket syntax, verified stream and node-restart tests (in-process gRPC node)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -104,6 +104,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
+      - name: Testnet Compose keeps the legacy notification path
+        env:
+          EXPECTED_GENESIS_HASH: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        run: |
+          set -euo pipefail
+          docker compose -f services/docker-compose.yml config --format json > "$RUNNER_TEMP/services-compose.json"
+          python -c 'import json,sys; s=json.load(open(sys.argv[1]))["services"]; assert "--testnet" in s["qaspad"]["command"]; assert not s["socket-server"]["environment"].get("EXPECTED_GENESIS_HASH"), "Testnet socket must not opt into DevNet observations"' "$RUNNER_TEMP/services-compose.json"
       - run: python -m compileall -q services/socket
       # psycopg2 in the pinned requirements builds from source (as in services/socket/Dockerfile)
       - run: sudo apt-get update -q && sudo apt-get install -y -q libpq-dev
@@ -114,4 +121,5 @@ jobs:
           set -euo pipefail
           python -m unittest discover -s tests -t . -v 2>&1 | tee socket-tests.log
           grep -Eq '^Ran [1-9][0-9]* tests' socket-tests.log
+          grep -Fq 'tests.test_verified_stream.' socket-tests.log   # the verified DevNet stream suite must run
           if grep -Eq 'skipped' socket-tests.log; then echo 'socket tests skipped a case' >&2; exit 1; fi
