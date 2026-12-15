@@ -61,13 +61,15 @@ export function HomeFeatures(): React.ReactElement {
           <section className="quantum-scene__qaspa" aria-labelledby="quantum-qaspa-title">
             <h3 id="quantum-qaspa-title">Qaspa: ready from the first block</h3>
             <div className="quantum-scene__visual" aria-label="Illustration of a hypothetical future quantum attack deflected by a post-quantum shield" role="img">
-              <img className="quantum-scene__art quantum-scene__reaper" src="/quantum-reaper.png" width="1536" height="1024" alt="" />
+              <div className="quantum-scene__figures" aria-hidden="true">
+              <img className="quantum-scene__art quantum-scene__reaper" src="/quantum-reaper.webp" width="1536" height="1024" alt="" />
               <div className="quantum-scene__shield">
-                <img className="quantum-scene__art quantum-scene__shield-art" src="/quantum-guard.png" width="1218" height="1291" alt="" />
+                <img className="quantum-scene__art quantum-scene__shield-art" src="/quantum-guard.webp" width="1218" height="1291" alt="" />
                 <LogoMark className="quantum-scene__logo" />
               </div>
               <span className="quantum-scene__impact" aria-hidden="true" />
-              <svg className="quantum-scene__flash" viewBox="0 0 1000 560" aria-hidden="true"><path d="M320 110 Q500 80 650 230" /></svg>
+              <svg className="quantum-scene__flash" viewBox="0 0 1000 560" aria-hidden="true"><path pathLength="1" d="M320 110 Q500 80 650 230" /></svg>
+              </div>
             </div>
             <ul className="quantum-scene__benefits">
               <li><Check aria-hidden="true"/>Post-quantum from genesis</li>
