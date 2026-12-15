@@ -129,6 +129,15 @@ pub async fn classify<N: NodeRpc>(node: &N, trust: &TrustedProfile, anchors: &dy
     let rpc = |e: kaspa_rpc_core::RpcError| Rejection::new(Unavailable, e);
     let server = node.server_info().await.map_err(rpc)?;
     if server.pq_chain_id.is_none() || server.genesis_hash.is_none() || server.pq_payment_version.is_none() {
+        // without PQ identity, a reported genesis other than the profile's is still another chain (e.g. a simnet node;
+        // the Python writer's wrong_chain by network name)
+        if let Some(theirs) = server.genesis_hash.filter(|g| *g != trust.genesis) {
+            let reason = format!(
+                "the node reports no PQ chain identity and genesis {theirs}; profile {} genesis {}",
+                trust.name, trust.genesis
+            );
+            return Err(Rejection::new(WrongChain, reason));
+        }
         return Err(Rejection::new(UnknownIdentity, "the node reports no PQ chain identity"));
     }
     server.verify_pq_identity(trust.chain, trust.genesis).map_err(|e| {
@@ -674,6 +683,15 @@ mod tests {
                     f
                 },
                 UnknownIdentity,
+            ),
+            (
+                // a node without PQ identity on another genesis (integrated.sh's simnet endpoint) is another chain
+                {
+                    let mut f = Fake::good();
+                    (f.server.pq_chain_id, f.server.pq_payment_version, f.server.genesis_hash) = (None, None, Some(h(2)));
+                    f
+                },
+                WrongChain,
             ),
             (
                 {
