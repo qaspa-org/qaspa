@@ -202,14 +202,16 @@ SELECT
     difficulty,
     miner_address
 FROM blocks
-WHERE daa_score > $1
+WHERE daa_score >= $1
+  AND (daa_score > $1 OR hash > $2)
 ORDER BY daa_score ASC, hash ASC
-LIMIT $2
+LIMIT $3
 `
 
 type ListBlocksAfterDAAScoreParams struct {
-	DaaScore int64 `json:"daa_score"`
-	Limit    int32 `json:"limit"`
+	LowDaaScore int64  `json:"low_daa_score"`
+	LowHash     string `json:"low_hash"`
+	RowLimit    int32  `json:"row_limit"`
 }
 
 type ListBlocksAfterDAAScoreRow struct {
@@ -225,8 +227,10 @@ type ListBlocksAfterDAAScoreRow struct {
 }
 
 // Список блоков после указанного DAA score (для lowHash пагинации)
+// Keyset (daa_score, hash) > (low_daa_score, low_hash): blocks that share the lowHash block's
+// DAA score but sort after it are returned, not skipped. The daa_score >= bound keeps the index scan.
 func (q *Queries) ListBlocksAfterDAAScore(ctx context.Context, arg ListBlocksAfterDAAScoreParams) ([]*ListBlocksAfterDAAScoreRow, error) {
-	rows, err := q.db.Query(ctx, listBlocksAfterDAAScore, arg.DaaScore, arg.Limit)
+	rows, err := q.db.Query(ctx, listBlocksAfterDAAScore, arg.LowDaaScore, arg.LowHash, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}

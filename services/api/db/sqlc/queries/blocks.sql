@@ -61,9 +61,12 @@ SELECT
     difficulty,
     miner_address
 FROM blocks
-WHERE daa_score > $1
+-- Keyset (daa_score, hash) > (low_daa_score, low_hash): blocks that share the lowHash block's
+-- DAA score but sort after it are returned, not skipped. The daa_score >= bound keeps the index scan.
+WHERE daa_score >= sqlc.arg(low_daa_score)
+  AND (daa_score > sqlc.arg(low_daa_score) OR hash > sqlc.arg(low_hash))
 ORDER BY daa_score ASC, hash ASC
-LIMIT $2;
+LIMIT sqlc.arg(row_limit);
 
 -- name: ListBlocksFromBlueScore :many
 -- Список блоков начиная с указанного blue score

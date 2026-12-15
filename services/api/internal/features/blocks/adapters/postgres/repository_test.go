@@ -502,6 +502,29 @@ func TestRepository_DeterministicOrder_Integration(t *testing.T) {
 		assert.Equal(t, []string{hashA, hashB}, hashesOf(blocks))
 	})
 
+	t.Run("ListAfterHash paging from a tied lowHash returns the rest of its tie group", func(t *testing.T) {
+		seed(t)
+
+		// Each page's last hash is the next lowHash. With `daa_score > low` alone, paging from
+		// hashA would skip hashB and hashC (same DAA score) and jump to high.
+		blocks, err := repo.ListAfterHash(ctx, hashA, 10)
+		require.NoError(t, err)
+		assert.Equal(t, []string{hashB, hashC, high}, hashesOf(blocks))
+
+		var walked []string
+		cursor := low
+		for i := 0; i < 10; i++ {
+			page, err := repo.ListAfterHash(ctx, cursor, 1)
+			require.NoError(t, err)
+			if len(page) == 0 {
+				break
+			}
+			walked = append(walked, page[0].Hash)
+			cursor = page[0].Hash
+		}
+		assert.Equal(t, []string{hashA, hashB, hashC, high}, walked, "a one-per-page walk visits every block once")
+	})
+
 	t.Run("ListFromBlueScore breaks blue_score ties by hash ASC", func(t *testing.T) {
 		seed(t)
 
