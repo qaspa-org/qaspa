@@ -34,6 +34,8 @@ import time
 import unittest
 from pathlib import Path
 
+import release
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "services-release-bundle.yml"
@@ -676,6 +678,43 @@ class WaitUntilBoundsEachProbe(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(len((self.home / "tries").read_text().splitlines()), 3)
         self.assertLess(took, 10)
+
+
+class InstallResolvesEveryBundledExecutable(unittest.TestCase):
+    """RUNBOOK.md `install`: the shared libraries of every ELF in the bundle resolve on the host, and a missing one
+    stops the step. Before (G7), the loop left out services/bin/api and the Rust writer services/bin/qaspa-indexer
+    (libssl.so.3), and its `! ldd ... | grep` lines are exempt from errexit, so a missing library of any executable
+    but the last one printed `not found` and the step still succeeded."""
+
+    def run_check(self, missing):
+        """The step's library loop, with an `ldd` that reports `missing` (a bundle path) as unresolved."""
+        text = step(HERE / "RUNBOOK.md", "install")
+        loop = text[text.index("for bin in"):]
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        (tmp / "ldd").write_text(f'#!/bin/bash\necho "$1" >>"$(dirname "$0")/seen"\ncase "$1" in */{missing}) echo "libssl.so.3 => not found"; exit 1;; '
+                                 '*) echo "libc.so.6 => /lib/libc.so.6";; esac\n')
+        (tmp / "ldd").chmod(0o755)
+        r = subprocess.run(["bash", "--norc", "-euo", "pipefail", "-c", loop],
+                           env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "B": "/bundle"},
+                           capture_output=True, text=True, timeout=30)
+        seen = (tmp / "seen").read_text().split() if (tmp / "seen").exists() else []
+        return r, seen
+
+    def test_every_elf_component_is_checked(self):
+        _, seen = self.run_check("none")
+        elves = [f"/bundle/{path}" for _, path, kind, *_ in release.COMPONENTS if kind == "elf"]
+        self.assertEqual(sorted(seen), sorted(elves))
+
+    def test_a_missing_library_of_any_executable_fails_the_step(self):
+        for _, path, kind, *_ in release.COMPONENTS:
+            if kind == "elf":
+                with self.subTest(path):
+                    r, _ = self.run_check(path)
+                    self.assertNotEqual(r.returncode, 0, r.stdout)
+                    self.assertIn(f"{path}: a shared library is missing", r.stderr)
+        r, _ = self.run_check("none")
+        self.assertEqual(r.returncode, 0, r.stderr)
 
 
 class ServicesEnvAloneNamesTheDatabase(unittest.TestCase):
