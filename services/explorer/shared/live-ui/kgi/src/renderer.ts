@@ -82,7 +82,7 @@ export class KgiRenderer {
     }
 
     private makeTimeline(): TimelineContainer {
-        const timeline = new TimelineContainer(this.app, this.interactive || this.clickable);
+        const timeline = new TimelineContainer(this.app, this.interactive || this.clickable, this.interactive);
         timeline.setScaleGetter(() => this.scale);
         if (this.interactive || this.clickable) {
             timeline.setBlockClickedListener(block => this.select(block.blockHash));
