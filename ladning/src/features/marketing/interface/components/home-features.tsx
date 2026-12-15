@@ -1,4 +1,4 @@
-import { ArrowUpRight, Check, KeyRound, Layers, Pickaxe, ShieldCheck, X } from "lucide-react";
+import { ArrowUpRight, Check, KeyRound, Layers, Pickaxe, ShieldCheck } from "lucide-react";
 import AnimatedContent from "../../../../../vendor/react-bits/animated-content";
 // import { HomeBenchmark } from "./home-benchmark";
 import { LogoMark } from "../../../site-identity/interface/components/logo-mark";
@@ -20,21 +20,6 @@ const legacyChains = [
   { name: "Stellar", icon: "stellar", color: "#c8d0d8" },
 ] as const;
 
-const comparison = [
-  {
-    legacy: "Locks that future quantum computers could break",
-    qaspa: "Quantum-ready locks from day one",
-  },
-  {
-    legacy: "A fix is promised, not delivered",
-    qaspa: "Nothing to fix later",
-  },
-  {
-    legacy: "Move your coins in time, or risk losing access",
-    qaspa: "Nothing to move",
-  },
-] as const;
-
 const advantages = [
   { icon: ShieldCheck, title: "Quantum-ready", tone: "cyan", text: "Every payment uses post-quantum locks." },
   { icon: Pickaxe, title: "Fair launch", tone: "lime", text: "Anyone can mine. No premine by design." },
@@ -50,147 +35,44 @@ export function HomeFeatures(): React.ReactElement {
         id="ownership"
         aria-labelledby="rr-compare-title"
       >
-        <AnimatedContent distance={50} blur={6} duration={0.9}>
-          <h2 id="rr-compare-title">
-            Built for quantum computers
-            <br />
-            <em>Not patched for them later</em>
-          </h2>
-        </AnimatedContent>
-        <AnimatedContent className="rr-home-compare__table" distance={70} stagger={0.18} duration={0.9} threshold={0.15}>
-          <div className="rr-home-compare__col" data-tone="legacy">
-            <header className="rr-home-compare__head">
-              <h3>Popular blockchains</h3>
-              <p>Locks designed before quantum computers.</p>
-            </header>
-            <ul className="rr-home-compare__logos" aria-label={`${legacyChains.map((chain) => chain.name).join(", ")} and thousands of other blockchains`}>
-              {legacyChains.map(({ name, icon, color }) => (
-                <li key={name}>
-                  <span
-                    aria-hidden="true"
-                    className="rr-home-compare__logo"
-                    style={{ "--logo": `url(/chains/${icon}.svg)`, "--brand": color } as React.CSSProperties}
-                  />
-                  {name}
-                </li>
-              ))}
-              <li className="rr-home-compare__more">and thousands of other blockchains</li>
-            </ul>
-            <figure className="rr-home-compare__chart rr-home-motion">
-              <svg viewBox="0 0 320 130" role="img" aria-label="Illustration of a sudden price crash after a quantum break">
-                <defs>
-                  <linearGradient id="crash-fill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0" stopColor="#ff5d6c" stopOpacity="0.35" />
-                    <stop offset="1" stopColor="#ff5d6c" stopOpacity="0" />
-                  </linearGradient>
-                </defs>
-                <path d="M0 40 L40 34 L80 42 L120 30 L160 36 L196 28 L214 96 L232 78 L250 112 L320 124 L320 130 L0 130Z" fill="url(#crash-fill)" />
-                <path className="rr-home-compare__line" pathLength={1} d="M0 40 L40 34 L80 42 L120 30 L160 36 L196 28 L214 96 L232 78 L250 112 L320 124" />
-                <line x1="196" y1="8" x2="196" y2="130" className="rr-home-compare__marker" />
-                <text x="190" y="18" textAnchor="end" className="rr-home-compare__marker-label">Quantum break</text>
-              </svg>
-              <figcaption>Illustration of a possible scenario, not a forecast</figcaption>
-            </figure>
-            <ul className="rr-home-compare__rows">
-              {comparison.map((row) => (
-                <li key={row.legacy}>
-                  <X size={18} aria-hidden="true" />
-                  {row.legacy}
-                </li>
-              ))}
-            </ul>
-          </div>
-          <div className="rr-home-compare__col" data-tone="qaspa">
-            <header className="rr-home-compare__head">
-              <h3>Qaspa</h3>
-              <p>Locks designed for them, from block one.</p>
-            </header>
-            <ul className="rr-home-compare__logos rr-home-compare__logos--single" aria-label="Qaspa, post-quantum from the first block">
-              <li className="rr-home-compare__self">
-                <LogoMark />
-                Qaspa
-              </li>
-              <li className="rr-home-compare__more">post-quantum from the first block</li>
-            </ul>
-            <div className="rr-home-compare__brand" aria-hidden="true">
-              <svg viewBox="0 0 240 240" className="rr-home-shield">
-                <circle className="rr-home-shield__pulse" cx="120" cy="120" r="40" />
-                <circle className="rr-home-shield__pulse rr-home-shield__pulse--late" cx="120" cy="120" r="40" />
-                <g className="rr-home-shield__rays">
-                  <g transform="rotate(12 120 120)" style={{ "--d": "0.00s" } as React.CSSProperties}>
-                    <line className="rr-home-bolt rr-home-bolt--in" x1="238" y1="120" x2="224" y2="120" />
-                    <g transform="rotate(-40 192 120)">
-                      <line className="rr-home-bolt rr-home-bolt--out" x1="192" y1="120" x2="204" y2="120" />
-                    </g>
-                    <circle className="rr-home-spark" cx="192" cy="120" r="6" />
-                  </g>
-                  <g transform="rotate(57 120 120)" style={{ "--d": "0.31s" } as React.CSSProperties}>
-                    <line className="rr-home-bolt rr-home-bolt--in" x1="238" y1="120" x2="224" y2="120" />
-                    <g transform="rotate(-33 192 120)">
-                      <line className="rr-home-bolt rr-home-bolt--out" x1="192" y1="120" x2="204" y2="120" />
-                    </g>
-                    <circle className="rr-home-spark" cx="192" cy="120" r="6" />
-                  </g>
-                  <g transform="rotate(102 120 120)" style={{ "--d": "0.62s" } as React.CSSProperties}>
-                    <line className="rr-home-bolt rr-home-bolt--in" x1="238" y1="120" x2="224" y2="120" />
-                    <g transform="rotate(42 192 120)">
-                      <line className="rr-home-bolt rr-home-bolt--out" x1="192" y1="120" x2="204" y2="120" />
-                    </g>
-                    <circle className="rr-home-spark" cx="192" cy="120" r="6" />
-                  </g>
-                  <g transform="rotate(147 120 120)" style={{ "--d": "0.93s" } as React.CSSProperties}>
-                    <line className="rr-home-bolt rr-home-bolt--in" x1="238" y1="120" x2="224" y2="120" />
-                    <g transform="rotate(-41 192 120)">
-                      <line className="rr-home-bolt rr-home-bolt--out" x1="192" y1="120" x2="204" y2="120" />
-                    </g>
-                    <circle className="rr-home-spark" cx="192" cy="120" r="6" />
-                  </g>
-                  <g transform="rotate(192 120 120)" style={{ "--d": "1.24s" } as React.CSSProperties}>
-                    <line className="rr-home-bolt rr-home-bolt--in" x1="238" y1="120" x2="224" y2="120" />
-                    <g transform="rotate(-48 192 120)">
-                      <line className="rr-home-bolt rr-home-bolt--out" x1="192" y1="120" x2="204" y2="120" />
-                    </g>
-                    <circle className="rr-home-spark" cx="192" cy="120" r="6" />
-                  </g>
-                  <g transform="rotate(237 120 120)" style={{ "--d": "1.55s" } as React.CSSProperties}>
-                    <line className="rr-home-bolt rr-home-bolt--in" x1="238" y1="120" x2="224" y2="120" />
-                    <g transform="rotate(30 192 120)">
-                      <line className="rr-home-bolt rr-home-bolt--out" x1="192" y1="120" x2="204" y2="120" />
-                    </g>
-                    <circle className="rr-home-spark" cx="192" cy="120" r="6" />
-                  </g>
-                  <g transform="rotate(282 120 120)" style={{ "--d": "1.86s" } as React.CSSProperties}>
-                    <line className="rr-home-bolt rr-home-bolt--in" x1="238" y1="120" x2="224" y2="120" />
-                    <g transform="rotate(-28 192 120)">
-                      <line className="rr-home-bolt rr-home-bolt--out" x1="192" y1="120" x2="204" y2="120" />
-                    </g>
-                    <circle className="rr-home-spark" cx="192" cy="120" r="6" />
-                  </g>
-                  <g transform="rotate(327 120 120)" style={{ "--d": "2.17s" } as React.CSSProperties}>
-                    <line className="rr-home-bolt rr-home-bolt--in" x1="238" y1="120" x2="224" y2="120" />
-                    <g transform="rotate(39 192 120)">
-                      <line className="rr-home-bolt rr-home-bolt--out" x1="192" y1="120" x2="204" y2="120" />
-                    </g>
-                    <circle className="rr-home-spark" cx="192" cy="120" r="6" />
-                  </g>
-                </g>
-                <circle className="rr-home-shield__ring" cx="120" cy="120" r="72" />
-                <circle className="rr-home-shield__ring-inner" cx="120" cy="120" r="56" />
-              </svg>
-              <LogoMark />
-              <span className="rr-home-shield__tag rr-home-shield__tag--attack">Quantum attack</span>
-              <span className="rr-home-shield__tag rr-home-shield__tag--key">Your key</span>
+        <h2 id="rr-compare-title" className="sr-only">Quantum signatures: a comparison</h2>
+        <div className="quantum-scene">
+          <section className="quantum-scene__legacy" aria-labelledby="quantum-legacy-title">
+            <h3 id="quantum-legacy-title">Existing popular blockchains</h3>
+            <div className="quantum-scene__legacy-body">
+              <ul className="quantum-scene__chains" aria-label="Examples of existing blockchains">
+                {legacyChains.map(({ name, icon, color }) => <li key={name}>
+                  <span aria-hidden="true" className="rr-home-compare__logo" style={{ "--logo": `url(/chains/${icon}.svg)`, "--brand": color } as React.CSSProperties}/>{name}
+                </li>)}
+                <li className="quantum-scene__others">… and others</li>
+              </ul>
+              <figure className="quantum-scene__chart">
+                <svg viewBox="0 0 340 220" role="img" aria-label="Illustrative hypothetical scenario: prices fluctuate, then fall at a potential quantum break. Not a forecast.">
+                  <defs><linearGradient id="quantum-chart-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#ff3652" stopOpacity=".35"/><stop offset="1" stopColor="#ff3652" stopOpacity="0"/></linearGradient></defs>
+                  <path d="M0 84 L10 80 20 85 29 82 38 88 48 84 58 86 67 81 78 84 90 78 100 82 110 75 120 81 130 80 140 87 150 83 160 85 170 79 180 84 190 81 200 84 210 83 220 84 229 122 239 137 249 149 258 165 268 173 279 181 289 184 299 190 310 188 320 195 340 198 L340 220 H0Z" fill="url(#quantum-chart-fill)"/>
+                  <path className="quantum-scene__line" pathLength="1" d="M0 84 L10 80 20 85 29 82 38 88 48 84 58 86 67 81 78 84 90 78 100 82 110 75 120 81 130 80 140 87 150 83 160 85 170 79 180 84 190 81 200 84 210 83 220 84 229 122 239 137 249 149 258 165 268 173 279 181 289 184 299 190 310 188 320 195 340 198"/>
+                  <line x1="220" y1="38" x2="220" y2="216" className="quantum-scene__break"/>
+                  <circle cx="220" cy="84" r="4" fill="#ff3652"/>
+                  <text x="220" y="16" textAnchor="middle" className="quantum-scene__break-label"><tspan x="220">POTENTIAL</tspan><tspan x="220" dy="12">QUANTUM BREAK</tspan></text>
+                </svg>
+              </figure>
             </div>
-            <ul className="rr-home-compare__rows">
-              {comparison.map((row) => (
-                <li key={row.qaspa}>
-                  <Check size={18} aria-hidden="true" />
-                  {row.qaspa}
-                </li>
-              ))}
+          </section>
+          <section className="quantum-scene__qaspa" aria-labelledby="quantum-qaspa-title">
+            <h3 id="quantum-qaspa-title">Qaspa: ready from the first block</h3>
+            <div className="quantum-scene__visual" aria-label="Illustration of a hypothetical future quantum attack deflected by a post-quantum shield" role="img">
+              <img className="quantum-scene__art" src="/quantum-shield.png" width="1672" height="941" alt="" />
+              <LogoMark className="quantum-scene__logo" />
+              <span className="quantum-scene__impact" aria-hidden="true" />
+              <svg className="quantum-scene__flash" viewBox="0 0 1000 560" aria-hidden="true"><path d="M320 110 Q500 80 650 230" /></svg>
+            </div>
+            <ul className="quantum-scene__benefits">
+              <li><Check aria-hidden="true"/>Post-quantum from genesis</li>
+              <li><Check aria-hidden="true"/>No legacy keys to migrate</li>
+              <li><Check aria-hidden="true"/>No classical signature retrofit</li>
             </ul>
-          </div>
-        </AnimatedContent>
+          </section>
+        </div>
         <a
           className="rr-home-hosting__link"
           href={`${docsUrl}/research/LEGACY_L1_PQ_TRANSITION_ECONOMICS_2026-12-11.md`}
