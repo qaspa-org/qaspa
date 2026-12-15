@@ -505,12 +505,12 @@
 [data-theme="light"] .rr-home-shield__tag--attack { color:var(--rr-color-red); }
 
 /* Animated, hypothetical quantum comparison. The divider is decorative. */
-.quantum-scene { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); text-align:left; margin:0 auto 2.5rem; max-width:76rem; }
-.quantum-scene__legacy,.quantum-scene__qaspa { min-width:0; }
+.quantum-scene { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); grid-template-rows:auto auto 1fr; text-align:left; margin:0 auto 2.5rem; max-width:76rem; }
+.quantum-scene__legacy,.quantum-scene__qaspa { min-width:0; display:grid; grid-row:span 3; grid-template-rows:subgrid; }
 .quantum-scene__legacy { padding-right:clamp(1rem,2vw,2rem); }
 .quantum-scene__qaspa { padding-left:clamp(1rem,2vw,2rem); border-left:1px solid color-mix(in srgb,var(--rr-home-text) 24%,transparent); }
-.quantum-scene h3 { min-height:3.2em; margin:0 0 1.5rem; color:var(--rr-home-text); font-size:clamp(1.25rem,2vw,1.8rem); font-weight:750; line-height:1.12; letter-spacing:-.025em; text-transform:uppercase; }
-.quantum-scene__legacy-body { display:grid; grid-template-columns:minmax(7rem,.9fr) minmax(0,2fr); align-items:center; gap:clamp(.5rem,1vw,1rem); }
+.quantum-scene h3 { margin:0 0 .8rem; color:var(--rr-home-text); font-size:clamp(1.25rem,2vw,1.8rem); font-weight:750; line-height:1.12; letter-spacing:-.025em; text-transform:uppercase; }
+.quantum-scene__legacy-body { grid-row:span 2; display:grid; grid-template-columns:minmax(7rem,.9fr) minmax(0,2fr); align-items:center; gap:clamp(.5rem,1vw,1rem); }
 .quantum-scene__chains { display:grid; gap:.32rem; margin:0; padding:0; list-style:none; }
 .quantum-scene__chains li { display:flex; align-items:center; gap:.55rem; min-width:0; color:var(--rr-home-text); font-size:clamp(.72rem,1.05vw,.95rem); line-height:1.15; }
 .quantum-scene__chains .rr-home-compare__logo { width:1.35rem; height:1.35rem; flex:none; }
@@ -521,10 +521,10 @@
 .quantum-scene__break { stroke:#ff3652; stroke-width:1.3; stroke-dasharray:5 4; }
 .quantum-scene__break-label { fill:#ff5268; font:700 10px var(--font-mono),monospace; letter-spacing:.03em; }
 /* Two independent transparent illustrations share one coordinated timeline. */
-.quantum-scene__visual { position:relative; width:100%; aspect-ratio:1.6; isolation:isolate; overflow:visible; }
-.quantum-scene__figures { position:absolute; left:16.667%; top:16.667%; width:66.666%; height:66.666%; }
+.quantum-scene__visual { position:relative; width:100%; aspect-ratio:2.4; isolation:isolate; overflow:visible; }
+.quantum-scene__figures { position:absolute; left:16.667%; top:0; width:66.666%; height:100%; }
 .quantum-scene__art { display:block; object-fit:contain; pointer-events:none; user-select:none; }
-.quantum-scene__reaper { position:absolute; left:-4%; top:5%; width:76%; height:86%; transform-origin:40% 70%; animation:quantum-strike 4s cubic-bezier(.22,.61,.36,1) infinite; }
+.quantum-scene__reaper { position:absolute; z-index:4; left:-4%; top:5%; width:76%; height:86%; transform-origin:40% 70%; animation:quantum-strike 4s cubic-bezier(.22,.61,.36,1) -.5s infinite; }
 .quantum-scene__shield { position:absolute; left:61%; top:17%; width:37%; height:73%; transform-origin:50% 55%; animation:quantum-shield-response 4s ease-out infinite; }
 .quantum-scene__shield-art { width:100%; height:100%; }
 .quantum-scene .quantum-scene__logo { position:absolute; width:45%; height:auto; left:50%; top:49%; transform:translate(-50%,-50%); filter:drop-shadow(0 0 .6rem #a9ff72); }
@@ -540,7 +540,7 @@
 @keyframes quantum-shield-response { 0%,20%,48%,100% { transform:translate(0,0) rotate(0) scale(1); filter:brightness(1); } 22% { transform:translate(5%,1%) rotate(7deg) scale(.96); filter:brightness(1.5); } 30% { transform:translate(-1%,0) rotate(-2deg) scale(1.02); } }
 @keyframes quantum-impact { 0%,19%,37%,100% { opacity:0; transform:translate(-50%,-50%) scale(.1); } 22% { opacity:1; transform:translate(-50%,-50%) scale(3); } 28% { opacity:.55; transform:translate(-50%,-50%) scale(1.5); } }
 @keyframes quantum-flash { 0%,12%,36%,100% { opacity:0; stroke-dashoffset:1; } 16% { opacity:.65; stroke-dashoffset:.7; } 22% { opacity:.95; stroke-dashoffset:0; } 27% { opacity:0; stroke-dashoffset:0; } }
-@media(max-width:700px) { .quantum-scene { grid-template-columns:minmax(0,1fr); gap:1.5rem; } .quantum-scene__legacy { padding:0 0 1.5rem; } .quantum-scene__qaspa { padding:1.5rem 0 0; border-left:0; border-top:0; } .quantum-scene h3 { min-height:0; margin-bottom:1rem; } .quantum-scene__legacy-body { grid-template-columns:minmax(7rem,.9fr) minmax(0,2fr); } .quantum-scene__benefits { padding-left:0; } }
+@media(max-width:700px) { .quantum-scene { grid-template-columns:minmax(0,1fr); grid-template-rows:none; gap:1.5rem; } .quantum-scene__legacy,.quantum-scene__qaspa { display:block; grid-row:auto; } .quantum-scene__legacy { padding:0 0 1.5rem; } .quantum-scene__qaspa { padding:1.5rem 0 0; border-left:0; border-top:0; } .quantum-scene h3 { margin-bottom:1rem; } .quantum-scene__legacy-body { grid-template-columns:minmax(7rem,.9fr) minmax(0,2fr); } .quantum-scene__benefits { padding-left:0; } }
 @media(prefers-reduced-motion:reduce) { .quantum-scene__line,.quantum-scene__reaper,.quantum-scene__shield,.quantum-scene__impact,.quantum-scene__flash path { animation:none!important; } .quantum-scene__impact,.quantum-scene__flash { display:none; } }
 
 .rr-landing .rr-home-section#ownership, .rr-landing #ownership + .rr-home-section { border-top:0; }
