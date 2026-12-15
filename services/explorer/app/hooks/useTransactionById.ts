@@ -49,6 +49,7 @@ export interface TransactionData {
       script_public_key: string;
       script_public_key_address: string;
       script_public_key_type: string;
+      script_version?: number;
       accepting_block_hash: string;
     };
     previous_outpoint_address: string;
@@ -63,7 +64,10 @@ export interface TransactionData {
     script_public_key: string;
     script_public_key_address: string | null;
     script_public_key_type: string;
+    script_version?: number;
     accepting_block_hash: string;
+    is_spent?: boolean; // indexed selected-chain state (services/api TxOutputDTO)
+    spending_transaction_id?: string;
     stealth_data?: {
       view_tag: number;
       ephemeral_pubkey: string;

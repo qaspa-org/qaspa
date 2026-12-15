@@ -51,6 +51,97 @@ pub fn pq_devnet_genesis() -> GenesisBlock {
     genesis
 }
 
+/// Separate local T32 qualification instance, never a replacement for the MuHash pilot.
+/// SHA-256("Qaspa/pq-t32-devnet-1/2026-12-13"), fixed before genesis construction.
+pub const PQ_T32_DEVNET_CHAIN_ID: [u8; 32] = [
+    114, 190, 59, 244, 214, 78, 15, 144, 43, 147, 248, 213, 228, 45, 191, 37, 131, 20, 123, 14, 46, 42, 130, 250, 10, 26, 2, 213, 210,
+    185, 145, 102,
+];
+
+const PQ_T32_DEVNET_PAYLOAD: [u8; 103] = {
+    let mut payload = [0; 103];
+    payload[16] = 1;
+    payload[18] = 32;
+    let label = *b"Qaspa/PQT32Devnet/1\0";
+    let mut i = 0;
+    while i < 20 {
+        payload[51 + i] = label[i];
+        i += 1;
+    }
+    i = 0;
+    while i < 32 {
+        payload[71 + i] = PQ_T32_DEVNET_CHAIN_ID[i];
+        i += 1;
+    }
+    payload
+};
+
+/// Unfunded genesis for the fixed local T32 candidate. No public economics are selected.
+pub fn pq_t32_devnet_genesis() -> GenesisBlock {
+    let mut genesis = GenesisBlock {
+        hash: ZERO_HASH,
+        version: 0,
+        hash_merkle_root: ZERO_HASH,
+        utxo_commitment: crate::utxo::state_commitment::TreeRoot::empty().commitment(),
+        // Qualification epoch: 6 December 2026 00:00 UTC. The new instance was
+        // selected on 13 December; this elapsed epoch permits genuine full-depth
+        // 100ms history without a fake clock or weakened future-time validation.
+        timestamp: 1796515200000,
+        bits: 0x207fffff,
+        nonce: 0,
+        daa_score: 0,
+        coinbase_payload: &PQ_T32_DEVNET_PAYLOAD,
+    };
+    genesis.hash_merkle_root = crate::merkle::calc_hash_merkle_root(genesis.build_genesis_transactions().iter());
+    genesis.hash = Header::from(&genesis).hash;
+    genesis
+}
+
+/// Owner-selected first independent public Testnet candidate.
+/// SHA-256("Qaspa/pq-testnet-1/2026-12-13"), fixed before genesis construction.
+pub const PQ_TESTNET_CHAIN_ID: [u8; 32] = [
+    34, 168, 208, 174, 255, 165, 3, 14, 129, 32, 177, 62, 10, 207, 217, 238, 237, 139, 148, 150, 201, 29, 100, 81, 238, 223, 64, 133,
+    230, 108, 91, 33,
+];
+
+const PQ_TESTNET_PAYLOAD: [u8; 101] = {
+    let mut payload = [0; 101];
+    payload[16] = 1;
+    payload[18] = 32;
+    let label = *b"Qaspa/PQTestnet/1\0";
+    let mut i = 0;
+    while i < 18 {
+        payload[51 + i] = label[i];
+        i += 1;
+    }
+    i = 0;
+    while i < 32 {
+        payload[69 + i] = PQ_TESTNET_CHAIN_ID[i];
+        i += 1;
+    }
+    payload
+};
+
+/// Unfunded first public Testnet candidate; no old pilot or classical history is imported.
+pub fn pq_testnet_genesis() -> GenesisBlock {
+    let mut genesis = GenesisBlock {
+        hash: ZERO_HASH,
+        version: 0,
+        hash_merkle_root: ZERO_HASH,
+        utxo_commitment: crate::utxo::state_commitment::TreeRoot::empty().commitment(),
+        timestamp: 1797120000000,
+        // 10 BPS at the conservative 6 MH/s whole-host estimate supplied by the
+        // owner. This is a bootstrap estimate, not a measured full-PoW hashrate.
+        bits: 0x1e1bf647,
+        nonce: 0,
+        daa_score: 0,
+        coinbase_payload: &PQ_TESTNET_PAYLOAD,
+    };
+    genesis.hash_merkle_root = crate::merkle::calc_hash_merkle_root(genesis.build_genesis_transactions().iter());
+    genesis.hash = Header::from(&genesis).hash;
+    genesis
+}
+
 /// The constants uniquely representing the genesis block
 #[derive(Clone, Debug)]
 pub struct GenesisBlock {
@@ -309,8 +400,8 @@ mod tests {
 #[cfg(test)]
 mod pq_profile_tests {
     use super::*;
-    use crate::config::params::{DEVNET_PARAMS, pq_devnet_params};
-    use kaspa_addresses::Prefix;
+    use crate::config::params::{DEVNET_PARAMS, PqProfile, pq_devnet_params, pq_t32_devnet_params, pq_testnet_params};
+    use kaspa_addresses::{Address, Prefix, Version};
 
     #[test]
     fn pq_genesis_is_reproducible_independent_and_unfunded() {
@@ -344,5 +435,82 @@ mod pq_profile_tests {
         other = params.clone();
         other.genesis.hash = Hash::from_bytes([1; 32]);
         assert_ne!(params.network_name(), other.network_name());
+    }
+
+    #[test]
+    fn t32_genesis_is_separate_reproducible_and_unfunded() {
+        let genesis = pq_t32_devnet_genesis();
+        // Independent selected-profile output of testing/fixtures/pq_genesis_reference.py.
+        assert_eq!(genesis.hash.to_string(), "38a51038d24a010826a6cf7cd714545759d08b5e3546aa4cc6e85884f3dbc9ef");
+        assert_eq!(genesis.hash_merkle_root.to_string(), "6fe710343a246126505de92c245ecbc1727e58c3dca9da22a1bd5a7a5e102e18");
+        assert_eq!(genesis.utxo_commitment.to_string(), "e2f495078f34460597aaa318690429de9c2dd52bc7ed219b503529f991e44bc8");
+        assert_eq!(genesis.timestamp, 1_796_515_200_000);
+        assert_eq!(&genesis.coinbase_payload[71..], &PQ_T32_DEVNET_CHAIN_ID);
+        assert_ne!(genesis.hash, pq_devnet_genesis().hash);
+        assert_eq!(genesis.hash, pq_t32_devnet_params().genesis.hash);
+        let transactions = genesis.build_genesis_transactions();
+        assert_eq!(transactions.len(), 1);
+        assert!(transactions[0].inputs.is_empty() && transactions[0].outputs.is_empty());
+        assert_eq!(genesis.hash, Header::from(&genesis).hash);
+    }
+
+    #[test]
+    fn public_testnet_genesis_is_distinct_and_unfunded() {
+        let genesis = pq_testnet_genesis();
+        assert_eq!(genesis.hash.to_string(), "a8f7f78e8ab9724cd29624143ae29e02cf98d9046c24cd670214a9739ae7e2a8");
+        assert_eq!(genesis.hash_merkle_root.to_string(), "89c53b03569198aff63d3d6f2dfdde8db603b857e30e7408ecd4e6a504e4598e");
+        assert_eq!(genesis.utxo_commitment.to_string(), "e2f495078f34460597aaa318690429de9c2dd52bc7ed219b503529f991e44bc8");
+        assert_eq!(genesis.timestamp, 1_797_120_000_000);
+        assert_eq!(genesis.bits, 0x1e1bf647);
+        assert_eq!(&genesis.coinbase_payload[69..], &PQ_TESTNET_CHAIN_ID);
+        assert_ne!(genesis.hash, pq_devnet_genesis().hash);
+        assert_ne!(genesis.hash, pq_t32_devnet_genesis().hash);
+        assert_eq!(genesis.hash, pq_testnet_params().genesis.hash);
+        let transactions = genesis.build_genesis_transactions();
+        assert_eq!(transactions.len(), 1);
+        assert!(transactions[0].inputs.is_empty() && transactions[0].outputs.is_empty());
+        assert_eq!(genesis.hash, Header::from(&genesis).hash);
+    }
+
+    #[test]
+    fn known_profile_addresses_match_independent_shared_vectors() {
+        let corpus: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../testing/fixtures/pq_address_profiles_v1.json")).unwrap();
+        assert_eq!(corpus["revision"], "pq-address-profiles-v1-r1");
+        assert_eq!(corpus["profiles"].as_array().unwrap().len(), 3);
+        for vector in corpus["profiles"].as_array().unwrap() {
+            assert_eq!(vector["addresses"].as_array().unwrap().len(), 3);
+            let hrp = vector["hrp"].as_str().unwrap();
+            let prefix = Prefix::try_from(hrp).unwrap();
+            let profile = PqProfile::from_prefix(prefix).unwrap();
+            let params = profile.params();
+            assert_eq!(vector["profile"], profile.name());
+            assert_eq!(vector["network_id"], params.net.to_string());
+            assert_eq!(vector["chain_id"], Hash::from_bytes(params.pq_chain_id.unwrap()).to_string());
+            assert_eq!(vector["genesis_hash"], params.genesis.hash.to_string());
+            assert_eq!(borsh::to_vec(&prefix).unwrap(), [vector["prefix_discriminant"].as_u64().unwrap() as u8]);
+            for sample in vector["addresses"].as_array().unwrap() {
+                let commitment = sample["commitment_hex"]
+                    .as_str()
+                    .unwrap()
+                    .as_bytes()
+                    .chunks_exact(2)
+                    .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+                    .collect::<Vec<_>>();
+                let expected = Address::try_new(prefix, Version::PubKeyMLDSAHash, &commitment).unwrap();
+                let text = sample["address"].as_str().unwrap();
+                assert_eq!(expected.to_string(), text);
+                assert_eq!(text.len(), hrp.len() + 60);
+                assert_eq!(Address::try_from(text).unwrap(), expected);
+                assert_eq!(Address::try_from(text.to_ascii_uppercase().as_str()).unwrap(), expected);
+                assert_eq!(borsh::from_slice::<Address>(&borsh::to_vec(&expected).unwrap()).unwrap(), expected);
+                let structured = serde_json::json!({"prefix": hrp, "payload": &text[hrp.len() + 1..]});
+                assert_eq!(serde_json::from_value::<Address>(structured).unwrap(), expected);
+            }
+        }
+        assert_eq!(corpus["reject"].as_array().unwrap().len(), 7);
+        for rejected in corpus["reject"].as_array().unwrap() {
+            assert!(Address::try_from(rejected["text"].as_str().unwrap()).is_err(), "{}", rejected["reason"]);
+        }
     }
 }

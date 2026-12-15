@@ -47,7 +47,8 @@ jobs:
         with:
           key: shared-pilot
       - name: Miner validation and loopback statistics
-        run: cargo test --release --locked -p miner-agent --bin miner-agent -- --skip miner::tests::pq_solo_miner_reconnects_and_refuses_wrong_identity
+        # Real lifecycle cases run separately: this pilot below, and the isolated T32 case in Mining Network.
+        run: cargo test --release --locked -p miner-agent --bin miner-agent -- --skip miner::tests::pq_solo_miner_reconnects_and_refuses_wrong_identity --skip miner::tests::pq_t32_solo_miner_reconnects_and_refuses_wrong_identity
       - name: Build exact native node, miner and wallet
         run: cargo build --release --locked -p kaspad -p miner-agent -p kaspa-cli --bin kaspad --bin miner-agent --bin kaspa-cli
       - name: Native verified solo recovery on the combined source

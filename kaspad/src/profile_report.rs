@@ -1,0 +1,72 @@
+//! Compiled executable profile facts; the pure Params report has one shared source.
+//! This module neither selects configuration nor attests live node state.
+
+mod effective;
+pub use effective::effective_profile;
+use serde_json::{Value, json};
+
+/// The normal executable's immutable profile/format report. Validate ordinary profile admission first;
+/// never reinterpret an unmarked directory, start a network service, or open a DB to answer this query.
+pub fn executable_profile(args: &crate::args::Args) -> std::io::Result<Value> {
+    args.validate_pq_network()?;
+    let profile = args.pq_profile().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "--print-pq-profile requires a known explicit PQ profile")
+    })?;
+    let mut report = effective_profile(&profile.params());
+    report["node_storage"] = json!({
+        "write_version": kaspa_consensus::consensus::factory::LATEST_DB_VERSION,
+        "data_directory_name": args.data_network_name(),
+        "policy": "existing startup migration/refusal; equal node version alone is not wallet or SQL compatibility"
+    });
+    report["build_features"] = json!({
+        "devnet_prealloc": cfg!(feature = "devnet-prealloc"),
+        "heap": cfg!(feature = "heap"),
+        "semaphore_trace": cfg!(feature = "semaphore-trace"),
+        "debug_assertions": cfg!(debug_assertions)
+    });
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::config::{
+        genesis::PQ_T32_DEVNET_CHAIN_ID,
+        params::{ForkActivation, pq_devnet_params, pq_t32_devnet_params},
+    };
+    use kaspa_hashes::Hash;
+
+    #[test]
+    fn effective_values_and_score_units_follow_the_given_params() {
+        let mut params = pq_devnet_params();
+        params.blockrate.coinbase_maturity = 17;
+        params.blockrate.pruning_depth = 1_234;
+        params.deflationary_phase_daa_score = 9_007_199_254_740_993;
+        params.crescendo_activation = ForkActivation::new(100);
+        let report = effective_profile(&params);
+        let timing = &report["timing_and_consensus"];
+        assert_eq!(timing["coinbase_maturity_daa_score"], "17");
+        assert_eq!(timing["pruning_depth_blue_score"], "1234");
+        assert_eq!(timing["effective_bps_at_genesis"], 1);
+        assert_eq!(timing["effective_bps_after_activation"], 10);
+        assert_eq!(report["monetary_inputs"]["deflationary_phase_daa_score"], "9007199254740993");
+        assert_eq!(timing["mldsa_master_activation"]["mode"], "never");
+        assert_eq!(timing["mldsa_master_activation"]["daa_score"], u64::MAX.to_string());
+    }
+
+    #[test]
+    fn identity_and_root_width_come_from_the_given_genesis() {
+        let mut params = pq_t32_devnet_params();
+        params.genesis.hash = Hash::from_bytes([8; 32]);
+        let report = effective_profile(&params);
+        assert_eq!(report["identity"]["chain_id"], Hash::from_bytes(PQ_T32_DEVNET_CHAIN_ID).to_string());
+        assert_eq!(report["identity"]["profile_name"], "pq-t32-devnet-1");
+        assert_eq!(report["identity"]["genesis"]["hash"], "08".repeat(32));
+        assert_eq!(report["identity"]["genesis"]["spendable_outputs"], 0);
+        assert_eq!(report["state_commitment"]["root_bytes"], 32);
+        assert_eq!(report["state_commitment"]["scheme"], "canonical-patricia-blake2b256-v1");
+        assert!(report["state_commitment"]["serialized_version"].is_null());
+        assert_eq!(report["authorization"]["max_payment_inputs"], 6);
+        assert_eq!(report["authorization"]["signature_script_bytes"], 3739);
+    }
+}

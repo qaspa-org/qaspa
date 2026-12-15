@@ -24,12 +24,9 @@ func NewRepository(q *sqlcdb.Queries) *Repository {
 
 var _ app.InfoRepository = (*Repository)(nil)
 
-// GetBlockDAGInfo retrieves block DAG information.
+// GetBlockDAGInfo retrieves indexed block observations. Readiness belongs to /ready.
 func (r *Repository) GetBlockDAGInfo(ctx context.Context) (*domain.BlockDAGInfo, error) {
-	info := &domain.BlockDAGInfo{
-		NetworkName: "qaspa-mainnet",
-		TipHashes:   []string{}, // Initialize to empty slice
-	}
+	info := &domain.BlockDAGInfo{}
 
 	// Get block count
 	count, err := r.q.GetBlockCount(ctx)
@@ -38,14 +35,18 @@ func (r *Repository) GetBlockDAGInfo(ctx context.Context) (*domain.BlockDAGInfo,
 	}
 	info.BlockCount = uint64(count)
 
-	// Get tip hash and DAA score from latest chain block
+	// Get latest indexed selected-chain block metadata
 	chainBlock, err := r.q.GetLatestChainBlock(ctx)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
 	if err == nil {
-		info.TipHashes = []string{chainBlock.Hash}
-		info.VirtualDAAScore = uint64(chainBlock.DaaScore)
+		if chainBlock.DaaScore < 0 {
+			return nil, fmt.Errorf("negative indexed chain DAA score")
+		}
+		info.IndexedChainBlockHash = chainBlock.Hash
+		daa := uint64(chainBlock.DaaScore)
+		info.IndexedChainDAAScore = &daa
 		if chainBlock.Difficulty.Valid {
 			info.Difficulty = chainBlock.Difficulty.Float64
 		}
@@ -65,9 +66,7 @@ func (r *Repository) GetBlockDAGInfo(ctx context.Context) (*domain.BlockDAGInfo,
 
 // GetCoinSupply retrieves coin supply information.
 func (r *Repository) GetCoinSupply(ctx context.Context) (*domain.CoinSupply, error) {
-	supply := &domain.CoinSupply{
-		MaxSompi: 28_700_000_000_00000000, // 28.7 billion coins
-	}
+	supply := &domain.CoinSupply{}
 
 	circulating, err := r.q.GetCirculatingSompi(ctx)
 	if err != nil {
@@ -82,21 +81,8 @@ func (r *Repository) GetCoinSupply(ctx context.Context) (*domain.CoinSupply, err
 	return supply, nil
 }
 
-// GetNetworkInfo retrieves network information.
-func (r *Repository) GetNetworkInfo(ctx context.Context) (*domain.NetworkInfo, error) {
-	info := &domain.NetworkInfo{
-		NetworkName:   "qaspa-mainnet",
-		ServerVersion: "1.0.0",
-		IsUtxoIndexed: true,
-		IsSynced:      true,
-	}
-
-	// Get latest DAA score
-	maxDAAScore, err := r.q.GetMaxDAAScore(ctx)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
-	}
-	info.VirtualDAAScore = uint64(maxDAAScore)
-
-	return info, nil
+// The index alone cannot attest node identity, version or live synchronization.
+// /ready owns the configured genesis, indexed coverage and verified node DAA checks.
+func (r *Repository) GetNetworkInfo(_ context.Context) (*domain.NetworkInfo, error) {
+	return nil, domain.ErrNetworkInfoNotFound
 }

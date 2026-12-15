@@ -3,8 +3,8 @@
  * Skipped unless LIVE_PAYOUT_ADDRESS is set; a skip is not a pass.
  */
 import { formatSompi, parseSompi } from "../../app/utils/sompi";
-import { expect, test } from "@playwright/test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { expect, type Page, type Route, test } from "@playwright/test";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const address = process.env.LIVE_PAYOUT_ADDRESS ?? "";
 const apiBase = process.env.LIVE_API_URL ?? "";
@@ -18,6 +18,34 @@ test.beforeEach(({ page }) => {
   page.on("response", (r) => r.status() >= 400 && console.log(`http ${r.status()} ${r.url()}`));
   page.on("console", (m) => m.type() === "error" && console.log(`console ${m.text()}`));
 });
+
+// Full-page screenshots for the visual review (integrated.sh sets LIVE_SHOTS_DIR): desktop and 390px mobile, light and
+// dark. Each view is reloaded in each mode and waits for `ready` before the shot.
+const shotsDir = process.env.LIVE_SHOTS_DIR;
+const shoot = async (page: Page, name: string, ready: string) => {
+  if (!shotsDir) return;
+  mkdirSync(shotsDir, { recursive: true });
+  const url = page.url();
+  for (const theme of ["light", "dark"]) {
+    for (const [device, width, height] of [
+      ["desktop", 1440, 900],
+      ["mobile", 390, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate((t) => localStorage.setItem("theme", t), theme);
+      await page.goto(url);
+      await expect(page.getByTestId(ready).first()).toBeVisible({ timeout: 30_000 });
+      await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => undefined);
+      await page.screenshot({
+        path: `${shotsDir}/${process.env.LIVE_PHASE ?? "live"}-${name}-${device}-${theme}.png`,
+        fullPage: true,
+      });
+    }
+  }
+  await page.evaluate(() => localStorage.removeItem("theme"));
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto(url);
+};
 
 // In the integration harness the miner is held until a live browser has established its baseline.
 const startLiveMining = () => {
@@ -54,7 +82,7 @@ test("history rows show what each accepted transaction paid, and an uppercase ad
     await expect(async () => {
       const paid = await newestPaid(request);
       expect(paid).not.toMatch(/^[+-]?0\.00$/);
-      expect(await page.getByTestId("tx-amount").first().textContent()).toBe(`${paid} KAS`);
+      expect(await page.getByTestId("tx-amount").first().textContent()).toBe(paid);
       expect(await page.getByTestId("balance").textContent()).toBe(await apiBalance(request));
     }).toPass({ timeout: 30_000 });
   }
@@ -104,11 +132,217 @@ test("missed real socket hints recover from the authoritative API without reload
   expect(await page.evaluate(() => (window as unknown as { __noReload?: number }).__noReload)).toBe(1);
 });
 
+test("an explicit reload after missed socket hints shows the authoritative REST balance", async ({ page, request }) => {
+  test.setTimeout(180_000);
+  // every block hint is dropped, before and after the reload
+  let dropped = 0;
+  await page.routeWebSocket("**/ws/socket.io/**", (socket) => {
+    const server = socket.connectToServer();
+    server.onMessage((message) => {
+      if (typeof message === "string" && message.includes('"new-block"')) {
+        dropped += 1;
+        return;
+      }
+      socket.send(message);
+    });
+  });
+  // The page's own balance requests: those of the loaded page pass until it shows a balance (a first request still in
+  // flight when /ready reports its cursor is cancelled and sent again, see createIndexRefresher.onCursor); every later
+  // one of that page (the socket's connect hint, any coalesced or cursor refresh) is held unanswered, so only the
+  // reload can update the page. The independent API observer (`request`) is not routed. Answers are recorded per
+  // document: 0 = loaded, 1 = reloaded.
+  const balancePath = `/addresses/${address}/balance`;
+  let documentIndex = 0;
+  let holding = false;
+  const held: Route[] = [];
+  const answers: string[][] = [[], []];
+  await page.route(
+    (url) => url.pathname.endsWith(balancePath),
+    async (route) => {
+      if (route.request().method() === "GET" && documentIndex === 0) {
+        if (holding) {
+          held.push(route);
+          return;
+        }
+      }
+      await route.continue();
+    },
+  );
+  page.on("response", async (r) => {
+    if (r.request().method() !== "GET" || !new URL(r.url()).pathname.endsWith(balancePath)) return;
+    const into = answers[documentIndex];
+    if (r.status() !== 200) into.push(`http ${r.status()}`);
+    else into.push(formatSompi(parseSompi((await r.json()).balance), { group: true, minDecimals: 2 }));
+  });
+  await page.goto(`/addresses/${address}`);
+  await expect(page.getByTestId("balance")).toBeVisible({ timeout: 30_000 });
+  holding = true;
+  // nothing is mined yet: every answer the loaded page got (or still gets for a request sent before this) is the
+  // balance it shows
+  await expect.poll(() => answers[0].length, { timeout: 30_000 }).toBeGreaterThan(0);
+  const before = (await page.getByTestId("balance").textContent()) ?? "";
+  expect(answers[0].every((a) => a === before)).toBe(true);
+  await page.evaluate(() => ((window as unknown as { __noReload: number }).__noReload = 1));
+  startLiveMining();
+  await expect.poll(() => dropped, { timeout: 60_000 }).toBeGreaterThan(0);
+  await expect.poll(() => apiBalance(request), { timeout: 60_000 }).not.toBe(before);
+  // the hints were missed and the page's later requests are held: it shows exactly its original REST answer
+  await expect(page.getByTestId("balance")).toHaveText(before);
+  expect(answers[0].every((a) => a === before)).toBe(true);
+
+  // Allow the reload: the loaded page sends nothing more meanwhile (its hints are dropped, its pending requests held).
+  documentIndex = 1;
+  await page.reload();
+  expect(await page.evaluate(() => (window as unknown as { __noReload?: number }).__noReload)).toBeUndefined();
+  await Promise.all(held.splice(0).map((r) => r.abort().catch(() => undefined))); // the unloaded page's requests
+  await expect.poll(() => answers[1].length, { timeout: 30_000 }).toBeGreaterThan(0);
+  // the page shows exactly what the reloaded page's own REST request answered, not the stale value
+  await expect(async () => {
+    expect(answers[1].every((a) => !a.startsWith("http "))).toBe(true);
+    const shown = (await page.getByTestId("balance").textContent()) ?? "";
+    expect(shown).not.toBe(before);
+    expect(shown).toBe(answers[1][answers[1].length - 1]);
+  }).toPass({ timeout: 30_000 });
+  expect(answers[0].every((a) => a === before)).toBe(true);
+});
+
+// The Dashboard's indexed supply is an indexed REST view: it follows real accepted rewards from socket hints alone.
+test("dashboard indexed supply follows real rewards from socket hints without a reload", async ({ page, request }) => {
+  test.setTimeout(180_000);
+  const apiSupply = async () => {
+    const r = await request.get(`${apiBase}/info/coinsupply`);
+    expect(r.status()).toBe(200);
+    return formatSompi(parseSompi((await r.json()).circulatingSompi), { group: true, minDecimals: 2 });
+  };
+  const shown = () => page.getByTestId("indexed-supply").textContent({ timeout: 1_000 });
+  await page.goto("/");
+  let before = "";
+  await expect(async () => {
+    before = (await shown()) ?? "";
+    expect(before).toBe(await apiSupply());
+  }).toPass({ timeout: 60_000 });
+  await page.evaluate(() => ((window as unknown as { __noReload: number }).__noReload = 1));
+  startLiveMining();
+  await expect(async () => {
+    const now = await shown();
+    expect(now).not.toBe(before);
+    expect(now).toBe(await apiSupply());
+  }).toPass({ timeout: 150_000 });
+  await expect(page.getByTestId("index-tag")).toHaveText("Index current");
+  expect(await page.evaluate(() => (window as unknown as { __noReload?: number }).__noReload)).toBe(1);
+});
+
 test("an explorer whose API expects another chain says so and does not verify the balance", async ({ page }) => {
   test.skip(!wrongChainBase, "no wrong-chain explorer");
   await page.goto(`${wrongChainBase}/addresses/${address}`);
   await expect(page.getByTestId("index-status")).toHaveAttribute("data-state", "wrong_chain", { timeout: 30_000 });
   await expect(page.getByTestId("balance-state")).toContainText("Not verified");
+});
+
+// integrated.sh: LIVE_EXPECT_INDEX_STATE while the indexer's only endpoint is a same-chain node behind the cursor.
+test("index state while the only source is lagging: the page names it and does not verify the balance", async ({
+  page,
+}) => {
+  const expected = process.env.LIVE_EXPECT_INDEX_STATE;
+  test.skip(!expected, "no integrated lagging-source checkpoint");
+  await page.goto(`/addresses/${address}`);
+  await expect(page.getByTestId("index-status")).toHaveAttribute("data-state", expected!, { timeout: 30_000 });
+  await expect(page.getByTestId("balance-state")).toContainText("Not verified");
+  await expect(page.getByText(/^Verified zero/)).toHaveCount(0);
+  await expect(page.getByTestId("network")).toHaveText("Devnet");
+  await shoot(page, "address-lagging", "balance");
+  await page.goto("/");
+  await expect(page.getByTestId("index-tag")).toHaveText("History incomplete");
+  await shoot(page, "dashboard-lagging", "index-tag");
+});
+
+// run.sh outage phase: LIVE_OUTAGE_DIR is a control directory. The test writes `<step>.request`; the runner performs
+// the step (node stop/start with its miners, API stop/start, socket server restart) and answers `<step>.done`. Mining
+// pays another address, so the watched balance is stable and every check is exact; blocks still flow at the runner's
+// pacing. One page stays open throughout: it must show each outage and recover from it by itself.
+test("node, API and socket restarts under an open page recover without a reload", async ({ page, request }) => {
+  const control = process.env.LIVE_OUTAGE_DIR;
+  test.skip(!control, "no outage control directory");
+  test.setTimeout(900_000);
+  const step = async (name: string) => {
+    writeFileSync(`${control}/${name}.request`, "");
+    await expect.poll(() => existsSync(`${control}/${name}.done`), { timeout: 300_000, intervals: [500] }).toBe(true);
+  };
+  const shot = async (name: string) => {
+    const dir = process.env.LIVE_OUTAGE_SHOTS_DIR;
+    if (!dir) return;
+    mkdirSync(dir, { recursive: true });
+    await page.screenshot({ path: `${dir}/${name}.png`, fullPage: true });
+  };
+  // the page's own Socket.IO traffic: connections opened and new-block events received
+  const ws = { opened: 0, blocks: 0 };
+  page.on("websocket", (socket) => {
+    if (!socket.url().includes("/ws/socket.io")) return;
+    ws.opened += 1;
+    socket.on("framereceived", (f) => {
+      if (typeof f.payload === "string" && f.payload.includes('"new-block"')) ws.blocks += 1;
+    });
+  });
+  // the page's own balance refetches (socket hints, reconnects, recovery)
+  let balanceFetches = 0;
+  page.on("request", (r) => {
+    if (r.method() === "GET" && new URL(r.url()).pathname.endsWith(`/addresses/${address}/balance`)) balanceFetches++;
+  });
+  const status = page.getByTestId("index-status");
+  const ready = async (timeout: number) => {
+    await expect(status).toHaveCount(0, { timeout });
+    await expect(async () => {
+      expect(await page.getByTestId("balance").textContent()).toBe(await apiBalance(request));
+    }).toPass({ timeout: 60_000 });
+  };
+  // events flow on the page's socket and trigger refetches of the indexed views
+  const following = async (what: string) => {
+    const blocks = ws.blocks;
+    const fetches = balanceFetches;
+    await expect
+      .poll(() => ws.blocks, { timeout: 120_000, message: `${what}: new-block events` })
+      .toBeGreaterThan(blocks + 5);
+    await expect
+      .poll(() => balanceFetches, { timeout: 60_000, message: `${what}: refetches` })
+      .toBeGreaterThan(fetches);
+  };
+
+  await page.goto(`/addresses/${address}`);
+  await ready(60_000);
+  await page.evaluate(() => ((window as unknown as { __noReload: number }).__noReload = 1));
+  await following("before the outages");
+  await shot("1-before");
+
+  // The node stops (its miners too): the API's /ready is not_ready, the page says so; the socket stays connected.
+  await step("node-stop");
+  await expect(status).toBeVisible({ timeout: 60_000 });
+  // the real status: the node is unreachable and indexing paused, not "incomplete history"
+  await expect(status).toHaveAttribute("data-state", "node_unavailable", { timeout: 60_000 });
+  await expect(status).toHaveText(/^Node unavailable — indexing is paused\. Showing data indexed up to DAA \d+;/);
+  await shot(`2-node-down-${await status.getAttribute("data-state")}`);
+  const opened = ws.opened;
+  await step("node-start");
+  await ready(300_000);
+  await following("after the node restart");
+  expect(ws.opened).toBe(opened); // the same Socket.IO connection carried the events again
+  await shot("3-node-recovered");
+
+  // The API stops: the page says the index is unavailable, then recovers when the API is back.
+  await step("api-stop");
+  await expect(status).toHaveAttribute("data-state", "unavailable", { timeout: 60_000 });
+  await shot("4-api-down");
+  await step("api-start");
+  await ready(120_000);
+  await following("after the API restart");
+  await shot("5-api-recovered");
+
+  // The socket server restarts: the page reconnects, joins its room again and refetches.
+  await step("socket-restart");
+  await expect.poll(() => ws.opened, { timeout: 120_000 }).toBeGreaterThan(opened);
+  await following("after the socket server restart");
+  await ready(60_000);
+  await shot("6-socket-recovered");
+  expect(await page.evaluate(() => (window as unknown as { __noReload?: number }).__noReload)).toBe(1);
 });
 
 test("a malformed pq-devnet-1 address is rejected, not shown as zero", async ({ page }) => {
@@ -118,7 +352,10 @@ test("a malformed pq-devnet-1 address is rejected, not shown as zero", async ({ 
   await expect(page.getByTestId("balance")).toHaveCount(0);
 });
 
-test("a real PQ payment: the recipient shows the exact amount and the transaction its exact fee", async ({ page, request }) => {
+test("a real PQ payment: the recipient shows the exact amount and the transaction its exact fee", async ({
+  page,
+  request,
+}) => {
   test.skip(!process.env.LIVE_MONEY && !process.env.LIVE_H4_RECEIPT, "no money phase");
   const h4 = process.env.LIVE_H4_RECEIPT ? JSON.parse(readFileSync(process.env.LIVE_H4_RECEIPT, "utf8")) : null;
   if (h4) expect(h4.label).toBe("H4");
@@ -138,13 +375,118 @@ test("a real PQ payment: the recipient shows the exact amount and the transactio
   );
   await expect(page.getByTestId("balance-state")).toHaveCount(0);
   await expect(page.getByTestId("tx-amount").first()).toHaveText(
-    `${formatSompi(BigInt(last.amount), { group: true, minDecimals: 2, signed: true })} KAS`,
+    formatSompi(BigInt(last.amount), { group: true, minDecimals: 2, signed: true }),
   );
+  await expect(page.getByTestId("address-kind")).toHaveText("PQ Address · ML-DSA-44");
   for (const pay of h4 ? pays : [pay1]) {
     await page.goto(`/transactions/${pay.txid}`);
-    await expect(page.getByTestId("tx-fee")).toHaveText(formatSompi(BigInt(pay.fee)));
+    await expect(page.getByTestId("tx-fee")).toHaveText(formatSompi(BigInt(pay.fee), { group: true, minDecimals: 2 }));
+    // the classification the page shows for a real payment: every input and output is an ML-DSA-44 PQ output
+    await expect(page.getByTestId("tx-kind")).toHaveText("PQ Payment");
+    await expect(page.getByTestId("tx-status")).toHaveText("Accepted");
+    await expect(page.getByTestId("output-kind").first()).toBeVisible();
+    for (const kind of await page.getByTestId("output-kind").allTextContents())
+      expect(kind).toBe("PQ Output · ML-DSA-44");
+    expect(await page.getByTestId("output-amount").allTextContents()).toContain(
+      formatSompi(BigInt(pay.amount), { group: true, minDecimals: 2 }),
+    );
   }
-  await page.goto(`/transactions/${pay1.txid}?tab=inputs`); // the per-input amounts live on the inputs tab
-  await expect(page.getByText("Sig Op Count").first()).toBeVisible(); // the inputs table rendered, so the count below is real
+  await page.goto(`/transactions/${pay1.txid}`);
+  await expect(page.getByTestId("inputs").getByTestId("output-kind").first()).toBeVisible(); // inputs rendered
   await expect(page.getByTestId("input-amount-unknown")).toHaveCount(0);
+});
+
+// integrated.sh: LIVE_TX_STATE="<txid>=accepted|removed" at a closed checkpoint (a reorg removed or reaccepted it).
+test("selected-chain state of a transaction: removed is Not accepted, reaccepted names its new block", async ({
+  page,
+  request,
+}) => {
+  test.skip(!process.env.LIVE_TX_STATE, "no integrated reorg checkpoint");
+  const [txid, state] = process.env.LIVE_TX_STATE!.split("=");
+  const r = await request.get(`${apiBase}/transactions/${txid}`);
+  expect(r.status()).toBe(200); // a removed transaction keeps its raw observation
+  const tx = await r.json();
+  expect(tx.is_accepted).toBe(state === "accepted");
+  await page.goto(`/transactions/${txid}`);
+  await expect(page.getByTestId("tx-kind")).toHaveText("PQ Payment");
+  if (state === "accepted") {
+    await expect(page.getByTestId("tx-status")).toHaveText("Accepted");
+    await expect(page.getByText("Transaction is not accepted.", { exact: true })).toHaveCount(0);
+    await expect(page.getByText(tx.accepting_block_hash).first()).toBeVisible();
+  } else {
+    await expect(page.getByTestId("tx-status")).toHaveText("Not accepted");
+    await expect(page.getByText("Transaction is not accepted.", { exact: true })).toBeVisible();
+    // a removed transaction's outputs are not called spent or unspent
+    await expect(page.getByTestId("output-spent")).toHaveCount(0);
+  }
+  await shoot(page, "tx-reorg", "tx-status");
+});
+
+// The views a first-time visitor sees, with the tags and exact amounts of real chain data; shots for the visual review.
+test("visual tour: dashboard, block, PQ payment, mining rewards and addresses show the real classification", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(300_000);
+  await page.goto("/");
+  await expect(page.getByTestId("network")).toHaveText("Devnet");
+  await expect(page.getByTestId("network-identity")).toHaveText("Qaspa Devnet · pq-devnet-1");
+  await expect(page.getByTestId("index-tag")).toHaveText("Index current");
+  await expect(page.getByText(/Kaspa|\bKAS\b|\$\d/)).toHaveCount(0);
+  await shoot(page, "dashboard", "index-tag");
+
+  // mining rewards to the payout address: the newest and the oldest, with the maturity the node rule gives
+  const utxos = (await (await request.get(`${apiBase}/addresses/${address}/utxos`)).json()).utxos as Array<{
+    outpoint: { transactionId: string };
+    utxoEntry: { blockDaaScore: number; isCoinbase: boolean; amount: string };
+  }>;
+  const rewards = utxos
+    .filter((u) => u.utxoEntry.isCoinbase)
+    .sort((a, b) => a.utxoEntry.blockDaaScore - b.utxoEntry.blockDaaScore);
+  expect(rewards.length).toBeGreaterThan(0);
+  const maturityDaa = 10; // pq-devnet-1 coinbase maturity (consensus params, integrated.sh COINBASE_MATURITY)
+  const picks = [...new Set([rewards[rewards.length - 1], rewards[0]])];
+  for (const [i, reward] of picks.entries()) {
+    const now = (await (await request.get(`${apiBase}/ready`)).json()).coverage.node_virtual_daa_score;
+    // the node's rule, as integrated.sh checks it against the wallet: immature while daa + maturity > virtual
+    const expected = reward.utxoEntry.blockDaaScore + maturityDaa > now ? "Immature" : "Mature";
+    await page.goto(`/transactions/${reward.outpoint.transactionId}`);
+    await expect(page.getByTestId("tx-kind")).toHaveText("Mining Reward");
+    await expect(page.getByTestId("tx-status")).toHaveText("Accepted");
+    await expect(page.getByTestId("maturity").first()).toHaveText(expected);
+    expect(await page.getByTestId("output-amount").allTextContents()).toContain(
+      formatSompi(parseSompi(reward.utxoEntry.amount), { group: true, minDecimals: 2 }),
+    );
+    await shoot(page, `tx-reward-${i ? "oldest" : "newest"}-${expected.toLowerCase()}`, "maturity");
+  }
+
+  await page.goto(`/addresses/${address}?tab=utxos`);
+  await expect(page.getByTestId("balance")).toHaveText(await apiBalance(request));
+  await expect(page.getByTestId("maturity").first()).toBeVisible();
+  await shoot(page, "address-payout-utxos", "maturity");
+  await page.goto(`/addresses/${address}`);
+  await shoot(page, "address-payout", "tx-amount");
+
+  const pays = process.env.LIVE_MONEY
+    ? readFileSync(process.env.LIVE_MONEY, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l))
+    : [];
+  for (const [i, pay] of pays.entries()) {
+    await page.goto(`/transactions/${pay.txid}`);
+    await expect(page.getByTestId("tx-kind")).toHaveText("PQ Payment");
+    await expect(page.getByTestId("output-spent").first()).toBeVisible();
+    await shoot(page, `tx-pq-payment-${i + 1}`, "tx-fee");
+    await page.goto(`/addresses/${pay.to}`);
+    await expect(page.getByTestId("balance")).toBeVisible();
+    await shoot(page, `address-recipient-${i + 1}`, "balance");
+  }
+  // the block that accepted the first payment (or the newest reward), with its transactions classified
+  const tx = await (
+    await request.get(`${apiBase}/transactions/${pays[0]?.txid ?? picks[0].outpoint.transactionId}`)
+  ).json();
+  await page.goto(`/blocks/${tx.accepting_block_hash}`);
+  await expect(page.getByTestId("tx-kind").first()).toBeVisible();
+  await shoot(page, "block", "tx-kind");
 });

@@ -1,9 +1,12 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 )
 
 type Config struct {
@@ -25,8 +28,25 @@ type ReadinessConfig struct {
 	ExpectedGenesisHash string
 	// MaxDAALag is the largest accepted distance between the node's virtual DAA score and the indexed cursor.
 	MaxDAALag uint64
-	// AddressProfile "pq-devnet-1" accepts only that profile's Bech32m addresses (ADDRESS_PROFILE).
+	// AddressProfile selects one exact supported compact PQ identity (ADDRESS_PROFILE).
+	// Empty retains generic Services handling and does not assert PQ readiness.
 	AddressProfile string
+}
+
+// ValidateAddressProfile rejects a named address namespace that disagrees with
+// the trusted genesis before startup opens a database or serves requests.
+func (cfg ReadinessConfig) ValidateAddressProfile() error {
+	if cfg.AddressProfile == "" {
+		return nil
+	}
+	_, genesis, known := types.KnownPQProfile(cfg.AddressProfile)
+	if !known {
+		return fmt.Errorf("unsupported ADDRESS_PROFILE %q", cfg.AddressProfile)
+	}
+	if cfg.ExpectedGenesisHash != genesis {
+		return fmt.Errorf("ADDRESS_PROFILE %q requires its exact EXPECTED_GENESIS_HASH", cfg.AddressProfile)
+	}
+	return nil
 }
 
 type KaspadConfig struct {

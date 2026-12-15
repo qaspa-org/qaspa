@@ -1,0 +1,270 @@
+"""G9.3 preflight regressions: invalid configurations fail before node/database contact; live checks fail closed.
+
+PostgreSQL cases run against PREFLIGHT_TEST_DATABASE_URL (a disposable database) and need psycopg2.
+"""
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import unittest
+
+import preflight
+import release
+from test_release import Fixture, ROOT
+
+SECRET = "s3cret-Never-Print"
+GENESIS = "1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8"
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class PreflightFixture(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.appdir = self.tmp / "node"
+        self.port = free_port()  # nothing listens here
+        self.env = {"ADDRESS_PROFILE": "pq-devnet-1", "EXPECTED_GENESIS_HASH": self.manifest["profile"]["genesis_hash"],
+                    "KASPAD_HOST_1": f"127.0.0.1:{self.port}", "KASPAD_RPC_ADDRESS": f"127.0.0.1:{self.port}",
+                    "KASPAD_ENABLED": "true", "DATABASE_URL": f"postgresql://qaspa:{SECRET}@127.0.0.1:{self.port}/q",
+                    "CORS_ALLOWED_ORIGINS": "http://localhost:3000", "HOST": "0.0.0.0"}
+        self.node = ["--pq-devnet", "--utxoindex", f"--appdir={self.appdir}", "--rpclisten=127.0.0.1:16110",
+                     "--listen=0.0.0.0:16111"]
+
+    def errors(self, env=None, node=None, bridge=None, allowed=()):
+        return preflight.static_checks(self.manifest, env or self.env, preflight.parse_node(node or self.node),
+                                       self.bundle, bridge, set(allowed))
+
+    def assertRejects(self, item, text, **kwargs):
+        errors = self.errors(**kwargs)
+        self.assertTrue(any(e.startswith(f"{item}:") and text in e for e in errors), errors)
+
+    def cli(self, env, *extra, node=None):
+        path = self.tmp / "services.env"
+        path.write_text("".join(f"{k}={v}\n" for k, v in env.items()))
+        path.chmod(0o600)
+        return subprocess.run([sys.executable, "-B", Path(preflight.__file__), "--bundle", self.bundle,
+                               "--env", path, *extra, "--", *(node or self.node)], capture_output=True, text=True)
+
+
+class StaticTest(PreflightFixture):
+    def test_valid_configuration(self):
+        self.assertEqual(self.errors(), [])
+        result = self.cli(self.env, "--static-only")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PREFLIGHT=STATIC_OK", result.stdout)
+        self.assertNotIn("PASS", result.stdout)
+
+    def test_1_profile_must_be_explicit(self):
+        self.assertRejects(1, "ADDRESS_PROFILE", env={**self.env, "ADDRESS_PROFILE": ""})
+        self.assertRejects(1, "--pq-devnet", node=self.node[1:])
+        self.assertRejects(1, "--pq-devnet", node=self.node + ["--testnet"])
+        self.assertRejects(1, "command line", node=self.node + ["--configfile=/etc/kaspad.toml"])
+
+    def test_2_components_share_one_identity(self):
+        self.assertRejects(2, "EXPECTED_GENESIS_HASH", env={**self.env, "EXPECTED_GENESIS_HASH": "0" * 64})
+        self.assertRejects(2, "EXPECTED_GENESIS_HASH", env={k: v for k, v in self.env.items()
+                                                            if k != "EXPECTED_GENESIS_HASH"})
+        self.assertRejects(2, "KASPAD_RPC_ADDRESS", env={**self.env, "KASPAD_RPC_ADDRESS": "127.0.0.1:1"})
+        self.assertRejects(2, "KASPAD_RPC_ADDRESS", env={**self.env, "KASPAD_ENABLED": "false"})
+        self.assertRejects(2, "one PostgreSQL", env={**self.env, "SQL_URI": "postgresql://x@127.0.0.1/other"})
+
+    def test_6_directories_are_dedicated(self):
+        self.assertRejects(6, "explicit", node=[a for a in self.node if not a.startswith("--appdir")])
+        (self.appdir / "kaspa-testnet-10").mkdir(parents=True)
+        self.assertRejects(6, "kaspa-testnet-10")
+        self.assertRejects(6, "inside the release bundle", node=self.node + [f"--appdir={self.bundle}/node"])
+        (self.appdir / "kaspa-testnet-10").rmdir()
+        (self.appdir / self.manifest["profile"]["data_dir"]).mkdir()
+        self.assertEqual(self.errors(), [])
+
+    def test_7_exposure_matches_topology(self):
+        self.assertRejects(7, "--rpclisten=0.0.0.0:16110", node=self.node + ["--rpclisten=0.0.0.0:16110"])
+        self.assertRejects(7, "--rpclisten-borsh=public", node=self.node + ["--rpclisten-borsh=public"])
+        self.assertRejects(7, "public address", env={**self.env, "KASPAD_HOST_1": "8.8.8.8:16110",
+                                                     "KASPAD_RPC_ADDRESS": "8.8.8.8:16110"})
+        # The repository's multi-instance bridge example binds Stratum on every interface.
+        self.assertRejects(7, "stratum_port ':5559'", bridge=ROOT / "bridge/config.yaml")
+        private = self.tmp / "bridge.yaml"
+        private.write_text('kaspad_address: "127.0.0.1:16110"\ninstances:\n  - stratum_port: "10.0.0.5:5555"\n')
+        self.assertEqual(self.errors(bridge=private), [])
+
+    def test_8_secrets_stay_private_and_unprinted(self):
+        path = self.tmp / "loose.env"
+        path.write_text("".join(f"{k}={v}\n" for k, v in self.env.items()))
+        path.chmod(0o644)
+        self.assertTrue(any(e.startswith("8:") for e in preflight.read_env(path)[1]))
+        self.assertRejects(8, "command line", node=self.node + [f"--addpeer=postgres://u:{SECRET}@h"])
+        bad = {**self.env, "ADDRESS_PROFILE": "", "SQL_URI": f"postgresql://other:{SECRET}@10.0.0.9/db"}
+        result = self.cli(bad)
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn(SECRET, result.stdout + result.stderr)
+        result = self.cli(self.env, "--static-only")  # live DB failure path is covered in LiveTest
+        self.assertNotIn(SECRET, result.stdout + result.stderr)
+
+    def test_9_development_overrides_are_never_silent(self):
+        for name, env, node in (("rate-limit-disabled", {"RATE_LIMIT_ENABLED": "false"}, []),
+                                ("cors-wildcard", {"CORS_ALLOWED_ORIGINS": "*"}, []),
+                                ("unsafe-rpc", {}, ["--unsaferpc"]),
+                                ("unsynced-mining", {}, ["--enable-unsynced-mining"]),
+                                ("example-db-password", {"DATABASE_URL": "postgresql://qaspa:qaspa@127.0.0.1/q"}, [])):
+            with self.subTest(name):
+                self.assertRejects(9, name, env={**self.env, **env}, node=self.node + node)
+                self.assertEqual(self.errors(env={**self.env, **env}, node=self.node + node, allowed=[name]), [])
+        self.manifest["release_class"] = "public"
+        self.assertRejects(9, "unsafe-rpc", node=self.node + ["--unsaferpc"], allowed=["unsafe-rpc"])
+        self.assertRejects(9, "preallocation", node=self.node + ["--num-prealloc-utxos=10"])
+
+    def test_tampered_bundle_fails_before_configuration(self):
+        self.put("built-cli/kaspad", b"\x7fELF tampered")
+        result = self.cli(self.env, "--static-only")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("SHA-256 mismatch: built-cli/kaspad", result.stderr)
+
+
+class LiveTest(PreflightFixture):
+    def test_unreachable_node_fails_before_database(self):
+        result = self.cli(self.env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"3: node RPC 127.0.0.1:{self.port} is unreachable", result.stderr)
+        self.assertNotIn("PREFLIGHT=PASS", result.stdout)
+
+    def test_node_identity(self):
+        block = {"block": {"header": {"parents": []}, "verboseData": {"hash": GENESIS}}}
+        self.assertEqual(preflight.check_node_identity(self.manifest, {"networkName": "kaspa-devnet"}, block),
+                         "kaspa-devnet")
+        for dag, genesis in (({"networkName": "kaspa-devnet"}, {"error": {"message": "not found"}}),
+                             ({"networkName": "kaspa-devnet"},
+                              {"block": {"header": {"parents": [{"parentHashes": ["00"]}]},
+                                         "verboseData": {"hash": GENESIS}}}),
+                             ({"error": {"message": "x"}}, block)):
+            with self.assertRaisesRegex(preflight.Failed, "^3:"):
+                preflight.check_node_identity(self.manifest, dag, genesis)
+
+    def test_schema_version(self):
+        expected = self.manifest["db_schema"]["version"]
+        preflight.check_schema(self.manifest, None)
+        preflight.check_schema(self.manifest, expected)
+        for version, text in ((expected + 1, "newer"), (expected - 1, "older")):
+            with self.assertRaisesRegex(preflight.Failed, text):
+                preflight.check_schema(self.manifest, version)
+
+    def test_index_identity_and_history(self):
+        bound = {"network_name": "kaspa-devnet", "history_start_hash": GENESIS, "history_from_genesis": "true",
+                 "vspc_last_start_hash": "ab" * 32}
+        preflight.check_index(self.manifest, "kaspa-devnet", {}, False, False, GENESIS)
+        preflight.check_index(self.manifest, "kaspa-devnet", bound, True, True, "cd" * 32)
+        for args, text in ((({}, True, False, GENESIS), "^5: existing index rows"),
+                           (({}, False, False, "cd" * 32), "^10: source history"),
+                           (({**bound, "history_from_genesis": ""}, True, True, GENESIS), "^5: incomplete"),
+                           (({**bound, "network_name": "kaspa-simnet"}, True, True, GENESIS), "^5: index belongs"),
+                           (({**bound, "history_start_hash": "ef" * 32}, True, True, GENESIS), "^5: .*another Genesis"),
+                           (({**bound, "history_from_genesis": "false", "history_start_hash": "ef" * 32},
+                             True, True, GENESIS), "^10: index does not cover"),
+                           ((bound, True, False, GENESIS), "^5: source does not know the index cursor")):
+            with self.subTest(text), self.assertRaisesRegex(preflight.Failed, text):
+                preflight.check_index(self.manifest, "kaspa-devnet", *args)
+
+
+@unittest.skipUnless(os.getenv("PREFLIGHT_TEST_DATABASE_URL"), "PREFLIGHT_TEST_DATABASE_URL is not set")
+class PostgresTest(PreflightFixture):
+    def setUp(self):
+        super().setUp()
+        import psycopg2
+        self.url = os.environ["PREFLIGHT_TEST_DATABASE_URL"]
+        self.conn = psycopg2.connect(self.url)
+        self.conn.autocommit = True
+        self.addCleanup(self.conn.close)
+        self.sql("DROP TABLE IF EXISTS goose_db_version, vars, blocks")
+        self.addCleanup(self.sql, "DROP TABLE IF EXISTS goose_db_version, vars, blocks")
+
+    def sql(self, statement, *args):
+        with self.conn.cursor() as cur:
+            cur.execute(statement, args)
+
+    def test_fresh_and_bound_database_read_only(self):
+        self.assertEqual(preflight.database_state(self.url), (None, None, None))
+        self.sql("CREATE TABLE goose_db_version (version_id bigint, is_applied boolean)")
+        self.sql("CREATE TABLE vars (key text PRIMARY KEY, value text)")
+        self.sql("CREATE TABLE blocks (hash text)")
+        expected = self.manifest["db_schema"]["version"]
+        self.sql("INSERT INTO goose_db_version SELECT generate_series(0, %s), true", expected + 1)
+        self.sql("INSERT INTO vars VALUES ('network_name', 'kaspa-devnet'), ('history_from_genesis', 'true')")
+        version, metadata, has_rows = preflight.database_state(self.url)
+        self.assertEqual((version, has_rows), (expected + 1, False))
+        self.assertEqual(metadata, {"network_name": "kaspa-devnet", "history_from_genesis": "true"})
+        with self.assertRaisesRegex(preflight.Failed, "newer than this bundle"):
+            preflight.check_schema(self.manifest, version)
+        with self.assertRaisesRegex(preflight.Failed, "^5: incomplete"):
+            preflight.check_index(self.manifest, "kaspa-devnet", metadata, has_rows, False, GENESIS)
+        # The preflight session is read-only even if a future check tried to write.
+        import psycopg2
+        conn = psycopg2.connect(self.url, options="-c default_transaction_read_only=on")
+        self.addCleanup(conn.close)
+        with self.assertRaises(psycopg2.errors.ReadOnlySqlTransaction), conn.cursor() as cur:
+            cur.execute("DELETE FROM vars")
+
+    def test_unreachable_database_redacts_password(self):
+        with self.assertRaises(preflight.Failed) as caught:
+            preflight.database_state(self.env["DATABASE_URL"])
+        self.assertIn("4: PostgreSQL postgresql://qaspa:***@", str(caught.exception))
+        self.assertNotIn(SECRET, str(caught.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+
+class BridgeYamlTest(PreflightFixture):
+    def check_bridge(self, source):
+        path = self.tmp / "bridge.yaml"
+        path.write_text(source)
+        return self.errors(bridge=path)
+
+    def test_single_instance_plain_and_quoted_public_stratum_binds_are_rejected(self):
+        for source in (
+            "stratum_port: 0.0.0.0:5555\n",
+            "stratum_port: '0.0.0.0:5555'\n",
+            'stratum_port: "0.0.0.0:5555"\n',
+        ):
+            errors = self.check_bridge(source)
+            self.assertTrue(any(e.startswith("7:") and "stratum_port" in e for e in errors), errors)
+
+    def test_omitted_single_instance_port_applies_the_public_bridge_default(self):
+        errors = self.check_bridge("kaspad_address: 127.0.0.1:16110\n")
+        self.assertTrue(any(e.startswith("7:") and "stratum_port" in e for e in errors), errors)
+
+    def test_multi_instance_flow_mapping_and_prometheus_binds_are_checked(self):
+        errors = self.check_bridge(
+            "instances: [{stratum_port: '127.0.0.1:5555', min_share_diff: 1, prom_port: ':2118'}]\n"
+        )
+        self.assertTrue(any(e.startswith("7:") and "prom_port" in e for e in errors), errors)
+        errors = self.check_bridge(
+            "instances: [{stratum_port: '0.0.0.0:5555', min_share_diff: 1}]\n"
+        )
+        self.assertTrue(any(e.startswith("7:") and "stratum_port" in e for e in errors), errors)
+
+    def test_dashboard_and_health_check_effective_binds_are_checked(self):
+        for source, label in (
+            ("web_dashboard_port: '0.0.0.0:3030'\nstratum_port: '127.0.0.1:5555'\n", "web_dashboard_port"),
+            ("health_check_port: '0.0.0.0:8081'\nstratum_port: '127.0.0.1:5555'\n", "health_check_port"),
+        ):
+            errors = self.check_bridge(source)
+            self.assertTrue(any(e.startswith("7:") and label in e for e in errors), errors)
+
+    def test_malformed_yaml_is_rejected_without_network_checks(self):
+        errors = self.check_bridge("instances: [\n")
+        self.assertTrue(any(e.startswith("7:") and "malformed YAML" in e for e in errors), errors)
+
+    def test_private_single_and_multi_instance_binds_are_accepted(self):
+        for source in (
+            "stratum_port: '127.0.0.1:5555'\nweb_dashboard_port: '127.0.0.1:3030'\n",
+            "instances: [{stratum_port: '10.0.0.5:5555', min_share_diff: 1, prom_port: '127.0.0.1:2118'}]\n",
+            "health_check_port: '127.0.0.1:8081'\nstratum_port: '127.0.0.1:5555'\n",
+        ):
+            self.assertEqual(self.check_bridge(source), [])

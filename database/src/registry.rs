@@ -49,6 +49,9 @@ pub enum DatabaseStorePrefixes {
     // Stores a succinct pruning proof descriptor
     PruningProofDescriptor = 33,
 
+    // Authenticated T32 nodes, root ownership and resumable reclamation (known T32 profile only).
+    UtxoTree = 34,
+
     // ---- Ghostdag Proof
     TempGhostdag = 40,
     TempGhostdagCompact = 41,

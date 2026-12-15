@@ -4,10 +4,11 @@ import os
 import signal
 import threading
 
-from BlocksProcessor import BlocksProcessor
+from SourceFollower import SourceFollower, SOURCE_ERRORS
+from config import config
 from TxAddrMappingUpdater import TxAddrMappingUpdater
 from VirtualChainProcessor import VirtualChainProcessor
-from dbsession import require_schema
+from dbsession import require_schema, hold_writer_lock
 from helper import KeyValueStore
 from kaspad.KaspadMultiClient import KaspadMultiClient
 
@@ -26,6 +27,7 @@ _logger = logging.getLogger(__name__)
 
 # the schema comes from the API migrations; do not create a divergent one here
 _logger.info(f'Database schema version {require_schema()}.')
+hold_writer_lock()
 
 kaspad_hosts = []
 
@@ -40,59 +42,83 @@ if not kaspad_hosts:
 
 # create Kaspad client
 client = KaspadMultiClient(kaspad_hosts)
-task_runner = None
 shutdown_event = threading.Event()
 
 
-client.identity = KeyValueStore.chain_identity
+client.identity = KeyValueStore.anchor
+client.stored_block = KeyValueStore.block_stored
+client.expected_genesis = os.getenv("EXPECTED_GENESIS_HASH", "").strip().lower()
 
 
-async def main():
+tx_addr_mapping_updater = TxAddrMappingUpdater()
+tx_addr_mapping_updater.shutdown_event = shutdown_event
+
+
+def start_mapper():
+    threading.Thread(target=tx_addr_mapping_updater.loop, daemon=True, name="TxAddrMappingUpdater").start()
+
+
+def require_projections():
+    """
+    Balances, supply and address history are read from the derived utxos and address_tx tables, and the coverage
+    claims (current_funds, address_history) assume both follow acceptance. With either projection disabled, acceptance
+    would move the cursor past rows those tables never get (and enabling it later does not rebuild them), so refuse
+    the configuration before anything is written.
+    """
+    disabled = [name for name, enabled in (("ENABLE_UTXO_TABLE", config.ENABLE_UTXO_TABLE),
+                                           ("ENABLE_ADDRESS_TX", config.ENABLE_ADDRESS_TX)) if not enabled]
+    if disabled:
+        raise RuntimeError(f"{', '.join(disabled)} must be true: the index serves balances and address history from "
+                           "these projections")
+
+
+async def main(start_workers=start_mapper):
+    """
+    No worker that writes the database (the address mapper, the raw and acceptance loops) starts before the persisted
+    binding is validated against this configuration: a refused start leaves the index exactly as it was.
+    """
+    require_projections()
     # Reject legacy/partial metadata before the first node request or any identity write.
     identity = KeyValueStore.chain_identity()
+    # Check the durable expected Genesis for full and partial history before any endpoint is selected.
+    # A pruned endpoint need not serve Genesis, but the existing index must still be bound to the configured one.
+    expected = client.expected_genesis
+    KeyValueStore.verify_expected_genesis(expected)
+    if identity is not None:
+        # the binding is valid for this configuration: map the stored backlog while no node is verified yet
+        start_workers()
     await client.initialize_all()
-    while not any(k.is_synced and k.is_utxo_indexed for k in client.kaspads):
-        _logger.info('No synced indexed node yet. Waiting...')
-        await asyncio.sleep(60)
+    while client.status:  # no endpoint verified against the bound identity (or, unbound, none synced and indexed)
+        _logger.info(f'No verified synced indexed node yet ({client.status}). Waiting...')
+        if identity is not None:
+            KeyValueStore.set_coverage("acceptance", f"source_{client.status}")
+        # wait for a verified endpoint, but stop on SIGTERM/SIGINT (the loop's own handlers are not installed yet)
+        for _ in range(60):
+            if shutdown_event.is_set():
+                _logger.info("Shutdown requested while no endpoint was usable; nothing was indexed.")
+                return
+            await asyncio.sleep(1)
         await client.initialize_all()
 
-    expected_genesis = os.getenv("EXPECTED_GENESIS_HASH", "").strip().lower()
+    expected_genesis = client.expected_genesis
     if identity is None:
         # Choose the history start and verify the expected genesis on the same node.
-        network, start_hash, from_genesis = await client.bootstrap_identity(expected_genesis)
-        KeyValueStore.initialize_chain_identity(network, start_hash, from_genesis)
+        network, start_hash, from_genesis, target_daa = await client.bootstrap_identity(expected_genesis)
+        KeyValueStore.initialize_chain_identity(network, start_hash, from_genesis, target_daa, expected_genesis=expected_genesis)
+        start_workers()  # the mapper runs only on an index with an established identity
         # All subsequent failovers must match the identity just committed.
         await client.initialize_all()
     else:
         _, start_hash = identity
-    await client.verify_expected_genesis(expected_genesis)
+    # bootstrap_identity verified the genesis; a bound index verifies every endpoint in initialize_all
 
     _logger.info(f"Start hash: {start_hash}, network: {KeyValueStore.get('network_name')}")
 
-    # create instances of blocksprocessor and virtualchainprocessor
-    bp = BlocksProcessor(client)
+    # the raw loop (BlocksProcessor) and acceptance (VirtualChainProcessor); acceptance runs after each raw commit and
+    # idle poll, and wake-ups during a running pass are coalesced, not dropped. The follower restarts the raw loop from
+    # the durable cursor after the verified source is lost and a verified endpoint is back (bounded backoff).
     vcp = VirtualChainProcessor(client, start_hash)
-
-    async def handle_blocks_commited(e):
-        """
-        this function is executed, when a new cluster of blocks were added to the database
-        """
-        global task_runner
-        if task_runner and not task_runner.done():
-            return
-
-        _logger.debug('Update is_accepted for TXs.')
-
-        async def run_with_error_handling():
-            try:
-                await vcp.yield_to_database()
-            except Exception as ex:
-                _logger.exception(f'Error in yield_to_database: {ex}')
-
-        task_runner = asyncio.create_task(run_with_error_handling())
-
-    # set up event to fire after adding new blocks
-    bp.on_commited += handle_blocks_commited
+    follower = SourceFollower(client, vcp)
 
     # SIGTERM/SIGINT: stop polling, store the queued partial cluster and apply acceptance once more, then exit.
     # (signal.signal handlers alone only set the thread's event; the asyncio loop never stopped.)
@@ -109,18 +135,23 @@ async def main():
 
     # The restart harness waits for this process to install its handlers before sending TERM/KILL.
     _logger.info("Indexer loop ready.")
-    # start blocks processor working concurrent
     try:
-        await bp.loop(start_hash)
+        await follower.run(start_hash)
     except asyncio.CancelledError:
-        if bp.blocks_to_add:
+        bp = follower.bp
+        if bp is not None and bp.blocks_to_add:
             await bp.commit_all()
-        if task_runner and not task_runner.done():
-            await task_runner
-        await vcp.yield_to_database()
+        if vcp._task and not vcp._task.done():
+            await vcp._task
+        try:
+            await vcp.yield_to_database()
+        except SOURCE_ERRORS:  # stopped while no verified source answers: nothing more to apply
+            _logger.info('No verified source for a final acceptance pass.')
         _logger.info('Shutdown complete.')
     except Exception:
         _logger.exception('Exception occured and script crashed..')
+        if client.status:  # readiness must not outlive the source the index was following
+            KeyValueStore.set_coverage("acceptance", f"source_{client.status}")
         raise
 
 
@@ -133,10 +164,6 @@ if __name__ == '__main__':
     signal.signal(signal.SIGTERM, signal_handler)
     signal.signal(signal.SIGINT, signal_handler)
 
-    tx_addr_mapping_updater = TxAddrMappingUpdater()
-    tx_addr_mapping_updater.shutdown_event = shutdown_event
-
-
     # custom exception hook for thread
     def custom_hook(args):
         global tx_addr_mapping_updater
@@ -146,18 +173,14 @@ if __name__ == '__main__':
 
         # check if TxAddrMappingUpdater
         if thread.name == 'TxAddrMappingUpdater' and not shutdown_event.is_set():
-            p = threading.Thread(target=tx_addr_mapping_updater.loop, daemon=True, name="TxAddrMappingUpdater")
-            p.start()
+            start_mapper()  # it ran, so the binding was validated
             raise Exception("TxAddrMappingUpdater thread crashed.")
 
 
     # set the exception hook
     threading.excepthook = custom_hook
 
-    # run TxAddrMappingUpdater
-    # will be rerun
-    _logger.info('Starting updater thread now.')
-    threading.Thread(target=tx_addr_mapping_updater.loop, daemon=True, name="TxAddrMappingUpdater").start()
+    # main() starts TxAddrMappingUpdater once the persisted binding is validated (the hook above restarts it)
     _logger.info('Starting main thread now.')
 
     try:

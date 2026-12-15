@@ -1,0 +1,103 @@
+{
+  "address_version": 3,
+  "commitment_bytes": 32,
+  "profiles": [
+    {
+      "addresses": [
+        {
+          "address": "qaspa-dev11qvqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqz7h6lh",
+          "commitment_hex": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "address": "qaspa-dev11qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswsnz4mz",
+          "commitment_hex": "0707070707070707070707070707070707070707070707070707070707070707"
+        },
+        {
+          "address": "qaspa-dev11q0llllllllllllllllllllllllllllllllllllllllllllllllll7k5rda5",
+          "commitment_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        }
+      ],
+      "chain_id": "3962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d",
+      "genesis_hash": "1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8",
+      "hrp": "qaspa-dev1",
+      "network_id": "devnet",
+      "prefix_discriminant": 6,
+      "profile": "pq-devnet-1"
+    },
+    {
+      "addresses": [
+        {
+          "address": "qaspa-t32d11qvqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqjls6n4",
+          "commitment_hex": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "address": "qaspa-t32d11qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswqj94hq",
+          "commitment_hex": "0707070707070707070707070707070707070707070707070707070707070707"
+        },
+        {
+          "address": "qaspa-t32d11q0llllllllllllllllllllllllllllllllllllllllllllllllll7x4yd3k",
+          "commitment_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        }
+      ],
+      "chain_id": "72be3bf4d64e0f902b93f8d5e42dbf2583147b0e2e2a82fa0a1a02d5d2b99166",
+      "genesis_hash": "38a51038d24a010826a6cf7cd714545759d08b5e3546aa4cc6e85884f3dbc9ef",
+      "hrp": "qaspa-t32d1",
+      "network_id": "devnet-32",
+      "prefix_discriminant": 7,
+      "profile": "pq-t32-devnet-1"
+    },
+    {
+      "addresses": [
+        {
+          "address": "qaspa-test11qvqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq5nxehv",
+          "commitment_hex": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "address": "qaspa-test11qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswx7nkne",
+          "commitment_hex": "0707070707070707070707070707070707070707070707070707070707070707"
+        },
+        {
+          "address": "qaspa-test11q0llllllllllllllllllllllllllllllllllllllllllllllllll7qejw40",
+          "commitment_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        }
+      ],
+      "chain_id": "22a8d0aeffa5030e8120b13e0acfd9eeed8b9496c91d6451eedf4085e66c5b21",
+      "genesis_hash": "a8f7f78e8ab9724cd29624143ae29e02cf98d9046c24cd670214a9739ae7e2a8",
+      "hrp": "qaspa-test1",
+      "network_id": "testnet-1",
+      "prefix_discriminant": 8,
+      "profile": "pq-testnet-1"
+    }
+  ],
+  "reject": [
+    {
+      "reason": "unsupported future instance",
+      "text": "qaspa-test21qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qursw9nc5xy"
+    },
+    {
+      "reason": "wrong version",
+      "text": "qaspa-t32d11qgrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qursw6ds25h"
+    },
+    {
+      "reason": "old checksum",
+      "text": "qaspa-t32d11qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qursw4w4ejz"
+    },
+    {
+      "reason": "nonzero padding",
+      "text": "qaspa-t32d11qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurs0ay3q2j"
+    },
+    {
+      "reason": "mixed case",
+      "text": "Qaspa-t32d11qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswqj94hq"
+    },
+    {
+      "reason": "extra symbol",
+      "text": "qaspa-t32d11qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswqj94hqq"
+    },
+    {
+      "reason": "colon lookalike",
+      "text": "qaspa-t32d1:qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswqj94hq"
+    }
+  ],
+  "revision": "pq-address-profiles-v1-r1"
+}

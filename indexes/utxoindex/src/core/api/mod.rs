@@ -51,10 +51,10 @@ pub trait UtxoIndexApi: Send + Sync + Debug {
     /// 2) due to potential sync-gaps is_synced is unreliable while consensus is actively resolving virtual states.  
     fn is_synced(&self) -> UtxoIndexResult<bool>;
 
-    /// Update the utxoindex with the given utxo_diff, and tips.
+    /// Update the utxoindex with the given diff and tips only within its bound reset generation.
     ///
     /// Note: Use a write lock when accessing this method
-    fn update(&mut self, utxo_diff: Arc<UtxoDiff>, tips: Arc<Vec<Hash>>) -> UtxoIndexResult<UtxoChanges>;
+    fn update(&mut self, utxo_diff: Arc<UtxoDiff>, tips: Arc<Vec<Hash>>, utxo_set_generation: u64) -> UtxoIndexResult<UtxoChanges>;
 
     /// Resync the utxoindex from the consensus db
     ///
@@ -94,8 +94,13 @@ impl UtxoIndexProxy {
             .map_err(|e| StoreError::DataInconsistency(format!("utxoindex task join error: {e}")))?
     }
 
-    pub async fn update(self, utxo_diff: Arc<UtxoDiff>, tips: Arc<Vec<Hash>>) -> UtxoIndexResult<UtxoChanges> {
-        spawn_blocking(move || self.inner.write().update(utxo_diff, tips))
+    pub async fn update(
+        self,
+        utxo_diff: Arc<UtxoDiff>,
+        tips: Arc<Vec<Hash>>,
+        utxo_set_generation: u64,
+    ) -> UtxoIndexResult<UtxoChanges> {
+        spawn_blocking(move || self.inner.write().update(utxo_diff, tips, utxo_set_generation))
             .await
             .map_err(|e| StoreError::DataInconsistency(format!("utxoindex task join error: {e}")))?
     }
@@ -161,7 +166,12 @@ mod tests {
             unimplemented!("not needed for this test")
         }
 
-        fn update(&mut self, _utxo_diff: Arc<UtxoDiff>, _tips: Arc<Vec<Hash>>) -> UtxoIndexResult<UtxoChanges> {
+        fn update(
+            &mut self,
+            _utxo_diff: Arc<UtxoDiff>,
+            _tips: Arc<Vec<Hash>>,
+            _utxo_set_generation: u64,
+        ) -> UtxoIndexResult<UtxoChanges> {
             unimplemented!("not needed for this test")
         }
 

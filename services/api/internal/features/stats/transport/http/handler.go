@@ -110,7 +110,7 @@ func (h *Handler) GetHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	httpserver.JSON(w, http.StatusOK, history)
+	httpserver.JSON(w, http.StatusOK, MetricHistoryToDTO(history))
 }
 
 // parsePeriodOrDates parses period shortcut or from/to dates.

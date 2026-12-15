@@ -3,10 +3,15 @@
 //! persisted payment state. No wallet storage/H3 claim.
 
 use crate::common::daemon::{ClientManager, Daemon};
+use crate::profile_evidence;
 use kaspa_addresses::{Address, Prefix, Version};
+use kaspa_consensus::processes::coinbase::CoinbaseManager;
 use kaspa_consensus_core::{
     api::args::TransactionValidationArgs,
-    config::params::{Params, pq_devnet_params},
+    block::{TemplateBuildMode, TemplateTransactionSelector},
+    blockstatus::BlockStatus,
+    coinbase::MinerData,
+    config::params::{Params, PqProfile, pq_devnet_params},
     constants::PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE,
     hashing::sighash::pq_payment_signing_message,
     header::Header,
@@ -19,22 +24,24 @@ use kaspa_grpc_client::GrpcClient;
 use kaspa_hashes::Hash;
 use kaspa_mldsa::{PaymentKey, payment_commitment};
 use kaspa_notify::scope::UtxosChangedScope;
-use kaspa_rpc_core::{RpcBlockColor, RpcRawBlock, RpcUtxosByAddressesEntry, api::rpc::RpcApi};
+use kaspa_rpc_core::{RpcBlockColor, RpcRawBlock, RpcTransactionOutpoint, RpcUtxosByAddressesEntry, api::rpc::RpcApi};
 use kaspa_txscript::{pay_to_address_script, pq_signature_script, script_class::ScriptClass};
 use kaspa_utils::networking::ContextualNetAddress;
 use kaspa_wallet_core::tx::{MassCalculator, PqPaymentSigner, SignerT};
 use kaspa_wrpc_server::address::WrpcNetAddress;
 use kaspad_lib::args::Args;
 use std::{
+    collections::{HashMap, HashSet},
     future::Future,
+    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 fn isolated_daemon(mut args: Args) -> Daemon {
     Daemon::fill_args_with_random_ports(&mut args);
-    // The common harness binds wildcard interfaces. Keep this qualification
-    // pair's unsafe RPC and P2P listeners on loopback, preserving random ports.
+    // Explicitly retain loopback for this qualification pair's unsafe RPC and P2P
+    // listeners even if the shared harness defaults change, preserving random ports.
     for listener in [&mut args.rpclisten, &mut args.listen] {
         let address = listener.as_mut().expect("the harness must allocate an explicit listener");
         *address = ContextualNetAddress::loopback().with_port(address.normalize(0).port);
@@ -63,7 +70,26 @@ where
 }
 
 fn address(key: &PaymentKey) -> Address {
-    Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &payment_commitment(key.public_key().as_bytes()).unwrap()).unwrap()
+    address_for_profile(PqProfile::Devnet1, key)
+}
+
+fn address_for_profile(profile: PqProfile, key: &PaymentKey) -> Address {
+    Address::try_new(profile.prefix(), Version::PubKeyMLDSAHash, &payment_commitment(key.public_key().as_bytes()).unwrap()).unwrap()
+}
+
+fn profile_args(profile: PqProfile) -> Args {
+    Args {
+        pq_devnet: profile == PqProfile::Devnet1,
+        pq_t32_devnet: profile == PqProfile::T32Devnet1,
+        pq_testnet: profile == PqProfile::Testnet1,
+        utxoindex: true,
+        unsafe_rpc: true,
+        enable_unsynced_mining: true,
+        disable_dns_seeding: true,
+        disable_upnp: true,
+        outbound_target: 0,
+        ..Default::default()
+    }
 }
 
 fn unsigned_payment(funding: &[RpcUtxosByAddressesEntry], outputs: Vec<TransactionOutput>, params: &Params) -> SignableTransaction {
@@ -122,6 +148,116 @@ async fn mine_payments(client: &GrpcClient, peer: &GrpcClient, payout: &Address,
         .await;
     }
     hash
+}
+
+/// This public-profile fixture needs roughly 600,000 nonce checks per block on average.
+/// The controlled pilot's one-million-nonce limit would randomly fail about 19% of blocks.
+/// Keep searching the ordinary template without changing its timestamp, target or consensus params.
+struct PublicMiningProgress {
+    deadline: Instant,
+    blocks: u64,
+    nonce_checks: u64,
+    search_elapsed: Duration,
+}
+
+async fn mine_public_payment_block(
+    client: &GrpcClient,
+    peer: &GrpcClient,
+    payout: &Address,
+    expected_transaction: Option<Hash>,
+    progress: &mut PublicMiningProgress,
+) -> Hash {
+    assert!(progress.blocks < 1_020, "bounded public maturity/payment scenario mined too many blocks");
+    let mut block = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let candidate = client.get_block_template(payout.clone(), vec![]).await.unwrap().block;
+            if expected_transaction.is_none_or(|expected| {
+                candidate.transactions.iter().any(|tx| Transaction::try_from(tx.clone()).unwrap().id() == expected)
+            }) {
+                break candidate;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("public-profile payment did not reach an ordinary mining template");
+    // This linear scenario stays below the minimum sampled DAA window. Neither
+    // easier bits nor the pilot's shortened maturity may silently substitute for the public profile.
+    assert_eq!(block.header.bits, 0x1e1b_f647);
+    for transaction in &block.transactions {
+        assert!(
+            transaction
+                .outputs
+                .iter()
+                .all(|output| { ScriptClass::from_script(&output.script_public_key) == ScriptClass::PubKeyMLDSAHash })
+        );
+    }
+    let header = Header::try_from(&block.header).unwrap();
+    let deadline = progress.deadline.min(Instant::now() + Duration::from_secs(120));
+    let (nonce, checks, elapsed) = tokio::task::spawn_blocking(move || {
+        let started = Instant::now();
+        let state = kaspa_pow::State::new(&header);
+        let mut nonce = 0u64;
+        loop {
+            // A cancelled async test must not leave an unbounded blocking miner behind.
+            // This wall-time bound is a harness limit, never an alternate PoW rule.
+            if nonce & 0xfff == 0 {
+                assert!(Instant::now() < deadline, "public-profile PoW search exceeded its wall-time budget");
+            }
+            if state.check_pow(nonce).0 {
+                return (nonce, nonce.checked_add(1).unwrap(), started.elapsed());
+            }
+            nonce = nonce.checked_add(1).expect("public-profile nonce space exhausted");
+        }
+    })
+    .await
+    .expect("bounded public-profile mining worker failed");
+    block.header.nonce = nonce;
+    let solved = Header::try_from(&block.header).unwrap();
+    assert!(kaspa_pow::State::new(&solved).check_pow(solved.nonce).0);
+    let hash = solved.hash;
+    let report = client.submit_block(block, false).await.unwrap().report;
+    assert!(report.is_success(), "public-profile ordinary block admission rejected solved block: {report:?}");
+    for rpc in [client, peer] {
+        eventually(
+            || async { rpc.get_block_dag_info().await.unwrap().sink == hash },
+            "public-profile solved block did not become both peers' sink",
+        )
+        .await;
+    }
+    progress.blocks += 1;
+    progress.nonce_checks += checks;
+    progress.search_elapsed += elapsed;
+    if progress.blocks.is_multiple_of(100) {
+        eprintln!(
+            "PQ_TESTNET_MINING_PROGRESS blocks={} nonce_checks={} search_ms={} daa={}",
+            progress.blocks,
+            progress.nonce_checks,
+            progress.search_elapsed.as_millis(),
+            client.get_block_dag_info().await.unwrap().virtual_daa_score
+        );
+    }
+    hash
+}
+
+async fn verify_public_payment_history(client: &GrpcClient, start: Hash, containing_block: Hash, expected: &Transaction) -> Hash {
+    let block = client.get_block(containing_block, true).await.unwrap();
+    let observed =
+        block.transactions.into_iter().map(|tx| Transaction::try_from(tx).unwrap()).find(|tx| tx.id() == expected.id()).unwrap();
+    assert_eq!(kaspa_consensus_core::hashing::tx::hash(&observed), kaspa_consensus_core::hashing::tx::hash(expected));
+    let history = client.get_virtual_chain_from_block(start, true, None).await.unwrap();
+    assert!(history.removed_chain_block_hashes.is_empty());
+    assert!(history.added_chain_block_hashes.contains(&containing_block));
+    let expected_id = expected.id();
+    let accepting_blocks = history
+        .accepted_transaction_ids
+        .iter()
+        .flat_map(|entry| {
+            entry.accepted_transaction_ids.iter().filter(move |id| **id == expected_id).map(move |_| entry.accepting_block_hash)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(accepting_blocks.len(), 1, "payment must appear exactly once in actual accepted-ID history");
+    accepting_blocks[0]
 }
 
 async fn wait_for_utxo(client: &GrpcClient, owner: &Address, transaction_id: Hash) -> RpcUtxosByAddressesEntry {
@@ -185,13 +321,15 @@ async fn verify_payment_checkpoint(
             }
             let actual = client.get_utxos_by_addresses(addresses.to_vec()).await.unwrap();
             let after = client.get_block_dag_info().await.unwrap();
+            let actual_by_outpoint = actual.iter().map(|entry| (entry.outpoint, entry)).collect::<HashMap<_, _>>();
             after.sink == sink
                 && after.virtual_daa_score == before.virtual_daa_score
                 && actual.len() == expected.1.len()
+                && actual_by_outpoint.len() == actual.len()
                 && expected.1.iter().all(|entry| {
-                    actual.iter().any(|other| {
-                        other.outpoint == entry.outpoint && other.address == entry.address && other.utxo_entry == entry.utxo_entry
-                    })
+                    actual_by_outpoint
+                        .get(&entry.outpoint)
+                        .is_some_and(|other| other.address == entry.address && other.utxo_entry == entry.utxo_entry)
                 })
         },
         "indexed payment outpoints/amounts/entry metadata did not converge at the recorded sink",
@@ -381,16 +519,23 @@ async fn qualify_payment_shape_matrix(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pq_payment_two_node_relay_and_spend() {
-    let mut qualification = Box::pin(run_core_payment(false));
+    let mut qualification = Box::pin(run_core_payment(PqProfile::Devnet1, false));
     let completed = tokio::time::timeout(Duration::from_secs(180), qualification.as_mut()).await;
     assert!(completed.is_ok(), "controlled PQ payment scenario timed out");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pq_payment_three_node_relay_and_reopen() {
-    let mut qualification = Box::pin(run_core_payment(true));
+    let mut qualification = Box::pin(run_core_payment(PqProfile::Devnet1, true));
     let completed = tokio::time::timeout(Duration::from_secs(180), qualification.as_mut()).await;
     assert!(completed.is_ok(), "controlled PQ payment scenario timed out");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pq_t32_payment_three_node_relay_and_reopen() {
+    let mut qualification = Box::pin(run_core_payment(PqProfile::T32Devnet1, true));
+    let completed = tokio::time::timeout(Duration::from_secs(180), qualification.as_mut()).await;
+    assert!(completed.is_ok(), "controlled T32 PQ payment scenario timed out");
 }
 
 async fn wait_for_mempool_ids(clients: &[&GrpcClient], expected: &[Hash]) {
@@ -416,34 +561,278 @@ async fn wait_for_mempool_ids(clients: &[&GrpcClient], expected: &[Hash]) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "real public target and 1000-DAA maturity; run explicitly from the retained release integration binary"]
+async fn pq_testnet_payment_maturity_peer_reopen_and_spend() {
+    // Keep the future owned until timeout unwinding so the existing daemon guard
+    // retains failed fixture directories. No changed consensus rules or synthetic clock.
+    const BUDGET: Duration = Duration::from_secs(60 * 60);
+    let mut qualification = Box::pin(run_public_payment_qualification(Instant::now() + BUDGET));
+    tokio::time::timeout(BUDGET, qualification.as_mut()).await.expect("public-profile qualification exceeded one hour");
+}
+
+async fn run_public_payment_qualification(deadline: Instant) {
+    use kaspa_consensus_core::utxo::state_commitment::StateCommitmentScheme;
+    const FEE: u64 = 100_000;
+    kaspa_alloc::init_allocator_with_default_settings();
+    kaspa_core::log::try_init_logger("warn");
+    let started = Instant::now();
+    let profile = PqProfile::Testnet1;
+    let params = profile.params();
+    assert_eq!(params.genesis.hash.to_string(), "a8f7f78e8ab9724cd29624143ae29e02cf98d9046c24cd670214a9739ae7e2a8");
+    assert_eq!(params.genesis.timestamp, 1_797_120_000_000);
+    assert_eq!(params.genesis.bits, 0x1e1b_f647);
+    assert_eq!(params.target_time_per_block(), 100);
+    assert_eq!(params.coinbase_maturity(), 1_000);
+    assert_eq!(params.utxo_commitment_scheme, StateCommitmentScheme::CanonicalT32V1);
+    assert!(!params.skip_proof_of_work);
+    assert!(params.dns_seeders.is_empty());
+    assert!(params.genesis.build_genesis_transactions().iter().all(|tx| tx.outputs.is_empty()));
+    assert!(
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() >= params.genesis.timestamp as u128
+    );
+    eprintln!("PQ_EFFECTIVE_PROFILE {}", profile_evidence::effective_profile(&params));
+    let chain = params.pq_chain_id.unwrap();
+    let args = Args { ram_scale: 0.25, async_threads: 2, ..profile_args(profile) };
+    let mut node = isolated_daemon(args.clone());
+    let mut peer = isolated_daemon(args);
+    let client = node.start().await;
+    let peer_client = peer.start().await;
+    let miner = PaymentKey::generate().unwrap();
+    let recipient = PaymentKey::generate().unwrap();
+    let miner_address = address_for_profile(profile, &miner);
+    let recipient_address = address_for_profile(profile, &recipient);
+    let addresses = [miner_address.clone(), recipient_address.clone()];
+    let miner_signer = PqPaymentSigner::new(chain, vec![miner]).unwrap();
+    let recipient_signer = PqPaymentSigner::new(chain, vec![recipient]).unwrap();
+    for rpc in [&client, &peer_client] {
+        let info = rpc.get_server_info().await.unwrap();
+        info.verify_pq_identity(Hash::from_bytes(chain), params.genesis.hash).unwrap();
+        assert!(info.has_utxo_index);
+        assert_eq!(rpc.get_block_dag_info().await.unwrap().sink, params.genesis.hash);
+        assert!(rpc.get_utxos_by_addresses(addresses.to_vec()).await.unwrap().is_empty());
+    }
+    peer_client.add_peer(format!("127.0.0.1:{}", node.p2p_port).try_into().unwrap(), false).await.unwrap();
+    eventually(
+        || async {
+            client.get_connected_peer_info().await.unwrap().peer_info.len() == 1
+                && peer_client.get_connected_peer_info().await.unwrap().peer_info.len() == 1
+        },
+        "public-profile loopback peer pair did not connect",
+    )
+    .await;
+    let mut mining = PublicMiningProgress { deadline, blocks: 0, nonce_checks: 0, search_elapsed: Duration::ZERO };
+    let first_block = mine_public_payment_block(&client, &peer_client, &miner_address, None, &mut mining).await;
+    let reward_block = mine_public_payment_block(&client, &peer_client, &miner_address, None, &mut mining).await;
+    let reward = Transaction::try_from(client.get_block(reward_block, true).await.unwrap().transactions[0].clone()).unwrap();
+    assert!(reward.is_coinbase());
+    let funding = wait_for_utxo(&client, &miner_address, reward.id()).await;
+    assert!(funding.utxo_entry.is_coinbase);
+    assert!(funding.utxo_entry.amount > 2 * FEE);
+    assert_eq!(funding.address.as_ref(), Some(&miner_address));
+    assert_eq!(funding.utxo_entry.script_public_key, pay_to_address_script(&miner_address).unwrap());
+    for rpc in [&client, &peer_client] {
+        let reward_info = rpc.get_block_reward_info(first_block).await.unwrap();
+        assert_eq!(reward_info.block_color, RpcBlockColor::Blue);
+        assert_eq!(reward_info.merging_chain_block_hash, Some(reward_block));
+        assert_eq!(reward_info.reward_amount, Some(funding.utxo_entry.amount));
+    }
+
+    let maturity_score = funding.utxo_entry.block_daa_score + params.coinbase_maturity();
+    let mut sink = reward_block;
+    loop {
+        let score = client.get_block_dag_info().await.unwrap().virtual_daa_score;
+        assert!(score < maturity_score, "linear mining skipped the exact pre-maturity boundary");
+        if score == maturity_score - 1 {
+            break;
+        }
+        sink = mine_public_payment_block(&client, &peer_client, &miner_address, None, &mut mining).await;
+    }
+    for rpc in [&client, &peer_client] {
+        assert!(rpc.get_server_info().await.unwrap().is_synced, "public-profile pair must be ready before payment relay");
+    }
+    let before = capture_payment_checkpoint(&client, sink, &addresses).await;
+    assert_eq!(before.0, maturity_score - 1);
+    verify_payment_checkpoint(&peer_client, sink, &addresses, &before).await;
+    let total = funding.utxo_entry.amount;
+    let payment_value = total / 2;
+    let payment = |value| {
+        miner_signer
+            .try_sign(
+                unsigned_payment(
+                    std::slice::from_ref(&funding),
+                    vec![
+                        TransactionOutput::new(value, pay_to_address_script(&recipient_address).unwrap()),
+                        TransactionOutput::new(total - value - FEE, pay_to_address_script(&miner_address).unwrap()),
+                    ],
+                    &params,
+                ),
+                std::slice::from_ref(&miner_address),
+            )
+            .unwrap()
+    };
+    // Distinct output values keep rejection caching from masking the later boundary acceptance.
+    let immature = payment(payment_value + 1);
+    let immature_id = immature.tx.id();
+    let rejection = client.submit_transaction((&immature.tx).into(), false).await.unwrap_err();
+    assert!(
+        rejection.to_string().contains("coinbase maturity period of 1000"),
+        "expected ordinary maturity rejection, got {rejection}"
+    );
+    wait_for_mempool_ids(&[&client, &peer_client], &[]).await;
+    for rpc in [&client, &peer_client] {
+        verify_payment_checkpoint(rpc, sink, &addresses, &before).await;
+    }
+    let boundary_sink = mine_public_payment_block(&client, &peer_client, &miner_address, None, &mut mining).await;
+    assert_eq!(client.get_block_dag_info().await.unwrap().virtual_daa_score, maturity_score);
+    assert_eq!(peer_client.get_block_dag_info().await.unwrap().virtual_daa_score, maturity_score);
+    let signed = payment(payment_value);
+    let payment_id = signed.tx.id();
+    assert_ne!(payment_id, immature_id);
+    let resources = MassCalculator::new(&params).assess_pq_transaction(&signed.as_verifiable()).unwrap();
+    assert_eq!(resources.fee, FEE);
+    assert_eq!(signed.tx.mass(), resources.contextual_masses.storage_mass);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(client.submit_transaction((&signed.tx).into(), false).await.unwrap(), payment_id);
+    wait_for_mempool_ids(&[&client, &peer_client], &[payment_id]).await;
+    // The peer mines the payment it learned through real relay, not through a copied RPC submission.
+    let containing_block = mine_public_payment_block(&peer_client, &client, &miner_address, Some(payment_id), &mut mining).await;
+    sink = mine_public_payment_block(&peer_client, &client, &miner_address, None, &mut mining).await;
+    let received = wait_for_utxo(&client, &recipient_address, payment_id).await;
+    assert_eq!(received.utxo_entry.amount, payment_value);
+    assert!(!received.utxo_entry.is_coinbase);
+    let change = wait_for_utxo(&client, &miner_address, payment_id).await;
+    assert_eq!(change.utxo_entry.amount, total - payment_value - FEE);
+    let checkpoint = capture_payment_checkpoint(&client, sink, &addresses).await;
+    assert!(checkpoint.1.iter().all(|entry| entry.outpoint != funding.outpoint));
+    verify_payment_checkpoint(&peer_client, sink, &addresses, &checkpoint).await;
+    let payment_accepting_block = verify_public_payment_history(&client, boundary_sink, containing_block, &signed.tx).await;
+    assert_eq!(
+        verify_public_payment_history(&peer_client, boundary_sink, containing_block, &signed.tx).await,
+        payment_accepting_block
+    );
+    wait_for_mempool_ids(&[&client, &peer_client], &[]).await;
+
+    let directory = peer.args.read().appdir.clone();
+    peer_client.disconnect().await.unwrap();
+    drop(peer_client);
+    peer = peer.reopen(32);
+    assert_eq!(peer.args.read().appdir, directory);
+    let peer_client = peer.start().await;
+    peer_client.get_server_info().await.unwrap().verify_pq_identity(Hash::from_bytes(chain), params.genesis.hash).unwrap();
+    assert!(peer_client.get_connected_peer_info().await.unwrap().peer_info.is_empty());
+    // Verify persisted state while disconnected: a subsequent resync cannot hide missing disk state.
+    verify_payment_checkpoint(&peer_client, sink, &addresses, &checkpoint).await;
+    assert_eq!(
+        verify_public_payment_history(&peer_client, boundary_sink, containing_block, &signed.tx).await,
+        payment_accepting_block
+    );
+    peer_client.add_peer(format!("127.0.0.1:{}", node.p2p_port).try_into().unwrap(), false).await.unwrap();
+    eventually(
+        || async {
+            peer_client.get_connected_peer_info().await.unwrap().peer_info.len() == 1
+                && peer_client.get_server_info().await.unwrap().is_synced
+                && client.get_server_info().await.unwrap().is_synced
+        },
+        "reopened public-profile peer did not become connected and ready",
+    )
+    .await;
+    let spend = recipient_signer
+        .try_sign(
+            unsigned_payment(
+                std::slice::from_ref(&received),
+                vec![TransactionOutput::new(payment_value - FEE, pay_to_address_script(&miner_address).unwrap())],
+                &params,
+            ),
+            std::slice::from_ref(&recipient_address),
+        )
+        .unwrap();
+    let spend_id = spend.tx.id();
+    assert_eq!(MassCalculator::new(&params).assess_pq_transaction(&spend.as_verifiable()).unwrap().fee, FEE);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(peer_client.submit_transaction((&spend.tx).into(), false).await.unwrap(), spend_id);
+    wait_for_mempool_ids(&[&client, &peer_client], &[spend_id]).await;
+    let spend_block = mine_public_payment_block(&client, &peer_client, &miner_address, Some(spend_id), &mut mining).await;
+    sink = mine_public_payment_block(&client, &peer_client, &miner_address, None, &mut mining).await;
+    let returned = wait_for_utxo(&client, &miner_address, spend_id).await;
+    assert_eq!(returned.utxo_entry.amount, payment_value - FEE);
+    assert!(!returned.utxo_entry.is_coinbase);
+    let final_checkpoint = capture_payment_checkpoint(&client, sink, &addresses).await;
+    assert!(final_checkpoint.1.iter().all(|entry| entry.outpoint != received.outpoint));
+    assert!(final_checkpoint.1.iter().all(|entry| entry.outpoint != funding.outpoint));
+    verify_payment_checkpoint(&peer_client, sink, &addresses, &final_checkpoint).await;
+    let spend_accepting_block = verify_public_payment_history(&client, boundary_sink, spend_block, &spend.tx).await;
+    assert_eq!(verify_public_payment_history(&peer_client, boundary_sink, spend_block, &spend.tx).await, spend_accepting_block);
+    for rpc in [&client, &peer_client] {
+        assert_eq!(verify_public_payment_history(rpc, boundary_sink, containing_block, &signed.tx).await, payment_accepting_block);
+        let history = rpc.get_virtual_chain_from_block(boundary_sink, true, None).await.unwrap();
+        assert!(history.accepted_transaction_ids.iter().all(|entry| !entry.accepted_transaction_ids.contains(&immature_id)));
+    }
+    wait_for_mempool_ids(&[&client, &peer_client], &[]).await;
+    client.disconnect().await.unwrap();
+    peer_client.disconnect().await.unwrap();
+    drop(client);
+    drop(peer_client);
+    node.shutdown();
+    peer.shutdown();
+    let mut report = serde_json::json!({
+        "schema": "qaspa.pq-testnet-payment-qualification.v1", "profile": profile.name(),
+        "chain_id": Hash::from_bytes(chain).to_string(), "genesis_hash": params.genesis.hash.to_string(),
+        "genesis_timestamp_ms": params.genesis.timestamp, "startup_bits": "0x1e1bf647", "target_interval_ms": 100,
+        "state_commitment": params.utxo_commitment_scheme.descriptor().scheme, "maturity_daa": 1000,
+        "reopened_without_peers": true, "accepted_occurrences_per_payment": 1,
+        "topology": "two loopback daemons, one host; ephemeral payment keys; ordinary RPC templates and unmodified real clock",
+        "qualification_limit": "selected public consensus parameters and persisted peer payment state; no public deployment, WAN, production hashrate, durable wallet or arbitrary release-compatibility claim"
+    });
+    report["reward_and_maturity"] = serde_json::json!({
+        "reward_entry_daa": funding.utxo_entry.block_daa_score, "rejected_at_daa": before.0, "accepted_submission_daa": maturity_score,
+        "reward_atoms": total.to_string(), "payment_atoms": payment_value.to_string(), "fee_per_payment_atoms": FEE.to_string()
+    });
+    report["payment"] = serde_json::json!({
+        "id": payment_id.to_string(), "containing_block": containing_block.to_string(), "accepting_block": payment_accepting_block.to_string()
+    });
+    report["post_reopen_payment"] = serde_json::json!({
+        "id": spend_id.to_string(), "containing_block": spend_block.to_string(), "accepting_block": spend_accepting_block.to_string()
+    });
+    report["final_checkpoint"] = serde_json::json!({
+        "sink": sink.to_string(), "daa": final_checkpoint.0, "indexed_entries": final_checkpoint.1.len()
+    });
+    report["mining"] = serde_json::json!({
+        "real_mined_blocks": mining.blocks, "observed_nonce_checks": mining.nonce_checks,
+        "observed_pow_search_ms": mining.search_elapsed.as_millis(), "elapsed_ms": started.elapsed().as_millis()
+    });
+    eprintln!("PQ_TESTNET_PAYMENT_REPORT {report}");
+    eprintln!("PQ_TESTNET_PAYMENT_E2E PASS: profile=pq-testnet-1 maturity_daa=1000 payments=2 reopened=true blocks={}", mining.blocks);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pq_payment_policy_boundaries_and_bounded_workload() {
     // Keep the fixture alive until a timeout panics, so owned daemon data is
     // dropped during unwinding and the existing failure-preservation guard runs.
-    let mut qualification = Box::pin(run_payment_policy_workload());
+    let mut qualification = Box::pin(run_payment_policy_workload(PqProfile::Devnet1));
     tokio::time::timeout(Duration::from_secs(180), qualification.as_mut())
         .await
         .expect("bounded PQ policy/workload scenario timed out");
 }
 
-async fn run_payment_policy_workload() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pq_t32_payment_policy_boundaries_and_bounded_workload() {
+    let mut qualification = Box::pin(run_payment_policy_workload(PqProfile::T32Devnet1));
+    tokio::time::timeout(Duration::from_secs(180), qualification.as_mut())
+        .await
+        .expect("bounded T32 PQ policy/workload scenario timed out");
+}
+
+async fn run_payment_policy_workload(profile: PqProfile) {
     const MINIMUM_FEE: u64 = 4_803; // One canonical compact input and one output.
     const WORKLOAD_FEE: u64 = 100_000;
     const PAYMENTS: usize = 8;
     kaspa_alloc::init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("warn");
-    let params = pq_devnet_params();
+    let params = profile.params();
+    eprintln!("PQ_EFFECTIVE_PROFILE {}", profile_evidence::effective_profile(&params));
     let chain = params.pq_chain_id.unwrap();
     assert!(!params.skip_proof_of_work);
-    let args = Args {
-        pq_devnet: true,
-        utxoindex: true,
-        unsafe_rpc: true,
-        enable_unsynced_mining: true,
-        disable_dns_seeding: true,
-        disable_upnp: true,
-        outbound_target: 0,
-        ..Default::default()
-    };
+    let args = profile_args(profile);
     let mut node = isolated_daemon(args.clone());
     let mut peer = isolated_daemon(args);
     let client = node.start().await;
@@ -459,8 +848,8 @@ async fn run_payment_policy_workload() {
     .await;
     let miner = PaymentKey::generate().unwrap();
     let policy_key = PaymentKey::from_seed(miner.seed()).unwrap();
-    let miner_address = address(&miner);
-    let recipient_address = address(&PaymentKey::generate().unwrap());
+    let miner_address = address_for_profile(profile, &miner);
+    let recipient_address = address_for_profile(profile, &PaymentKey::generate().unwrap());
     let addresses = [miner_address.clone(), recipient_address.clone()];
     let signer = PqPaymentSigner::new(chain, vec![miner]).unwrap();
     let mut sink = params.genesis.hash;
@@ -591,6 +980,8 @@ async fn run_payment_policy_workload() {
     let workload_started = Instant::now();
     let mut payments = Vec::new();
     let mut ids = Vec::new();
+    let mut submission_instants = Vec::new();
+    let mut assessed_shapes = Vec::new();
     for entry in &funding[1..] {
         let amount = entry.utxo_entry.amount;
         let signed = signer
@@ -617,8 +1008,19 @@ async fn run_payment_policy_workload() {
         assert_eq!(storage, 681);
         assert_eq!(assessment.contextual_masses.storage_mass, storage);
         assert_eq!(assessment.fee, WORKLOAD_FEE);
+        assessed_shapes.push(serde_json::json!({
+            "transaction_id": signed.tx.id().to_string(), "inputs": signed.tx.inputs.len(), "outputs": signed.tx.outputs.len(),
+            "witness_bytes": signed.tx.inputs.iter().map(|input| input.signature_script.len()).sum::<usize>(),
+            "estimated_serialized_bytes": assessment.estimated_serialized_size,
+            "compute_mass": assessment.non_contextual_masses.compute_mass,
+            "transient_mass": assessment.non_contextual_masses.transient_mass,
+            "storage_mass": assessment.contextual_masses.storage_mass,
+            "fee_atoms": assessment.fee.to_string(), "minimum_relay_fee_atoms": assessment.minimum_relay_fee.to_string()
+        }));
         tokio::time::sleep(Duration::from_millis(600)).await;
+        let submission_started = Instant::now();
         assert_eq!(client.submit_transaction((&signed.tx).into(), false).await.unwrap(), signed.tx.id());
+        submission_instants.push(submission_started);
         ids.push(signed.tx.id());
         payments.push(signed.tx);
         wait_for_mempool_ids(&[&client, &peer_client], &ids).await;
@@ -646,6 +1048,10 @@ async fn run_payment_policy_workload() {
         }
     }
     let queue_drained_ms = workload_started.elapsed().as_millis();
+    let accepted_observation = Instant::now();
+    let submit_to_observed_acceptance_ms =
+        submission_instants.iter().map(|submitted| accepted_observation.duration_since(*submitted).as_millis()).collect::<Vec<_>>();
+    let workload_checkpoint = sink;
     let directory = peer.args.read().appdir.clone();
     peer_client.disconnect().await.unwrap();
     drop(peer_client);
@@ -698,14 +1104,738 @@ async fn run_payment_policy_workload() {
     node.shutdown();
     peer.shutdown();
     eprintln!(
+        "PQ_PAYMENT_RESOURCE_REPORT {}",
+        serde_json::json!({
+            "schema": "qaspa.pq-node-workload.v1",
+            "profile": profile.name(), "chain_id": Hash::from_bytes(chain).to_string(), "genesis_hash": params.genesis.hash.to_string(),
+            "producer": "direct PqPaymentSigner with real mined funding; no durable wallet inventory",
+            "durable_wallet_qualification": false, "sustained_capacity_qualification": false,
+            "topology": {"nodes": 2, "placement": "one integration process, loopback", "peer_connections_per_node": 1},
+            "logical_cpus_available": std::thread::available_parallelism().map(|n| n.get()).ok(),
+            "arrival": {"kind": "finite queue before mining", "payments": PAYMENTS, "pacing_delay_ms": 600},
+            "submitted": ids.len(), "accepted": payments.len(), "observed_queue_peak": PAYMENTS, "queue_final": 0,
+            "arrival_and_drain_elapsed_ms": queue_drained_ms,
+            "submit_to_observed_acceptance_ms": submit_to_observed_acceptance_ms,
+            "latency_scope": "RPC submission start to both-node accepted checkpoint verification; own preparation excluded; includes waiting through remaining arrivals and mining to the shared observed checkpoint; no finality claim",
+            "workload_checkpoint": workload_checkpoint.to_string(), "workload_checkpoint_daa_score": expected.0.to_string(),
+            "shapes": assessed_shapes, "transport_bytes": serde_json::Value::Null,
+            "transport_scope": "not measured by transaction size; process counters are recorded separately by the existing workflow",
+            "reopened": true, "recovery_transaction": resumed_id.to_string(), "recovery_checkpoint": sink.to_string(),
+            "elapsed_ms": workload_started.elapsed().as_millis()
+        })
+    );
+    eprintln!(
         "PQ_PAYMENT_BOUNDED_WORKLOAD PASS: submitted={PAYMENTS} accepted={PAYMENTS} queue_peak={PAYMENTS} queue_final=0 queue_drained_ms={queue_drained_ms} reopened=true recovery_payment={resumed_id} elapsed_ms={}; paced finite fixture, no sustained capacity claim",
         workload_started.elapsed().as_millis()
     );
 }
 
+// This fixed workload is deliberately separate from both the eight-payment
+// policy fixture and the durable wallet's operation/key lifetime qualification.
+const SUSTAINED_PAYMENTS: usize = 36_000;
+const SUSTAINED_INPUTS: usize = 43_200;
+const SUSTAINED_PERIOD: Duration = Duration::from_millis(100);
+const SUSTAINED_WINDOW: Duration = Duration::from_secs(60 * 60);
+const SUSTAINED_DRAIN: Duration = Duration::from_secs(120);
+const SUSTAINED_FEE: u64 = 100_000;
+
+struct SustainedPayment {
+    transaction_hash: Hash,
+    spent: Vec<RpcTransactionOutpoint>,
+    outputs: Vec<TransactionOutput>,
+    input_atoms: u64,
+    submitted_at: Instant,
+    accepted_at: Option<Instant>,
+    containing_block: Option<Hash>,
+}
+
+#[derive(Default)]
+struct SustainedLedger {
+    payments: HashMap<Hash, SustainedPayment>,
+    submitted: usize,
+    accepted: usize,
+    pending_peak: usize,
+    arrivals_done: Option<Instant>,
+    mining_done: bool,
+}
+
+/// Valid historical preparation, as in the full-depth recovery fixture. Each
+/// block uses the unchanged profile, real PoW and both ordinary validators.
+/// Only this separately timed setup has historical timestamps; live mining
+/// below uses the unmodified RPC template clock.
+async fn seed_sustained_funding(profile: PqProfile, node: &Daemon, peer: &Daemon, payout: &Address) -> (Hash, u64) {
+    struct EmptySelector;
+    impl TemplateTransactionSelector for EmptySelector {
+        fn select_transactions(&mut self) -> Vec<Transaction> {
+            vec![]
+        }
+        fn reject_selection(&mut self, _: Hash) {
+            panic!("empty funding selector cannot reject a transaction");
+        }
+        fn is_successful(&self) -> bool {
+            true
+        }
+    }
+    let managers = [node, peer]
+        .map(|node| Arc::downcast::<ConsensusManager>(node.core.find(ConsensusManager::IDENT).unwrap().into_any_arc()).unwrap());
+    let payout = pay_to_address_script(payout).unwrap();
+    tokio::task::spawn_blocking(move || {
+        let params = profile.params();
+        let blocks = SUSTAINED_INPUTS as u64 + params.coinbase_maturity() + 2;
+        assert!(!params.skip_proof_of_work);
+        assert!(
+            params.genesis.timestamp + blocks * params.target_time_per_block() <= kaspa_core::time::unix_now(),
+            "the immutable qualification epoch must allow the real funding history"
+        );
+        let source = managers[0].consensus().unguarded_session_blocking();
+        let peer = managers[1].consensus().unguarded_session_blocking();
+        let started = Instant::now();
+        let mut sink = params.genesis.hash;
+        for height in 1..=blocks {
+            assert!(started.elapsed() < Duration::from_secs(45 * 60), "historical funding exceeded its setup budget");
+            let mut block = source
+                .build_block_template(MinerData::new(payout.clone(), vec![]), Box::new(EmptySelector), TemplateBuildMode::Standard)
+                .unwrap()
+                .block;
+            assert_eq!(block.header.direct_parents(), &[sink]);
+            assert_eq!(block.header.blue_score, height);
+            assert_eq!(block.transactions.len(), 1);
+            assert!(block.transactions[0].is_coinbase());
+            block.header.timestamp = params.genesis.timestamp + height * params.target_time_per_block();
+            let pow = kaspa_pow::State::new(&block.header);
+            block.header.nonce = (0..1_000_000).find(|nonce| pow.check_pow(*nonce).0).expect("real funding PoW was not solved");
+            block.header.finalize();
+            assert!(kaspa_pow::State::new(&block.header).check_pow(block.header.nonce).0);
+            sink = block.header.hash;
+            let block = block.to_immutable();
+            let source_task = source.validate_and_insert_block(block.clone()).virtual_state_task;
+            let peer_task = peer.validate_and_insert_block(block).virtual_state_task;
+            let (source_result, peer_result) = futures::executor::block_on(async { futures::join!(source_task, peer_task) });
+            assert_eq!(source_result.unwrap(), BlockStatus::StatusUTXOValid);
+            assert_eq!(peer_result.unwrap(), BlockStatus::StatusUTXOValid);
+            if height % 10_000 == 0 || height == blocks {
+                eprintln!(
+                    "PQ_SUSTAINED_FUNDING blocks={height} elapsed_ms={} profile={}",
+                    started.elapsed().as_millis(),
+                    profile.name()
+                );
+            }
+        }
+        (sink, blocks)
+    })
+    .await
+    .unwrap()
+}
+
+/// Logical regular-file lengths, not allocated blocks or physical write I/O.
+/// A paused node may still compact RocksDB, so retain the number of files that
+/// disappeared during the walk instead of describing the walk as atomic.
+pub(super) fn workload_directory_bytes(path: &Path) -> (u64, usize) {
+    let mut bytes = 0u64;
+    let mut vanished = 0usize;
+    for entry in std::fs::read_dir(path).unwrap() {
+        let entry = entry.unwrap();
+        let metadata = match std::fs::symlink_metadata(entry.path()) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                vanished += 1;
+                continue;
+            }
+            Err(error) => panic!("cannot measure workload data: {error}"),
+        };
+        assert!(!metadata.file_type().is_symlink(), "fixture data must not alias another directory");
+        if metadata.is_dir() {
+            let (nested_bytes, nested_vanished) = workload_directory_bytes(&entry.path());
+            bytes = bytes.checked_add(nested_bytes).unwrap();
+            vanished += nested_vanished;
+        } else if metadata.is_file() {
+            bytes = bytes.checked_add(metadata.len()).unwrap();
+        }
+    }
+    (bytes, vanished)
+}
+
+fn workload_process_swap_bytes() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .expect("this explicit resource qualification requires Linux procfs")
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("VmSwap:").map(|value| value.split_whitespace().next().unwrap().parse::<u64>().unwrap() * 1024)
+        })
+        .expect("Linux must report this process's VmSwap")
+}
+
+fn workload_percentile(values: &mut [u128], percent: usize) -> u128 {
+    assert!(!values.is_empty());
+    values.sort_unstable();
+    values[(values.len() * percent).div_ceil(100) - 1]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit 36000-payment real 60-minute arrival qualification; two-hour total budget"]
+async fn pq_t32_sustained_payment_resource_qualification() {
+    assert_eq!(std::env::consts::OS, "linux");
+    kaspa_alloc::init_allocator_with_default_settings();
+    kaspa_core::log::try_init_logger("warn");
+    let mut qualification = Box::pin(run_sustained_payment_resource_qualification());
+    tokio::time::timeout(Duration::from_secs(2 * 60 * 60), qualification.as_mut())
+        .await
+        .expect("sustained PQ qualification exceeded its declared total budget");
+}
+
+async fn run_sustained_payment_resource_qualification() {
+    let profile = PqProfile::T32Devnet1;
+    let params = profile.params();
+    let chain = params.pq_chain_id.unwrap();
+    assert_eq!(params.target_time_per_block(), SUSTAINED_PERIOD.as_millis() as u64);
+    eprintln!("PQ_EFFECTIVE_PROFILE {}", profile_evidence::effective_profile(&params));
+    let args = Args { ram_scale: 0.25, perf_metrics_interval_sec: 1, ..profile_args(profile) };
+    let mut node = isolated_daemon(args.clone());
+    let mut peer = isolated_daemon(args);
+    let client = node.start().await;
+    let peer_client = peer.start().await;
+    for rpc in [&client, &peer_client] {
+        rpc.get_server_info().await.unwrap().verify_pq_identity(Hash::from_bytes(chain), params.genesis.hash).unwrap();
+    }
+    let directories = [node.args.read().appdir.clone().unwrap(), peer.args.read().appdir.clone().unwrap()];
+    let empty_bytes = directories.each_ref().map(|path| workload_directory_bytes(Path::new(path)));
+    let miner = PaymentKey::generate().unwrap();
+    let miner_address = address_for_profile(profile, &miner);
+    let recipient_address = address_for_profile(profile, &PaymentKey::generate().unwrap());
+    let addresses = [miner_address.clone(), recipient_address.clone()];
+    let signer = PqPaymentSigner::new(chain, vec![miner]).unwrap();
+    let setup_started = Instant::now();
+    let (historical_funding_sink, funding_blocks) = seed_sustained_funding(profile, &node, &peer, &miner_address).await;
+    peer_client.add_peer(format!("127.0.0.1:{}", node.p2p_port).try_into().unwrap(), false).await.unwrap();
+    eventually(
+        || async {
+            client.get_connected_peer_info().await.unwrap().peer_info.len() == 1
+                && peer_client.get_connected_peer_info().await.unwrap().peer_info.len() == 1
+        },
+        "sustained fixture peers did not connect",
+    )
+    .await;
+    // Historical preparation leaves both nodes' tips stale. Establish actual real-clock readiness before
+    // observing the baseline or submitting the first timed payment, otherwise relay may discard early announcements.
+    let mut funding_sink = historical_funding_sink;
+    let mut warmup_blocks = 0u64;
+    loop {
+        let source_info = client.get_server_info().await.unwrap();
+        let peer_info = peer_client.get_server_info().await.unwrap();
+        if warmup_blocks > 0 && source_info.is_synced && peer_info.is_synced {
+            break;
+        }
+        assert!(warmup_blocks < 32, "real-clock setup did not make both connected nodes ready");
+        funding_sink = mine(&peer_client, &client, &miner_address, None).await;
+        warmup_blocks += 1;
+        tokio::time::sleep(SUSTAINED_PERIOD).await;
+    }
+    let before = capture_payment_checkpoint(&client, funding_sink, &addresses).await;
+    verify_payment_checkpoint(&peer_client, funding_sink, &addresses, &before).await;
+    let mut funding = before
+        .1
+        .iter()
+        .filter(|entry| entry.utxo_entry.is_coinbase && entry.utxo_entry.block_daa_score + params.coinbase_maturity() <= before.0)
+        .cloned()
+        .collect::<Vec<_>>();
+    funding.sort_unstable_by_key(|entry| (entry.utxo_entry.block_daa_score, entry.outpoint.transaction_id, entry.outpoint.index));
+    funding.truncate(SUSTAINED_INPUTS);
+    assert_eq!(funding.len(), SUSTAINED_INPUTS);
+    assert_eq!(funding.iter().map(|entry| entry.outpoint).collect::<HashSet<_>>().len(), SUSTAINED_INPUTS);
+    wait_for_mempool_ids(&[&client, &peer_client], &[]).await;
+    let prepared_bytes = directories.each_ref().map(|path| workload_directory_bytes(Path::new(path)));
+    let setup_elapsed_ms = setup_started.elapsed().as_millis();
+    let system = client.get_system_info().await.unwrap();
+    let baseline_metrics = client.get_metrics(true, true, true, true, false, false).await.unwrap();
+    let baseline_peer_metrics = peer_client.get_metrics(false, true, true, true, false, false).await.unwrap();
+    eprintln!(
+        "PQ_SUSTAINED_BEGIN {}",
+        serde_json::json!({
+            "profile": profile.name(), "system": system,
+            "approved_target": {"payments_per_second": 10, "arrival_seconds": 3600, "linux_arch": "x86_64", "cpus": 4, "ram_gib": 16, "storage": "SSD", "bandwidth_mbit_per_second": 100},
+            "actual": {"os": std::env::consts::OS, "arch": std::env::consts::ARCH, "logical_cpus_available": std::thread::available_parallelism().map(|n| n.get()).ok(), "nodes": 2, "placement": "one process; signer and miner co-located; one loopback P2P connection", "ram_scale_per_node": 0.25, "storage_class_verified": false, "bandwidth_limit_verified": false},
+            "historical_funding_blocks": funding_blocks, "real_clock_warmup_blocks": warmup_blocks, "mature_inputs": funding.len(), "setup_elapsed_ms": setup_elapsed_ms,
+            "funding_timestamp_scope": "valid historical prefix at immutable genesis + height * target interval; ordinary PoW and validators; excluded from live arrival timing",
+            "public_profile_qualification": false, "durable_wallet_qualification": false
+        })
+    );
+    let ledger = parking_lot::Mutex::new(SustainedLedger::default());
+    let started = Instant::now() + Duration::from_secs(1);
+
+    let producer = async {
+        let mut funding_cursor = 0;
+        let mut counts = [0usize; 2];
+        let mut shapes = HashMap::new();
+        let mut arrival_lateness_ms = Vec::with_capacity(SUSTAINED_PAYMENTS);
+        let mut submit_ack_ms = Vec::with_capacity(SUSTAINED_PAYMENTS);
+        let mut preparation_ms = Vec::with_capacity(SUSTAINED_PAYMENTS);
+        for sequence in 0..SUSTAINED_PAYMENTS {
+            let prepared_at = Instant::now();
+            let inputs = if sequence % 5 == 4 { 2 } else { 1 };
+            let coins = &funding[funding_cursor..funding_cursor + inputs];
+            funding_cursor += inputs;
+            let amount = coins.iter().map(|entry| entry.utxo_entry.amount).sum::<u64>();
+            let signed = signer
+                .try_sign(
+                    unsigned_payment(
+                        coins,
+                        vec![
+                            TransactionOutput::new(amount / 2, pay_to_address_script(&recipient_address).unwrap()),
+                            TransactionOutput::new(
+                                amount - amount / 2 - SUSTAINED_FEE,
+                                pay_to_address_script(&miner_address).unwrap(),
+                            ),
+                        ],
+                        &params,
+                    ),
+                    &[],
+                )
+                .unwrap();
+            let assessment = MassCalculator::new(&params).assess_pq_transaction(&signed.as_verifiable()).unwrap();
+            assert_eq!(assessment.fee, SUSTAINED_FEE);
+            assert!(assessment.minimum_relay_fee <= SUSTAINED_FEE);
+            let shape = serde_json::json!({
+                "inputs": inputs, "outputs": 2,
+                "witness_bytes": signed.tx.inputs.iter().map(|input| input.signature_script.len()).sum::<usize>(),
+                "estimated_serialized_bytes": assessment.estimated_serialized_size,
+                "compute_mass": assessment.non_contextual_masses.compute_mass,
+                "transient_mass": assessment.non_contextual_masses.transient_mass,
+                "storage_mass": assessment.contextual_masses.storage_mass,
+                "fee_atoms": assessment.fee.to_string(), "minimum_relay_fee_atoms": assessment.minimum_relay_fee.to_string()
+            });
+            assert_eq!(*shapes.entry(inputs).or_insert_with(|| shape.clone()), shape);
+            counts[inputs - 1] += 1;
+            preparation_ms.push(prepared_at.elapsed().as_millis());
+            let scheduled = started + SUSTAINED_PERIOD * sequence as u32;
+            tokio::time::sleep_until(scheduled.into()).await;
+            let submitted_at = Instant::now();
+            let lateness = submitted_at.duration_since(scheduled);
+            // A complete missed slot is a failed offered-load contract. Never
+            // conceal it by firing a catch-up burst or extending the window.
+            assert!(lateness < SUSTAINED_PERIOD, "producer missed arrival slot {sequence}: {lateness:?}");
+            arrival_lateness_ms.push(lateness.as_millis());
+            let id = signed.tx.id();
+            {
+                let mut state = ledger.lock();
+                let record = SustainedPayment {
+                    transaction_hash: kaspa_consensus_core::hashing::tx::hash(&signed.tx),
+                    spent: coins.iter().map(|coin| coin.outpoint).collect(),
+                    outputs: signed.tx.outputs.clone(),
+                    input_atoms: amount,
+                    submitted_at,
+                    accepted_at: None,
+                    containing_block: None,
+                };
+                assert!(state.payments.insert(id, record).is_none());
+                state.pending_peak = state.pending_peak.max(state.payments.len() - state.accepted);
+                assert!(state.pending_peak <= 1_000, "authorized pending work exceeded the declared bounded fixture envelope");
+            }
+            // Exactly one attempt. Unexpected rejection is evidence of a
+            // failed workload, not a request to retry or replace a payment.
+            assert_eq!(client.submit_transaction((&signed.tx).into(), false).await.unwrap(), id);
+            submit_ack_ms.push(submitted_at.elapsed().as_millis());
+            ledger.lock().submitted += 1;
+        }
+        assert_eq!(funding_cursor, SUSTAINED_INPUTS);
+        assert_eq!(counts, [28_800, 7_200]);
+        tokio::time::sleep_until((started + SUSTAINED_WINDOW).into()).await;
+        ledger.lock().arrivals_done = Some(Instant::now());
+        (counts, shapes, arrival_lateness_ms, submit_ack_ms, preparation_ms)
+    };
+
+    let miner = async {
+        let coinbase_manager = CoinbaseManager::new(
+            params.coinbase_payload_script_public_key_max_len,
+            params.max_coinbase_payload_len,
+            params.deflationary_phase_daa_score,
+            params.pre_deflationary_phase_base_subsidy,
+            params.bps_history(),
+        )
+        .with_pq_chain_id(params.pq_chain_id);
+        let previous = peer_client.get_block(funding_sink, true).await.unwrap();
+        let mut previous_ids =
+            previous.transactions.iter().map(|tx| Transaction::try_from(tx.clone()).unwrap().id()).collect::<Vec<_>>();
+        assert_eq!(previous_ids.len(), 1);
+        let mut previous_subsidy = coinbase_manager.calc_block_subsidy(previous.header.daa_score);
+        let mut cursor = funding_sink;
+        let mut block_count = 0u64;
+        let mut subsidy_atoms = 0u64;
+        let mut redistributed_fee_atoms = 0u64;
+        let mut reward_outputs = HashMap::new();
+        let mut maximum_block_cycle_ms = 0;
+        let mut cadence = tokio::time::interval_at(started.into(), SUSTAINED_PERIOD);
+        cadence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            cadence.tick().await;
+            let block_started = Instant::now();
+            // The receiver is the miner: a transaction must cross the normal
+            // P2P relay before it can enter this node's ordinary template.
+            let sink = mine(&peer_client, &client, &miner_address, None).await;
+            let actual = peer_client.get_block(sink, true).await.unwrap();
+            let header = Header::try_from(&actual.header).unwrap();
+            assert_eq!(header.direct_parents(), &[cursor], "the declared single-miner workload must remain a linear DAG");
+            let transactions = actual.transactions.into_iter().map(|tx| Transaction::try_from(tx).unwrap()).collect::<Vec<_>>();
+            let (left, right) = tokio::join!(
+                client.get_virtual_chain_from_block(cursor, true, None),
+                peer_client.get_virtual_chain_from_block(cursor, true, None)
+            );
+            previous_ids.sort_unstable();
+            for page in [left.unwrap(), right.unwrap()] {
+                assert!(page.removed_chain_block_hashes.is_empty());
+                assert_eq!(page.added_chain_block_hashes, vec![sink]);
+                assert_eq!(page.accepted_transaction_ids.len(), 1);
+                let accepted = &page.accepted_transaction_ids[0];
+                assert_eq!(accepted.accepting_block_hash, sink);
+                let mut ids = accepted.accepted_transaction_ids.clone();
+                ids.sort_unstable();
+                assert_eq!(ids, previous_ids, "both nodes must accept every exact transaction from the previous real block");
+            }
+            let observed_at = Instant::now();
+            let mut accepted_fees = 0u64;
+            {
+                let mut state = ledger.lock();
+                for id in &previous_ids {
+                    if let Some(payment) = state.payments.get_mut(id) {
+                        assert_eq!(payment.containing_block, Some(cursor));
+                        assert!(payment.accepted_at.replace(observed_at).is_none(), "payment accepted more than once");
+                        accepted_fees += payment.input_atoms - payment.outputs.iter().map(|output| output.value).sum::<u64>();
+                        state.accepted += 1;
+                    }
+                }
+                for transaction in transactions.iter().skip(1) {
+                    let payment = state.payments.get_mut(&transaction.id()).expect("template contained an unaccounted payment");
+                    assert_eq!(kaspa_consensus_core::hashing::tx::hash(transaction), payment.transaction_hash);
+                    assert!(payment.containing_block.replace(sink).is_none(), "payment included more than once");
+                }
+            }
+            let coinbase = &transactions[0];
+            assert!(coinbase.is_coinbase());
+            assert_eq!(coinbase.outputs.len(), 1);
+            assert_eq!(coinbase.outputs[0].script_public_key, pay_to_address_script(&miner_address).unwrap());
+            assert_eq!(coinbase.outputs[0].value, previous_subsidy + accepted_fees);
+            assert!(
+                reward_outputs
+                    .insert(RpcTransactionOutpoint { transaction_id: coinbase.id(), index: 0 }, coinbase.outputs[0].clone())
+                    .is_none()
+            );
+            subsidy_atoms += previous_subsidy;
+            redistributed_fee_atoms += accepted_fees;
+            previous_subsidy = coinbase_manager.calc_block_subsidy(header.daa_score);
+            assert_eq!(coinbase_manager.deserialize_coinbase_payload(&coinbase.payload).unwrap().subsidy, previous_subsidy);
+            previous_ids = transactions.iter().map(Transaction::id).collect();
+            cursor = sink;
+            block_count += 1;
+            maximum_block_cycle_ms = maximum_block_cycle_ms.max(block_started.elapsed().as_millis());
+            let mut state = ledger.lock();
+            if let Some(done) = state.arrivals_done {
+                assert!(done.elapsed() <= SUSTAINED_DRAIN, "workload did not drain within the declared budget");
+                if state.accepted == SUSTAINED_PAYMENTS {
+                    assert_eq!(state.submitted, SUSTAINED_PAYMENTS);
+                    assert_eq!(previous_ids.len(), 1, "drained tip must not contain a still-unaccepted payment");
+                    state.mining_done = true;
+                    break;
+                }
+            }
+        }
+        (cursor, block_count, subsidy_atoms, redistributed_fee_atoms, reward_outputs, maximum_block_cycle_ms, Instant::now())
+    };
+
+    let sampler = async {
+        let mut cadence = tokio::time::interval_at(started.into(), Duration::from_secs(1));
+        cadence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut samples = 0u64;
+        let mut rss_peak = 0;
+        let mut swap_peak = 0;
+        let mut queue_peaks = [0u64; 2];
+        let mut cpu_peak_raw = 0.0f32;
+        let mut next_log = Duration::ZERO;
+        loop {
+            cadence.tick().await;
+            let (source, receiver) = tokio::join!(
+                client.get_metrics(true, true, true, true, false, false),
+                peer_client.get_metrics(false, true, true, true, false, false)
+            );
+            let (source, receiver) = (source.unwrap(), receiver.unwrap());
+            let process = source.process_metrics.as_ref().unwrap();
+            assert!(process.resident_set_size > 0, "existing process metrics have not initialized");
+            rss_peak = rss_peak.max(process.resident_set_size);
+            cpu_peak_raw = cpu_peak_raw.max(process.cpu_usage);
+            swap_peak = swap_peak.max(workload_process_swap_bytes());
+            for (index, metrics) in [&source, &receiver].into_iter().enumerate() {
+                assert_eq!(metrics.connection_metrics.as_ref().unwrap().active_peers, 1);
+                queue_peaks[index] = queue_peaks[index].max(metrics.consensus_metrics.as_ref().unwrap().network_mempool_size);
+            }
+            samples += 1;
+            let state = ledger.lock();
+            if started.elapsed() >= next_log || state.mining_done {
+                eprintln!(
+                    "PQ_SUSTAINED_SAMPLE {}",
+                    serde_json::json!({
+                        "elapsed_ms": started.elapsed().as_millis(), "submitted": state.submitted, "accepted": state.accepted,
+                        "source": source, "receiver": receiver,
+                        "process_scope": "aggregate of both daemons, miner and signer in this one process; source process counters must not be summed with another node",
+                        "vm_swap_bytes": swap_peak
+                    })
+                );
+                next_log = started.elapsed() + Duration::from_secs(60);
+            }
+            if state.mining_done {
+                break;
+            }
+        }
+        (samples, rss_peak, swap_peak, queue_peaks, cpu_peak_raw)
+    };
+    let (produced, mined, sampled) = tokio::join!(producer, miner, sampler);
+    let (shape_counts, shapes, mut arrival_lateness_ms, mut submit_ack_ms, mut preparation_ms) = produced;
+    let (sink, block_count, subsidy_atoms, redistributed_fee_atoms, reward_outputs, maximum_block_cycle_ms, mining_finished) = mined;
+    let (sample_count, rss_peak, swap_peak, queue_peaks, cpu_peak_raw) = sampled;
+    let state = ledger.into_inner();
+    assert_eq!(state.payments.len(), SUSTAINED_PAYMENTS);
+    assert_eq!(state.submitted, SUSTAINED_PAYMENTS);
+    assert_eq!(state.accepted, SUSTAINED_PAYMENTS);
+    wait_for_mempool_ids(&[&client, &peer_client], &[]).await;
+    let drain_ms = state.arrivals_done.unwrap().elapsed().as_millis();
+    let after = capture_payment_checkpoint(&client, sink, &addresses).await;
+    verify_payment_checkpoint(&peer_client, sink, &addresses, &after).await;
+    let after_by_point = after.1.iter().map(|entry| (entry.outpoint, entry)).collect::<HashMap<_, _>>();
+    let mut wanted = before
+        .1
+        .iter()
+        .map(|entry| {
+            (
+                entry.outpoint,
+                (
+                    entry.address.clone().unwrap(),
+                    TransactionOutput::new(entry.utxo_entry.amount, entry.utxo_entry.script_public_key.clone()),
+                    entry.utxo_entry.is_coinbase,
+                ),
+            )
+        })
+        .collect::<HashMap<_, _>>();
+    assert_eq!(wanted.len(), before.1.len());
+    let mut consumed = HashSet::new();
+    let mut observed_fee_atoms = 0u64;
+    let mut latency_ms = Vec::with_capacity(SUSTAINED_PAYMENTS);
+    for (id, payment) in &state.payments {
+        let mut input_atoms = 0;
+        for spent in &payment.spent {
+            assert!(consumed.insert(*spent), "funding outpoint consumed more than once");
+            let (_, output, is_coinbase) = wanted.remove(spent).expect("payment must spend a real prepared reward exactly once");
+            assert!(is_coinbase);
+            input_atoms += output.value;
+            assert!(!after_by_point.contains_key(spent));
+        }
+        assert_eq!(input_atoms, payment.input_atoms);
+        observed_fee_atoms += input_atoms - payment.outputs.iter().map(|output| output.value).sum::<u64>();
+        for (index, output) in payment.outputs.iter().enumerate() {
+            let owner = if index == 0 { &recipient_address } else { &miner_address };
+            assert!(
+                wanted
+                    .insert(
+                        RpcTransactionOutpoint { transaction_id: *id, index: index as u32 },
+                        (owner.clone(), output.clone(), false)
+                    )
+                    .is_none()
+            );
+        }
+        latency_ms.push(payment.accepted_at.unwrap().duration_since(payment.submitted_at).as_millis());
+    }
+    assert_eq!(consumed.len(), SUSTAINED_INPUTS);
+    assert_eq!(consumed, funding.iter().map(|coin| coin.outpoint).collect());
+    let reward_atoms = reward_outputs.values().map(|output| output.value).sum::<u64>();
+    for (point, output) in &reward_outputs {
+        assert!(wanted.insert(*point, (miner_address.clone(), output.clone(), true)).is_none());
+    }
+    assert_eq!(wanted.len(), before.1.len() - SUSTAINED_INPUTS + 2 * SUSTAINED_PAYMENTS + block_count as usize);
+    assert_eq!(after_by_point.len(), after.1.len());
+    assert_eq!(after_by_point.len(), wanted.len());
+    for entry in &after.1 {
+        let (owner, output, is_coinbase) = wanted.get(&entry.outpoint).expect("unexpected accepted UTXO");
+        assert_eq!(entry.address.as_ref(), Some(owner));
+        assert_eq!(entry.utxo_entry.amount, output.value);
+        assert_eq!(entry.utxo_entry.script_public_key, output.script_public_key);
+        assert_eq!(entry.utxo_entry.is_coinbase, *is_coinbase);
+        assert!(entry.utxo_entry.block_daa_score <= after.0);
+    }
+    for entry in before.1.iter().filter(|entry| !consumed.contains(&entry.outpoint)) {
+        assert_eq!(after_by_point[&entry.outpoint].utxo_entry, entry.utxo_entry, "untouched reward metadata changed");
+    }
+    assert_eq!(observed_fee_atoms, SUSTAINED_PAYMENTS as u64 * SUSTAINED_FEE);
+    assert_eq!(redistributed_fee_atoms, observed_fee_atoms);
+    assert_eq!(reward_atoms, subsidy_atoms + redistributed_fee_atoms);
+    let before_atoms = before.1.iter().map(|entry| entry.utxo_entry.amount).sum::<u64>();
+    let after_atoms = after.1.iter().map(|entry| entry.utxo_entry.amount).sum::<u64>();
+    assert_eq!(after_atoms, before_atoms + reward_atoms - observed_fee_atoms);
+    assert_eq!(after_atoms - before_atoms, subsidy_atoms, "fees transferred to the miner are not newly issued supply");
+    let drained_bytes = directories.each_ref().map(|path| workload_directory_bytes(Path::new(path)));
+    let final_metrics = client.get_metrics(true, true, true, true, false, false).await.unwrap();
+    let final_peer_metrics = peer_client.get_metrics(false, true, true, true, false, false).await.unwrap();
+
+    // Reopen the receiving/mining node with its actual on-disk state, before
+    // reconnecting it. A fresh normal spend must work without a new snapshot.
+    let directory = peer.args.read().appdir.clone();
+    peer_client.disconnect().await.unwrap();
+    drop(peer_client);
+    peer = peer.reopen(32);
+    assert_eq!(peer.args.read().appdir, directory);
+    let peer_client = peer.start().await;
+    peer_client.get_server_info().await.unwrap().verify_pq_identity(Hash::from_bytes(chain), params.genesis.hash).unwrap();
+    assert!(peer_client.get_connected_peer_info().await.unwrap().peer_info.is_empty());
+    verify_payment_checkpoint(&peer_client, sink, &addresses, &after).await;
+    peer_client.add_peer(format!("127.0.0.1:{}", node.p2p_port).try_into().unwrap(), false).await.unwrap();
+    eventually(
+        || async { peer_client.get_connected_peer_info().await.unwrap().peer_info.len() == 1 },
+        "postload peer did not reconnect",
+    )
+    .await;
+    let first_id = *state.payments.keys().min().unwrap();
+    let change = *after_by_point.get(&RpcTransactionOutpoint { transaction_id: first_id, index: 1 }).unwrap();
+    let resumed = signer
+        .try_sign(
+            unsigned_payment(
+                std::slice::from_ref(change),
+                vec![TransactionOutput::new(
+                    change.utxo_entry.amount - SUSTAINED_FEE,
+                    pay_to_address_script(&recipient_address).unwrap(),
+                )],
+                &params,
+            ),
+            &[],
+        )
+        .unwrap();
+    let resumed_id = resumed.tx.id();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(client.submit_transaction((&resumed.tx).into(), false).await.unwrap(), resumed_id);
+    wait_for_mempool_ids(&[&client, &peer_client], &[resumed_id]).await;
+    mine(&peer_client, &client, &miner_address, Some(resumed_id)).await;
+    let recovery_sink = mine(&peer_client, &client, &miner_address, None).await;
+    let recovered = capture_payment_checkpoint(&client, recovery_sink, &addresses).await;
+    verify_payment_checkpoint(&peer_client, recovery_sink, &addresses, &recovered).await;
+    wait_for_mempool_ids(&[&client, &peer_client], &[]).await;
+    assert!(recovered.1.iter().all(|entry| entry.outpoint != change.outpoint));
+    let recovery_outputs = recovered.1.iter().filter(|entry| entry.outpoint.transaction_id == resumed_id).collect::<Vec<_>>();
+    assert_eq!(recovery_outputs.len(), 1);
+    assert_eq!(recovery_outputs[0].outpoint.index, 0);
+    assert_eq!(recovery_outputs[0].address.as_ref(), Some(&recipient_address));
+    assert_eq!(recovery_outputs[0].utxo_entry.amount, change.utxo_entry.amount - SUSTAINED_FEE);
+    assert_eq!(recovery_outputs[0].utxo_entry.script_public_key, resumed.tx.outputs[0].script_public_key);
+    assert!(!recovery_outputs[0].utxo_entry.is_coinbase);
+    client.disconnect().await.unwrap();
+    peer_client.disconnect().await.unwrap();
+    drop(client);
+    drop(peer_client);
+    node.shutdown();
+    peer.shutdown();
+    let stopped_bytes = directories.each_ref().map(|path| workload_directory_bytes(Path::new(path)));
+    let p50 = workload_percentile(&mut latency_ms, 50);
+    let p95 = workload_percentile(&mut latency_ms, 95);
+    let p99 = workload_percentile(&mut latency_ms, 99);
+    let engineering_envelope_met = p95 <= 5_000
+        && drain_ms <= SUSTAINED_DRAIN.as_millis()
+        && queue_peaks.iter().all(|peak| *peak <= 1_000)
+        && rss_peak <= 12 * 1024 * 1024 * 1024
+        && swap_peak == 0;
+    // Keep each report object small: the complete evidence remains one JSON
+    // record without raising the crate's macro-recursion limit.
+    let mut report = serde_json::json!({
+        "schema": "qaspa.pq-node-sustained-workload.v1", "profile": profile.name(),
+        "chain_id": Hash::from_bytes(chain).to_string(), "genesis_hash": params.genesis.hash.to_string(),
+        "public_profile_qualification": false, "approved_hardware_qualification": false,
+        "durable_wallet_qualification": false,
+        "producer": "direct ephemeral PqPaymentSigner; finite independent mined rewards; no wallet caps changed or journal discarded"
+    });
+    report["topology"] = serde_json::json!({
+        "nodes": 2, "placement": "one Linux process; loopback P2P; signer and miner co-located",
+        "peer_connections_per_node": 1, "ram_scale_per_node": 0.25
+    });
+    report["arrival"] = serde_json::json!({
+        "payments": SUSTAINED_PAYMENTS, "scheduled_period_ms": SUSTAINED_PERIOD.as_millis(),
+        "scheduled_window_ms": SUSTAINED_WINDOW.as_millis(),
+        "observed_window_ms": state.arrivals_done.unwrap().duration_since(started).as_millis(),
+        "observed_payments_per_second": state.submitted as f64 / state.arrivals_done.unwrap().duration_since(started).as_secs_f64(),
+        "first_submission_ms": state.payments.values().map(|payment| payment.submitted_at.duration_since(started).as_millis()).min(),
+        "last_submission_ms": state.payments.values().map(|payment| payment.submitted_at.duration_since(started).as_millis()).max(),
+        "missed_full_slots": 0, "lateness_p95_ms": workload_percentile(&mut arrival_lateness_ms, 95),
+        "lateness_max_ms": arrival_lateness_ms.last()
+    });
+    report["counts"] = serde_json::json!({
+        "submitted": state.submitted, "accepted": state.accepted, "unexpected_rejections": 0,
+        "inputs_consumed": consumed.len(), "one_input_two_outputs": shape_counts[0], "two_inputs_two_outputs": shape_counts[1]
+    });
+    report["shapes"] = serde_json::json!(shapes);
+    report["latency"] = serde_json::json!({
+        "scope": "actual submission start to both-node accepted-ID checkpoint observation; includes relay, mining, validation and observer delay; excludes prior signing; not economic finality",
+        "p50_ms": p50, "p95_ms": p95, "p99_ms": p99, "max_ms": latency_ms.last(),
+        "submit_ack_p95_ms": workload_percentile(&mut submit_ack_ms, 95),
+        "preparation_p95_ms": workload_percentile(&mut preparation_ms, 95)
+    });
+    report["queue"] = serde_json::json!({
+        "source_sampled_peak": queue_peaks[0], "receiver_sampled_peak": queue_peaks[1],
+        "authorized_unaccepted_peak": state.pending_peak, "final_source": 0, "final_receiver": 0, "complete_drain_ms": drain_ms
+    });
+    report["mining"] = serde_json::json!({
+        "mode": "ordinary peer RPC templates, unmodified real clock, actual PoW and P2P", "blocks": block_count,
+        "elapsed_ms": mining_finished.duration_since(started).as_millis(), "maximum_cycle_ms": maximum_block_cycle_ms,
+        "workload_sink": sink.to_string(), "checkpoint_daa_score": after.0.to_string()
+    });
+    report["ledger"] = serde_json::json!({
+        "initial_atoms": before_atoms.to_string(), "final_atoms": after_atoms.to_string(),
+        "new_subsidy_atoms": subsidy_atoms.to_string(), "payment_fee_atoms": observed_fee_atoms.to_string(),
+        "fees_redistributed_to_miner_atoms": redistributed_fee_atoms.to_string(), "coinbase_output_atoms": reward_atoms.to_string(),
+        "initial_utxos": before.1.len(), "final_utxos": after.1.len()
+    });
+    report["process"] = serde_json::json!({
+        "scope": "aggregate of both daemons, signer, miner and harness; cached one-second perf samples",
+        "window": "live arrivals and drain only; outer process-time evidence also covers funding, complete-checkpoint verification and reopen",
+        "samples": sample_count, "sampled_rss_peak_bytes": rss_peak, "sampled_cpu_usage_raw_peak": cpu_peak_raw,
+        "cpu_unit": "unmodified GetMetrics process_metrics.cpu_usage; raw samples and external process time retained",
+        "sampled_vm_swap_peak_bytes": swap_peak
+    });
+    report["metrics_baseline"] = serde_json::json!({"source": baseline_metrics, "receiver": baseline_peer_metrics});
+    report["metrics_final"] = serde_json::json!({"source": final_metrics, "receiver": final_peer_metrics});
+    report["storage"] = serde_json::json!({
+        "scope": "per-daemon appdir logical regular-file bytes, including DB/WAL; pairs are [bytes, files that disappeared during non-atomic walk]; service shutdown does not imply closed DB handles",
+        "empty": empty_bytes, "prepared": prepared_bytes, "drained": drained_bytes, "after_service_shutdown": stopped_bytes
+    });
+    report["state_transition_observation"] = serde_json::json!(
+        "real block cycles include persistence and synchronous reclamation costs; no isolated transition/GC timing claim"
+    );
+    report["live_gc_counters"] = serde_json::Value::Null;
+    report["live_gc_scope"] =
+        serde_json::json!("not exposed by current consensus/session or RPC; no inferred zero and no synthetic resource counters");
+    report["setup"] = serde_json::json!({
+        "historical_blocks": funding_blocks, "real_clock_warmup_blocks": warmup_blocks,
+        "elapsed_ms": setup_elapsed_ms, "mature_inputs": funding.len(),
+        "timestamp_mode": "historical nominal-interval funding followed by ordinary unmodified-clock readiness blocks; all excluded from live arrival timing"
+    });
+    report["reopened"] = serde_json::json!(true);
+    report["post_reopen_payment"] = serde_json::json!(resumed_id.to_string());
+    report["recovery_sink"] = serde_json::json!(recovery_sink.to_string());
+    report["engineering_envelope"] = serde_json::json!({
+        "p95_ms_max": 5000, "sampled_queue_max": 1000, "drain_ms_max": 120000,
+        "aggregate_sampled_rss_bytes_max": 12u64 * 1024 * 1024 * 1024, "process_swap_bytes_max": 0,
+        "met": engineering_envelope_met
+    });
+    report["qualification_limit"] = serde_json::json!(
+        "approved target is separate from actual host/placement; this controlled local profile is not public Testnet, WAN topology, hardware certification, durable-wallet throughput, or a cryptographic proof"
+    );
+    eprintln!("PQ_SUSTAINED_RESOURCE_REPORT {report}");
+    assert!(
+        engineering_envelope_met,
+        "sustained run completed but missed its declared engineering envelope; inspect retained observations"
+    );
+    eprintln!(
+        "PQ_T32_SUSTAINED_WORKLOAD PASS: submitted={} accepted={} inputs={} arrivals_s=3600 shape_1in2out=28800 shape_2in2out=7200 p95_ms={p95} drain_ms={drain_ms} reopened=true profile={} public_hardware_qualification=false",
+        state.submitted,
+        state.accepted,
+        consumed.len(),
+        profile.name()
+    );
+}
+
 /// Real storage pruning with a compact PQ reward, but shortened test-only
 /// depths and synthetic block hashes. This does not qualify live devnet PoW
-/// or its immutable 1,080,000-DAA-block pruning depth.
+/// or its immutable 1,080,000-blue-score pruning depth.
 #[tokio::test]
 async fn pq_pruned_history_preserves_compact_reward() {
     use kaspa_consensus::{config::ConfigBuilder, consensus::test_consensus::TestConsensus};
@@ -777,22 +1907,14 @@ async fn pq_pruned_history_preserves_compact_reward() {
     eprintln!("PQ_PRUNED_HISTORY_COMPONENT PASS: old cursor {cursor}, current pruning point {pruning_point}");
 }
 
-async fn run_core_payment(with_observer: bool) {
+async fn run_core_payment(profile: PqProfile, with_observer: bool) {
     kaspa_alloc::init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("warn");
-    let params = pq_devnet_params();
+    let params = profile.params();
+    eprintln!("PQ_EFFECTIVE_PROFILE {}", profile_evidence::effective_profile(&params));
     assert!(!params.skip_proof_of_work);
     let chain = params.pq_chain_id.expect("PQ qualification profile must identify its signing domain");
-    let args = Args {
-        pq_devnet: true,
-        utxoindex: true,
-        unsafe_rpc: true,
-        enable_unsynced_mining: true,
-        disable_dns_seeding: true,
-        disable_upnp: true,
-        outbound_target: 0,
-        ..Default::default()
-    };
+    let args = profile_args(profile);
     // Daemon creates separate TempDirs and ephemeral ports. Missing node setup
     // is an error; this scenario has no executable-absent or ignored fallback.
     let mut node = isolated_daemon(args.clone());
@@ -820,8 +1942,8 @@ async fn run_core_payment(with_observer: bool) {
     let miner = PaymentKey::generate().unwrap();
     let wrong_domain_key = PaymentKey::from_seed(miner.seed()).unwrap();
     let recipient = PaymentKey::generate().unwrap();
-    let miner_address = address(&miner);
-    let recipient_address = address(&recipient);
+    let miner_address = address_for_profile(profile, &miner);
+    let recipient_address = address_for_profile(profile, &recipient);
 
     // Disconnect with an active selected PQ subscription. Both the server's single listener and
     // its compounded parent scope must release the tracked script, without a wallet-side stop workaround.

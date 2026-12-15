@@ -943,8 +943,11 @@ pub const BLOCK_NOT_SENT: &str = "Block not sent to node:";
 
 #[async_trait::async_trait]
 impl KaspaApiTrait for KaspaApi {
-    fn requires_pq_payout(&self) -> bool {
-        self.expected_identity.is_some()
+    fn pq_payout_profile(&self) -> Option<kaspa_consensus_core::config::params::PqProfile> {
+        self.expected_identity.map(|expected| {
+            kaspa_consensus_core::config::params::PqProfile::from_chain_id(&expected.chain_id.as_bytes())
+                .expect("the configured PQ identity was verified before publishing this API")
+        })
     }
 
     async fn get_block_template(
@@ -1020,11 +1023,12 @@ mod identity_tests {
     use kaspa_consensus_core::network::{NetworkId, NetworkType};
 
     fn pq_info() -> GetServerInfoResponse {
+        let params = kaspa_consensus_core::config::params::pq_devnet_params();
         GetServerInfoResponse {
             rpc_api_version: 0,
             rpc_api_revision: 0,
             server_version: "fixture".into(),
-            network_id: NetworkId::new(NetworkType::Devnet),
+            network_id: params.net,
             has_utxo_index: false,
             is_synced: false,
             virtual_daa_score: 0,
@@ -1032,14 +1036,15 @@ mod identity_tests {
             has_mldsa_master: false,
             mldsa_master_enabled: false,
             mldsa_master_activation_daa: None,
-            pq_chain_id: Some(RpcHash::from(1)),
-            genesis_hash: Some(RpcHash::from(2)),
+            pq_chain_id: params.pq_chain_id.map(RpcHash::from_bytes),
+            genesis_hash: Some(params.genesis.hash),
             pq_payment_version: Some(1),
         }
     }
 
     fn expected() -> ExpectedPqIdentity {
-        ExpectedPqIdentity { chain_id: RpcHash::from(1), genesis_hash: RpcHash::from(2) }
+        let params = kaspa_consensus_core::config::params::pq_devnet_params();
+        ExpectedPqIdentity { chain_id: RpcHash::from_bytes(params.pq_chain_id.unwrap()), genesis_hash: params.genesis.hash }
     }
 
     #[test]
@@ -1068,6 +1073,30 @@ mod identity_tests {
             let mut info = info.clone();
             invalidate(&mut info);
             assert!(verify_node_identity(&info, Some(expected())).unwrap_err().to_string().contains("PQ node identity"));
+        }
+    }
+
+    #[test]
+    fn known_profiles_cannot_reuse_another_identity_binding() {
+        use kaspa_consensus_core::config::params::PqProfile;
+        let profiles = [PqProfile::Devnet1, PqProfile::T32Devnet1, PqProfile::Testnet1];
+        for profile in profiles {
+            let params = profile.params();
+            let identity =
+                ExpectedPqIdentity { chain_id: RpcHash::from_bytes(params.pq_chain_id.unwrap()), genesis_hash: params.genesis.hash };
+            let mut info = pq_info();
+            info.network_id = params.net;
+            info.pq_chain_id = Some(identity.chain_id);
+            info.genesis_hash = Some(identity.genesis_hash);
+            assert!(verify_node_identity(&info, Some(identity)).is_ok());
+            for other in profiles.into_iter().filter(|other| *other != profile) {
+                let params = other.params();
+                let other_identity = ExpectedPqIdentity {
+                    chain_id: RpcHash::from_bytes(params.pq_chain_id.unwrap()),
+                    genesis_hash: params.genesis.hash,
+                };
+                assert!(verify_node_identity(&info, Some(other_identity)).is_err());
+            }
         }
     }
 

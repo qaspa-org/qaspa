@@ -1,5 +1,4 @@
 use futures_util::future::BoxFuture;
-use kaspa_muhash::MuHash;
 use std::sync::Arc;
 
 use crate::{
@@ -25,6 +24,7 @@ use crate::{
         MutableTransaction, Transaction, TransactionId, TransactionIndexType, TransactionOutpoint, TransactionQueryResult,
         TransactionType, UtxoEntry,
     },
+    utxo::state_commitment::ImportedUtxoState,
 };
 use kaspa_hashes::Hash;
 
@@ -261,15 +261,19 @@ pub trait ConsensusApi: Send + Sync {
         unimplemented!()
     }
 
+    fn begin_pruning_point_utxo_import(&self, pruning_point: Hash) -> PruningImportResult<ImportedUtxoState> {
+        unimplemented!()
+    }
+
     fn append_imported_pruning_point_utxos(
         &self,
         utxoset_chunk: &[(TransactionOutpoint, UtxoEntry)],
-        current_multiset: &mut MuHash,
+        current_state: &mut ImportedUtxoState,
     ) -> PruningImportResult<()> {
         unimplemented!()
     }
 
-    fn import_pruning_point_utxo_set(&self, new_pruning_point: Hash, imported_utxo_multiset: MuHash) -> PruningImportResult<()> {
+    fn import_pruning_point_utxo_set(&self, new_pruning_point: Hash, imported_state: ImportedUtxoState) -> PruningImportResult<()> {
         unimplemented!()
     }
 
@@ -433,6 +437,12 @@ pub trait ConsensusApi: Send + Sync {
     }
 
     fn is_consensus_in_transitional_ibd_state(&self) -> bool {
+        unimplemented!()
+    }
+
+    /// Process-local identity of the materialized UTXO state between destructive resets.
+    /// Internal queued notifications carry this value; it is not a consensus or wire field.
+    fn utxo_set_generation(&self) -> u64 {
         unimplemented!()
     }
 

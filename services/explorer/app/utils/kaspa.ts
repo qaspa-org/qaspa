@@ -1,6 +1,6 @@
 import { isPQAddressCandidate, parsePQAddress } from "../crypto/pqAddress";
 // Lightweight validation (no bech32 decode): accept both kaspa* and qaspa* families + stealth.
-// A pq-devnet-1 address is checked with the strict Core codec; other profiles keep the legacy syntax check.
+// Known compact PQ profiles use the strict Core codec; legacy colon addresses keep their syntax check.
 export const isValidKaspaAddressSyntax = (address: string) =>
   isPQAddressCandidate(address)
     ? parsePQAddress(address) !== null
