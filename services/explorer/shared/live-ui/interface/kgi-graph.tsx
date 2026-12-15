@@ -8,6 +8,7 @@ import { KgiRenderer, type RendererFrame } from "../kgi/src/renderer";
 export type KgiGraphProps = {
   snapshot: DagGraph;
   interactive: boolean;
+  clickable?: boolean;
   scale: number;
   offset: number;
   selected: string | null;
@@ -16,7 +17,7 @@ export type KgiGraphProps = {
 
 // The canvas is owned by React; every visible block, edge, position and tween
 // is owned by the imported KGI renderer. No replacement SVG drawing.
-export function KgiGraph({ snapshot, interactive, scale, offset, selected, onSelect }: KgiGraphProps) {
+export function KgiGraph({ snapshot, interactive, clickable = false, scale, offset, selected, onSelect }: KgiGraphProps) {
   const host = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const renderer = useRef<KgiRenderer | null>(null);
@@ -39,7 +40,7 @@ export function KgiGraph({ snapshot, interactive, scale, offset, selected, onSel
     const isDark = () => document.documentElement.dataset.theme ? document.documentElement.dataset.theme === "dark" : document.documentElement.classList.contains("dark");
     let instance: KgiRenderer;
     try {
-      instance = new KgiRenderer(view, interactive, isDark(), hash => select.current(hash), motion.matches);
+      instance = new KgiRenderer(view, interactive, isDark(), hash => select.current(hash), motion.matches, clickable);
     } catch {
       setUnavailable(true);
       return;
@@ -104,7 +105,7 @@ export function KgiGraph({ snapshot, interactive, scale, offset, selected, onSel
       view.removeEventListener("webglcontextrestored",restored);
       instance.destroy();
     };
-  }, [interactive]);
+  }, [interactive, clickable]);
 
   return <div ref={host} className="qaspa-kgi">
     <canvas ref={canvas} data-testid="dag-graph" role="img"

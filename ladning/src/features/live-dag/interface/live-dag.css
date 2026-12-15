@@ -3,7 +3,7 @@
 /* Extend the graph to the left viewport edge; preserve the right edge of the content column. */
 .rr-landing .qaspa-dag__preview { margin-left:calc(50% - 50vw); width:calc(50% + 50vw); }
 /* A shorter desktop canvas reduces the empty space around the centered DAG. */
-@media (min-width:701px) { .rr-landing #live-blockdag .qaspa-dag__preview { aspect-ratio:16/4; } }
+@media (min-width:701px) { .rr-landing #live-blockdag .qaspa-dag__preview { aspect-ratio:16/3; min-height:12rem; } }
 
 /* Keep the network overview compact without changing the Explorer layout. */
 .rr-landing section#live-blockdag { padding-top:clamp(1.25rem,2vw,2rem); padding-bottom:clamp(1.5rem,2.5vw,2.5rem); }

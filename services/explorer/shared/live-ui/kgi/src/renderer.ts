@@ -46,7 +46,7 @@ export class KgiRenderer {
     private readonly canvas: HTMLCanvasElement;
 
     constructor(canvas: HTMLCanvasElement, private readonly interactive: boolean, dark: boolean,
-        private readonly select: (hash: string) => void, reducedMotion: boolean) {
+        private readonly select: (hash: string) => void, reducedMotion: boolean, private readonly clickable = false) {
         this.canvas = canvas;
         this.dark = dark;
         this.reducedMotion = reducedMotion;
@@ -69,7 +69,7 @@ export class KgiRenderer {
             const interaction = this.app.renderer.plugins.interaction;
             if (interaction) interaction.autoPreventDefault = false;
             canvas.style.touchAction = "pan-y";
-            canvas.style.pointerEvents = "none";
+            if (!clickable) canvas.style.pointerEvents = "none";
         }
         canvas.addEventListener("pointermove", this.onPointerFeedback);
         canvas.addEventListener("pointerleave", this.onPointerFeedback);
@@ -82,9 +82,9 @@ export class KgiRenderer {
     }
 
     private makeTimeline(): TimelineContainer {
-        const timeline = new TimelineContainer(this.app, this.interactive);
+        const timeline = new TimelineContainer(this.app, this.interactive || this.clickable);
         timeline.setScaleGetter(() => this.scale);
-        if (this.interactive) {
+        if (this.interactive || this.clickable) {
             timeline.setBlockClickedListener(block => this.select(block.blockHash));
         }
         this.app.stage.addChild(timeline);

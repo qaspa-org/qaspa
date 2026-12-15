@@ -44,12 +44,12 @@ export function EmptyGraph({status}:Pick<DagState,"status">) {
 }
 const noSelection = () => {};
 
-export function LiveDagPreview({state, Graph, href, showMetrics=true, heading}:{state:DagState;Graph:ComponentType<KgiGraphProps>;href:string;showMetrics?:boolean;heading?:ReactNode}) {
+export function LiveDagPreview({state, Graph, href, showMetrics=true, heading, onBlockClick}:{state:DagState;Graph:ComponentType<KgiGraphProps>;href:string;showMetrics?:boolean;heading?:ReactNode;onBlockClick?:(hash:string)=>void}) {
   const graph=state.graph??state.snapshot;
   return <div className="qaspa-dag__live">
     <div className="qaspa-dag__heading">{heading}<DagStatus {...state}/></div>
     <div className="qaspa-dag__preview">
-      {graph?<Graph snapshot={graph} interactive={false} scale={0.95} offset={0} selected={null} onSelect={noSelection}/>:<EmptyGraph status={state.status}/>}
+      {graph?<Graph snapshot={graph} interactive={false} clickable={!!onBlockClick} scale={0.95} offset={0} selected={null} onSelect={onBlockClick??noSelection}/>:<EmptyGraph status={state.status}/>}
       <a className="qaspa-dag__expand" href={href} target="_blank" rel="noopener noreferrer">Explore BlockDAG <span aria-hidden="true">↗</span></a>
     </div>
     {showMetrics&&<DagMetrics {...state}/>}
