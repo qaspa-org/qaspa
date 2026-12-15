@@ -19,6 +19,40 @@ import (
 // GetCounts Integration Tests
 // ===========================================================================
 
+func TestRepository_PayloadBytes_Integration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping integration test in short mode")
+	}
+	db := testutil.NewTestDB(t)
+	defer db.Close(t)
+	ctx := context.Background()
+	repo := postgres.NewRepository(sqlcdb.New(db.Pool), zap.NewNop())
+	for _, tc := range []struct {
+		id        string
+		payload   []byte
+		hex       string
+		available bool
+	}{
+		{"payload_binary", []byte{0, 255, 128, 65}, "00ff8041", true},
+		{"payload_empty", []byte{}, "", true},
+		{"payload_missing", nil, "", false},
+	} {
+		db.InsertTransaction(t, tc.id, time.Now().UnixMilli(), true)
+		_, err := db.Pool.Exec(ctx, "UPDATE transactions SET payload = $1 WHERE transaction_id = $2", tc.payload, tc.id)
+		require.NoError(t, err)
+		one, err := repo.GetByID(ctx, tc.id, false)
+		require.NoError(t, err)
+		require.NotNil(t, one)
+		assert.Equal(t, tc.hex, one.Payload)
+		assert.Equal(t, tc.available, one.PayloadAvailable)
+		batch, err := repo.GetByIDs(ctx, []string{tc.id})
+		require.NoError(t, err)
+		require.Len(t, batch, 1)
+		assert.Equal(t, tc.hex, batch[0].Payload)
+		assert.Equal(t, tc.available, batch[0].PayloadAvailable)
+	}
+}
+
 func TestRepository_GetCounts_Integration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping integration test in short mode")
