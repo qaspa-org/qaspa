@@ -69,6 +69,19 @@ class StaticTest(PreflightFixture):
         self.assertRejects(1, "--pq-devnet", node=self.node + ["--testnet"])
         self.assertRejects(1, "command line", node=self.node + ["--configfile=/etc/kaspad.toml"])
 
+    def test_1_another_pq_profiles_flag_is_refused(self):
+        for flag in ("--pq-testnet", "--pq-t32-devnet"):
+            self.assertRejects(1, "--pq-devnet only", node=self.node + [flag])
+
+    def test_1_a_testnet_bundle_wants_its_own_flag_and_profile(self):
+        self.manifest = release.generate(self.repo, self.bundle, "pq-testnet-1")
+        env = {**self.env, "ADDRESS_PROFILE": "pq-testnet-1", "EXPECTED_GENESIS_HASH": self.manifest["profile"]["genesis_hash"]}
+        testnet = ["--pq-testnet"] + self.node[1:]
+        self.assertEqual(self.errors(env=env, node=testnet), [])
+        self.assertRejects(1, "--pq-testnet only", env=env, node=self.node)
+        self.assertRejects(1, "--pq-testnet only", env=env, node=testnet + ["--pq-devnet"])
+        self.assertRejects(1, "ADDRESS_PROFILE must explicitly select pq-testnet-1", node=testnet)
+
     def test_2_components_share_one_identity(self):
         self.assertRejects(2, "EXPECTED_GENESIS_HASH", env={**self.env, "EXPECTED_GENESIS_HASH": "0" * 64})
         self.assertRejects(2, "EXPECTED_GENESIS_HASH", env={k: v for k, v in self.env.items()

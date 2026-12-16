@@ -26,6 +26,8 @@ import release
 
 INDEXER = Path(__file__).resolve().parents[1] / "indexer"
 OTHER_NETWORKS = ("--testnet", "--devnet", "--simnet", "--override-params-file", "--netsuffix")
+# the kaspad flags of every PQ profile (release.py NODE_FLAGS); all but the bundle's own select another chain
+PQ_NODE_FLAGS = ("--pq-devnet", "--pq-t32-devnet", "--pq-testnet")
 NODE_VALUE_FLAGS = ("--appdir", "--rpclisten", "--rpclisten-borsh", "--rpclisten-json", "--listen", "--logdir")
 # name -> predicate over (env, node flags); each is a development convenience that must never apply silently
 DEV_OVERRIDES = {
@@ -155,7 +157,8 @@ def static_checks(manifest, env, node, bundle, bridge_config, allowed):
     # 1. explicit network/profile selection
     if env.get("ADDRESS_PROFILE") != profile["name"]:
         errors.append(f"1: ADDRESS_PROFILE must explicitly select {profile['name']}")
-    if profile["node_flag"] not in node or any(f in node for f in OTHER_NETWORKS + ("-C", "--configfile")):
+    others = OTHER_NETWORKS + tuple(f for f in PQ_NODE_FLAGS if f != profile["node_flag"]) + ("-C", "--configfile")
+    if profile["node_flag"] not in node or any(f in node for f in others):
         errors.append(f"1: kaspad must run with {profile['node_flag']} only, configured on the command line")
     # 2. one immutable identity for every component
     if env.get("EXPECTED_GENESIS_HASH", "").lower() != profile["genesis_hash"]:
