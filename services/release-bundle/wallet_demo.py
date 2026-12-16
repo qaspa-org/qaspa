@@ -10,7 +10,7 @@ running indexer/API. Each wallet action is a fresh kaspa-cli process in a pseudo
 
 Mining between phases is the runbook `mine` step (rehearse.sh). Run with the indexer venv from
 $B/services/indexer (node RPC through tests.live_check). Env: KASPA_CLI, NODE_RPC, NODE_BORSH, API_URL, SQL_URI,
-EXPECTED_GENESIS_HASH. The wallet password is a disposable test value; never use a real wallet here.
+EXPECTED_GENESIS_HASH, ADDRESS_PROFILE. The wallet password is a disposable test value; never use a real wallet here.
 """
 import json
 import os
@@ -26,20 +26,25 @@ from sqlalchemy import create_engine, text
 
 from tests.live_check import dag_state, rpc_at, selected_chain, utxos_at
 
+import profiles  # this script's directory
+
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-Za-z]|\r")
 PASSWORD = re.compile(r"(?:Enter|Re-enter) wallet password:")
 ID = r"[0-9a-f]{16}-[0-9]+"
-ADDRESS = r"(qaspa-dev1[0-9a-z]+)"
+# The installed bundle's chain profile (ADDRESS_PROFILE from services.env): its kaspa-cli network, address HRP and
+# coinbase maturity (profiles.py).
+PROFILE = profiles.PROFILES[os.environ["ADDRESS_PROFILE"]]
+ADDRESS = rf"({re.escape(PROFILE['hrp'])}[0-9a-z]+)"
 PW = "disposable-rehearsal-password"
 FEE_LIMIT = 1000000  # third `pq send` argument, as integrated.sh passes it; the wallet reports the actual fee
-COINBASE_MATURITY = 10  # pq-devnet-1 coinbase maturity in DAA score (as integrated.sh)
+COINBASE_MATURITY = PROFILE["coinbase_maturity"]  # in DAA score
 STATE = Path(sys.argv[1])
 NODE = os.environ["NODE_RPC"]
 
 
 def session(home, *steps):
     """One kaspa-cli process: network/connect, then (command, expect) pairs; returns the whole transcript."""
-    steps = [("network devnet", "Setting network id"), (f"connect ws://{os.environ['NODE_BORSH']}", "Connected to"),
+    steps = [(f"network {PROFILE['network']}", "Setting network id"), (f"connect ws://{os.environ['NODE_BORSH']}", "Connected to"),
              *steps]
     (STATE / home).mkdir(parents=True, exist_ok=True)
     pid, fd = pty.fork()

@@ -225,10 +225,11 @@ genesis=$(. "$ops"; load_services_env; echo "$EXPECTED_GENESIS_HASH")
 wallet_home=$(mktemp -d)
 wallet_pq=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("wallet_pq", False))' \
     "$QASPA_HOME/bundle/release-manifest.json")
-python3 - "$QASPA_HOME/bundle/built-cli/kaspa-cli" "$wallet_home" "$genesis" "$node_blocks" "$node_pruning" "$wallet_pq" \
+network=$(. "$ops"; echo "$NODE_NETWORK")
+python3 - "$QASPA_HOME/bundle/built-cli/kaspa-cli" "$wallet_home" "$genesis" "$node_blocks" "$node_pruning" "$wallet_pq" "$network" \
     >"$ev/wallet-cli.txt" <<'PY'
 import os, pty, re, select, sys, time
-cli, home, genesis, blocks, pruning, wallet_pq = sys.argv[1:]
+cli, home, genesis, blocks, pruning, wallet_pq, network = sys.argv[1:]
 ansi = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-Za-z]|\r")
 pid, fd = pty.fork()
 if pid == 0:
@@ -262,7 +263,7 @@ def wait_for(mark, pattern, timeout=60):
                 break
     sys.exit(f"timeout waiting for {pattern!r}\n{out[-3000:]}")
 wait_for(0, r"\$ ")
-send("network devnet", r"Setting network id")
+send(f"network {network}", r"Setting network id")
 send("connect ws://127.0.0.1:17610", r"Connected to")
 dag = send("rpc get-block-dag-info", r"sink: .*?^\}")
 block = send(f"rpc get-block {genesis} false", r"GetBlockResponse.*?^\}")

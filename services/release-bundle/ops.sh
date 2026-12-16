@@ -24,7 +24,9 @@ if [ -f "$B/release-manifest.json" ]; then
 else
     NODE_FLAG=--pq-devnet
 fi
-case $NODE_FLAG in --pq-devnet|--pq-t32-devnet|--pq-testnet) ;;
+# NODE_NETWORK: the kaspa-cli network id of that profile (profiles.py `network`)
+case $NODE_FLAG in --pq-devnet) NODE_NETWORK=devnet ;; --pq-t32-devnet) NODE_NETWORK=devnet-32 ;;
+    --pq-testnet) NODE_NETWORK=testnet-1 ;;
     *) echo "ops.sh: unknown node flag $NODE_FLAG in $B/release-manifest.json" >&2; return 1 ;; esac
 # --enable-unsynced-mining: a lone controlled node has no synced peer to follow (preflight override
 # `unsynced-mining`). Omit it once the node follows other synced nodes.

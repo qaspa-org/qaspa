@@ -25,6 +25,8 @@ import subprocess
 import sys
 import tarfile
 
+import profiles  # the chain profiles a bundle can carry (this directory)
+
 SCHEMA = "qaspa.services.release-bundle.v1"
 MANIFEST, SEAL = "release-manifest.json", "artifact-inputs.sha256"
 TARGET, PLATFORM = "x86_64-unknown-linux-gnu", {"os": "linux", "arch": "x86_64"}
@@ -91,8 +93,8 @@ CONFIG_INPUTS = (  # names only; values, and secrets in particular, are never re
 )
 # The bundle's profile: ADDRESS_PROFILE and genesis of testing/fixtures/pq_genesis_reference.py --profile, and the
 # kaspad flag that selects it (kaspad/src/args.rs). The default keeps every pq-devnet-1 bundle as it was.
-DEFAULT_PROFILE = "pq-devnet-1"
-NODE_FLAGS = {"pq-devnet-1": "--pq-devnet", "pq-t32-devnet-1": "--pq-t32-devnet", "pq-testnet-1": "--pq-testnet"}
+DEFAULT_PROFILE = profiles.DEFAULT
+NODE_FLAGS = profiles.NODE_FLAGS
 # Profile-specific scope statements; the general limitations follow them.
 PROFILE_LIMITATIONS = {
     "pq-devnet-1": (
