@@ -79,7 +79,8 @@ class OperatorMarkersAreRustNative(unittest.TestCase):
     # the Python writer's wording, which the Rust writer printed until I6.5
     RETIRED = ("Indexer loop ready", "Shutdown complete")
     CONSUMERS = {LIVE / "run.sh": ("READY", "STOPPED"), LIVE / "integrated.sh": ("READY",),
-                 BUNDLE / "pilot.sh": ("READY",), BUNDLE / "PILOT.md": ("READY", "STOPPED")}
+                 BUNDLE / "pilot.sh": ("READY",), BUNDLE / "PILOT.md": ("READY", "STOPPED"),
+                 BUNDLE / "README.md": ("READY",)}
 
     def test_each_marker_is_defined_once_and_logged_from_its_constant(self):
         m = markers()

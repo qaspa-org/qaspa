@@ -12,7 +12,7 @@ See the [project vision and implementation inventory](../README.md) for the cryp
 | --- | --- | --- |
 | [`explorer/`](explorer/) | React Router interface for blocks, transactions, addresses and network data | `npm ci && npm run dev`; tests, typecheck and build scripts in `package.json` |
 | [`api/`](api/) | Go REST API with application/use-case and PostgreSQL repository layers | `make build`; configuration in [`.env.example`](api/.env.example) |
-| [`indexer/`](indexer/) | Python block/transaction and stealth indexing | `Dockerfile`, `requirements.txt`, `main.py` |
+| [`indexer/`](indexer/) | Block/transaction indexing. The Rust writer ([`indexer/rust/`](indexer/rust/)) is the only writer of the live-chain harness and the release bundle; Python read-only probes (`tests/live_check.py`, `tests/oracle.py`) serve both. The Python writer (`main.py`, with stealth indexing) is retired from those paths and kept only for the Compose stacks (`db-filler`), whose `--testnet` node the Rust writer does not accept | `cargo build --release --locked -p simply-kaspa-indexer` in `indexer/rust`; Compose: `Dockerfile`, `requirements.txt`, `main.py` |
 | [`socket/`](socket/) | Python Socket.IO delivery for explorer updates | `Dockerfile`, `Pipfile`, `main.py` |
 | [`pool/`](pool/README.md) | Mining-pool, share/accounting and payment-processor source | Build the local WASM SDK first; see the component README |
 | [`faucet/`](faucet/README.md) | Rust faucet API and frontend for development networks | `config/` and the component README |
@@ -57,7 +57,7 @@ make test-unit
 make build
 ```
 
-From the repository root, validate the shared development configuration before starting it. The indexer refuses to start without the Genesis hash of the network the `qaspad` service runs, so Compose requires it as an input:
+From the repository root, validate the shared development configuration before starting it. Compose's indexer (`db-filler`) is the Python writer; it refuses to start without the Genesis hash of the network the `qaspad` service runs, so Compose requires it as an input:
 
 ```sh
 # Replace the placeholder with the 64 lowercase hex Genesis hash of the network qaspad runs:

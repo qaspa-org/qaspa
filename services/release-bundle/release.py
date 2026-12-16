@@ -85,7 +85,8 @@ LIMITATIONS = (
     "Byte-for-byte rebuild reproducibility is not demonstrated; Go VCS stamps and npm build metadata may vary",
     "The indexer writer is the bundled Rust executable services/bin/qaspa-indexer (nested workspace"
     " services/indexer/rust, its own Cargo.lock and pinned toolchain); the bundled services/indexer source tree only"
-    " serves read-only probes (preflight, live checks)",
+    " serves read-only probes (preflight, live checks). That tree still contains the retired Python writer (main.py"
+    " and its modules, kept for the development Compose stack); no bundle step runs it",
     "Socket.IO and the indexer probes run from the bundled source trees (git tree ids recorded); their Python packages"
     " are installed from PyPI: Socket.IO with --require-hashes, the probes from version ranges (not hash-locked)",
     "Explorer bakes VITE_API_BASE=http://127.0.0.1:8080 and VITE_SOCKET_URL=http://127.0.0.1:8081 at build time;"
