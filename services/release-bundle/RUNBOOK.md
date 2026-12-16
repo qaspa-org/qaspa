@@ -1,7 +1,9 @@
 # Stage B operator runbook (G9.4 install order, G9.9 operations)
 
-Controlled `pq-devnet-1` development/demo profile on one Linux x86_64 host. Not a public Testnet/Mainnet
-procedure. Every block marked `<!-- step: NAME -->` is executable as written; the clean-install CI job
+One Linux x86_64 host running the chain profile of the installed bundle (`release-manifest.json` `profile.name`):
+`pq-devnet-1`, the controlled development/demo profile and the default, or `pq-testnet-1`, the Public Testnet
+software candidate (`release.py build --profile pq-testnet-1`). Launching, seeding or exposing a public network is
+the owner's decision and not a procedure here; neither is Mainnet. Every block marked `<!-- step: NAME -->` is executable as written; the clean-install CI job
 (`.github/workflows/services-release-bundle.yml`, `rehearse.sh`) runs those blocks literally, each in a fresh
 `bash -euo pipefail`. A human runs them in order in one shell started the same way, `bash --norc -euo pipefail`:
 the first failing command then ends that shell and with it the procedure. If you need a command that is not here,
@@ -31,7 +33,7 @@ Obtained out of band (for example from the build job summary of the qualifying C
 | `QASPA_HOME` | an empty operator state directory, e.g. `/srv/qaspa` |
 | `QASPA_DATABASE_URL` | `postgresql://user:password@127.0.0.1:5432/qaspa`, an empty database owned by that role (secret); percent-encode `"`, `$`, `` ` `` and `\` (written literally into `services.env`). Connect to PostgreSQL directly or through a session-mode pooler, never a transaction-mode pooler (e.g. pgbouncer `pool_mode = transaction`): the indexer's single-writer lock is a session advisory lock. The indexer sets `lock_timeout=30s` and `idle_in_transaction_session_timeout=5min` on its own sessions, overriding any `options` in this URL |
 | `QASPA_RESTORE_DATABASE_URL` | same server, a database name that does not exist yet; the role needs `CREATEDB` (secret) |
-| `MINER_PAYOUT_ADDRESS` | a `pq-devnet-1` address whose wallet you control (only for the demo mining step) |
+| `MINER_PAYOUT_ADDRESS` | an address of the bundle's profile (`qaspa-dev1…` on `pq-devnet-1`, `qaspa-test1…` on `pq-testnet-1`) whose wallet you control (only for the demo mining step); coinbase rewards mature after 10 DAA on `pq-devnet-1` and 1000 on `pq-testnet-1` |
 
 Host software (not in the bundle): Ubuntu 24.04 x86_64 (glibc), `curl`, `tar`, `sha256sum`, `setsid`, Python 3.11
 (indexer, preflight) and 3.10 (Socket.IO, its `Pipfile` pin) with `venv`, `gcc` and `libpq-dev` (Socket.IO builds
@@ -168,7 +170,9 @@ done
 
 ## 3. Configure node, RPC, PostgreSQL and services
 
-Node flags are `NODE_ARGS` in `ops.sh`; services read `$QASPA_HOME/services.env` (from `services.env.example`).
+Node flags are `NODE_ARGS` in `ops.sh`, with the installed bundle's profile flag; services read
+`$QASPA_HOME/services.env` (from `services.env.example`, with `ADDRESS_PROFILE` and `EXPECTED_GENESIS_HASH` set to
+the bundle's profile).
 Node gRPC/wRPC stay on loopback; only P2P, the API, Socket.IO and the Explorer may be exposed, and only through a
 reverse proxy you configure separately (not covered here).
 
@@ -176,7 +180,7 @@ reverse proxy you configure separately (not covered here).
 ```bash
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
 umask 077
-env=$(with_database_url "$B/services/release-bundle/services.env.example" "$QASPA_DATABASE_URL") || exit 1
+env=$(with_database_url "$B/services/release-bundle/services.env.example" "$QASPA_DATABASE_URL" | with_bundle_profile) || exit 1
 printf '%s\n' "$env" >"$QASPA_HOME/services.env"
 chmod 600 "$QASPA_HOME/services.env"
 cp "$QASPA_HOME/services.env" "$BACKUPS/services.env.initial"
@@ -306,7 +310,7 @@ interactively with your own wallet home (not under `$QASPA_HOME`):
 
 ```text
 $B/built-cli/kaspa-cli
-$ network devnet
+$ network devnet                  # the profile's network: ops.sh NODE_NETWORK (testnet-1 on pq-testnet-1)
 $ connect ws://127.0.0.1:17610
 $ rpc get-block-dag-info          # block_count / sink / pruning_point_hash match node_dag
 $ rpc get-block <EXPECTED_GENESIS_HASH> false

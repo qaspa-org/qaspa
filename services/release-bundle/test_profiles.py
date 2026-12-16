@@ -48,5 +48,36 @@ class OpsNetworkFollowsProfiles(unittest.TestCase):
             self.assertEqual((r.returncode, r.stdout.strip()), (0, p["network"]), (name, r.stderr))
 
 
+class ConfigureNamesTheBundlesProfile(unittest.TestCase):
+    """ops.sh with_bundle_profile, used by the RUNBOOK `configure` step: services.env gets the installed bundle's
+    ADDRESS_PROFILE and Genesis; an env text without exactly one of each key is refused with nothing written."""
+
+    def run_helper(self, text, profile="pq-testnet-1", genesis="ab" * 32):
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        (home / "bundle").mkdir()
+        (home / "bundle/release-manifest.json").write_text(json.dumps(
+            {"profile": {"name": profile, "genesis_hash": genesis, "node_flag": profiles.NODE_FLAGS[profile]}}))
+        return subprocess.run(["bash", "-euo", "pipefail", "-c", f'. "{HERE / "ops.sh"}"; with_bundle_profile'],
+                              input=text, env={**os.environ, "QASPA_HOME": str(home)}, capture_output=True, text=True)
+
+    def test_the_example_becomes_the_bundles_profile(self):
+        example = (HERE / "services.env.example").read_text()
+        r = self.run_helper(example)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = r.stdout.splitlines()
+        self.assertIn("ADDRESS_PROFILE=pq-testnet-1", lines)
+        self.assertIn("EXPECTED_GENESIS_HASH=" + "ab" * 32, lines)
+        self.assertEqual(len(lines), len(example.splitlines()))  # every other line unchanged
+        self.assertEqual([l for l in lines if not l.startswith(("ADDRESS_PROFILE=", "EXPECTED_GENESIS_HASH="))],
+                         [l for l in example.splitlines() if not l.startswith(("ADDRESS_PROFILE=", "EXPECTED_GENESIS_HASH="))])
+
+    def test_a_missing_or_repeated_key_writes_nothing(self):
+        for text in ("EXPECTED_GENESIS_HASH=x\n", "ADDRESS_PROFILE=a\nADDRESS_PROFILE=b\nEXPECTED_GENESIS_HASH=x\n"):
+            r = self.run_helper(text)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertEqual(r.stdout, "")
+            self.assertIn("must appear exactly once", r.stderr)
+
 if __name__ == "__main__":
     unittest.main()

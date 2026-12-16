@@ -792,6 +792,9 @@ class DatabaseUrlsAreWrittenLiterally(unittest.TestCase):
         installed.mkdir(parents=True)
         for name in ("ops.sh", "services.env.example", "preflight.py"):
             shutil.copy(HERE / name, installed / name)
+        # a pq-testnet-1 bundle: `configure` writes its profile and Genesis into services.env
+        (self.home / "bundle/release-manifest.json").write_text(
+            '{"profile": {"name": "pq-testnet-1", "genesis_hash": "%s", "node_flag": "--pq-testnet"}}' % ("ab" * 32))
         (self.home / "backups").mkdir()
         (self.home / "backups" / "latest-identity.txt").write_text("")
         (self.home / "backups" / "latest.dump").write_text("")
@@ -831,6 +834,10 @@ class DatabaseUrlsAreWrittenLiterally(unittest.TestCase):
         r = self.run_step("configure")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.read_back(self.home / "services.env"), ((self.URL, self.URL), (self.URL, self.URL)))
+        written = (self.home / "services.env").read_text().splitlines()
+        self.assertIn("ADDRESS_PROFILE=pq-testnet-1", written)
+        self.assertIn("EXPECTED_GENESIS_HASH=" + "ab" * 32, written)
+        self.assertIn("--pq-testnet", (self.home / "preflight.args").read_text().split())  # the bundle's node flag
         self.assertEqual(oct((self.home / "services.env").stat().st_mode & 0o777), "0o600")
         r = self.run_step("restore")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

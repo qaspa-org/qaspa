@@ -52,6 +52,20 @@ with_database_url() {
         { print }' "$1"
 }
 
+# with_bundle_profile: the services.env text on stdin with ADDRESS_PROFILE and EXPECTED_GENESIS_HASH set to the
+# installed bundle's profile (release-manifest.json), so the services name the chain the bundle carries. Each key must
+# appear exactly once; otherwise nothing is written and it fails.
+with_bundle_profile() {
+    python3 -c 'import json, re, sys
+p = json.load(open(sys.argv[1]))["profile"]
+text = sys.stdin.read()
+for key, value in (("ADDRESS_PROFILE", p["name"]), ("EXPECTED_GENESIS_HASH", p["genesis_hash"])):
+    text, n = re.subn(rf"^{key}=.*$", f"{key}={value}", text, flags=re.M)
+    if n != 1:
+        sys.exit(f"with_bundle_profile: {key} must appear exactly once; nothing written")
+sys.stdout.write(text)' "$B/release-manifest.json"
+}
+
 # pg_tools_match <database url>: pg_dump and pg_restore on PATH are of that server's major version. PostgreSQL does
 # not promise that a newer client's dump restores into an older server (a PostgreSQL 17 dump sets
 # transaction_timeout, which 15 and 16 reject) nor that an older client reads a newer server. Fails closed.

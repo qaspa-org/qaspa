@@ -1,7 +1,8 @@
 # Stage B release bundle (G9.1–G9.5, G9.8, G9.9; P3-06/P3-07)
 
-Controlled `pq-devnet-1` development/demo candidate only. This prepares and checks a bundle; it does not
-authorize a public Testnet/Mainnet release.
+A bundle carries one chain profile: `pq-devnet-1`, the controlled development/demo candidate and the default, or
+`pq-testnet-1`, the Public Testnet software candidate (`release.py build --profile pq-testnet-1`; profiles.py lists
+them). This prepares and checks a bundle; it does not authorize a public Testnet/Mainnet release.
 
 | File | Purpose |
 |---|---|
