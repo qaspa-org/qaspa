@@ -2285,5 +2285,7 @@ The sqlc schema and the Python models (`String(128)` → `String`) match the mig
 - `sqlc diff` with sqlc 1.31.1 reports the same 329-line drift on the base branch byte for byte. The generated code predates that sqlc version, and the schema change alters no generated type.
 - Four PostgreSQL cases of `test_preflight.py` fail locally on this branch and on its base alike (the local URL setup). CI runs them.
 
+**Operator consequence.** PILOT.md §3 updates a pilot in place only within one `db_schema.version`. A schema change is a new instance (§4): a Services reset, then a backfill from Genesis; the node DAG is kept. That is what moving a running schema-4 pilot to a bundle with this change requires. The update block refuses it before stopping anything (`not compatible: db_schema 4 -> 5`). The RUNBOOK install path (back up, `migrate`) applies 005 to an installation that is not a pilot. Landing the change before the Public Testnet starts keeps that the only cost. After the launch, the same widening would need a qualified in-place migration path first.
+
 **NOT RUN:** an upgrade of a large live 004 index (the two index rebuilds were not timed on real data), and Python writer coverage of a long address (the Python writer is retired in #108).
 
