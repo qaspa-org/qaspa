@@ -155,11 +155,14 @@ pub struct UtxosChangedNotification {
     /// Accumulated UTXO diff between the last virtual state and the current virtual state
     pub accumulated_utxo_diff: Arc<UtxoDiff>,
     pub virtual_parents: Arc<Vec<Hash>>,
+    /// Captured by the producing consensus while its materialization read guard is held.
+    /// Kept internal; downstream queues must never relabel it with a newer generation.
+    pub utxo_set_generation: u64,
 }
 
 impl UtxosChangedNotification {
-    pub fn new(accumulated_utxo_diff: Arc<UtxoDiff>, virtual_parents: Arc<Vec<Hash>>) -> Self {
-        Self { accumulated_utxo_diff, virtual_parents }
+    pub fn new(accumulated_utxo_diff: Arc<UtxoDiff>, virtual_parents: Arc<Vec<Hash>>, utxo_set_generation: u64) -> Self {
+        Self { accumulated_utxo_diff, virtual_parents, utxo_set_generation }
     }
 }
 

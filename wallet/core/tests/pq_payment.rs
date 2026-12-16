@@ -84,6 +84,32 @@ fn pq_signer_uses_owned_prevouts_and_verifies_all_supported_shapes() {
 }
 
 #[test]
+fn known_profile_signatures_and_address_hints_stay_in_their_own_domain() {
+    use kaspa_consensus_core::config::params::PqProfile;
+    for (profile, other) in [
+        (PqProfile::Devnet1, PqProfile::T32Devnet1),
+        (PqProfile::T32Devnet1, PqProfile::Devnet1),
+        (PqProfile::Testnet1, PqProfile::Devnet1),
+        (PqProfile::Testnet1, PqProfile::T32Devnet1),
+        (PqProfile::Devnet1, PqProfile::Testnet1),
+        (PqProfile::T32Devnet1, PqProfile::Testnet1),
+    ] {
+        let chain = profile.params().pq_chain_id.unwrap();
+        let foreign = other.params().pq_chain_id.unwrap();
+        let signer = PqPaymentSigner::new(chain, vec![key(0)]).unwrap();
+        let commitment = payment_commitment(key(0).public_key().as_bytes()).unwrap();
+        let own = Address::new(profile.prefix(), Version::PubKeyMLDSAHash, &commitment);
+        let signed = signer.try_sign(draft(1, 2), &[own]).unwrap();
+        assert!(verify(&signed, chain));
+        assert!(!verify(&signed, foreign));
+        let foreign_hint = Address::new(other.prefix(), Version::PubKeyMLDSAHash, &commitment);
+        assert!(signer.try_sign(draft(1, 2), &[foreign_hint]).is_err());
+        let assessment = MassCalculator::new(&profile.params()).assess_pq_transaction(&signed.as_verifiable()).unwrap();
+        assert_eq!(signed.tx.mass(), assessment.contextual_masses.storage_mass);
+    }
+}
+
+#[test]
 fn pq_signer_rejects_missing_wrong_or_duplicate_keys_and_incomplete_context() {
     assert!(PqPaymentSigner::new([0; 32], vec![key(0)]).is_err());
     assert!(PqPaymentSigner::new([0x42; 32], vec![key(0)]).is_err());

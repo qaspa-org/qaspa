@@ -129,6 +129,18 @@ impl DbUtxoSetStore {
         self.access.delete_all(DirectDbWriter::new(&self.db))
     }
 
+    pub fn clear_batch(&mut self, batch: &mut WriteBatch) -> Result<(), StoreError> {
+        self.access.delete_all(BatchDbWriter::new(batch))
+    }
+
+    pub fn write_from_iterator_without_cache_batch(
+        &mut self,
+        batch: &mut WriteBatch,
+        utxos: impl IntoIterator<Item = (TransactionOutpoint, Arc<UtxoEntry>)>,
+    ) -> Result<(), StoreError> {
+        self.access.write_many_without_cache(BatchDbWriter::new(batch), &mut utxos.into_iter().map(|(o, e)| (o.into(), e)))
+    }
+
     /// Write directly from an iterator and do not cache any data. NOTE: this action also clears the cache
     pub fn write_from_iterator_without_cache(
         &mut self,
@@ -180,6 +192,22 @@ impl UtxoSetStore for DbUtxoSetStore {
 mod tests {
     use super::*;
     use itertools::Itertools;
+
+    #[test]
+    fn shortened_database_keys_preserve_full_t32_canonical_order() {
+        use kaspa_consensus_core::utxo::state_commitment::outpoint_key;
+        let indexes = [0, 1, 2, 127, 128, 255, 256, 257, 65535, 65536, 16777215, 16777216, u32::MAX];
+        let mut keys: Vec<_> = [Hash::from_bytes([0; 32]), Hash::from_bytes([1; 32])]
+            .into_iter()
+            .flat_map(|txid| indexes.into_iter().map(move |index| UtxoKey::from(TransactionOutpoint::new(txid, index))))
+            .collect();
+        keys.sort_unstable_by(|a, b| a.as_ref().cmp(b.as_ref()));
+        let full: Vec<_> = keys.iter().map(|key| outpoint_key(&TransactionOutpoint::from(*key))).collect();
+        assert!(full.windows(2).all(|pair| pair[0] < pair[1]));
+        for key in keys {
+            assert_eq!(UtxoKey::try_from(key.as_ref()).unwrap(), key);
+        }
+    }
 
     #[test]
     fn test_utxo_key_conversion() {

@@ -188,6 +188,7 @@ impl MldsaMasterAccount {
         status: MasterStatus,
         delegations: Vec<u64>,
     ) -> Result<Self> {
+        wallet.ensure_ordinary_account_profile()?;
         let storable = MldsaMasterAccountPayloadV1 { master_id, anchor, master_pubkey, level, created_at_daa, status, delegations };
 
         let settings = AccountSettings { name, ..Default::default() };
@@ -335,7 +336,7 @@ impl Account for MldsaMasterAccount {
             )));
         }
 
-        Ok(Address::new(self.inner().wallet.network_id()?.into(), Version::PubKeyMLDSA, &self.master_pubkey))
+        Ok(Address::try_new(self.inner().wallet.network_id()?.into(), Version::PubKeyMLDSA, &self.master_pubkey)?)
     }
 
     fn change_address(&self) -> Result<Address> {

@@ -1,6 +1,7 @@
 use crate::jsonrpc_event::{JsonRpcEvent, JsonRpcResponse};
 use crate::stratum_context::StratumContext;
 use kaspa_addresses::Address;
+use kaspa_consensus_core::config::params::PqProfile;
 use regex::Regex;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -228,13 +229,18 @@ pub async fn handle_authorize(
 
     // Clean and validate wallet address
     tracing::debug!("[AUTHORIZE] Cleaning wallet address: '{}'", address);
-    address = if kaspa_api.as_ref().is_some_and(|api| api.requires_pq_payout()) {
-        match clean_pq_wallet(&address) {
+    address = if let Some(profile) = kaspa_api.as_ref().and_then(|api| api.pq_payout_profile()) {
+        match clean_pq_wallet(&address, profile) {
             Ok(address) => address,
             Err(_) => {
                 // Reject before changing the authorization generation or publishing work.
-                ctx.reply(JsonRpcResponse::error(event.id.clone(), -32602, "PQ profile requires a compact PQ payout address", None))
-                    .await?;
+                ctx.reply(JsonRpcResponse::error(
+                    event.id.clone(),
+                    -32602,
+                    "PQ profile requires its own compact PQ payout address",
+                    None,
+                ))
+                .await?;
                 return Ok(());
             }
         }
@@ -345,11 +351,11 @@ fn process_canxium_address(address: &str) -> String {
 }
 
 /// The PQ profile must not use legacy prefix coercion or substring recovery.
-fn clean_pq_wallet(input: &str) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    use kaspa_addresses::{Prefix, Version};
+fn clean_pq_wallet(input: &str, profile: PqProfile) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    use kaspa_addresses::Version;
 
     let address = Address::try_from(input)?;
-    if address.prefix != Prefix::PqDevnet || address.version != Version::PubKeyMLDSAHash {
+    if address.prefix != profile.prefix() || address.version != Version::PubKeyMLDSAHash {
         return Err("unsupported PQ payout".into());
     }
     Ok(address.to_string())
@@ -439,13 +445,24 @@ mod pq_authorize_tests {
         assert_eq!(address.len(), 70);
         assert!(address.starts_with("qaspa-dev11"));
         assert_eq!(clean_wallet(&address).unwrap(), address);
-        assert_eq!(clean_pq_wallet(&address).unwrap(), address);
-        assert_eq!(clean_pq_wallet(&address.to_ascii_uppercase()).unwrap(), address);
+        assert_eq!(clean_pq_wallet(&address, PqProfile::Devnet1).unwrap(), address);
+        assert_eq!(clean_pq_wallet(&address.to_ascii_uppercase(), PqProfile::Devnet1).unwrap(), address);
         let legacy = Address::new(Prefix::Devnet, Version::PubKey, &[7; 32]).to_string();
-        assert!(clean_pq_wallet(&legacy).is_err());
-        assert!(clean_pq_wallet(&format!("kaspa:{address}")).is_err());
-        assert!(clean_pq_wallet(&address[..address.len() - 1]).is_err());
+        assert!(clean_pq_wallet(&legacy, PqProfile::Devnet1).is_err());
+        assert!(clean_pq_wallet(&format!("kaspa:{address}"), PqProfile::Devnet1).is_err());
+        assert!(clean_pq_wallet(&address[..address.len() - 1], PqProfile::Devnet1).is_err());
         assert!(clean_wallet(&format!("kaspa:{address}")).is_err());
         assert!(clean_wallet(&address[..address.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn canonical_payout_is_bound_to_the_locally_selected_profile() {
+        for profile in [PqProfile::Devnet1, PqProfile::T32Devnet1, PqProfile::Testnet1] {
+            let address = Address::try_new(profile.prefix(), Version::PubKeyMLDSAHash, &[7; 32]).unwrap().to_string();
+            assert_eq!(clean_pq_wallet(&address, profile).unwrap(), address);
+            assert_eq!(clean_pq_wallet(&address.to_ascii_uppercase(), profile).unwrap(), address);
+            let other = if profile == PqProfile::Devnet1 { PqProfile::T32Devnet1 } else { PqProfile::Devnet1 };
+            assert!(clean_pq_wallet(&address, other).is_err());
+        }
     }
 }

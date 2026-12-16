@@ -63,6 +63,12 @@ pub enum PruningImportError {
     #[error("the persisted pruning-point UTXO multiset was expected to be {0} and was actually {1}")]
     PersistedMultisetHashMismatch(Hash, Hash),
 
+    #[error("the imported T32 state commitment was expected to be {0} and was actually {1}")]
+    ImportedStateCommitmentMismatch(Hash, Hash),
+
+    #[error("the persisted T32 state commitment was expected to be {0} and was actually {1}")]
+    PersistedStateCommitmentMismatch(Hash, Hash),
+
     #[error("duplicate outpoint {0} in pruning-point UTXO import")]
     DuplicateUtxoOutpoint(String),
 

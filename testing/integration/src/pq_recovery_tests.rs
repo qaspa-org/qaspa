@@ -1,15 +1,18 @@
-//! Full-depth recovery qualification on the unchanged local PQ profile.
+//! Full-depth recovery qualification on either fixed local PQ profile.
 //! The long prefix uses normal templates, real PoW and normal validation, with
 //! historical timestamps at the profile's target interval. It is not a public
 //! network throughput measurement, a hardware test, or Wallet H4 evidence.
+//! The T32 case joins its actual imported state to an ordinary restored CLI wallet.
 
 use crate::common::daemon::Daemon;
-use kaspa_addresses::{Address, Prefix, Version};
+use crate::profile_evidence;
+
+use kaspa_addresses::{Address, Version};
 use kaspa_consensus_core::{
     block::{TemplateBuildMode, TemplateTransactionSelector},
     blockstatus::BlockStatus,
     coinbase::MinerData,
-    config::params::{Params, pq_devnet_params},
+    config::params::{Params, PqProfile},
     header::Header,
     mass::MassCalculator,
     subnets::SUBNETWORK_ID_NATIVE,
@@ -28,13 +31,143 @@ use kaspad_lib::args::Args;
 use std::{
     collections::HashSet,
     future::Future,
+    path::{Path, PathBuf},
+    process::Command,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-const FULL_BUDGET: Duration = Duration::from_secs(4 * 60 * 60);
-const SEED_BUDGET: Duration = Duration::from_secs(3 * 60 * 60);
+// Qualification 1eeccf30 reached 98% of the T32 prefix in three hours.
+// Keep finite hosted-runner budgets for the complete recovery, including IBD.
+const FULL_BUDGET: Duration = Duration::from_secs(330 * 60);
+const SEED_BUDGET: Duration = Duration::from_secs(210 * 60);
 const FEE: u64 = 100_000;
+
+async fn recovery_wallet_phase(node: &Daemon, work: &Path, phase: &'static str, extra: Vec<String>) -> serde_json::Value {
+    use kaspa_wrpc_server::address::WrpcNetAddress;
+    let endpoint = match node.args.read().rpclisten_borsh.as_ref().unwrap() {
+        WrpcNetAddress::Custom(address) => format!("ws://127.0.0.1:{}", address.normalize(0).port),
+        _ => panic!("the recovered wallet requires the explicit loopback wRPC listener"),
+    };
+    let driver = PathBuf::from(std::env::var("QASPA_RECOVERY_WALLET_DRIVER").expect("real CLI driver is required for T32 recovery"));
+    assert!(driver.is_absolute() && driver.is_file());
+    let work = work.to_owned();
+    // PTY coordination must not occupy either of the two async node workers.
+    tokio::task::spawn_blocking(move || {
+        let output = Command::new("python3")
+            .arg(driver)
+            .arg(phase)
+            .arg("--work")
+            .arg(work)
+            .arg("--endpoint")
+            .arg(endpoint)
+            .args(extra)
+            .output()
+            .expect("real wallet CLI coordination could not start");
+        assert!(output.status.success(), "real wallet CLI phase {phase} failed: {}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice(&output.stdout).expect("CLI coordination must emit one public JSON object")
+    })
+    .await
+    .expect("real wallet CLI coordination failed")
+}
+
+async fn t32_pruning_readback(node: &Daemon, profile: PqProfile, expected_point: Hash, expected_sink: Hash) -> serde_json::Value {
+    use kaspa_consensus_core::{
+        api::ConsensusApi,
+        errors::consensus::ConsensusError,
+        utxo::state_commitment::{StateCommitmentScheme, root_from_sorted_entries},
+    };
+
+    assert_eq!(profile.params().utxo_commitment_scheme, StateCommitmentScheme::CanonicalT32V1);
+    let manager = manager(node);
+    tokio::task::spawn_blocking(move || {
+        let instance = manager.consensus();
+        let (header, generation, daa_score) = {
+            let session = futures::executor::block_on(instance.session_blocking());
+            assert_eq!(session.pruning_point(), expected_point);
+            assert_eq!(session.get_sink(), expected_sink);
+            assert_eq!(session.get_block_status(expected_point), Some(BlockStatus::StatusUTXOValid));
+            assert!(session.is_pruning_utxoset_stable());
+            assert!(!session.is_consensus_in_transitional_ibd_state());
+            let header = session.get_header(expected_point).unwrap();
+            assert_eq!(header.hash, expected_point);
+            (header, session.utxo_set_generation(), session.get_virtual_daa_score())
+        };
+        let unchanged = |session: &dyn ConsensusApi| -> Result<(), ConsensusError> {
+            if session.pruning_point() != expected_point
+                || session.get_sink() != expected_sink
+                || session.utxo_set_generation() != generation
+                || session.get_virtual_daa_score() != daa_score
+                || !session.is_pruning_utxoset_stable()
+                || session.is_consensus_in_transitional_ibd_state()
+            {
+                return Err(ConsensusError::General("receiver checkpoint changed during pruning readback"));
+            }
+            Ok(())
+        };
+
+        // Each short page read holds the normal pruning session. The root builder
+        // retains at most its 288-entry frontier plus this one bounded page.
+        let mut page = Vec::<(TransactionOutpoint, UtxoEntry)>::new().into_iter();
+        let mut cursor = None;
+        let mut done = false;
+        let entries = std::iter::from_fn(|| loop {
+            if let Some(entry) = page.next() {
+                return Some(Ok(entry));
+            }
+            if done {
+                return None;
+            }
+            let next = {
+                let session = futures::executor::block_on(instance.session_blocking());
+                unchanged(&*session)
+                    .and_then(|()| session.get_pruning_point_utxos(expected_point, cursor, 1024, cursor.is_some()))
+            };
+            match next {
+                Ok(entries) if entries.is_empty() => {
+                    done = true;
+                    return None;
+                }
+                Ok(entries) => {
+                    cursor = Some(entries.last().unwrap().0);
+                    page = entries.into_iter();
+                }
+                Err(error) => {
+                    done = true;
+                    return Some(Err(error));
+                }
+            }
+        });
+        let rebuilt = root_from_sorted_entries(entries).expect("persisted pruning records must form a complete canonical tree");
+        assert!(rebuilt.records > 0);
+        assert_eq!(rebuilt.commitment(), header.utxo_commitment);
+        {
+            let session = futures::executor::block_on(instance.session_blocking());
+            unchanged(&*session).unwrap();
+            assert_eq!(session.get_block_status(expected_point), Some(BlockStatus::StatusUTXOValid));
+            assert_eq!(session.get_header(expected_point).unwrap().utxo_commitment, rebuilt.commitment());
+        }
+
+        serde_json::json!({
+            "profile": profile.name(),
+            "scheme": StateCommitmentScheme::CanonicalT32V1.descriptor().scheme,
+            "pruning_point": expected_point.to_string(),
+            "accepted_pruning_header": header.hash.to_string(),
+            "accepted_header_commitment": header.utxo_commitment.to_string(),
+            "persisted_records": rebuilt.records,
+            "persisted_tree_node": rebuilt.node.to_string(),
+            "persisted_rebuilt_commitment": rebuilt.commitment().to_string(),
+            "sink": expected_sink.to_string(),
+            "virtual_daa_score": daa_score.to_string(),
+            "utxo_set_generation": generation.to_string(),
+            "pruning_utxoset_stable": true,
+            "transitional_ibd": false,
+            "scope": "local accepted-header comparison and bounded persisted-map readback after fresh-peer IBD and reopen; not wallet-side proof verification"
+        })
+    })
+    .await
+    .expect("reopened receiver state readback failed")
+}
 
 struct EmptySelector;
 
@@ -58,9 +191,11 @@ struct Seed {
     elapsed: Duration,
 }
 
-fn args(archival: bool) -> Args {
+fn args(profile: PqProfile, archival: bool) -> Args {
     Args {
-        pq_devnet: true,
+        pq_devnet: profile == PqProfile::Devnet1,
+        pq_t32_devnet: profile == PqProfile::T32Devnet1,
+        pq_testnet: profile == PqProfile::Testnet1,
         archival,
         utxoindex: true,
         unsafe_rpc: true,
@@ -77,8 +212,8 @@ fn manager(node: &Daemon) -> Arc<ConsensusManager> {
     Arc::downcast::<ConsensusManager>(node.core.find(ConsensusManager::IDENT).unwrap().into_any_arc()).unwrap()
 }
 
-fn address(key: &PaymentKey) -> Address {
-    Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &payment_commitment(key.public_key().as_bytes()).unwrap()).unwrap()
+fn address(profile: PqProfile, key: &PaymentKey) -> Address {
+    Address::try_new(profile.prefix(), Version::PubKeyMLDSAHash, &payment_commitment(key.public_key().as_bytes()).unwrap()).unwrap()
 }
 
 fn solve(header: &mut Header) {
@@ -89,6 +224,7 @@ fn solve(header: &mut Header) {
 }
 
 async fn seed(
+    profile: PqProfile,
     source: Arc<ConsensusManager>,
     archive: Arc<ConsensusManager>,
     owner: Address,
@@ -97,7 +233,7 @@ async fn seed(
     budget: Duration,
 ) -> Seed {
     tokio::task::spawn_blocking(move || {
-        let params = pq_devnet_params();
+        let params = profile.params();
         assert!(!params.skip_proof_of_work);
         let last_timestamp = params.genesis.timestamp.checked_add(blocks * params.target_time_per_block()).unwrap();
         assert!(last_timestamp <= kaspa_core::time::unix_now(), "fixture needs enough real time since the immutable genesis");
@@ -149,7 +285,11 @@ async fn seed(
                 old_block = Some(sink);
             }
             if height % 10_000 == 0 || height == blocks {
-                eprintln!("PQ_RECOVERY_PREFIX blocks={height} elapsed_ms={} sink={sink}", started.elapsed().as_millis());
+                eprintln!(
+                    "PQ_RECOVERY_PREFIX blocks={height} elapsed_ms={} sink={sink} profile={}",
+                    started.elapsed().as_millis(),
+                    profile.name()
+                );
             }
         }
         Seed { sink, old_block: old_block.unwrap(), reward: reward.unwrap(), blocks, elapsed: started.elapsed() }
@@ -297,71 +437,124 @@ async fn mine_rpc(client: &GrpcClient, payout: &Address, expected: Option<Hash>)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "explicit 10k unchanged-profile resource calibration; not full-depth qualification"]
 async fn pq_recovery_prefix_calibration() {
+    run_calibration(PqProfile::Devnet1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit 10k T32 profile resource calibration; not full-depth qualification"]
+async fn pq_t32_recovery_prefix_calibration() {
+    run_calibration(PqProfile::T32Devnet1).await;
+}
+
+async fn run_calibration(profile: PqProfile) {
+    assert!(!profile.is_public(), "the public genesis does not have the controlled full-depth historical epoch");
     kaspa_alloc::init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("warn");
-    let mut source = Daemon::new_random_with_args(args(false), 64);
-    let mut archive = Daemon::new_random_with_args(args(true), 64);
+    let params = profile.params();
+    eprintln!("PQ_EFFECTIVE_PROFILE {}", profile_evidence::effective_profile(&params));
+    let mut source = Daemon::new_random_with_args(args(profile, false), 64);
+    let mut archive = Daemon::new_random_with_args(args(profile, true), 64);
     let source_rpc = source.start().await;
     let archive_rpc = archive.start().await;
-    let owner = address(&PaymentKey::generate().unwrap());
-    let filler = address(&PaymentKey::generate().unwrap());
-    let result = seed(manager(&source), manager(&archive), owner.clone(), filler, 10_000, Duration::from_secs(15 * 60)).await;
+    let owner = address(profile, &PaymentKey::generate().unwrap());
+    let filler = address(profile, &PaymentKey::generate().unwrap());
+    let result = seed(profile, manager(&source), manager(&archive), owner.clone(), filler, 10_000, Duration::from_secs(15 * 60)).await;
     for rpc in [&source_rpc, &archive_rpc] {
-        identity(rpc, &pq_devnet_params()).await;
+        identity(rpc, &params).await;
         checkpoint(rpc, result.sink, &owner, &result.reward, Duration::from_secs(60)).await;
     }
     resume_history(&archive_rpc, result.old_block, result.sink, "calibration-prefix").await;
-    eprintln!("PQ_RECOVERY_CALIBRATION blocks={} elapsed_ms={} scope=valid_prefix_only", result.blocks, result.elapsed.as_millis());
+    let label = match profile {
+        PqProfile::Devnet1 => "PQ_RECOVERY_CALIBRATION",
+        PqProfile::T32Devnet1 => "PQ_T32_RECOVERY_CALIBRATION",
+        PqProfile::Testnet1 => unreachable!("historical full-depth qualification uses only the controlled elapsed epochs"),
+    };
+    eprintln!(
+        "{label} blocks={} elapsed_ms={} scope=valid_prefix_only profile={}",
+        result.blocks,
+        result.elapsed.as_millis(),
+        profile.name()
+    );
     source_rpc.disconnect().await.unwrap();
     archive_rpc.disconnect().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "explicit full 1.08M-depth profile plus finality sample; four-hour budget"]
+#[ignore = "explicit full 1.08M-depth profile plus finality sample; 330-minute budget"]
 async fn pq_full_depth_pruning_archive_ibd_reopen_and_spend() {
+    qualify_full_depth(PqProfile::Devnet1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit T32 full 1.08M-depth profile plus finality sample; 330-minute budget"]
+async fn pq_t32_full_depth_pruning_archive_ibd_reopen_and_spend() {
+    qualify_full_depth(PqProfile::T32Devnet1).await;
+}
+
+async fn qualify_full_depth(profile: PqProfile) {
+    assert!(!profile.is_public(), "the public genesis does not have the controlled full-depth historical epoch");
     kaspa_alloc::init_allocator_with_default_settings();
     // Match the actual kaspa-p2p-flows crate target so a stalled proof or
     // header/body download leaves stage-level evidence in the recovery log.
-    kaspa_core::log::try_init_logger("warn,kaspa_p2p_flows::ibd=info");
+    kaspa_core::log::try_init_logger("warn,kaspa_p2p_flows::ibd=info,kaspa_consensus::pipeline::pruning_processor=info");
     assert!(log::log_enabled!(target: "kaspa_p2p_flows::ibd::flow", log::Level::Info), "IBD stage diagnostics must be enabled");
     // Keep ownership outside Timeout: on a budget failure the named future is
     // dropped during panic, allowing DaemonDirectory to preserve diagnostics.
-    let mut scenario = Box::pin(run_full_depth());
+    let mut scenario = Box::pin(run_full_depth(profile));
     let completed = tokio::time::timeout(FULL_BUDGET, scenario.as_mut()).await;
-    assert!(completed.is_ok(), "full-depth recovery exceeded its declared four-hour budget");
+    assert!(completed.is_ok(), "full-depth recovery exceeded its declared {}-minute budget", FULL_BUDGET.as_secs() / 60);
 }
 
-async fn run_full_depth() {
-    let params = pq_devnet_params();
+async fn run_full_depth(profile: PqProfile) {
+    let params = profile.params();
     assert!(!params.skip_proof_of_work);
     // The first non-genesis pruning sample is one finality interval above
     // genesis. Merely producing `pruning_depth` blocks cannot qualify pruning.
     let blocks = params.pruning_depth() + params.finality_depth() + 200;
+    assert_eq!(blocks, 1_512_200, "both known profiles retain the same full-depth qualification obligation");
+    assert_eq!(params.target_time_per_block(), 100);
+    eprintln!("PQ_EFFECTIVE_PROFILE {}", profile_evidence::effective_profile(&params));
     eprintln!(
-        "PQ_RECOVERY_BEGIN chain_id={} genesis={} blocks={blocks} pruning_depth={} finality_depth={} real_pow=true full_budget_s={} seed_budget_s={}",
+        "PQ_RECOVERY_BEGIN chain_id={} genesis={} blocks={blocks} pruning_depth={} finality_depth={} real_pow=true full_budget_s={} seed_budget_s={} profile={}",
         Hash::from_bytes(params.pq_chain_id.unwrap()),
         params.genesis.hash,
         params.pruning_depth(),
         params.finality_depth(),
         FULL_BUDGET.as_secs(),
-        SEED_BUDGET.as_secs()
+        SEED_BUDGET.as_secs(),
+        profile.name()
     );
-    let mut source = Daemon::new_random_with_args(args(false), 64);
-    let mut archive = Daemon::new_random_with_args(args(true), 64);
+    let mut source = Daemon::new_random_with_args(args(profile, false), 64);
+    let mut archive = Daemon::new_random_with_args(args(profile, true), 64);
     assert_ne!(source.args.read().appdir, archive.args.read().appdir);
     let source_rpc = source.start().await;
     let archive_rpc = archive.start().await;
-    let key = PaymentKey::generate().unwrap();
-    let owner = address(&key);
-    let filler = address(&PaymentKey::generate().unwrap());
-    let recipient = address(&PaymentKey::generate().unwrap());
-    let result = seed(manager(&source), manager(&archive), owner.clone(), filler.clone(), blocks, SEED_BUDGET).await;
+    let wallet = if profile == PqProfile::T32Devnet1 {
+        let receipt = PathBuf::from(std::env::var("QASPA_RECOVERY_WALLET_RECEIPT").expect("public joined receipt path is required"));
+        assert!(receipt.is_absolute() && !receipt.exists());
+        let work = tempfile::tempdir().unwrap();
+        let prepared = recovery_wallet_phase(&source, work.path(), "prepare", vec![]).await;
+        assert_eq!(prepared["profile"], profile.name());
+        Some((work, prepared, receipt))
+    } else {
+        None
+    };
+    let key = wallet.is_none().then(|| PaymentKey::generate().unwrap());
+    let owner = match &wallet {
+        Some((_, prepared, _)) => Address::try_from(prepared["payout"].as_str().unwrap()).unwrap(),
+        None => address(profile, key.as_ref().unwrap()),
+    };
+    let filler = address(profile, &PaymentKey::generate().unwrap());
+    let recipient = address(profile, &PaymentKey::generate().unwrap());
+    let result = seed(profile, manager(&source), manager(&archive), owner.clone(), filler.clone(), blocks, SEED_BUDGET).await;
     for rpc in [&source_rpc, &archive_rpc] {
         identity(rpc, &params).await;
         checkpoint(rpc, result.sink, &owner, &result.reward, Duration::from_secs(5 * 60)).await;
     }
+    // The first checkpoint replays a full finality interval (432,000 blocks).
+    // Its catch-up has a separate bound inside the shared overall scenario budget.
     eventually(
-        Duration::from_secs(10 * 60),
+        Duration::from_secs(60 * 60),
         || history_is_pruned(&source, &source_rpc, result.old_block),
         "the real full-depth source never pruned the known historical body/cursor",
     )
@@ -395,7 +588,7 @@ async fn run_full_depth() {
     );
     resume_history(&archive_rpc, result.old_block, result.sink, "archive").await;
 
-    let mut recovered = Daemon::new_random_with_args(args(false), 64);
+    let mut recovered = Daemon::new_random_with_args(args(profile, false), 64);
     let directory = recovered.args.read().appdir.clone();
     assert_ne!(directory, source.args.read().appdir);
     assert_ne!(directory, archive.args.read().appdir);
@@ -405,7 +598,9 @@ async fn run_full_depth() {
     assert!(recovered_rpc.get_utxos_by_addresses(vec![owner.clone()]).await.unwrap().is_empty());
     eprintln!("PQ_RECOVERY_IBD begin: fresh_sink={} target={}", params.genesis.hash, result.sink);
     recovered_rpc.add_peer(format!("127.0.0.1:{}", source.p2p_port).try_into().unwrap(), false).await.unwrap();
-    checkpoint(&recovered_rpc, result.sink, &owner, &result.reward, Duration::from_secs(60 * 60)).await;
+    // Header sync, pruning-state import and retained bodies share this wait.
+    // Its deadline is still bounded by the remaining FULL_BUDGET.
+    checkpoint(&recovered_rpc, result.sink, &owner, &result.reward, Duration::from_secs(120 * 60)).await;
     assert!(history_is_pruned(&recovered, &recovered_rpc, result.old_block).await);
     assert_eq!(recovered_rpc.get_block_dag_info().await.unwrap().pruning_point_hash, pruning_point);
     eprintln!(
@@ -427,6 +622,39 @@ async fn run_full_depth() {
         "PQ_RECOVERY_REOPEN PASS: sink={} pruning_point={pruning_point} reward_txid={}",
         result.sink, result.reward.outpoint.transaction_id
     );
+    let imported_state =
+        if wallet.is_some() { Some(t32_pruning_readback(&recovered, profile, pruning_point, result.sink).await) } else { None };
+    let directories = [
+        ("pruned_source", source.args.read().appdir.clone().unwrap()),
+        ("archive_source", archive.args.read().appdir.clone().unwrap()),
+        ("reopened_receiver", recovered.args.read().appdir.clone().unwrap()),
+    ];
+    for rpc in [&source_rpc, &archive_rpc, &recovered_rpc] {
+        assert_eq!(rpc.get_block_dag_info().await.unwrap().sink, result.sink);
+    }
+    let directory_samples = tokio::task::spawn_blocking(move || {
+        directories.map(|(role, path)| {
+            let (bytes, vanished) = crate::pq_payment_tests::workload_directory_bytes(Path::new(&path));
+            serde_json::json!({ "role": role, "logical_regular_file_bytes": bytes, "vanished_files": vanished })
+        })
+    })
+    .await
+    .expect("live full-depth storage sampling failed");
+    for rpc in [&source_rpc, &archive_rpc, &recovered_rpc] {
+        assert_eq!(rpc.get_block_dag_info().await.unwrap().sink, result.sink);
+    }
+    let live_storage = serde_json::json!({
+        "schema": "qaspa.full-depth-live-storage.v1",
+        "source": std::env::var("EXPECTED_SOURCE").ok(),
+        "source_tree": std::env::var("QASPA_RECOVERY_SOURCE_TREE").ok(),
+        "profile": profile.name(),
+        "pruning_point": pruning_point.to_string(),
+        "sink": result.sink.to_string(),
+        "stage": "receiver reopened with no peers, before reconnect or live mining",
+        "nodes": directory_samples,
+        "scope": "non-atomic walk of live node appdirs while background compaction may continue; logical regular-file lengths and vanished-file counts, not allocated bytes, peak storage, WAL or device-write bytes",
+    });
+    eprintln!("PQ_RECOVERY_LIVE_STORAGE_REPORT {live_storage}");
     recovered_rpc.add_peer(format!("127.0.0.1:{}", source.p2p_port).try_into().unwrap(), false).await.unwrap();
     eventually(
         Duration::from_secs(20),
@@ -450,37 +678,85 @@ async fn run_full_depth() {
     }
 
     assert!(view.virtual_daa_score >= result.reward.utxo_entry.block_daa_score + params.coinbase_maturity());
-    let entry: UtxoEntry = result.reward.utxo_entry.clone().into();
-    let value = result.reward.utxo_entry.amount - FEE;
-    let tx = Transaction::new(
-        0,
-        vec![TransactionInput::new(result.reward.outpoint.into(), vec![], 0, 1)],
-        vec![TransactionOutput::new(value, pay_to_address_script(&recipient).unwrap())],
-        0,
-        SUBNETWORK_ID_NATIVE,
-        0,
-        vec![],
-    );
-    let storage = MassCalculator::new_with_consensus_params(&params)
-        .calc_contextual_masses(&PopulatedTransaction::new(&tx, vec![entry.clone()]))
-        .unwrap();
-    tx.set_mass(storage.storage_mass);
-    let signed = PqPaymentSigner::new(params.pq_chain_id.unwrap(), vec![key])
-        .unwrap()
-        .try_sign(SignableTransaction::with_entries(tx, vec![entry]), std::slice::from_ref(&owner))
-        .unwrap();
-    let txid = signed.tx.id();
     // The fresh block also advances the native 500ms announcement cadence.
     // Respect it before submitting: a queued inventory has no timer-only flush.
     tokio::time::sleep(Duration::from_millis(600)).await;
-    assert_eq!(recovered_rpc.submit_transaction((&signed.tx).into(), false).await.unwrap(), txid);
+    let reward_outpoint = format!("{}:{}", result.reward.outpoint.transaction_id, result.reward.outpoint.index);
+    let mut wallet_payment = None;
+    let mut change = None;
+    let (txid, value, transaction) = if let Some((work, prepared, _)) = &wallet {
+        let payment = recovery_wallet_phase(
+            &recovered,
+            work.path(),
+            "spend",
+            vec![
+                "--recipient".into(),
+                recipient.to_string(),
+                "--outpoint".into(),
+                reward_outpoint.clone(),
+                "--reward-amount".into(),
+                result.reward.utxo_entry.amount.to_string(),
+            ],
+        )
+        .await;
+        assert_eq!(&payment["prepared"], prepared);
+        let operation = &payment["operation"];
+        let txid: Hash = operation["txid"].as_str().unwrap().parse().unwrap();
+        let pending = recovered_rpc.get_mempool_entry(txid, false, false).await.unwrap();
+        let transaction = Transaction::try_from(pending.transaction).unwrap();
+        let value = operation["amount"].as_u64().unwrap();
+        let fee = operation["fee"].as_u64().unwrap();
+        let change_value = operation["change"].as_u64().unwrap();
+        let change_address = Address::try_from(operation["change_address"].as_str().unwrap()).unwrap();
+        let expected_outpoint: TransactionOutpoint = result.reward.outpoint.into();
+        assert_eq!(transaction.id(), txid);
+        assert_eq!(transaction.inputs.len(), 1);
+        assert_eq!(transaction.inputs[0].previous_outpoint, expected_outpoint);
+        assert_eq!(transaction.outputs.len(), 2);
+        assert_eq!(transaction.outputs[0].value, value);
+        assert_eq!(transaction.outputs[0].script_public_key, pay_to_address_script(&recipient).unwrap());
+        assert_eq!(transaction.outputs[1].value, change_value);
+        assert_eq!(transaction.outputs[1].script_public_key, pay_to_address_script(&change_address).unwrap());
+        assert_eq!(value + fee + change_value, result.reward.utxo_entry.amount);
+        assert_eq!(pending.fee, fee);
+        assert_eq!(kaspa_consensus_core::hashing::tx::hash(&transaction).to_string(), operation["full_hash"].as_str().unwrap());
+        change = Some((change_address, change_value));
+        wallet_payment = Some(payment);
+        (txid, value, transaction)
+    } else {
+        let entry: UtxoEntry = result.reward.utxo_entry.clone().into();
+        let value = result.reward.utxo_entry.amount - FEE;
+        let tx = Transaction::new(
+            0,
+            vec![TransactionInput::new(result.reward.outpoint.into(), vec![], 0, 1)],
+            vec![TransactionOutput::new(value, pay_to_address_script(&recipient).unwrap())],
+            0,
+            SUBNETWORK_ID_NATIVE,
+            0,
+            vec![],
+        );
+        let storage = MassCalculator::new_with_consensus_params(&params)
+            .calc_contextual_masses(&PopulatedTransaction::new(&tx, vec![entry.clone()]))
+            .unwrap();
+        tx.set_mass(storage.storage_mass);
+        let signed = PqPaymentSigner::new(params.pq_chain_id.unwrap(), vec![key.unwrap()])
+            .unwrap()
+            .try_sign(SignableTransaction::with_entries(tx, vec![entry]), std::slice::from_ref(&owner))
+            .unwrap();
+        let txid = signed.tx.id();
+        assert_eq!(recovered_rpc.submit_transaction((&signed.tx).into(), false).await.unwrap(), txid);
+        (txid, value, signed.tx)
+    };
     eventually(
         Duration::from_secs(30),
         || async { source_rpc.get_mempool_entry(txid, false, false).await.is_ok() },
         "recovered-funds spend did not relay through the real P2P peer",
     )
     .await;
-    mine_rpc(&source_rpc, &filler, Some(txid)).await;
+    let full_hash = kaspa_consensus_core::hashing::tx::hash(&transaction);
+    let relayed = Transaction::try_from(source_rpc.get_mempool_entry(txid, false, false).await.unwrap().transaction).unwrap();
+    assert_eq!(kaspa_consensus_core::hashing::tx::hash(&relayed), full_hash);
+    let containing_block = mine_rpc(&source_rpc, &filler, Some(txid)).await;
     let final_sink = mine_rpc(&source_rpc, &filler, None).await;
     for rpc in [&source_rpc, &recovered_rpc] {
         eventually(
@@ -489,7 +765,19 @@ async fn run_full_depth() {
                 let view = rpc.get_block_dag_info().await.unwrap();
                 let spent = rpc.get_utxos_by_addresses(vec![owner.clone()]).await.unwrap();
                 let received = rpc.get_utxos_by_addresses(vec![recipient.clone()]).await.unwrap();
+                let change_matches = if let Some((address, amount)) = &change {
+                    let entries = rpc.get_utxos_by_addresses(vec![address.clone()]).await.unwrap();
+                    entries.len() == 1
+                        && entries[0].outpoint.transaction_id == txid
+                        && entries[0].outpoint.index == 1
+                        && entries[0].utxo_entry.amount == *amount
+                        && !entries[0].utxo_entry.is_coinbase
+                        && entries[0].utxo_entry.script_public_key == pay_to_address_script(address).unwrap()
+                } else {
+                    true
+                };
                 view.sink == final_sink
+                    && change_matches
                     && spent.is_empty()
                     && received.len() == 1
                     && received[0].outpoint.transaction_id == txid
@@ -501,12 +789,72 @@ async fn run_full_depth() {
             "post-recovery ordinary spend did not produce the exact accepted effect",
         )
         .await;
+        let block = rpc.get_block(containing_block, true).await.unwrap();
+        let accepted = block.transactions.into_iter().map(|tx| Transaction::try_from(tx).unwrap()).find(|tx| tx.id() == txid).unwrap();
+        assert_eq!(kaspa_consensus_core::hashing::tx::hash(&accepted), full_hash);
     }
+    if let Some((work, prepared, receipt_path)) = &wallet {
+        let witness_hex = transaction.inputs[0].signature_script.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let accepted = recovery_wallet_phase(
+            &recovered,
+            work.path(),
+            "accepted",
+            vec!["--node-full-hash".into(), full_hash.to_string(), "--node-witness".into(), witness_hex],
+        )
+        .await;
+        assert_eq!(&accepted["prepared"], prepared);
+        assert_eq!(accepted["operation"], wallet_payment.as_ref().unwrap()["operation"]);
+        assert_eq!(accepted["accepted"], true);
+        assert_eq!(accepted["journal_reopened_after_submission"], true);
+        let (change_address, change_amount) = change.as_ref().unwrap();
+        let receipt = serde_json::json!({
+            "schema": "qaspa.t32-joined-wallet-recovery.v1",
+            "source": prepared["source"],
+            "source_tree": prepared["source_tree"],
+            "profile": profile.name(),
+            "network_id": params.net.to_string(),
+            "chain_id": Hash::from_bytes(params.pq_chain_id.unwrap()).to_string(),
+            "genesis": params.genesis.hash.to_string(),
+            "node": imported_state.as_ref().unwrap(),
+            "live_storage": live_storage,
+            "reward": {
+                "outpoint": reward_outpoint,
+                "address": owner.to_string(),
+                "amount": result.reward.utxo_entry.amount,
+                "block_daa_score": result.reward.utxo_entry.block_daa_score.to_string(),
+                "credited_after_covering_backup": true,
+            },
+            "wallet": accepted,
+            "accepted_spend": {
+                "transaction_id": txid.to_string(),
+                "full_hash": full_hash.to_string(),
+                "containing_block": containing_block.to_string(),
+                "selected_sink": final_sink.to_string(),
+                "source_peer_relay_verified": true,
+                "source_and_receiver_effects_verified": true,
+                "recipient": { "address": recipient.to_string(), "outpoint": format!("{txid}:0"), "amount": value },
+                "change": { "address": change_address.to_string(), "outpoint": format!("{txid}:1"), "amount": change_amount },
+            },
+            "scope": "same full-depth T32 prefix, independently accepted pruning header and persisted-map reconstruction, clean encrypted-wallet restore, real CLI journal and continued accepted spend; no wallet-side proof protocol or public deployment claim",
+        });
+        std::fs::write(receipt_path, serde_json::to_vec_pretty(&receipt).unwrap()).unwrap();
+        eprintln!(
+            "PQ_T32_JOINED_WALLET_RECOVERY PASS: reward={} txid={txid} sink={final_sink} profile={}",
+            result.reward.outpoint.transaction_id,
+            profile.name()
+        );
+    }
+    let label = match profile {
+        PqProfile::Devnet1 => "PQ_FULL_DEPTH_RECOVERY",
+        PqProfile::T32Devnet1 => "PQ_T32_FULL_DEPTH_RECOVERY",
+        PqProfile::Testnet1 => unreachable!("historical full-depth qualification uses only the controlled elapsed epochs"),
+    };
     eprintln!(
-        "PQ_FULL_DEPTH_RECOVERY PASS: blocks={} pruning_depth={} pruning_point={pruning_point} old_cursor={} recovered_spend={txid} sink={final_sink}; real PoW, archive history, actual P2P IBD, persisted reopen; no hardware/public-release/Wallet-H4 claim",
+        "{label} PASS: blocks={} pruning_depth={} pruning_point={pruning_point} old_cursor={} recovered_spend={txid} sink={final_sink} profile={}; real PoW, archive history, actual P2P IBD, persisted reopen; no hardware/public-release/Wallet-H4 claim",
         result.blocks,
         params.pruning_depth(),
-        result.old_block
+        result.old_block,
+        profile.name()
     );
     recovered_rpc.disconnect().await.unwrap();
     source_rpc.disconnect().await.unwrap();

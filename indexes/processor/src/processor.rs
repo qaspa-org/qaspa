@@ -115,8 +115,10 @@ impl Processor {
     ) -> IndexResult<UtxosChangedNotification> {
         trace!("[{IDENT}]: processing {:?}", notification);
         if let Some(utxoindex) = self.utxoindex.clone() {
-            let converted_notification: UtxosChangedNotification =
-                utxoindex.update(notification.accumulated_utxo_diff.clone(), notification.virtual_parents).await?.into();
+            let converted_notification: UtxosChangedNotification = utxoindex
+                .update(notification.accumulated_utxo_diff.clone(), notification.virtual_parents, notification.utxo_set_generation)
+                .await?
+                .into();
             debug!(
                 "IDXPRC, Creating UtxosChanged notifications with {} added and {} removed utxos",
                 converted_notification.added.len(),
@@ -172,13 +174,17 @@ mod tests {
     use super::*;
     use async_channel::{Receiver, Sender, unbounded};
     use kaspa_consensus::{config::Config, consensus::test_consensus::TestConsensus, params::DEVNET_PARAMS, test_helpers::*};
-    use kaspa_consensus_core::utxo::{utxo_collection::UtxoCollection, utxo_diff::UtxoDiff};
+    use kaspa_consensus_core::{
+        api::ConsensusApi,
+        tx::{ScriptPublicKey, TransactionOutpoint, UtxoEntry, scriptvec},
+        utxo::{utxo_collection::UtxoCollection, utxo_diff::UtxoDiff},
+    };
     use kaspa_consensusmanager::ConsensusManager;
     use kaspa_database::create_temp_db;
     use kaspa_database::prelude::ConnBuilder;
     use kaspa_database::utils::DbLifetime;
     use kaspa_notify::notifier::test_helpers::NotifyMock;
-    use kaspa_utxoindex::UtxoIndex;
+    use kaspa_utxoindex::{UtxoIndex, api::UtxoIndexApi};
     use rand::{SeedableRng, rngs::SmallRng};
     use std::sync::Arc;
 
@@ -211,6 +217,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn queued_utxo_deltas_do_not_cross_reset_or_consensus_instances() {
+        // Ordinary in-process ordering: retain already-produced work across a real index
+        // reset, then release it through the existing processor queue. No network peer is involved.
+        let config = Config::new(DEVNET_PARAMS);
+        let consensus = TestConsensus::new(&config);
+        let retired_instance = TestConsensus::new(&config);
+        let manager = Arc::new(ConsensusManager::from_consensus(consensus.consensus_clone()));
+        let (_index_lifetime, index_db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let index = UtxoIndex::new(manager.clone(), index_db).unwrap();
+        let previous = consensus.utxo_set_generation();
+        let retired = retired_instance.utxo_set_generation();
+        assert_ne!(previous, retired);
+
+        let before = (
+            index.read().get_all_outpoints().unwrap(),
+            index.read().get_circulating_supply().unwrap(),
+            index.read().get_utxo_index_tips().unwrap(),
+        );
+        consensus.set_pruning_utxoset_stable_flag(false);
+        manager.invoke_consensus_reset_handlers();
+        let current = consensus.utxo_set_generation();
+        assert_ne!(previous, current);
+        consensus.set_pruning_utxoset_stable_flag(true);
+        assert_eq!(current, consensus.utxo_set_generation());
+
+        let (sender, receiver) = unbounded();
+        let processor = Arc::new(Processor::new(Some(UtxoIndexProxy::new(index.clone())), receiver));
+        let (forwarded, delivered) = unbounded();
+        processor.clone().start(Arc::new(NotifyMock::new(forwarded)));
+        let script = ScriptPublicKey::new(0, scriptvec![81]);
+        let delta = |id: u8, generation| {
+            let outpoint = TransactionOutpoint::new(kaspa_hashes::Hash::from_bytes([id; 32]), 0);
+            ConsensusNotification::UtxosChanged(consensus_notification::UtxosChangedNotification::new(
+                Arc::new(UtxoDiff::new(
+                    UtxoCollection::from_iter([(outpoint, UtxoEntry::new(u64::from(id), script.clone(), 1, false))]),
+                    UtxoCollection::new(),
+                )),
+                Arc::new(vec![kaspa_hashes::Hash::from_bytes([id; 32])]),
+                generation,
+            ))
+        };
+        sender.send(delta(1, previous)).await.unwrap();
+        sender.send(delta(2, retired)).await.unwrap();
+        // The existing override event is only a test queue marker here. It must be
+        // the first forwarded event: neither stale delta may emit a client change.
+        sender
+            .send(ConsensusNotification::PruningPointUtxoSetOverride(
+                consensus_notification::PruningPointUtxoSetOverrideNotification {},
+            ))
+            .await
+            .unwrap();
+        let first = tokio::time::timeout(std::time::Duration::from_secs(10), delivered.recv()).await.unwrap().unwrap();
+        assert!(matches!(first, Notification::PruningPointUtxoSetOverride(_)));
+        assert_eq!(index.read().get_all_outpoints().unwrap(), before.0);
+        assert_eq!(index.read().get_circulating_supply().unwrap(), before.1);
+        assert_eq!(*index.read().get_utxo_index_tips().unwrap(), *before.2);
+
+        sender.send(delta(3, current)).await.unwrap();
+        let next = tokio::time::timeout(std::time::Duration::from_secs(10), delivered.recv()).await.unwrap().unwrap();
+        let Notification::UtxosChanged(change) = next else { panic!("current generation must forward its change") };
+        let expected = TransactionOutpoint::new(kaspa_hashes::Hash::from_bytes([3; 32]), 0);
+        assert_eq!(change.added[&script].len(), 1);
+        assert!(change.added[&script].contains_key(&expected));
+        assert_eq!(index.read().get_all_outpoints().unwrap(), std::collections::HashSet::from([expected]));
+        assert_eq!(index.read().get_circulating_supply().unwrap(), 3);
+        sender.close();
+        tokio::time::timeout(std::time::Duration::from_secs(10), processor.clone().join()).await.unwrap().unwrap();
+        assert!(delivered.is_empty());
+    }
+
+    #[tokio::test]
     async fn test_utxos_changed_notification() {
         let pipeline = NotifyPipeline::new();
         let rng = &mut SmallRng::seed_from_u64(42);
@@ -225,6 +302,7 @@ mod tests {
         let test_notification = consensus_notification::UtxosChangedNotification::new(
             Arc::new(UtxoDiff { add: to_add_collection, remove: to_remove_collection }),
             Arc::new(generate_random_hashes(rng, 2)),
+            pipeline.test_consensus.utxo_set_generation(),
         );
 
         pipeline.consensus_sender.send(ConsensusNotification::UtxosChanged(test_notification.clone())).await.expect("expected send");

@@ -594,6 +594,26 @@ mod tests {
     use secp256k1::{PublicKey, SECP256K1, SecretKey};
     use std::sync::Mutex as StdMutex;
 
+    #[test]
+    fn compact_pq_prefixes_refuse_ordinary_address_derivation_without_panicking() {
+        let key = PublicKey::from_secret_key(SECP256K1, &SecretKey::from_slice(&[1; 32]).unwrap());
+        let master = kaspa_wallet_keys::keypair_mldsa::MlDsaKeypair::random(kaspa_mldsa::MlDsaLevel::Level2).unwrap();
+        for prefix in [Prefix::PqDevnet, Prefix::PqT32Devnet, Prefix::PqTestnet] {
+            for ecdsa in [false, true] {
+                assert!(PubkeyDerivationManagerV0::create_address(&key, prefix, ecdsa).is_err());
+                assert!(PubkeyDerivationManager::create_address(&key, prefix, ecdsa).is_err());
+                assert!(create_address(1, vec![key], prefix, ecdsa, None).is_err());
+                assert!(create_multisig_address(1, vec![key, key], prefix, ecdsa).is_err());
+            }
+            assert!(master.to_address(prefix).is_err());
+        }
+        assert!(PubkeyDerivationManagerV0::create_address(&key, Prefix::Testnet, false).is_ok());
+        for ecdsa in [false, true] {
+            assert!(PubkeyDerivationManager::create_address(&key, Prefix::Testnet, ecdsa).is_ok());
+        }
+        assert!(master.to_address(Prefix::Testnet).is_ok());
+    }
+
     struct MockPubkeyManager {
         base: u8,
         index: StdMutex<u32>,

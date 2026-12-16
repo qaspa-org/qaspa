@@ -389,11 +389,17 @@ impl Generator {
 
         let network_type = NetworkType::from(network_id);
         let network_params = NetworkParams::from(network_id);
-        let mass_calculator = MassCalculator::new(&network_id.into());
         let pq_only = change_address.version == Version::PubKeyMLDSAHash;
+        let pq_profile = if pq_only {
+            Some(
+                kaspa_consensus_core::config::params::PqProfile::from_network_id(network_id)
+                    .ok_or_else(|| Error::Custom("unsupported PQ payment generator network".into()))?,
+            )
+        } else {
+            None
+        };
         if pq_only
-            && (network_type != NetworkType::Devnet
-                || change_address.prefix != kaspa_addresses::Prefix::PqDevnet
+            && (pq_profile.is_none_or(|profile| change_address.prefix != profile.prefix())
                 || sig_op_count != 1
                 || minimum_signatures != 1
                 || include_delegation_id
@@ -409,6 +415,7 @@ impl Generator {
         {
             return Err(Error::Custom("unsupported PQ payment generator settings".into()));
         }
+        let mass_calculator = MassCalculator::new(&pq_profile.map(|profile| profile.params()).unwrap_or_else(|| network_id.into()));
 
         let (final_transaction_outputs, final_transaction_amount) = if let Some(outputs) = final_transaction_outputs_override {
             // sanity checks
@@ -443,6 +450,9 @@ impl Generator {
                     }
 
                     for output in outputs.iter() {
+                        if pq_only && output.address.prefix != change_address.prefix {
+                            return Err(Error::GeneratorPaymentOutputNetworkTypeMismatch);
+                        }
                         let output_network = NetworkType::try_from(output.address.prefix)?;
                         // Allow StealthTestnet prefix for all test networks (testnet, simnet, devnet)
                         let is_stealth_on_test_network = output.address.prefix.is_stealth()
@@ -1643,6 +1653,40 @@ mod pq_generator_tests {
         assert_eq!(pending.fees(), estimate.fee);
         assert_eq!(estimate.non_contextual_masses.transient_mass, 15_940);
         assert!(generator.generate_transaction().unwrap().is_none());
+    }
+
+    #[test]
+    fn pq_generator_binds_exact_network_and_address_prefixes() {
+        use kaspa_consensus_core::config::params::PqProfile;
+        for (profile, other) in [
+            (PqProfile::Devnet1, PqProfile::T32Devnet1),
+            (PqProfile::T32Devnet1, PqProfile::Devnet1),
+            (PqProfile::Testnet1, PqProfile::Devnet1),
+            (PqProfile::Testnet1, PqProfile::T32Devnet1),
+            (PqProfile::Devnet1, PqProfile::Testnet1),
+            (PqProfile::T32Devnet1, PqProfile::Testnet1),
+        ] {
+            let address = Address::new(profile.prefix(), Version::PubKeyMLDSAHash, &[0x6a; 32]);
+            let mut valid = settings_for_address(address.clone(), 1, 40_000_000);
+            valid.network_id = profile.network_id();
+            let generator = Generator::try_new(valid, None, None).unwrap();
+            let pending = generator.generate_transaction().unwrap().unwrap();
+            assert!(pending.is_final());
+            assert!(generator.generate_transaction().unwrap().is_none());
+
+            let mut wrong_network = settings_for_address(address.clone(), 1, 40_000_000);
+            wrong_network.network_id = other.network_id();
+            assert!(Generator::try_new(wrong_network, None, None).is_err());
+            let mut wrong_destination = settings_for_address(address, 1, 40_000_000);
+            wrong_destination.network_id = profile.network_id();
+            wrong_destination.final_transaction_outputs = None;
+            wrong_destination.final_transaction_destination =
+                crate::tx::PaymentOutput::new(Address::new(other.prefix(), Version::PubKeyMLDSAHash, &[0x6a; 32]), 40_000_000).into();
+            assert!(Generator::try_new(wrong_destination, None, None).is_err());
+        }
+        let mut unknown = settings(1, 40_000_000);
+        unknown.network_id = NetworkId::with_suffix(NetworkType::Devnet, 31);
+        assert!(Generator::try_new(unknown, None, None).is_err());
     }
 
     #[test]
