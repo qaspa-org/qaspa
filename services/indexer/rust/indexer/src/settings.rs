@@ -42,8 +42,10 @@ impl QaspaConfig {
         if kaspad_hosts.is_empty() {
             return Err("Please set at least KASPAD_HOST_1 environment variable.".to_string());
         }
-        let name = get("ADDRESS_PROFILE").ok_or("ADDRESS_PROFILE must name the chain profile (pq-devnet-1)")?;
-        let profile = TrustedProfile::from_name(&name).ok_or(format!("unsupported ADDRESS_PROFILE {name:?}"))?;
+        let name =
+            get("ADDRESS_PROFILE").ok_or(format!("ADDRESS_PROFILE must name the chain profile ({})", TrustedProfile::names()))?;
+        let profile = TrustedProfile::from_name(&name)
+            .ok_or(format!("unsupported ADDRESS_PROFILE {name:?} (supported: {})", TrustedProfile::names()))?;
         let expected = get("EXPECTED_GENESIS_HASH").unwrap_or_default().to_lowercase();
         if expected.len() != 64 || !expected.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err("EXPECTED_GENESIS_HASH must be configured as a 32-byte lowercase hex value".to_string());
