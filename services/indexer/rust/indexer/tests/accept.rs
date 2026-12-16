@@ -770,3 +770,28 @@ async fn test_stealth_outputs_follow_selected_chain_acceptance_spends_and_reorgs
     assert_eq!(flags().await, (false, false));
     db.drop().await;
 }
+
+/// Review L2: an acceptance unit whose coverage does not change writes no coverage row (an idle poll every few
+/// seconds rewrote them). The rows keep their xmin. Mutation: writing unconditionally (the previous rule) fails it.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn an_unchanged_coverage_is_not_rewritten() {
+    let (db, w) = bound().await;
+    ingest(&w, &[B1, B2, B3, B4]).await;
+    apply(&db, &w, accepted(&[(B2, &[CB1]), (B3, &[PAY])], &[])).await;
+    let versions = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT string_agg(key || '@' || xmin::text, ',' ORDER BY key) FROM vars \
+             WHERE key LIKE 'coverage\\_%' OR key IN ('index_incomplete_reason', 'history_capabilities')",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    };
+    let before = versions().await;
+    for _ in 0..3 {
+        assert_eq!(apply(&db, &w, accepted(&[], &[])).await, nothing("")); // idle: nothing added or removed
+    }
+    assert_eq!(versions().await, before);
+    db.drop().await;
+}

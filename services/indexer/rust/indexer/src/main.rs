@@ -185,7 +185,9 @@ async fn wait_node(
         r = running => {
             *mapper = None;
             match r {
-                Ok(Ok(())) => wait.await,
+                // the mapper stops only on a stop request; a node admitted after it is not used (independent review,
+                // second pass L1: the start went on without its mapper and panicked)
+                Ok(Ok(())) => Ok(wait.await?.filter(|_| !signal.is_shutdown())),
                 failed => Err(joined("the address mapper", failed)),
             }
         }

@@ -195,10 +195,12 @@ async fn test_unresolved_overflow_is_kept_until_the_omitted_inputs_are_reconcile
     let (db, w) = bound().await;
     ingest(&w, &[B4, B5]).await;
     pass(&db, &w, one).await;
+    // neither spend nor late is accepted yet: late (input 2) is not kept but rescanned, and nothing pins readiness
     assert_eq!(unresolved(&db).await, vec![1]);
-    assert_eq!(incomplete(&db).await, "address_mapping_unresolved_overflow");
+    assert_eq!(var(&db, "address_mapping_unresolved_rescan_from").await, Some("1".into()));
+    assert_eq!(incomplete(&db).await, "");
     pass(&db, &w, one).await; // a pass without new inputs (each pass reads its state anew, as after a restart)
-    assert_eq!(incomplete(&db).await, "address_mapping_unresolved_overflow");
+    assert_eq!((unresolved(&db).await, incomplete(&db).await), (vec![1], String::new()));
 
     // spend's predecessor arrives and late is accepted; the pass that resolves the kept id must still find late
     ingest(&w, &[B1, B2, B3]).await;
@@ -220,7 +222,7 @@ async fn test_unresolved_overflow_clears_only_when_every_omitted_input_resolves(
     let (db, w) = bound().await;
     ingest(&w, &[B4, B4B]).await; // spend and conflict (inputs 1 and 2) both wait for pay
     pass(&db, &w, one).await;
-    assert_eq!((unresolved(&db).await, incomplete(&db).await), (vec![1], "address_mapping_unresolved_overflow".into()));
+    assert_eq!((unresolved(&db).await, incomplete(&db).await), (vec![1], String::new())); // neither is accepted
     ingest(&w, &[B1, B2, B3]).await;
     accept(&db, &w, SPEND_CHAIN, GENESIS).await;
     pass(&db, &w, one).await;
@@ -485,4 +487,35 @@ async fn test_unusable_archive_keeps_the_verified_index_and_cursor() {
         assert_eq!(state(&db).await.cursor, Some(hex_of(B4)));
         db.drop().await;
     }
+}
+
+/// Independent review M2: inputs of transactions that are not accepted (a miner can merge any number spending outputs
+/// that never existed) must not pin readiness through the retention limit, and one that is accepted later must still
+/// be found. Limit 0 keeps nothing. Mutation: reporting the overflow for any id not kept (the previous rule) fails it.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn unaccepted_unresolved_inputs_beyond_the_limit_never_pin_readiness() {
+    let none = MapperLimits { unresolved: 0, ..limits() };
+    let (db, w) = bound().await;
+    ingest(&w, &[B1, B2, B3, B7]).await; // B7: junk spends an output that never existed; never accepted
+    accept(&db, &w, &[(B1, &[]), (B2, &[CB1]), (B3, &[PAY]), (B7, &[])], GENESIS).await;
+    for _ in 0..2 {
+        pass(&db, &w, none).await;
+        assert_eq!((unresolved(&db).await, incomplete(&db).await), (vec![], String::new()));
+        assert_ne!(var(&db, "address_mapping_unresolved_rescan_from").await.unwrap_or_default(), "");
+    }
+    assert_eq!(capabilities(&db).await["address_history"], "complete");
+    db.drop().await;
+
+    // an accepted input that does not fit is still the overflow gap; one accepted only later is found by the rescan
+    let (db, w) = bound().await;
+    ingest(&w, &[B4, B5]).await;
+    pass(&db, &w, none).await;
+    assert_eq!(incomplete(&db).await, "");
+    ingest(&w, &[B1, B2, B3]).await;
+    accept(&db, &w, LATE_CHAIN, GENESIS).await;
+    pass(&db, &w, none).await;
+    assert_eq!(incomplete(&db).await, "address_mapping_unresolved_overflow");
+    assert_eq!(capabilities(&db).await["address_history"], "incomplete");
+    db.drop().await;
 }

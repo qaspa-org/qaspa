@@ -346,3 +346,15 @@ async fn a_stored_gap_body_clears_the_raw_gap_and_raw_progress_never_moves_the_c
     assert_eq!(var(&db, "vspc_last_start_hash").await, Some(hex_of(1)));
     db.drop().await;
 }
+
+/// The staged size counts each transaction once, however many blocks carry it, and grows with its scripts (second
+/// pass M1). B2 and B3 both carry pay (3739-byte signature script); spend has another.
+#[test]
+fn staged_bytes_count_each_transaction_once() {
+    let blocks = chain();
+    let once = cluster(&blocks).bytes;
+    assert!((2 * 3739..3 * 3739).contains(&once), "{once}");
+    let mut again = cluster(&blocks);
+    again.add_block(&mapper(), &blocks[2]).unwrap(); // B3 staged again
+    assert_eq!(again.bytes, once);
+}

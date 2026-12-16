@@ -2303,12 +2303,45 @@ A fresh reviewer read the writer cold at `3ae9346d`. It was given only the code 
 - **Test.** `mapping/src/tests.rs` now asserts that `u64::MAX` and `1 << 63` sequences, a `u32::MAX` outpoint index and a `u16::MAX` script version map and round-trip, where it used to assert the refusal.
 - **Remaining checked conversions,** consensus-bounded and not user-controlled: header blue score, DAA score, timestamp and version, parent level, output and input positions, amounts (below `MAX_SOMPI`), mass and block time.
 
+**M2, fixed in the next commit.** The address mapper's unresolved-input list counted inputs of transactions that are not accepted. A miner merging more than 10,000 never-acceptable inputs (spending outputs that never existed) could therefore pin `address_mapping_unresolved_overflow` and keep address history reported incomplete for good. This was ported from Python. The reviewer's suggestion, keeping only accepted ids, would lose an input whose transaction is accepted later. Instead:
+- the list keeps inputs of accepted transactions first, then the lowest others;
+- when some do not fit, the lowest of them is the durable rescan bound, so every one that does not fit is rescanned, and the bound clears only when the complete set fits again;
+- only accepted inputs that do not fit make the overflow gap.
+
+The two existing overflow tests now expect no gap while nothing is accepted. They keep every later assertion: the rescan still finds the late input once it is accepted. The new test `unaccepted_unresolved_inputs_beyond_the_limit_never_pin_readiness` (limit 0) covers junk inputs that never pin readiness, and an input accepted later that becomes the overflow gap. The previous rule fails it and both updated tests.
+
 **Open (not fixed here):**
-- **M2.** The address mapper's unresolved-input list counts inputs of transactions that are not accepted. A miner merging more than 10,000 never-acceptable inputs could therefore pin `address_mapping_unresolved_overflow` and keep address history reported incomplete for good. This is ported from Python. Fix direction: retain only ids of accepted transactions.
-- **L1–L4.** These are defensive or liveness items:
+- **L1–L4.** These are defensive or liveness items; L2 and L4 are fixed below:
   - an already-accepted transaction is silently skipped on re-acceptance instead of failing closed (no path found that produces it);
-  - `set_coverage` writes on idle acceptance polls;
-  - there is no timeout on the exclusive fence lock or on statements;
-  - session advisory locks need a direct PostgreSQL connection, not a transaction-mode pooler (operator docs).
+  - there is no timeout on the exclusive fence lock or on statements (L3, still open).
+
+**L2 and L4, fixed in the commit after M2.**
+- **L2:** an acceptance unit writes its coverage only when it changed. Idle polls every few seconds used to rewrite the coverage rows. The aggregate stays right, because every coverage change recomputes it under the same lock. The new test `an_unchanged_coverage_is_not_rewritten` checks that the rows keep their `xmin` across idle units; writing unconditionally fails it.
+- **L4:** RUNBOOK's `QASPA_DATABASE_URL` row now says to connect directly or through a session-mode pooler, never a transaction-mode pooler, because the single-writer lock is a session advisory lock.
 
 **Reviewed fully:** the money path and single-writer safety. **Read closely:** node identity and failover. **Skimmed:** the raw walk (`fetch_blocks.rs`) and `ready.go` agreement. **Not reviewed:** the `cli` and `signal` crates, and the tests. G8 still needs the owner's review and adoption.
+
+## G8 independent review: second pass (16 December 2026)
+
+A second fresh reviewer read what the first pass had only skimmed or left out:
+- the raw walk (`fetch_blocks.rs`), including owed bodies, raw gaps, failover and page validation;
+- the raw cluster commit and the inserts;
+- `main.rs` startup and shutdown;
+- the `cli` and `signal` crates.
+
+It looked specifically for poison-input paths, where one bad input fails every restart.
+
+There were no critical or high findings. The reviewer found the owed set, raw progress and the durable raw gap consistent under replay, crash and failover. It also found the inserts free of duplicate-row conflicts and the panic sites guarded. Page shape, ancestor order and partial-cluster prefixes were found sound. The remaining mapper refusals (amount, timestamp, header version, mass) are consensus-bounded.
+
+**Fixed in this commit:**
+- **M1.** A backfill cluster was bounded only by block count (3600). Full `pq-devnet-1` blocks carry up to 2,000,000 mass at one mass per byte, so a cluster could hold gigabytes in memory and in one SQL transaction. On a spammed testnet that ends in an out-of-memory failure, and every restart rebuilds the same cluster. A cluster is now also stored once its staged transactions reach `RawTiming::cluster_bytes`, by default 256 MiB, estimated from scripts and payloads plus a per-row allowance and counting each transaction once.
+  - The test `a_cluster_is_stored_once_its_staged_bytes_reach_the_bound` fails without the bound.
+  - The test `staged_bytes_count_each_transaction_once` checks the estimate.
+- **L1.** A SIGTERM during the startup wait for a node stopped the mapper cleanly, but a node admitted right after was still used, and startup panicked on the missing mapper (exit 101). A node admitted after a stop request is now dropped, and the start ends cleanly. No test, because the race window cannot be forced from outside; the fix is by construction.
+
+**Open:**
+- **M1, page part.** A getBlocks page (mergeset limit plus the sink's anticone, hex-encoded) of full blocks could approach the gRPC client's 1 GB message limit. The node decides the page size, so the writer cannot bound it.
+- **L2.** There is no `statement_timeout` or `lock_timeout`. A commit blocked on a lock delays shutdown until SIGKILL. This is the first pass's L3.
+- **L3, latent.** `tx_outputs.script_public_key_address` is VARCHAR(128). A raw `PubKeyMLDSA` address on a non-PqDevnet prefix is about 2,100 characters and would be a fatal insert. Today it is unreachable, because only `pq-devnet-1` is trusted. It must be addressed before any other profile is added.
+- **L4.** A deterministic node refusal (cursor pruned everywhere, or every page invalid) retries forever. It fails closed, with coverage recorded. While a body is owed, each poll opens and verifies a connection to every other endpoint.
+- **L5.** The payload-conflict refusals would loop if ever hit. That is not reachable from node data, because the txid commits to the payload.
