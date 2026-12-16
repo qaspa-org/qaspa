@@ -86,6 +86,15 @@ pub trait BindingCheck: Send + Sync {
     fn verify<'a>(&'a self, c: &'a mut PgConnection) -> Pin<Box<dyn Future<Output = Result<(), Failure>> + Send + 'a>>;
 }
 
+/// Server-side bounds on every session of this writer, pooled and the writer-lock session alike (independent review L3).
+/// `lock_timeout`: no wait for a lock lasts past 30 s. It ends as SQLSTATE 55P03, which is transient, so the unit
+/// is retried from the durable state, and a stop never waits on a commit blocked behind another session's lock (a
+/// table lock of a reset or a migration, an old owner's write the fence pass waits for). `idle_in_transaction_session_timeout`:
+/// a transaction this process opened and then left idle for 5 min (a stalled or frozen process) is ended by the
+/// server, so its locks never hold the database. No `statement_timeout`: a large cluster commit runs as long as it must.
+/// Appended after any `options` of the database URL, so these values win.
+pub const SESSION_TIMEOUTS: [(&str, &str); 2] = [("lock_timeout", "30s"), ("idle_in_transaction_session_timeout", "5min")];
+
 #[derive(Clone)]
 pub struct KaspaDbClient {
     pool: Pool<Postgres>,
@@ -97,7 +106,9 @@ impl KaspaDbClient {
     pub async fn new(url: &str, pool_size: u32) -> Result<KaspaDbClient, Error> {
         let target = describe_url(url);
         debug!("Connecting to PostgreSQL {}", target);
-        let connect_opts = PgConnectOptions::from_str(url)?.log_slow_statements(LevelFilter::Debug, Duration::from_secs(60));
+        let connect_opts = PgConnectOptions::from_str(url)?
+            .log_slow_statements(LevelFilter::Debug, Duration::from_secs(60))
+            .options(SESSION_TIMEOUTS);
         let pool = PgPoolOptions::new()
             .acquire_timeout(Duration::from_secs(30))
             .max_connections(pool_size)
