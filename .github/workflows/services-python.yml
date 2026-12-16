@@ -2,9 +2,9 @@ name: Services Python
 on:
   push:
     branches: [master, mvp/services]
-    paths: ['services/indexer/**', 'services/socket/**', 'services/docker-compose.yml', 'services/release-bundle/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
+    paths: ['services/indexer/**', 'services/socket/**', 'services/docker-compose.yml', 'services/profiles/**', 'services/release-bundle/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
   pull_request:
-    paths: ['services/indexer/**', 'services/socket/**', 'services/docker-compose.yml', 'services/release-bundle/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
+    paths: ['services/indexer/**', 'services/socket/**', 'services/docker-compose.yml', 'services/profiles/**', 'services/release-bundle/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -126,6 +126,8 @@ jobs:
           print("Compose: pq-devnet-1 loopback node, Rust writer (stealth off), Genesis verified by indexer, API and socket,"
                 " callers and the opt-in miner in the node's namespace")
           PY
+      - name: Each Compose profile file selects its own profile for every service
+        run: python -m unittest -v services/profiles/test_profiles.py
       - run: python -m compileall -q services/socket
       # psycopg2 in the pinned requirements builds from source (as in services/socket/Dockerfile)
       - run: sudo apt-get update -q && sudo apt-get install -y -q libpq-dev
