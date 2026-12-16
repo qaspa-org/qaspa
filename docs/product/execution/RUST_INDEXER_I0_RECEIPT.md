@@ -2258,6 +2258,37 @@ The base `run.sh` (`3ae9346d`) without `INDEXER_BIN` continued to node startup a
 
 ### Left for the owner
 
-1. Compose's `db-filler` (both Compose files) is the one remaining Python-writer path. Switching it needs the C/N profile decision.
-2. The bundle still carries the inert Python writer files inside the whole-tree `services/indexer` source component. Should they be dropped from the artifact? That would need a filtered-tree identity (or moving the probes to their own directory) and a change to the verifier.
+1. Compose's `db-filler` (both Compose files) is the one remaining Python-writer path. Switching it needs the C/N profile decision. **Decided (second round, below): Compose moves to pq-devnet-1 and the Rust writer.**
+2. The bundle still carries the inert Python writer files inside the whole-tree `services/indexer` source component. Should they be dropped from the artifact? That would need a filtered-tree identity (or moving the probes to their own directory) and a change to the verifier. **Decided (second round, below): the Python writer is deleted, so the sealed tree no longer contains it; no identity change was needed.**
 3. Should the remaining Python-compatible lines (genesis, refusal, `No usable kaspad: {…}`, resume) also become Rust-native? This step changed only the two lifecycle markers.
+
+### Second round: Compose on pq-devnet-1, the Python writer deleted (owner decision, 16 December 2026)
+
+The owner decided both open items: Compose moves to `pq-devnet-1` with the Rust writer, and the Python writer is deleted.
+
+**Commits:** `dda2fb6d` (Compose on pq-devnet-1 and the Rust writer image), `a7cd03ba` (`durable_cursor` moves into `tests/live_check.py`, the restored-copy probe's only need from `VirtualChainProcessor`), `d6ee6d93` (the Python writer deleted), and the Compose topology commit below.
+
+**Compose topology.** kaspad refuses a `pq-devnet-1` node whose RPC, wRPC or P2P listener is not loopback (`kaspad/src/args.rs`, C/N code, unchanged). A node on the Compose bridge network is therefore refused at startup. Instead:
+- the node listens on `127.0.0.1`;
+- every service that calls it (`db-filler`, `rest-api`, `socket-server`, and the opt-in `miner`) runs in the node container's network namespace (`network_mode: "service:qaspad"`) and reaches it at `127.0.0.1:16110`;
+- the node container publishes the API (8080) and socket (8081) ports; the node's own RPC is not published to the host;
+- the API now has the node check enabled (`KASPAD_ENABLED=true`, `KASPAD_RPC_ADDRESS=127.0.0.1:16110`), as in the live-chain harness. Before this change Compose ran the API without a node (`kaspad_enabled: false`), so its `/ready` could never report `node_chain: ok`.
+- A fresh chain has only Genesis, so the indexer waits until a miner makes the newest block recent. A new opt-in `miner` service (profile `mining`, `services/docker/Dockerfile.miner`) runs the harness's `miner-agent` (`--threads 2 --target-bps 1`) to `PAYOUT_ADDRESS`, by default the public test corpus key 0 address.
+- PostgreSQL runs with TCP keepalive (`tcp_keepalives_idle=10`, `interval=5`, `count=3`). Found in the run below: when the node container is recreated, the namespace its callers share disappears, no FIN/RST reaches PostgreSQL, and the old writer-lock session kept the lock. The restarted indexer was refused ("another indexer process is writing this database") and would have been for about 2 h, the kernel default. The stale session (pid 67, from the previous writer) was seen in `pg_locks` holding lock `0x7161737061_00`.
+- The CI Compose check (`services-python.yml`) asserts this contract with the same strictness: loopback listeners, the namespace for all four callers, the API node check, the miner profile and the keepalive settings. Run locally, it fails on `dda2fb6d`'s bridge topology.
+
+**Live Compose run (macOS arm64, Docker Desktop, images built from this tree):**
+- `docker compose --profile mining up`: node, migrate (schema 4), Rust writer, API, socket, explorer and miner all start.
+- The writer logs the READY marker and stores and accepts the mined blocks (227 blocks, 226 accepted transactions at the end).
+- API `/ready`: `ready`, every check `ok` including `node_chain` and `freshness`. Socket `/ready`: `ready`, `node_subscription: ok`. Explorer: HTTP 200 on port 3000.
+- Recovery: a Compose-ordered recreate of the node brought the writer back to READY in 13 s; `docker rm -f` of the node container under a running writer, then `up`, in 55 s (including an explorer build). Neither had a writer-lock refusal. With the default keepalive, the first recreate left the writer refused until PostgreSQL was restarted.
+- Cleanup: every container, volume, network and image of the run was removed.
+
+**Python writer deletion.** Removed: `main.py`, `BlocksProcessor.py`, `VirtualChainProcessor.py`, `TxAddrMappingUpdater.py`, `SourceFollower.py`, `stealth_enricher.py`, `config.py`, `utils/`, `kaspad/KaspadMultiClient.py`, both Python Dockerfiles, `Procfile`, `Pipfile`, `Pipfile.lock`, the upstream image workflows under `services/indexer/.github`, and 7 writer test modules (the Rust workspace holds their ported cases). Kept, because a harness, pilot, RUNBOOK or preflight step imports them: `tests/live_check.py`, `tests/oracle.py`, the `test_live_*` modules, `dbsession.py`, `helper/KeyValueStore.py`, `models/`, `kaspad/KaspadClient.py`, `KaspadThread.py` and the generated stubs. The sealed bundle tree no longer contains the writer; the tamper cases now edit `tests/live_check.py`. The Services Python `indexer` job is probe-only and is now named "Indexer probe tests (gRPC client, models; live-node modules skip)"; master has no branch protection or ruleset, so no required check changes.
+
+**Tests:** release bundle 128 OK, 44 skipped (Linux-only on macOS), including `test_indexer_writer.py` 8/8; Python indexer probes 9 passed, 6 skipped (live-node modules); the CI Compose check passes on this tree and fails on the bridge topology.
+
+**Still open / NOT RUN:**
+- `services/e2e-tests/explorer/docker-compose.e2e.yml` builds on `testnet/compose`, whose nodes run `--devnet` on bridge addresses (C/N). Its `db-filler` is the Rust image now, but the stack cannot index until those nodes run `pq-devnet-1` on loopback. It is a manual stack, not run in CI. OPEN for the C/N owner.
+- The live-chain harness, `integrated.sh` and a sealed `release.py build` on this tree (CI runs them); the 44 Linux-only bundle cases.
+- #106 and #107 (stacked on #98) also edit Python writer files: after this deletion their `BlocksProcessor.py`, `TxAddrMappingUpdater.py`, `tests/test_accepted_state_db.py` and `tests/test_recovery_db.py` hunks are moot, and #106's `BLOCK_TIME_LOCK_ID` in `dbsession.py` would be unused.

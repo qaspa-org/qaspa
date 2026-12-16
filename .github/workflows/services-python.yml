@@ -96,7 +96,7 @@ jobs:
           EXPECTED_GENESIS_HASH: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         run: |
           set -euo pipefail
-          docker compose -f services/docker-compose.yml config --format json > "$RUNNER_TEMP/services-compose.json"
+          docker compose -f services/docker-compose.yml --profile mining config --format json > "$RUNNER_TEMP/services-compose.json"
           python - "$RUNNER_TEMP/services-compose.json" "$PWD" "$EXPECTED_GENESIS_HASH" <<'PY'
           import json, os, sys
           s, root, genesis = json.load(open(sys.argv[1]))["services"], os.path.realpath(sys.argv[2]), sys.argv[3]
@@ -110,7 +110,21 @@ jobs:
           for name in ("db-filler", "rest-api", "socket-server"):  # every Genesis check uses the one configured input
               assert s[name]["environment"]["EXPECTED_GENESIS_HASH"] == genesis, name
           assert s["rest-api"]["environment"]["ADDRESS_PROFILE"] == "pq-devnet-1"
-          print("Compose: pq-devnet-1 node, Rust writer (stealth off), Genesis verified by indexer, API and socket")
+          # kaspad refuses non-loopback listeners on pq-devnet-1: the node's callers share its network namespace
+          for flag in ("--rpclisten=", "--listen=", "--rpclisten-borsh="):
+              assert [a for a in node if a.startswith(flag)] == [flag + {"--rpclisten=": "127.0.0.1:16110",
+                  "--listen=": "127.0.0.1:16111", "--rpclisten-borsh=": "127.0.0.1:17110"}[flag]], (flag, node)
+          for name in ("db-filler", "rest-api", "socket-server", "miner"):
+              assert s[name]["network_mode"] == "service:qaspad", name
+          for name in ("db-filler", "socket-server"):
+              assert s[name]["environment"]["KASPAD_HOST_1"] == "127.0.0.1:16110", name
+          pg = s["postgres"]["command"]  # a namespace teardown must not leave the writer lock held for hours
+          assert all(f"tcp_keepalives_{k}" in " ".join(pg) for k in ("idle", "interval", "count")), pg
+          api = s["rest-api"]["environment"]
+          assert api["KASPAD_ENABLED"] == "true" and api["KASPAD_RPC_ADDRESS"] == "127.0.0.1:16110", api
+          assert s["miner"]["profiles"] == ["mining"] and "--node-url=grpc://127.0.0.1:16110" in s["miner"]["command"]
+          print("Compose: pq-devnet-1 loopback node, Rust writer (stealth off), Genesis verified by indexer, API and socket,"
+                " callers and the opt-in miner in the node's namespace")
           PY
       - run: python -m compileall -q services/socket
       # psycopg2 in the pinned requirements builds from source (as in services/socket/Dockerfile)

@@ -57,13 +57,14 @@ make test-unit
 make build
 ```
 
-From the repository root, validate the shared development configuration before starting it. Compose runs a `pq-devnet-1` node (`--pq-devnet`, the live-chain harness flags) and the Rust indexer writer (`db-filler`, `ADDRESS_PROFILE=pq-devnet-1`, stealth indexing off). The indexer, the API and the socket server verify that profile's Genesis hash, so Compose requires it as an input. A fresh chain has only Genesis: the indexer waits until a miner (for example `miner-agent` against `127.0.0.1:16110`) makes the node's newest block recent:
+From the repository root, validate the shared development configuration before starting it. Compose runs a `pq-devnet-1` node (`--pq-devnet`, the live-chain harness flags) and the Rust indexer writer (`db-filler`, `ADDRESS_PROFILE=pq-devnet-1`, stealth indexing off). The indexer, the API and the socket server verify that profile's Genesis hash, so Compose requires it as an input. kaspad accepts only loopback listeners on `pq-devnet-1`, so the services that call the node (`db-filler`, `rest-api`, `socket-server`, `miner`) run in the node container's network namespace and reach it at `127.0.0.1:16110`; the node's RPC is not published to the host. A fresh chain has only Genesis: the indexer waits until a miner makes the node's newest block recent. The opt-in `miner` service (profile `mining`) mines to `PAYOUT_ADDRESS`, by default the public test corpus key 0 address:
 
 ```sh
 # the pq-devnet-1 Genesis (consensus/core/src/config/genesis.rs, docs/protocol/PQ_PAYMENT_V1.md)
 export EXPECTED_GENESIS_HASH=1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8
 docker compose -f services/docker-compose.yml config --quiet
-docker compose -f services/docker-compose.yml up --build
+docker compose -f services/docker-compose.yml up --build                    # no blocks until a miner runs
+docker compose -f services/docker-compose.yml --profile mining up --build   # with the miner
 ```
 
 Configure local credentials, ports, persistent volumes and the intended development network before starting services. Detailed Python, pool, faucet and E2E commands are in the [monorepo guide](../docs/monorepo.md). For the additional live pipeline in PR #20, follow that PR's branch-specific instructions.
