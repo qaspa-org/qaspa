@@ -104,7 +104,8 @@ impl RawCluster {
     /// outputs and inputs, appearances and the raw progress (`raw_last_block_hash`; a raw gap whose body is now
     /// stored is cleared) become durable together or not at all, behind the writer fence. Nothing monetary is
     /// written: acceptance owns spend, UTXO, address and chain state (F18). A stored transaction keeps its rows;
-    /// only a payload stored as unavailable is filled, and a contradicting payload refuses the whole cluster.
+    /// only a payload stored as unavailable is filled, `block_time` becomes the earliest stored appearance's
+    /// (`insert::settle_block_times`), and a contradicting payload refuses the whole cluster.
     /// `Ok` only after the commit: the caller clears the cluster then (ACK after commit, F17). `epoch`: the writer
     /// epoch the walk that staged the cluster started under; a cluster staged under an earlier epoch is refused.
     pub async fn commit(&self, database: &KaspaDbClient, epoch: Epoch) -> Result<RawCommit, Failure> {
@@ -135,6 +136,7 @@ impl RawCluster {
         let new_transactions = insert::insert_new_transactions(&new, &mut tx).await.map_err(e)?;
         let appearances: Vec<_> = self.appearances.iter().cloned().collect();
         let new_appearances = insert::insert_transaction_blocks(&appearances, &mut tx).await.map_err(e)?;
+        insert::settle_block_times(&ids, &mut tx).await.map_err(e)?;
         if let Some(last) = hashes.last() {
             // raw progress, distinct from the acceptance cursor (a restart resumes from that one)
             set(&mut tx, "raw_last_block_hash", last).await?;

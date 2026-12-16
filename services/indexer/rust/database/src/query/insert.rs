@@ -1,6 +1,7 @@
 use sqlx::{AssertSqlSafe, Error, PgConnection};
 use std::collections::HashMap;
 
+use crate::client::BLOCK_TIME_LOCK_ID;
 use crate::models::block::Block;
 use crate::models::block_parent::BlockParent;
 use crate::models::transaction::{Transaction, TransactionBlock};
@@ -178,4 +179,38 @@ pub async fn insert_transaction_blocks(appearances: &[TransactionBlock], c: &mut
         rows += query.execute(&mut *c).await?.rows_affected();
     }
     Ok(rows)
+}
+
+/// `transactions.block_time` of the given transactions becomes the earliest timestamp of their stored containing
+/// blocks, so it no longer depends on which appearance a writer observed first (a transaction is often mined in
+/// several parallel blocks). A node serves a transaction's `block_time` as its containing block's header timestamp,
+/// so this is the minimum over the stored appearances. Run after the appearances are stored. A copied value in
+/// `tx_id_address_mapping` follows under `BLOCK_TIME_LOCK_ID`, so a concurrent mapping pass that read the old value
+/// commits first and is corrected here. Returns how many transactions changed.
+pub async fn settle_block_times(ids: &[String], c: &mut PgConnection) -> Result<u64, Error> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let changed: Vec<String> = sqlx::query_scalar(
+        "UPDATE transactions t SET block_time = m.block_time \
+         FROM (SELECT tb.transaction_id, min(b.timestamp) AS block_time FROM transaction_blocks tb \
+               JOIN blocks b ON b.hash = tb.block_hash WHERE tb.transaction_id = ANY($1) GROUP BY tb.transaction_id) m \
+         WHERE t.transaction_id = m.transaction_id AND t.block_time IS DISTINCT FROM m.block_time \
+         RETURNING t.transaction_id",
+    )
+    .bind(ids)
+    .fetch_all(&mut *c)
+    .await?;
+    if changed.is_empty() {
+        return Ok(0);
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(BLOCK_TIME_LOCK_ID).execute(&mut *c).await?;
+    sqlx::query(
+        "UPDATE tx_id_address_mapping m SET block_time = t.block_time FROM transactions t \
+         WHERE t.transaction_id = ANY($1) AND m.transaction_id = t.transaction_id AND m.block_time IS DISTINCT FROM t.block_time",
+    )
+    .bind(&changed)
+    .execute(&mut *c)
+    .await?;
+    Ok(changed.len() as u64)
 }

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import text
 
-from dbsession import session_maker, check_writer_lock
+from dbsession import BLOCK_TIME_LOCK_ID, session_maker, check_writer_lock
 from helper import KeyValueStore
 from models.TxAddrMapping import TxAddrMapping
 
@@ -87,6 +87,8 @@ class TxAddrMappingUpdater(object):
         old_in, old_out = self.id_counter_inputs, self.id_counter_outputs
         check_writer_lock()
         with session_maker() as s:
+            # held for the pass: a raw commit that lowers a copied block_time waits for it, then corrects these rows
+            s.execute(text("SELECT pg_advisory_xact_lock(:id)"), {"id": BLOCK_TIME_LOCK_ID})
             latest_in = s.execute(text("SELECT id FROM tx_inputs ORDER by id DESC LIMIT 1")).scalar() or 0
             latest_out = s.execute(text("SELECT id FROM tx_outputs ORDER by id DESC LIMIT 1")).scalar() or 0
             max_in, max_out = min(old_in + LIMIT, latest_in), min(old_out + LIMIT, latest_out)

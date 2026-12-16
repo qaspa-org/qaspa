@@ -26,7 +26,8 @@ import asyncio
 import pytest
 
 # first: checks INDEXER_TEST_DATABASE_URL (or skips) and points the engine at it before any indexer import
-from tests.test_accepted_state_db import h, out, tx, block, reset_schema, ADDR_ALICE, ADDR_BOB, ADDR_MINER
+from tests.test_accepted_state_db import h, out, tx, block, reset_schema, store_blocks, ADDR_ALICE, ADDR_BOB, \
+    ADDR_MINER
 from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
 
@@ -453,6 +454,65 @@ def mapping_pass():
 def unresolved_ids():
     import json
     return json.loads(KeyValueStore.get("address_mapping_unresolved_input_ids") or "[]")
+
+
+T0 = 1_700_000_000_000
+
+
+def block_times(table, name):
+    with session_maker() as s:
+        return sorted(s.execute(text(f"SELECT block_time FROM {table} WHERE transaction_id = :id"),
+                                {"id": h(name)}).scalars().all())
+
+
+def test_block_time_is_the_earliest_stored_appearance_in_any_observation_order(node):
+    """
+    transactions.block_time is the earliest stored containing block's timestamp, whatever the observation order: within
+    one cluster, and when a later cluster stores an earlier parallel block. A mapping row that copied the old value
+    follows. Mutations: without _settle_block_times the first observed time stays (T0 + 50, T0 + 90); without its
+    mapping update the mapping keeps T0 + 90. Same cases as the Rust raw test of the same name.
+    """
+    pay = tx("tpay", [out(30_000, ADDR_ALICE)], inputs=[("cb1", 0)])
+    other = tx("tother", [out(5, ADDR_BOB)], inputs=[("cb1", 1)])
+    # one cluster, the later appearance first
+    store_blocks(("P5", block("P5", 5, [pay], timestamp=T0 + 50)), ("P6", block("P6", 6, [pay], timestamp=T0 + 20)))
+    assert block_times("transactions", "tpay") == [T0 + 20]
+    # a stored transaction, then mapped, then an earlier parallel block in a later cluster
+    store_blocks(("P7", block("P7", 7, [other], timestamp=T0 + 90)))
+    mapping_pass()
+    assert block_times("tx_id_address_mapping", "tother") == [T0 + 90]
+    store_blocks(("P8", block("P8", 8, [other], timestamp=T0 + 60)))
+    assert block_times("transactions", "tother") == [T0 + 60]
+    assert block_times("tx_id_address_mapping", "tother") == [T0 + 60]
+    # a later appearance never raises it, and a replay changes nothing
+    store_blocks(("P9", block("P9", 9, [other], timestamp=T0 + 95)))
+    settled = snapshot(), block_times("transactions", "tother"), block_times("tx_id_address_mapping", "tother")
+    store_blocks(("P8", block("P8", 8, [other], timestamp=T0 + 60)))
+    assert (snapshot(), block_times("transactions", "tother"), block_times("tx_id_address_mapping", "tother")) == settled
+    assert settled[1:] == ([T0 + 60], [T0 + 60])
+
+
+def test_a_mapping_pass_waits_for_the_block_time_lock(node):
+    """
+    A mapping pass holds BLOCK_TIME_LOCK_ID for its whole transaction, so a raw commit that lowers a copied block_time
+    waits for the pass to commit and then corrects the rows it inserted. Mutation: a step without the lock finishes
+    while another session holds it.
+    """
+    import threading
+    from dbsession import BLOCK_TIME_LOCK_ID
+    ingest(node, "B1", "B2")
+    holder = session_maker()
+    holder.execute(text("SELECT pg_advisory_xact_lock(:id)"), {"id": BLOCK_TIME_LOCK_ID})
+    done = threading.Event()
+    thread = threading.Thread(target=lambda: (mapping_pass(), done.set()))
+    thread.start()
+    try:
+        assert not done.wait(2), "the mapping pass ran while the block-time lock was held"
+    finally:
+        holder.rollback()
+        holder.close()
+    thread.join(30)
+    assert done.is_set()
 
 
 def test_missing_address_mapping_prerequisite(node, monkeypatch):
