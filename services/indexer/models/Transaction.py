@@ -43,7 +43,7 @@ class TxOutput(Base):
     script_public_key = Column(LargeBinary)
     script_version = Column(SmallInteger, default=0)
     script_type = Column(ScriptType)
-    script_public_key_address = Column(String(128), nullable=True)
+    script_public_key_address = Column(String, nullable=True)
     is_spent = Column(Boolean, default=False)
     spending_tx_id = Column(String(64), nullable=True)
     spending_input_index = Column(Integer, nullable=True)

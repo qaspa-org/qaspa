@@ -8,6 +8,9 @@ pub mod plan;
 use sqlx::{Connection, PgConnection, PgPool};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+/// The schema the writer runs against (the newest migration, `SCHEMA_VERSIONS`).
+pub const SCHEMA: i64 = *simply_kaspa_database::client::SCHEMA_VERSIONS.end();
+
 pub const MIGRATIONS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../api/db/migrations");
 
 pub struct TestDb {
@@ -29,6 +32,11 @@ pub fn url_with_db(url: &str, db: &str) -> String {
 impl TestDb {
     /// A fresh database; `goose_version` applies the Up sections of migrations 001..=version the way `api migrate`
     /// records them (goose_db_version), None leaves it unmigrated.
+    /// A fresh database migrated to the writer's schema.
+    pub async fn current() -> TestDb {
+        TestDb::new(Some(SCHEMA)).await
+    }
+
     pub async fn new(goose_version: Option<i64>) -> TestDb {
         static N: AtomicU32 = AtomicU32::new(0);
         let admin = admin_url();

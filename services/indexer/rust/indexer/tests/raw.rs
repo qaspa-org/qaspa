@@ -19,7 +19,7 @@ fn mapper() -> KaspaDbMapper {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn numeric_and_optional_fields_roundtrip_exactly() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let m = mapper();
     let mut rpc = block(7, &[5, 6], vec![tx(7, true, b"\x00\xff\x80\x41", &[]), tx(8, false, b"", &[(7, 0)])]);
     rpc.header.parents_by_level.push(vec![common::chain::h(6), common::chain::h(4)]);
@@ -169,7 +169,7 @@ fn chain() -> Vec<RpcBlock> {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_observed_transaction_has_no_monetary_effect() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let w = writer(&db).await;
     let stored = cluster(&chain()).commit(&w, w.epoch()).await.unwrap();
     assert_eq!(stored, RawCommit { blocks: 4, refetched: 0, new_transactions: 6, new_appearances: 7 });
@@ -195,7 +195,7 @@ async fn test_observed_transaction_has_no_monetary_effect() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_duplicate_delta_and_duplicate_appearance() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let w = writer(&db).await;
     let blocks = chain();
     cluster(&blocks[..2]).commit(&w, w.epoch()).await.unwrap();
@@ -223,7 +223,7 @@ async fn test_duplicate_delta_and_duplicate_appearance() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_crash_while_reobserving_accepted_blocks_keeps_their_rows() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let w = writer(&db).await;
     cluster(&chain()).commit(&w, w.epoch()).await.unwrap();
     // acceptance state as acceptance writes it (I3): chain flags, acceptance, spend, projections and the cursor
@@ -260,7 +260,7 @@ async fn test_crash_while_reobserving_accepted_blocks_keeps_their_rows() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_crash_before_raw_commit() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let w = writer(&db).await;
     let blocks = chain();
     cluster(&blocks[..1]).commit(&w, w.epoch()).await.unwrap();
@@ -293,7 +293,7 @@ async fn test_crash_before_raw_commit() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_payload_bytes_preserve_history_and_fill_only_missing_rows_on_reobservation() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let w = writer(&db).await;
     let payloads = || async {
         let r: Vec<(String, Option<Vec<u8>>)> =
@@ -331,7 +331,7 @@ async fn test_payload_bytes_preserve_history_and_fill_only_missing_rows_on_reobs
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn a_stored_gap_body_clears_the_raw_gap_and_raw_progress_never_moves_the_cursor() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let w = writer(&db).await;
     common::set_vars(&db.pool, &[("raw_body_unavailable_block", &hex_of(3)), ("vspc_last_start_hash", &hex_of(1))]).await;
     let blocks = chain();

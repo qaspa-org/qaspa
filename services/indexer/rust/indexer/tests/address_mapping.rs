@@ -8,10 +8,11 @@ mod common;
 use common::TestDb;
 use common::chain::hex_of;
 use common::plan::*;
-use kaspa_rpc_core::{RpcHash, RpcTransactionOutpoint};
+use kaspa_rpc_core::{RpcAddress, RpcHash, RpcScriptClass, RpcTransactionOutpoint};
 use simply_kaspa_database::client::KaspaDbClient;
 use simply_kaspa_indexer::address_mapping::{MapperLimits, MappingPass, map_once, run_mapper};
 use simply_kaspa_indexer::blocks::fetch_blocks::SourceLost;
+use simply_kaspa_indexer::blocks::process_blocks::RawCluster;
 use simply_kaspa_indexer::recovery::Retry;
 use simply_kaspa_indexer::virtual_chain::fetch_virtual_chain::{ChainAnswer, ChainSource, DbChain, fetch_delta};
 use simply_kaspa_indexer::virtual_chain::process_virtual_chain::{apply_delta, run_acceptance};
@@ -109,7 +110,7 @@ async fn accept(db: &TestDb, w: &KaspaDbClient, chain: &[(u8, &[u8])], start: u8
 
 /// A bound partial history starting at `start` (Python `initialize_chain_identity(..., False, expected_genesis=GENESIS)`).
 async fn bound_partial(start: u8) -> (TestDb, KaspaDbClient) {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     common::set_vars(
         &db.pool,
         &[
@@ -517,5 +518,61 @@ async fn unaccepted_unresolved_inputs_beyond_the_limit_never_pin_readiness() {
     pass(&db, &w, none).await;
     assert_eq!(incomplete(&db).await, "address_mapping_unresolved_overflow");
     assert_eq!(capabilities(&db).await["address_history"], "incomplete");
+    db.drop().await;
+}
+
+/// The longest output address a node serves: a raw ML-DSA-44 key (1312 bytes) under the longest regular prefix
+/// (`extract_script_pub_key_address` refuses raw keys under qaspa-dev1 and every class under the stealth prefixes).
+fn longest_address() -> RpcAddress {
+    let prefix = TryFrom::try_from("kaspatest").unwrap();
+    let version = TryFrom::try_from("PubKeyMLDSA").unwrap();
+    RpcAddress::new(prefix, version, &[7; 1312])
+}
+
+async fn rows_with(db: &TestDb, table: &str, column: &str, address: &str) -> i64 {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table} WHERE {column} = $1")))
+        .bind(address)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+}
+
+/// Migration 005: alice's address replaced by the longest one a node serves is stored whole in every address column
+/// the writer fills: the output (raw unit), the UTXO and both history rows (acceptance: received in pay, spent in
+/// spend) and the mapping of both transactions. Under 004's VARCHAR(128) the raw commit fails ("value too long").
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn the_longest_node_address_is_stored_whole_in_every_address_column() {
+    let long = longest_address().to_string();
+    assert_eq!(long.len(), 2119, "kaspatest: + Bech32 of the version byte and the key + checksum");
+    let mut blocks = plan();
+    for o in blocks.values_mut().flat_map(|b| &mut b.transactions).flat_map(|t| &mut t.outputs) {
+        if let Some(v) = o.verbose_data.as_mut().filter(|v| v.script_public_key_address.to_string() == address(ALICE)) {
+            (v.script_public_key_type, v.script_public_key_address) = (RpcScriptClass::PubKeyMLDSA, longest_address());
+        }
+    }
+    let (db, w) = bound().await;
+    let (m, mut cluster) = (mapper(), RawCluster::default());
+    for n in [B1, B2, B3, B4] {
+        cluster.add_block(&m, &blocks[&n]).unwrap();
+    }
+    cluster.commit(&w, w.epoch()).await.unwrap();
+    assert_eq!(rows_with(&db, "tx_outputs", "script_public_key_address", &long).await, 1);
+
+    accept(&db, &w, PAY_CHAIN, GENESIS).await;
+    assert_eq!(rows_with(&db, "utxos", "address", &long).await, 1);
+    accept(&db, &w, SPEND_CHAIN, GENESIS).await;
+    assert_eq!(rows_with(&db, "utxos", "address", &long).await, 0, "spent");
+    let history: Vec<(String, bool, i64)> =
+        sqlx::query_as("SELECT transaction_id, is_input, amount FROM address_tx WHERE address = $1 ORDER BY is_input")
+            .bind(&long)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(history, vec![(hex_of(PAY), false, 30_000), (hex_of(SPEND), true, 30_000)]);
+
+    map_once(&w, limits()).await.unwrap();
+    let mapped: BTreeSet<String> = mapping(&db).await.into_iter().filter(|(_, a)| *a == long).map(|(t, _)| t).collect();
+    assert_eq!(mapped, [hex_of(PAY), hex_of(SPEND)].into());
     db.drop().await;
 }

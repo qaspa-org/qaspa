@@ -153,7 +153,7 @@ pub async fn bind(db: &TestDb) {
 
 /// A migrated, bound database and its writer (lock held, so writes are fenced).
 pub async fn bound() -> (TestDb, KaspaDbClient) {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     bind(&db).await;
     let mut w = KaspaDbClient::new(&db.url, 4).await.unwrap();
     w.hold_writer_lock().await.unwrap();
