@@ -246,7 +246,8 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
 
     @staticmethod
     def manifest(schema):
-        return f'{{"db_schema": {{"version": {schema}}}, "profile": {{"genesis_hash": "g", "chain_id": "c"}}}}\n'.encode()
+        return (f'{{"db_schema": {{"version": {schema}}}, "profile": {{"genesis_hash": "g", "chain_id": "c", '
+                f'"node_flag": "--pq-devnet"}}}}\n').encode()
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
