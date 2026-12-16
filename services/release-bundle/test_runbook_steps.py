@@ -602,6 +602,37 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (self.home / "node-bin").iterdir()), [self.COMMIT])
 
 
+class NodeFlagFollowsTheInstalledProfile(unittest.TestCase):
+    """ops.sh NODE_ARGS selects the chain profile of the installed bundle (release-manifest.json profile.node_flag);
+    --pq-devnet before any bundle is installed. An unreadable manifest or a flag of no PQ profile stops the sourcing
+    script instead of starting a node on another network."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
+        (self.home / "bundle").mkdir()
+
+    def node_args(self, manifest=None):
+        if manifest is not None:
+            (self.home / "bundle/release-manifest.json").write_text(manifest)
+        return subprocess.run(["bash", "-euo", "pipefail", "-c", f'. "{HERE / "ops.sh"}"; echo "${{NODE_ARGS[0]}}"'],
+                              env={**os.environ, "QASPA_HOME": str(self.home)}, capture_output=True, text=True)
+
+    def test_each_installed_profile_selects_its_node(self):
+        self.assertEqual(self.node_args().stdout.strip(), "--pq-devnet")
+        for flag in ("--pq-devnet", "--pq-t32-devnet", "--pq-testnet"):
+            r = self.node_args('{"profile": {"node_flag": "%s"}}' % flag)
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, flag), r.stderr)
+
+    def test_an_unreadable_manifest_or_a_foreign_flag_stops(self):
+        for manifest, error in (("not json", "cannot read the node flag"), ('{"profile": {}}', "cannot read the node flag"),
+                                ('{"profile": {"node_flag": "--testnet"}}', "unknown node flag --testnet")):
+            r = self.node_args(manifest)
+            self.assertNotEqual(r.returncode, 0, manifest)
+            self.assertIn(error, r.stderr)
+            self.assertEqual(r.stdout, "")
+
+
 @unittest.skipUnless(LINUX and shutil.which("curl") and shutil.which("pgrep"), "Linux with curl and pgrep required")
 class WaitUntilBoundsEachProbe(unittest.TestCase):
     """ops.sh wait_until: a probe that never returns (a listener that accepts and stays silent, a stuck function)

@@ -29,7 +29,7 @@ NODE_BORSH=$PILOT_NODE1_BORSH
 SERVICES=(indexer api socket explorer)
 # What preflight checks statically for node 1: profile flag, its dedicated appdir and loopback RPC. The node's full
 # command line is the C/N launcher's; preflight checks every configured node's identity live.
-PREFLIGHT_NODE=(--pq-devnet --appdir="$PILOT_NODE1_APPDIR" --rpclisten="$PILOT_NODE1_RPC"
+PREFLIGHT_NODE=("$NODE_FLAG" --appdir="$PILOT_NODE1_APPDIR" --rpclisten="$PILOT_NODE1_RPC"
     --rpclisten-borsh="$PILOT_NODE1_BORSH")
 mkdir -p "$RUN" "$LOGS" "$BACKUPS"
 

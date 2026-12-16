@@ -15,9 +15,20 @@ EXPLORER_HOST=127.0.0.1
 EXPLORER_PORT=3000
 PY_INDEXER=$QASPA_HOME/venv-indexer/bin/python
 export PYTHONDONTWRITEBYTECODE=1     # the bundle is read-only; Python must not try to write caches into it
-# --enable-unsynced-mining: a lone controlled devnet node has no synced peer to follow (preflight override
+# The kaspad flag of the installed bundle's chain profile (release-manifest.json `profile.node_flag`, which verify
+# checks against the profile); --pq-devnet before a bundle is installed. An unreadable manifest is an error, never a
+# fallback to another profile.
+if [ -f "$B/release-manifest.json" ]; then
+    NODE_FLAG=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["profile"]["node_flag"])' \
+        "$B/release-manifest.json") || { echo "ops.sh: cannot read the node flag of $B/release-manifest.json" >&2; return 1; }
+else
+    NODE_FLAG=--pq-devnet
+fi
+case $NODE_FLAG in --pq-devnet|--pq-t32-devnet|--pq-testnet) ;;
+    *) echo "ops.sh: unknown node flag $NODE_FLAG in $B/release-manifest.json" >&2; return 1 ;; esac
+# --enable-unsynced-mining: a lone controlled node has no synced peer to follow (preflight override
 # `unsynced-mining`). Omit it once the node follows other synced nodes.
-NODE_ARGS=(--pq-devnet --utxoindex --enable-unsynced-mining --disable-upnp --nodnsseed --appdir="$QASPA_HOME/node"
+NODE_ARGS=("$NODE_FLAG" --utxoindex --enable-unsynced-mining --disable-upnp --nodnsseed --appdir="$QASPA_HOME/node"
     --rpclisten="$NODE_RPC" --rpclisten-borsh="$NODE_BORSH" --listen="$NODE_P2P")
 
 # load_services_env: export services.env (mode 600; holds the database credentials) into this shell only. The database
