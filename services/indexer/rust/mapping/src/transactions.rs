@@ -42,7 +42,9 @@ pub fn map_transaction(transaction: &RpcTransaction) -> Result<SqlTransaction, M
                 output_index: checked(i, "output_index")?,
                 amount: checked(output.value, "amount")?,
                 script_public_key: spk.script().to_vec(),
-                script_version: checked(spk.version(), "script_version")?,
+                // a consensus u16 in a SMALLINT column: stored as its bit pattern (read back with `as u16`), never refused:
+                // a refusal is fatal and every restart meets the same block again
+                script_version: spk.version() as i16,
                 script_type: normalize_script_type(verbose.map(|v| v.script_public_key_type.to_string()).as_deref(), spk.version()),
                 // the canonical address with its prefix (upstream `payload_to_string` dropped it); none for a script
                 // without an address (the node then sends no output verbose data)
@@ -58,10 +60,15 @@ pub fn map_transaction(transaction: &RpcTransaction) -> Result<SqlTransaction, M
             Ok(SqlTransactionInput {
                 input_index: checked(i, "input_index")?,
                 previous_outpoint_hash: input.previous_outpoint.transaction_id.to_string(),
-                previous_outpoint_index: checked(input.previous_outpoint.index, "previous_outpoint_index")?,
+                // u32 in an INTEGER column, bit pattern (`as u32` back): an index above i32::MAX cannot name a stored
+                // output (output_index is a usize position checked above), so it simply stays unresolved
+                previous_outpoint_index: input.previous_outpoint.index as i32,
                 signature_script: input.signature_script.clone(),
                 sig_op_count: input.sig_op_count.into(),
-                sequence: checked(input.sequence, "sequence")?,
+                // u64 in a BIGINT column, bit pattern (`as u64` back). u64::MAX is consensus's final sequence
+                // (MAX_TX_IN_SEQUENCE_NUM) and bit 63 is SEQUENCE_LOCK_TIME_DISABLED: any standard transaction may carry
+                // it, so refusing it would let anyone stop the writer for good (independent review H1)
+                sequence: input.sequence as i64,
             })
         })
         .collect::<Result<_, MappingError>>()?;

@@ -200,10 +200,16 @@ fn test_exact_integers_are_checked_never_wrapped_and_missing_data_is_refused() {
         sig_op_count: 0,
         verbose_data: None,
     });
-    assert!(refused(t.clone()).0.starts_with("previous_outpoint_index")); // INT column; upstream i16 wrapped
-    t.inputs[0].previous_outpoint.index = 0;
+    // u64/u32/u16 consensus values beyond the signed column are stored as their bit pattern, never refused (a refusal
+    // is fatal and repeats on every restart): u64::MAX is consensus's final sequence, any user may send it
     t.inputs[0].sequence = u64::MAX;
-    assert!(refused(t).0.starts_with("sequence"));
+    t.outputs[0].script_public_key = RpcScriptPublicKey::from_vec(u16::MAX, vec![0x51]);
+    let stored = m.map_transaction(&t).unwrap();
+    assert_eq!(stored.inputs[0].sequence as u64, u64::MAX);
+    assert_eq!(stored.inputs[0].previous_outpoint_index as u32, u32::MAX);
+    assert_eq!(stored.outputs[0].script_version as u16, u16::MAX);
+    t.inputs[0].sequence = 1 << 63; // SEQUENCE_LOCK_TIME_DISABLED alone
+    assert_eq!(m.map_transaction(&t).unwrap().inputs[0].sequence as u64, 1 << 63);
     let mut t = tx(5, RpcSubnetworkId::from_byte(0), vec![]);
     t.verbose_data = None;
     assert_eq!(refused(t), MappingError("transaction verbose data is missing".into()));

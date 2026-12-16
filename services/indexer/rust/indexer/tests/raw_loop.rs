@@ -76,6 +76,7 @@ fn fast() -> RawTiming {
         idle_poll: Duration::from_millis(10),
         cluster_wait: Duration::from_millis(10),
         max_queue: Duration::from_secs(10),
+        cluster_bytes: 256 << 20,
     }
 }
 
@@ -163,6 +164,23 @@ async fn a_full_cluster_is_stored_without_an_idle_poll() {
     source.tip = Some(h(1)); // synced at the tip: clusters of two
     source.hang = true; // and the next request never answers
     let task = spawn(source, writer(&db).await, signal.clone(), RawTiming { cluster_synced: 2, ..fast() }, 1);
+    until(&db, Duration::from_secs(5), |s| s.len() == 6).await;
+    signal.request_shutdown();
+    task.await.unwrap().unwrap();
+    db.drop().await;
+}
+
+/// Independent review, second pass M1: a backfill cluster is stored once its staged bytes reach the bound, long before
+/// 3600 blocks (full pq-devnet blocks would be gigabytes). Mutation: dropping the byte bound leaves the six blocks
+/// staged (no idle poll, the next request hangs, the queue age is 10 s) and fails it.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn a_cluster_is_stored_once_its_staged_bytes_reach_the_bound() {
+    let db = TestDb::new(Some(4)).await;
+    let signal = SignalHandler::new();
+    let mut source = feed(vec![Ok(page(chain(1..=6)))]);
+    source.hang = true; // backfill (not synced): the cluster size is 3600 blocks, and the next request never answers
+    let task = spawn(source, writer(&db).await, signal.clone(), RawTiming { cluster_bytes: 1, ..fast() }, 1);
     until(&db, Duration::from_secs(5), |s| s.len() == 6).await;
     signal.request_shutdown();
     task.await.unwrap().unwrap();

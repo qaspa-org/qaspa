@@ -29,7 +29,7 @@ Obtained out of band (for example from the build job summary of the qualifying C
 | `QASPA_EXPECT_COMMIT` | the qualified source commit |
 | `QASPA_EXPECT_SEAL` | SHA-256 of the bundle's `artifact-inputs.sha256` (the trust anchor of the closed file set) |
 | `QASPA_HOME` | an empty operator state directory, e.g. `/srv/qaspa` |
-| `QASPA_DATABASE_URL` | `postgresql://user:password@127.0.0.1:5432/qaspa`, an empty database owned by that role (secret); percent-encode `"`, `$`, `` ` `` and `\` (written literally into `services.env`) |
+| `QASPA_DATABASE_URL` | `postgresql://user:password@127.0.0.1:5432/qaspa`, an empty database owned by that role (secret); percent-encode `"`, `$`, `` ` `` and `\` (written literally into `services.env`). Connect to PostgreSQL directly or through a session-mode pooler, never a transaction-mode pooler (e.g. pgbouncer `pool_mode = transaction`): the indexer's single-writer lock is a session advisory lock |
 | `QASPA_RESTORE_DATABASE_URL` | same server, a database name that does not exist yet; the role needs `CREATEDB` (secret) |
 | `MINER_PAYOUT_ADDRESS` | a `pq-devnet-1` address whose wallet you control (only for the demo mining step) |
 

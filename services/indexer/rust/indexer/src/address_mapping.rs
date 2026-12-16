@@ -149,9 +149,12 @@ async fn update_inputs_of_outputs(c: &mut PgConnection, min: i64, max: i64) -> R
 /// passed inputs whose previous output is not among outputs with ids <= `max_out` are kept (one raw writer commits ids
 /// in order, so that bound is exact) and rechecked each pass; only those of accepted transactions hold readiness. A
 /// partial-history index declares its range through `history_from_genesis`; its pre-history predecessors are not
-/// tracked. At most `limit` ids are kept, the lowest ones; on overflow every id not kept is above the highest kept
-/// one, which is stored durably (`UNRESOLVED_RESCAN_KEY`, in this transaction): later passes, also after a restart,
-/// rescan all passed inputs above it, and only a pass whose complete set fits clears it and the overflow gap.
+/// tracked. At most `limit` ids are kept: those of accepted transactions first, then the lowest others. When some are
+/// not kept, the lowest of them is stored durably (`UNRESOLVED_RESCAN_KEY`, in this transaction, as the bound below
+/// it): later passes, also after a restart, rescan all passed inputs above it, and only a pass whose complete set fits
+/// clears it. Only inputs of accepted transactions that do not fit make the overflow gap: inputs of transactions that
+/// are not accepted (a miner can merge any number spending outputs that never existed) never pin readiness, and one
+/// that is accepted later is found again by the rescan (independent review M2).
 async fn unresolved_gap(c: &mut PgConnection, old_in: i64, max_in: i64, max_out: i64, limit: usize) -> Result<String, Failure> {
     if get(c, "history_from_genesis").await?.as_deref() != Some("true") {
         return Ok(String::new());
@@ -167,10 +170,14 @@ async fn unresolved_gap(c: &mut PgConnection, old_in: i64, max_in: i64, max_out:
         let r: i64 = r.parse().map_err(|_| Failure::invariant(format!("invalid {UNRESOLVED_RESCAN_KEY} {r:?}")))?;
         first_new = first_new.min(r);
     }
-    let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT i.id FROM tx_inputs i LEFT JOIN tx_outputs o ON o.transaction_id = i.previous_outpoint_hash \
+    // (id, its transaction is accepted), accepted ones first, then by id
+    let found: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT i.id, coalesce(t.is_accepted, false) FROM tx_inputs i \
+         LEFT JOIN tx_outputs o ON o.transaction_id = i.previous_outpoint_hash \
          AND o.output_index = i.previous_outpoint_index AND o.id <= $4 \
-         WHERE o.id IS NULL AND (i.id = ANY($1) OR (i.id > $2 AND i.id <= $3)) ORDER BY i.id",
+         LEFT JOIN transactions t ON t.transaction_id = i.transaction_id \
+         WHERE o.id IS NULL AND (i.id = ANY($1) OR (i.id > $2 AND i.id <= $3)) \
+         ORDER BY coalesce(t.is_accepted, false) DESC, i.id",
     )
     .bind(&ids)
     .bind(first_new)
@@ -179,26 +186,25 @@ async fn unresolved_gap(c: &mut PgConnection, old_in: i64, max_in: i64, max_out:
     .fetch_all(&mut *c)
     .await
     .map_err(sql)?;
-    let kept = &ids[..ids.len().min(limit)];
+    let (kept, dropped) = found.split_at(found.len().min(limit));
+    let mut kept_ids: Vec<i64> = kept.iter().map(|(id, _)| *id).collect();
+    kept_ids.sort_unstable();
     // json.dumps(list) as Python writes it: "[1, 2]"
-    let json = format!("[{}]", kept.iter().map(i64::to_string).collect::<Vec<_>>().join(", "));
+    let json = format!("[{}]", kept_ids.iter().map(i64::to_string).collect::<Vec<_>>().join(", "));
     set(c, UNRESOLVED_KEY, &json).await?;
-    if ids.len() > limit {
-        set(c, UNRESOLVED_RESCAN_KEY, &kept.last().map(i64::to_string).unwrap_or_default()).await?;
-        return Ok("address_mapping_unresolved_overflow".into());
-    }
-    if rescan_from.is_some() {
+    if let Some(lowest) = dropped.iter().map(|(id, _)| *id).min() {
+        // the rescan reads ids above the stored bound, so the lowest id not kept is rescanned too
+        set(c, UNRESOLVED_RESCAN_KEY, &(lowest - 1).to_string()).await?;
+    } else if rescan_from.is_some() {
         set(c, UNRESOLVED_RESCAN_KEY, "").await?; // the complete set is retained again
     }
-    let accepted: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM tx_inputs i JOIN transactions t ON t.transaction_id = i.transaction_id AND t.is_accepted \
-         WHERE i.id = ANY($1)",
-    )
-    .bind(&ids)
-    .fetch_one(&mut *c)
-    .await
-    .map_err(sql)?;
-    Ok(if accepted > 0 { "address_mapping_unresolved_inputs".into() } else { String::new() })
+    Ok(if dropped.iter().any(|(_, accepted)| *accepted) {
+        "address_mapping_unresolved_overflow".into()
+    } else if kept.iter().any(|(_, accepted)| *accepted) {
+        "address_mapping_unresolved_inputs".into()
+    } else {
+        String::new()
+    })
 }
 
 /// The mapper task (Python `loop`): one pass after another, pausing `limits.idle` after a pass that was not a full
