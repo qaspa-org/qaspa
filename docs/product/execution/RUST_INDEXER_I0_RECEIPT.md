@@ -2292,3 +2292,23 @@ The owner decided both open items: Compose moves to `pq-devnet-1` with the Rust 
 - `services/e2e-tests/explorer/docker-compose.e2e.yml` builds on `testnet/compose`, whose nodes run `--devnet` on bridge addresses (C/N). Its `db-filler` is the Rust image now, but the stack cannot index until those nodes run `pq-devnet-1` on loopback. It is a manual stack, not run in CI. OPEN for the C/N owner.
 - The live-chain harness, `integrated.sh` and a sealed `release.py build` on this tree (CI runs them); the 44 Linux-only bundle cases.
 - #106 and #107 (stacked on #98) also edit Python writer files: after this deletion their `BlocksProcessor.py`, `TxAddrMappingUpdater.py`, `tests/test_accepted_state_db.py` and `tests/test_recovery_db.py` hunks are moot, and #106's `BLOCK_TIME_LOCK_ID` in `dbsession.py` would be unused.
+
+## G8 independent review: first pass (16 December 2026)
+
+A fresh reviewer read the writer cold at `3ae9346d`. It was given only the code and the review areas, not the author's conclusions. It found the money path (acceptance, reorg, spends, UTXO, address history, replay and crash idempotency) and single-writer safety (lock, write fence, epoch) sound, with no defects. SQL has no injection, and the 65535-parameter limit and amount/score conversions are respected.
+
+**Fixed in this commit:**
+- **H1 (high).** `tx_inputs.sequence` is BIGINT, and the consensus value is u64. The mapper refused values above `i64::MAX`. `u64::MAX` is consensus's final sequence (`MAX_TX_IN_SEQUENCE_NUM`), bit 63 is `SEQUENCE_LOCK_TIME_DISABLED`, and the mempool standardness check does not look at sequence. One standard transaction from any user would therefore have stopped every Rust writer for good: the refusal is fatal, and each restart meets the same block again. The Python writer had the same flaw (BigInteger overflow). Sequence is now stored as its bit pattern (`as i64`, read back with `as u64`). No API or socket query reads it.
+- **M1 (medium).** The same applies to `script_version` (u16 → SMALLINT) and `previous_outpoint_index` (u32 → INTEGER), which a miner controls. Both are now stored as bit patterns. An outpoint index above `i32::MAX` cannot name a stored output, so its input simply stays unresolved; the API's `script_version <> 16` filter is unaffected.
+- **Test.** `mapping/src/tests.rs` now asserts that `u64::MAX` and `1 << 63` sequences, a `u32::MAX` outpoint index and a `u16::MAX` script version map and round-trip, where it used to assert the refusal.
+- **Remaining checked conversions,** consensus-bounded and not user-controlled: header blue score, DAA score, timestamp and version, parent level, output and input positions, amounts (below `MAX_SOMPI`), mass and block time.
+
+**Open (not fixed here):**
+- **M2.** The address mapper's unresolved-input list counts inputs of transactions that are not accepted. A miner merging more than 10,000 never-acceptable inputs could therefore pin `address_mapping_unresolved_overflow` and keep address history reported incomplete for good. This is ported from Python. Fix direction: retain only ids of accepted transactions.
+- **L1–L4.** These are defensive or liveness items:
+  - an already-accepted transaction is silently skipped on re-acceptance instead of failing closed (no path found that produces it);
+  - `set_coverage` writes on idle acceptance polls;
+  - there is no timeout on the exclusive fence lock or on statements;
+  - session advisory locks need a direct PostgreSQL connection, not a transaction-mode pooler (operator docs).
+
+**Reviewed fully:** the money path and single-writer safety. **Read closely:** node identity and failover. **Skimmed:** the raw walk (`fetch_blocks.rs`) and `ready.go` agreement. **Not reviewed:** the `cli` and `signal` crates, and the tests. G8 still needs the owner's review and adoption.
