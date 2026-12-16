@@ -1,4 +1,4 @@
-"""profiles.py against its sources: the reference script's profiles (network id, HRP), the kaspad flags
+"""release.py PROFILES against its sources: the reference script's profiles (network id, HRP), the kaspad flags
 (kaspad/src/args.rs) and Core's coinbase maturity rule; and ops.sh, whose NODE_NETWORK must agree with it."""
 import json
 import os
@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-import profiles
+import release as profiles  # the chain profiles live in release.py (it must stay self-contained)
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -24,7 +24,7 @@ class ProfilesMatchTheirSources(unittest.TestCase):
         args = (ROOT / "kaspad/src/args.rs").read_text()
         for name, flag in profiles.NODE_FLAGS.items():
             self.assertIn(f'arg!(--"{flag[2:]}"', args, name)
-        self.assertIn(profiles.DEFAULT, profiles.PROFILES)
+        self.assertIn(profiles.DEFAULT_PROFILE, profiles.PROFILES)
 
     def test_coinbase_maturity_follows_cores_rule(self):
         # Core: 1000 DAA on the public profile (is_public: Testnet1), 10 on the local qualification profiles
@@ -35,6 +35,16 @@ class ProfilesMatchTheirSources(unittest.TestCase):
         for name, p in profiles.PROFILES.items():
             self.assertEqual(p["coinbase_maturity"], 1000 if name in public else 10, name)
 
+
+class VerifierStaysSelfContained(unittest.TestCase):
+    def test_release_py_runs_isolated_from_another_directory(self):
+        """The verifier runs as `python3 -I -B release.py` from the bundle being verified: -I puts no script directory
+        on the import path, so release.py may import only the standard library (a sibling module would fail there
+        and must not be trusted before the bundle is verified)."""
+        r = subprocess.run([sys.executable, "-I", "-B", str(HERE / "release.py"), "--help"], cwd=tempfile.gettempdir(),
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--profile", r.stdout)
 
 class OpsNetworkFollowsProfiles(unittest.TestCase):
     def test_node_network_of_each_installed_profile(self):

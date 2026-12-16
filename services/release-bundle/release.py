@@ -25,7 +25,6 @@ import subprocess
 import sys
 import tarfile
 
-import profiles  # the chain profiles a bundle can carry (this directory)
 
 SCHEMA = "qaspa.services.release-bundle.v1"
 MANIFEST, SEAL = "release-manifest.json", "artifact-inputs.sha256"
@@ -93,8 +92,21 @@ CONFIG_INPUTS = (  # names only; values, and secrets in particular, are never re
 )
 # The bundle's profile: ADDRESS_PROFILE and genesis of testing/fixtures/pq_genesis_reference.py --profile, and the
 # kaspad flag that selects it (kaspad/src/args.rs). The default keeps every pq-devnet-1 bundle as it was.
-DEFAULT_PROFILE = profiles.DEFAULT
-NODE_FLAGS = profiles.NODE_FLAGS
+# The chain profiles a bundle can carry (Core `PqProfile`), with what the release scripts need of each: the kaspad
+# flag that selects it (kaspad/src/args.rs), the kaspa-cli network id (its NetworkId), the compact PQ address HRP and
+# the coinbase maturity in DAA score (Core: 1000 on the public profile, 10 on the local ones). Kept here because the
+# verifier runs as `python3 -I release.py`, which imports nothing from the (still unverified) bundle directory;
+# preflight.py and wallet_demo.py read them from this module. test_profiles.py checks every value against its source.
+DEFAULT_PROFILE = "pq-devnet-1"
+PROFILES = {
+    "pq-devnet-1": {"node_flag": "--pq-devnet", "network": "devnet", "hrp": "qaspa-dev1", "coinbase_maturity": 10},
+    "pq-t32-devnet-1": {"node_flag": "--pq-t32-devnet", "network": "devnet-32", "hrp": "qaspa-t32d1",
+                        "coinbase_maturity": 10},
+    "pq-testnet-1": {"node_flag": "--pq-testnet", "network": "testnet-1", "hrp": "qaspa-test1",
+                     "coinbase_maturity": 1000},
+}
+NODE_FLAGS = {name: p["node_flag"] for name, p in PROFILES.items()}
+
 # Profile-specific scope statements; the general limitations follow them.
 PROFILE_LIMITATIONS = {
     "pq-devnet-1": (

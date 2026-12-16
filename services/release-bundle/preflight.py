@@ -22,13 +22,12 @@ from urllib.parse import urlsplit
 
 import yaml
 
-import profiles
 import release
 
 INDEXER = Path(__file__).resolve().parents[1] / "indexer"
 OTHER_NETWORKS = ("--testnet", "--devnet", "--simnet", "--override-params-file", "--netsuffix")
 # the kaspad flags of every PQ profile (release.py NODE_FLAGS); all but the bundle's own select another chain
-PQ_NODE_FLAGS = tuple(profiles.NODE_FLAGS.values())
+PQ_NODE_FLAGS = tuple(release.NODE_FLAGS.values())
 NODE_VALUE_FLAGS = ("--appdir", "--rpclisten", "--rpclisten-borsh", "--rpclisten-json", "--listen", "--logdir")
 # name -> predicate over (env, node flags); each is a development convenience that must never apply silently
 DEV_OVERRIDES = {

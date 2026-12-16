@@ -68,7 +68,8 @@ class NoLaunchPathStartsThePythonWriter(unittest.TestCase):
             with self.subTest(path=path.name):
                 filler = path.read_text().split("  db-filler:\n", 1)[1].split("\n  # ", 1)[0]
                 self.assertIn("dockerfile: services/indexer/rust/docker/Dockerfile\n", filler)
-                self.assertIn("ADDRESS_PROFILE: pq-devnet-1\n", filler)
+                # pq-devnet-1, or the Compose profile variable that defaults to it (services/profiles/*.env)
+                self.assertRegex(filler, r"ADDRESS_PROFILE: (pq-devnet-1|\$\{QASPA_PROFILE:-pq-devnet-1\})\n")
                 self.assertIn('ENABLE_STEALTH_INDEXING: "false"\n', filler)
 
     def test_the_writer_is_always_the_rust_executable(self):

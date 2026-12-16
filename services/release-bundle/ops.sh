@@ -24,7 +24,7 @@ if [ -f "$B/release-manifest.json" ]; then
 else
     NODE_FLAG=--pq-devnet
 fi
-# NODE_NETWORK: the kaspa-cli network id of that profile (profiles.py `network`)
+# NODE_NETWORK: the kaspa-cli network id of that profile (release.py PROFILES `network`)
 case $NODE_FLAG in --pq-devnet) NODE_NETWORK=devnet ;; --pq-t32-devnet) NODE_NETWORK=devnet-32 ;;
     --pq-testnet) NODE_NETWORK=testnet-1 ;;
     *) echo "ops.sh: unknown node flag $NODE_FLAG in $B/release-manifest.json" >&2; return 1 ;; esac

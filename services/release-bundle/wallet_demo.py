@@ -26,14 +26,14 @@ from sqlalchemy import create_engine, text
 
 from tests.live_check import dag_state, rpc_at, selected_chain, utxos_at
 
-import profiles  # this script's directory
+import release  # this script's directory: the chain profiles
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-Za-z]|\r")
 PASSWORD = re.compile(r"(?:Enter|Re-enter) wallet password:")
 ID = r"[0-9a-f]{16}-[0-9]+"
 # The installed bundle's chain profile (ADDRESS_PROFILE from services.env): its kaspa-cli network, address HRP and
-# coinbase maturity (profiles.py).
-PROFILE = profiles.PROFILES[os.environ["ADDRESS_PROFILE"]]
+# coinbase maturity (release.py PROFILES).
+PROFILE = release.PROFILES[os.environ["ADDRESS_PROFILE"]]
 ADDRESS = rf"({re.escape(PROFILE['hrp'])}[0-9a-z]+)"
 PW = "disposable-rehearsal-password"
 FEE_LIMIT = 1000000  # third `pq send` argument, as integrated.sh passes it; the wallet reports the actual fee
