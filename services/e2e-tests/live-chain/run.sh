@@ -123,7 +123,7 @@ if [[ -n "${INDEXER_BIN:-}" ]]; then indexer_cmd=("$INDEXER_BIN" --log-no-color)
 echo "== indexer writer: ${indexer_cmd[*]}"
 run_indexer_until_caught_up() { # stop signal: TERM (graceful, must exit in 30s) or KILL (crash)
     local stop=$1 log_start
-    log_start=$(($(wc -c <"$work/indexer.log" 2>/dev/null || echo 0) + 1)) # this run's part of the appended log
+    log_start=$(($( { wc -c <"$work/indexer.log"; } 2>/dev/null || echo 0) + 1)) # this run's part of the appended log
     spawn in_dir "$services/indexer" "${indexer_env[@]}" "${indexer_cmd[@]}" >>"$work/indexer.log" 2>&1
     local p=$!
     pids+=($p)

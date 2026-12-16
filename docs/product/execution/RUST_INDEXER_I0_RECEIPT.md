@@ -2152,3 +2152,31 @@ The containers `g7-pilot`, `g7-build` and `g7-lddcheck` (every node, miner and s
 | G7 installed cutover | **PASS on the installed pilot** for the steps above (sealed A and B, verify before execution, P→A cutover with cursor continuity and a single writer, restore §7–§8, rollback A→P and P→A, a distinct Rust A→B update, post-update payment/API/Socket.IO/browser). **Open:** the separate non-author runbook pass. |
 | G3 parity | **PASS on the final tree** (stage2 above), plus the mixed-writer pilot database |
 | G8 | NOT RUN (independent review, upstream exercise, owner adoption) |
+
+## Linux x86_64 with the pinned 1.96.0 toolchain: CI evidence on `912b5513` (16 December 2026)
+
+Several receipts above list "Linux x86_64 and the pinned 1.96.0 toolchain" as NOT RUN, because the local runs were macOS arm64 (host 1.98.1) or arm64 + Rosetta. Since I5, the CI on GitHub-hosted `ubuntu-24.04` x86_64 runners builds the writer with `rustup toolchain install 1.96.0` (log: `1.96.0-x86_64-unknown-linux-gnu installed - rustc 1.96.0 (ac68faa20 2026-05-25)`) and runs it as the only writer (`INDEXER_WRITER: rust`, the default). This section records what those runs on the branch head `912b5513` exercise. Nothing here was rerun locally; it is read from the CI logs.
+
+**Services live-chain (run 49517795386), job "Real PostgreSQL, PQ node, REST, Socket.IO and browser": success.** The writer prints `simply-kaspa-indexer v2.3.1-beta1 (upstream 5e7ffb7e), Qaspa adaptation` and `indexer writer: rust f91c78f3…ff15`. Stages, each with its checkpoint test passing:
+- clean backfill and graceful stop; checkpoint node = PostgreSQL = REST (40 blocks, 38 UTXOs);
+- restart over the same database, crash (SIGKILL), restart;
+- refusal of a configured genesis that differs from the stored one, and of a node whose network differs from the stored identity;
+- busy chain: two miners at target-bps 10, 1,753 blocks in about 90 s, `/ready` ready in 180/180 samples;
+- node stop under the writer (`/ready` not ready in 30/30 samples), node restart, the writer resumes from its cursor (DAA 1784 → 2728, 1 stored block re-fetched), checkpoint at 2,729 blocks;
+- ordinary PQ spends through the Rust raw path: pay1 key0→key1 1,234,567,891 (txid `8f478fb2…4f0f`), pay2 key1→key2 1,000,000,000 spending pay1:0 (`5f85e2de…b64f`); node = PostgreSQL = REST (7 passed), then the same after a writer SIGKILL and restart;
+- a live reorg: node B forks before pay3 (`170e136a…1455`), mines a heavier branch while disconnected and reconnects; pay3 goes accepted → removed (`accepted=False`, no accepting block) → reaccepted by a new chain block; each stage 5 passed;
+- the Playwright live-chain suite, 4 passed.
+
+**Same run, job "Integrated Stage B E2E (3 nodes, wallet CLI, SQL/REST/socket/browser, recovery)": success**, `Integrated qualification: PASS; steps passed=47; tests executed=86 passed=86 failed=0 skipped=0`, with the writer `/home/runner/work/_temp/bin/simply-kaspa-indexer`. It covers wallet-CLI (`kaspa-cli`) payments p1–p3 with change, source failover between nodes A/B/C, a partition and a reorg of a wallet payment (removed with the raw row kept, then reaccepted and counted once), a writer SIGKILL while mining, API and socket restarts, `pg_dump` → `pg_restore` and resume on the restored database, refusal of a wrong-chain RPC endpoint, and a wallet restore from backup.
+
+**Services release bundle (run 49517795492): all five jobs success.** Builds A and B both report `RELEASE_BUNDLE=VERIFIED 912b5513… digest 32c115d6…`. "Clean install from the bundle only" runs the bundle's RUNBOOK steps on x86_64: `prerequisites` ok (the `Linux x86_64` line is real here), `install` ok (its `ldd` loop now covers `services/bin/qaspa-indexer`, see D1 in G7), then `configure`, `start-node`, `preflight` and the rest to `== REHEARSAL PASS`. "Closed pilot rehearsal" runs `pilot.sh` with 3 nodes, a paced miner, restarts and a reset to `== PILOT REHEARSAL PASS`.
+
+**What this closes.** For the live paths above, "Linux x86_64 and the pinned 1.96.0 toolchain" is no longer NOT RUN: live ordinary PQ spends through the Rust raw path (the I2 gap), a live reorg/removed-chain on the stored tables (the I3 gap, here end to end on the database, not as a V1-vs-V2 comparison), writer crash/restart and node restart, and the RUNBOOK `prerequisites`/`install` steps on a real x86_64 host.
+
+**Still NOT RUN / not claimed:**
+- The I0.4 RPC probe itself on Linux x86_64, and a live V1-vs-V2 reorg comparison.
+- G7's installed cutover, rollback and A→B update on a literal x86_64 host (still arm64 + Rosetta). The CI jobs above install and run one bundle; they do not switch writers or bundles.
+- `ConsensusInTransitionalIbdState`, `recycle` after a loss while pooled, and concurrent pooled connections.
+- The non-author runbook pass and G8.
+
+**Harness fix found while reading these logs.** `run.sh` printed `line 126: …/indexer.log: No such file or directory` before the writer's first run: in `wc -c <"$work/indexer.log" 2>/dev/null`, the failing input redirection is reported before `2>/dev/null` takes effect. The fallback (`echo 0`) already gave the right offset, so only the message was wrong. The redirection is now grouped (`{ wc -c <…; } 2>/dev/null`). Checked in bash: missing file → offset 1, a 4-byte file → offset 5.
