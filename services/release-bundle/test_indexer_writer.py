@@ -1,11 +1,13 @@
 """The Rust indexer is the only writer on the harness, launch and artifact paths (I6.5).
 
-The live-chain harness refuses to run without INDEXER_BIN (no fallback to the Python writer), and no harness, pilot
-or runbook step starts the Python writer (`main.py`). The Python writer source stays in the repository for Compose
+The live-chain harness refuses to run without INDEXER_BIN (no fallback to the Python writer), no harness, pilot or
+runbook step starts the Python writer (`main.py`), and every consumer of the writer's operator log markers waits for
+the Rust writer's own wording, defined once in services/indexer/rust/indexer/src/markers.rs. The Python writer source stays in the repository for Compose
 (services/docker-compose.yml `db-filler`) only; its read-only probes (tests.live_check, helper.KeyValueStore, ...)
 are still used and are not checked here.
 """
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -14,6 +16,7 @@ from pathlib import Path
 SERVICES = Path(__file__).resolve().parent.parent
 LIVE = SERVICES / "e2e-tests" / "live-chain"
 BUNDLE = SERVICES / "release-bundle"
+INDEXER_SRC = SERVICES / "indexer" / "rust" / "indexer" / "src"
 # every harness, pilot and runbook step that launches services
 LAUNCH_PATHS = [LIVE / "run.sh", LIVE / "integrated.sh", BUNDLE / "pilot.sh", BUNDLE / "ops.sh",
                 BUNDLE / "rehearse.sh", BUNDLE / "pilot_rehearse.sh", BUNDLE / "pilot_harness.sh",
@@ -62,6 +65,47 @@ class NoLaunchPathStartsThePythonWriter(unittest.TestCase):
                 self.assertTrue(starts, f"{path.name} starts no indexer")
                 for line in starts:
                     self.assertIn('"$B/services/bin/qaspa-indexer" --log-no-color', line)
+
+
+def markers():
+    """name -> text of every `pub const NAME: &str = "...";` in markers.rs"""
+    return dict(re.findall(r'^pub const ([A-Z_]+): &str = "([^"\\]+)";$', (INDEXER_SRC / "markers.rs").read_text(), re.M))
+
+
+class OperatorMarkersAreRustNative(unittest.TestCase):
+    """The markers and their consumers change together: a consumer still waiting for another wording would wait out
+    its deadline (pilot.sh start) or fail a correct run (run.sh, integrated.sh)."""
+
+    # the Python writer's wording, which the Rust writer printed until I6.5
+    RETIRED = ("Indexer loop ready", "Shutdown complete")
+    CONSUMERS = {LIVE / "run.sh": ("READY", "STOPPED"), LIVE / "integrated.sh": ("READY",),
+                 BUNDLE / "pilot.sh": ("READY",), BUNDLE / "PILOT.md": ("READY", "STOPPED")}
+
+    def test_each_marker_is_defined_once_and_logged_from_its_constant(self):
+        m = markers()
+        self.assertEqual(set(m), {"READY", "STOPPED"})
+        self.assertEqual(len(set(m.values())), len(m))
+        main = (INDEXER_SRC / "main.rs").read_text()
+        for name, text in m.items():
+            with self.subTest(marker=name):
+                self.assertEqual(main.count(f'info!("{{}}", markers::{name});'), 1)
+                literal = [str(p) for p in INDEXER_SRC.rglob("*.rs") if p.name != "markers.rs" and text in p.read_text()]
+                self.assertEqual(literal, [], "the marker text is repeated outside markers.rs")
+
+    def test_every_consumer_waits_for_the_rust_wording(self):
+        m = markers()
+        for path, names in self.CONSUMERS.items():
+            text = path.read_text()
+            for name in names:
+                with self.subTest(consumer=path.name, marker=name):
+                    self.assertIn(m[name], text)
+
+    def test_no_consumer_or_writer_source_keeps_the_python_wording(self):
+        paths = list(self.CONSUMERS) + LAUNCH_PATHS + list(INDEXER_SRC.rglob("*.rs"))
+        for path in paths:
+            for old in self.RETIRED:
+                with self.subTest(path=str(path.relative_to(SERVICES)), old=old):
+                    self.assertNotIn(old, path.read_text())
 
 
 if __name__ == "__main__":

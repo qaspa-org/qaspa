@@ -4,6 +4,7 @@
 mod common;
 
 use common::{TestDb, url_with_db};
+use simply_kaspa_indexer::markers;
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -176,7 +177,7 @@ async fn without_a_verified_node_nothing_is_written_and_sigterm_stops_the_wait()
     assert!(log.contains("; 127.0.0.1:2 unavailable: "), "{log}");
     // I5.2: the Python writer's summary line, which the pilot and the live-chain scripts read
     assert!(log.contains("No usable kaspad: {'127.0.0.1:1': 'unavailable', '127.0.0.1:2': 'unavailable'}"), "{log}");
-    assert!(!log.contains("Indexer loop ready") && !log.contains("Start hash:"), "{log}");
+    assert!(!log.contains(markers::READY) && !log.contains("Start hash:"), "{log}");
     assert_eq!(db.snapshot().await, before);
     db.drop().await;
 }

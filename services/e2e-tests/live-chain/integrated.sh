@@ -223,6 +223,8 @@ use_db() { # url: the database the indexer, checks and browser phase use from no
 use_db "$DATABASE_URL"
 # the writer under test (see INDEXER_BIN above); it requires ADDRESS_PROFILE
 indexer_cmd=("$INDEXER_BIN" --log-no-color)
+# its readiness marker (services/indexer/rust/indexer/src/markers.rs READY), matched as a whole fixed string
+ready_marker='Indexer writer ready: chain identity verified, indexing started.'
 echo "== indexer writer: ${indexer_cmd[*]}"
 start_indexer() {
     spawn in_dir "$services/indexer" "${indexer_env[@]}" "${indexer_cmd[@]}" >>"$work/indexer.log" 2>&1
@@ -674,7 +676,7 @@ lagging_source_failover() {
     wait_for "$READY_DEADLINE" "/ready 503 naming source_lagging" lagging_ready \
         || { cat "$work/lagging-ready.json"; return 1; }
     browser_index_state lagging incomplete_history
-    if grep -Eq 'Indexer loop ready|Start hash:' "$work/indexer-lagging.log"; then
+    if grep -qF -e 'Start hash:' -e "$ready_marker" "$work/indexer-lagging.log"; then
         fail "the indexer entered its loop with only a lagging source"
     fi
     stop_pids "$indexer"
@@ -685,7 +687,7 @@ lagging_source_failover() {
     mine_blocks A 5
     wait_for "$INDEX_DEADLINE" "indexer (lagging B first, A second) at A's sink" indexed \
         || { tail -n 30 "$work/indexer-failover.log"; return 1; }
-    grep -q 'Indexer loop ready' "$work/indexer-failover.log" || fail "the failover indexer did not start its loop"
+    grep -qF "$ready_marker" "$work/indexer-failover.log" || fail "the failover indexer did not start its loop"
     if grep -q 'No usable kaspad' "$work/indexer-failover.log"; then fail "a synced A was not used"; fi
     after=$(cursor_daa)
     [ "$after" -gt "$cursor" ] || fail "the cursor did not continue from the verified one ($cursor -> $after)"
@@ -705,7 +707,7 @@ same_chain_replacement() {
     local p=$indexer before after mark
     local using_c="Using kaspad 127.0.0.1:$C_RPC (" using_a="Using kaspad 127.0.0.1:$A_RPC ("
     wait_for "$INDEX_DEADLINE" "indexer on C (first endpoint) at the sink" indexed
-    wait_for 60 "indexer loop on C" grep -q 'Indexer loop ready' "$work/indexer-replace.log"
+    wait_for 60 "indexer loop on C" grep -qF "$ready_marker" "$work/indexer-replace.log"
     # C is the active source: the last endpoint that served a verified operation (KaspadMultiClient) is C, not A
     wait_for 60 "a verified operation served by C" grep -Fq "$using_c" "$work/indexer-replace.log"
     [ "$(grep -o 'Using kaspad [^ ]* (' "$work/indexer-replace.log" | tail -n 1)" = "$using_c" ] \
@@ -720,7 +722,7 @@ same_chain_replacement() {
     if grep -Eq 'No usable kaspad|script crashed' "$work/indexer-replace.log"; then
         fail "the replacement source was not used"
     fi
-    [ "$(grep -c 'Indexer loop ready' "$work/indexer-replace.log")" = 1 ] || fail "the indexer restarted"
+    [ "$(grep -cF "$ready_marker" "$work/indexer-replace.log")" = 1 ] || fail "the indexer restarted"
     grep -Fq "$using_a" < <(tail -n "+$((mark + 1))" "$work/indexer-replace.log") \
         || fail "the indexer did not switch its active source from C to A"
     after=$(cursor_daa)
