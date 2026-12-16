@@ -2345,3 +2345,20 @@ There were no critical or high findings. The reviewer found the owed set, raw pr
 - **L3, latent.** `tx_outputs.script_public_key_address` is VARCHAR(128). A raw `PubKeyMLDSA` address on a non-PqDevnet prefix is about 2,100 characters and would be a fatal insert. Today it is unreachable, because only `pq-devnet-1` is trusted. It must be addressed before any other profile is added.
 - **L4.** A deterministic node refusal (cursor pruned everywhere, or every page invalid) retries forever. It fails closed, with coverage recorded. While a body is owed, each poll opens and verifies a connection to every other endpoint.
 - **L5.** The payload-conflict refusals would loop if ever hit. That is not reachable from node data, because the txid commits to the payload.
+
+## G8 review: lock and idle-transaction timeouts (16 December 2026)
+
+This fixes the first pass's L3 and the second pass's L2 (the same finding): no lock wait and no idle transaction of the writer was bounded, so a commit blocked behind another session's lock could delay a stop until SIGKILL.
+
+- Every writer session now sets `lock_timeout = 30s` and `idle_in_transaction_session_timeout = 5min` (`SESSION_TIMEOUTS` in `database/src/client.rs`). This covers pooled connections and the dedicated writer-lock session, which share the connect options. The values are appended after any `options` in the database URL, so they win.
+- A lock wait that runs out ends as SQLSTATE 55P03. `is_transient` already classes that as transient, so the unit is retried from the durable state. At startup, an exclusive fence pass that runs out fails the start, and the supervisor restarts the process.
+- A transaction left idle for 5 minutes (a stalled or frozen process) is ended by the server, so its locks never hold the database. The writer-lock session is idle outside any transaction, so this setting does not end it.
+- There is deliberately no `statement_timeout`: a large cluster commit runs as long as it must.
+- Inside one process no lock is expected to wait for long: only the acceptance task takes `ACCEPTANCE_LOCK_ID`, and the shared fence waits only during an ownership change.
+
+The test `every_writer_session_bounds_lock_waits_and_idle_transactions` connects with a URL that sets `lock_timeout=0` and reads the session's values. Without the options it reads `0` and fails.
+
+**NOT RUN:** a live lock wait of 30 s against a real reset or migration. The behaviour after the timeout is the existing transient path, which other tests cover.
+
+**Still open from the second pass:** the page-size part of M1, L3 (`VARCHAR(128)`, latent), L4 and L5, as listed above.
+
