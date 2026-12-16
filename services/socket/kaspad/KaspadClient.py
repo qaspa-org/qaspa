@@ -1,6 +1,6 @@
 # encoding: utf-8
 
-from kaspad.KaspadThread import KaspadThread
+from kaspad.KaspadThread import DEFAULT_NETWORK, KaspadThread
 
 
 # pipenv run python -m grpc_tools.protoc -I./protos --python_out=. --grpc_python_out=. ./protos/rpc.proto ./protos/messages.proto ./protos/p2p.proto
@@ -37,9 +37,9 @@ class KaspadClient(object):
         async with KaspadThread(self.kaspad_host, self.kaspad_port, async_thread=True) as t:
             return await t.notify(command, params, callback)
 
-    async def notify_verified_devnet(self, genesis, callback):
+    async def notify_verified_devnet(self, genesis, callback, network=DEFAULT_NETWORK):
         thread = KaspadThread(self.kaspad_host, self.kaspad_port, async_thread=True)
         try:
-            return await thread.notify_verified_devnet(genesis, callback)
+            return await thread.notify_verified_devnet(genesis, callback, network=network)
         finally:
             await thread.channel.close()
