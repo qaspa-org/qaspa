@@ -671,7 +671,8 @@ lagging_source_failover() {
     before=$(source_fingerprint)
     start_indexer_on indexer-lagging.log "127.0.0.1:$B_RPC"
     wait_for "$REFUSAL_DEADLINE" "the lagging-only source is not used" \
-        grep -Fq "No usable kaspad: {'127.0.0.1:$B_RPC': 'lagging'}" "$work/indexer-lagging.log" \
+        awk -v m="No usable kaspad: 127.0.0.1:$B_RPC lagging" 'substr($0, length($0) - length(m) + 1) == m { f = 1 } END { exit !f }' \
+            "$work/indexer-lagging.log" \
         || { tail -n 30 "$work/indexer-lagging.log"; return 1; }
     wait_for "$READY_DEADLINE" "/ready 503 naming source_lagging" lagging_ready \
         || { cat "$work/lagging-ready.json"; return 1; }
