@@ -2180,3 +2180,23 @@ Several receipts above list "Linux x86_64 and the pinned 1.96.0 toolchain" as NO
 - The non-author runbook pass and G8.
 
 **Harness fix found while reading these logs.** `run.sh` printed `line 126: …/indexer.log: No such file or directory` before the writer's first run: in `wc -c <"$work/indexer.log" 2>/dev/null`, the failing input redirection is reported before `2>/dev/null` takes effect. The fallback (`echo 0`) already gave the right offset, so only the message was wrong. The redirection is now grouped (`{ wc -c <…; } 2>/dev/null`). Checked in bash: missing file → offset 1, a 4-byte file → offset 5.
+
+## G8 independent review: first pass (16 December 2026)
+
+A fresh reviewer read the writer cold at `3ae9346d`. It was given only the code and the review areas, not the author's conclusions. It found the money path (acceptance, reorg, spends, UTXO, address history, replay and crash idempotency) and single-writer safety (lock, write fence, epoch) sound, with no defects. SQL has no injection, and the 65535-parameter limit and amount/score conversions are respected.
+
+**Fixed in this commit:**
+- **H1 (high).** `tx_inputs.sequence` is BIGINT, and the consensus value is u64. The mapper refused values above `i64::MAX`. `u64::MAX` is consensus's final sequence (`MAX_TX_IN_SEQUENCE_NUM`), bit 63 is `SEQUENCE_LOCK_TIME_DISABLED`, and the mempool standardness check does not look at sequence. One standard transaction from any user would therefore have stopped every Rust writer for good: the refusal is fatal, and each restart meets the same block again. The Python writer had the same flaw (BigInteger overflow). Sequence is now stored as its bit pattern (`as i64`, read back with `as u64`). No API or socket query reads it.
+- **M1 (medium).** The same applies to `script_version` (u16 → SMALLINT) and `previous_outpoint_index` (u32 → INTEGER), which a miner controls. Both are now stored as bit patterns. An outpoint index above `i32::MAX` cannot name a stored output, so its input simply stays unresolved; the API's `script_version <> 16` filter is unaffected.
+- **Test.** `mapping/src/tests.rs` now asserts that `u64::MAX` and `1 << 63` sequences, a `u32::MAX` outpoint index and a `u16::MAX` script version map and round-trip, where it used to assert the refusal.
+- **Remaining checked conversions,** consensus-bounded and not user-controlled: header blue score, DAA score, timestamp and version, parent level, output and input positions, amounts (below `MAX_SOMPI`), mass and block time.
+
+**Open (not fixed here):**
+- **M2.** The address mapper's unresolved-input list counts inputs of transactions that are not accepted. A miner merging more than 10,000 never-acceptable inputs could therefore pin `address_mapping_unresolved_overflow` and keep address history reported incomplete for good. This is ported from Python. Fix direction: retain only ids of accepted transactions.
+- **L1–L4.** These are defensive or liveness items:
+  - an already-accepted transaction is silently skipped on re-acceptance instead of failing closed (no path found that produces it);
+  - `set_coverage` writes on idle acceptance polls;
+  - there is no timeout on the exclusive fence lock or on statements;
+  - session advisory locks need a direct PostgreSQL connection, not a transaction-mode pooler (operator docs).
+
+**Reviewed fully:** the money path and single-writer safety. **Read closely:** node identity and failover. **Skimmed:** the raw walk (`fetch_blocks.rs`) and `ready.go` agreement. **Not reviewed:** the `cli` and `signal` crates, and the tests. G8 still needs the owner's review and adoption.
