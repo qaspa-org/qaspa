@@ -205,3 +205,33 @@ async fn coverage_keeps_every_view_gap_in_the_aggregate() {
     assert_eq!(reason.as_deref(), Some("backfill_in_progress,mapping_backlog"));
     db.drop().await;
 }
+
+/// Every session of the writer bounds lock waits and idle transactions on the server (independent review L3), also
+/// against a URL that sets other values. Mutation: dropping `SESSION_TIMEOUTS` from the connect options fails it.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn every_writer_session_bounds_lock_waits_and_idle_transactions() {
+    let db = TestDb::new(Some(4)).await;
+    let sep = if db.url.contains('?') { '&' } else { '?' };
+    let url = format!("{}{sep}options=-c%20lock_timeout%3D0", db.url);
+    let c = KaspaDbClient::new(&url, 2).await.unwrap();
+    let mut conn = c.pool().acquire().await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_setting($1)").bind("lock_timeout").fetch_one(&mut *conn).await.unwrap(),
+        "30s"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_setting($1)")
+            .bind("idle_in_transaction_session_timeout")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap(),
+        "5min"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_setting($1)").bind("statement_timeout").fetch_one(&mut *conn).await.unwrap(),
+        "0"
+    );
+    drop(conn);
+    db.drop().await;
+}
