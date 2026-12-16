@@ -156,6 +156,12 @@ class AlternatingKaspad(messages_pb2_grpc.RPCServicer):
                 r.block.header.blueWork = "ff"
         elif command == DATA:
             resp.getBlocksResponse.blockHashes.append(f"{peer}@{n}")  # whose data, read on which stream
+        elif command == "getBlockViewTagsRequest":
+            r = resp.getBlockViewTagsResponse
+            r.blockHash, r.daaScore = req.getBlockViewTagsRequest.hash, p["daa"]
+            o = r.stealthOutputs.add()
+            o.transactionId, o.outputIndex, o.viewTag, o.amount = f"{peer}@{n}", 1, 0xA7, 12_345_678_901
+            o.ephemeralPubkey, o.destinationPubkey, o.isCoinbase = "02" + "11" * 32, "03" + "22" * 32, False
         else:
             raise AssertionError(command)
         return resp
@@ -323,3 +329,39 @@ def test_the_mocked_connection_trace_a_b_a_is_rejected():
             asyncio.run(run())
     assert ("B", "getBlockDagInfoRequest") not in trace
     assert {command for peer, command in trace if peer == "B"} == {"getInfoRequest"}
+
+
+def test_the_stealth_enricher_reads_view_tags_on_a_verified_stream():
+    """
+    Regression: getBlockViewTagsRequest was not in the indexer's copy of messages.proto, so building the request
+    raised, the enricher swallowed it and always returned no stealth outputs. Now the request is well formed, goes
+    through the verified request() path (identity check and data on one stream) and the node's
+    GetBlockViewTagsResponseMessage is parsed into stealth_outputs.
+    """
+    from stealth_enricher import StealthEnricher
+
+    block = "cd" * 32
+
+    async def body(fake, client):
+        return await StealthEnricher(client).get_block_view_tags(block)
+
+    result, fake = _run_verified(body)
+    assert not isinstance(result, Exception), result
+    stream = _streams_with(fake, "getBlockViewTagsRequest")
+    assert len(stream) == 1
+    assert [c for n, _, c in fake.log if n in stream] == [
+        "getInfoRequest", "getBlockDagInfoRequest", "getBlockViewTagsRequest"]
+    assert result == {
+        "block_hash": block,
+        "daa_score": PEERS["A"]["daa"],
+        "stealth_outputs": [{
+            "transaction_id": f"A@{stream.pop()}",
+            "output_index": 1,
+            "view_tag": 0xA7,
+            "ephemeral_pubkey": "02" + "11" * 32,
+            "destination_pubkey": "03" + "22" * 32,
+            "amount": 12_345_678_901,
+            "is_coinbase": False,
+            "anchor_hint": None,
+        }],
+    }
