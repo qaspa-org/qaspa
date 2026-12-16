@@ -34,7 +34,7 @@ RELEASE_CLASS = "development"
 MIGRATIONS = "services/api/db/migrations"
 LOCKFILES = ("Cargo.lock", "services/api/go.sum", "services/explorer/package-lock.json",
              "services/explorer/shared/live-ui/kgi/package-lock.json",
-             "services/indexer/Pipfile.lock", "services/indexer/requirements.txt", "services/indexer/rust/Cargo.lock",
+             "services/indexer/requirements.txt", "services/indexer/rust/Cargo.lock",
              "services/socket/Pipfile.lock", "services/socket/requirements.txt")
 PROTOCOL = {"spec": "docs/protocol/PQ_PAYMENT_V1.md", "corpus": "testing/fixtures/pq_payment_v1.json",
             "corpus_schema": "testing/fixtures/pq_payment_v1.schema.json"}
@@ -85,8 +85,7 @@ LIMITATIONS = (
     "Byte-for-byte rebuild reproducibility is not demonstrated; Go VCS stamps and npm build metadata may vary",
     "The indexer writer is the bundled Rust executable services/bin/qaspa-indexer (nested workspace"
     " services/indexer/rust, its own Cargo.lock and pinned toolchain); the bundled services/indexer source tree only"
-    " serves read-only probes (preflight, live checks). That tree still contains the retired Python writer (main.py"
-    " and its modules, kept for the development Compose stack); no bundle step runs it",
+    " serves read-only probes (preflight, live checks); the Python writer is deleted from it",
     "Socket.IO and the indexer probes run from the bundled source trees (git tree ids recorded); their Python packages"
     " are installed from PyPI: Socket.IO with --require-hashes, the probes from version ranges (not hash-locked)",
     "Explorer bakes VITE_API_BASE=http://127.0.0.1:8080 and VITE_SOCKET_URL=http://127.0.0.1:8081 at build time;"

@@ -1,10 +1,9 @@
-"""The Rust indexer is the only writer on the harness, launch and artifact paths (I6.5).
+"""The Rust indexer is the only writer on the harness, launch, Compose and artifact paths (I6.5).
 
-The live-chain harness refuses to run without INDEXER_BIN (no fallback to the Python writer), no harness, pilot or
-runbook step starts the Python writer (`main.py`), and every consumer of the writer's operator log markers waits for
-the Rust writer's own wording, defined once in services/indexer/rust/indexer/src/markers.rs. The Python writer source stays in the repository for Compose
-(services/docker-compose.yml `db-filler`) only; its read-only probes (tests.live_check, helper.KeyValueStore, ...)
-are still used and are not checked here.
+The live-chain harness refuses to run without INDEXER_BIN, no harness, pilot, runbook or Compose step starts a Python
+writer, the Python writer's files are deleted (its read-only probes stay: tests.live_check, tests.oracle, the live
+tests, helper.KeyValueStore, dbsession, models, kaspad.KaspadClient), and every consumer of the writer's operator log
+markers waits for the Rust writer's own wording, defined once in services/indexer/rust/indexer/src/markers.rs.
 """
 import os
 import re
@@ -20,7 +19,12 @@ INDEXER_SRC = SERVICES / "indexer" / "rust" / "indexer" / "src"
 # every harness, pilot and runbook step that launches services
 LAUNCH_PATHS = [LIVE / "run.sh", LIVE / "integrated.sh", BUNDLE / "pilot.sh", BUNDLE / "ops.sh",
                 BUNDLE / "rehearse.sh", BUNDLE / "pilot_rehearse.sh", BUNDLE / "pilot_harness.sh",
-                BUNDLE / "RUNBOOK.md", BUNDLE / "PILOT.md"]
+                BUNDLE / "RUNBOOK.md", BUNDLE / "PILOT.md", SERVICES / "docker-compose.yml",
+                SERVICES / "e2e-tests" / "explorer" / "docker-compose.e2e.yml"]
+# the deleted Python writer: entry points, writer-only modules and its images
+PYTHON_WRITER = ("main.py", "BlocksProcessor.py", "VirtualChainProcessor.py", "TxAddrMappingUpdater.py",
+                 "SourceFollower.py", "stealth_enricher.py", "config.py", "kaspad/KaspadMultiClient.py", "utils",
+                 "Dockerfile", "docker", "Procfile", "Pipfile", "Pipfile.lock")
 
 
 class TheHarnessRequiresTheRustWriter(unittest.TestCase):
@@ -54,6 +58,18 @@ class NoLaunchPathStartsThePythonWriter(unittest.TestCase):
                 # comments may name the retired writer; no command may
                 commands = [l for l in path.read_text().splitlines() if "main.py" in l and not l.lstrip().startswith("#")]
                 self.assertEqual(commands, [], f"{path.name} runs the retired Python writer")
+
+    def test_the_python_writer_is_deleted(self):
+        indexer = SERVICES / "indexer"
+        self.assertEqual([p for p in PYTHON_WRITER if (indexer / p).exists()], [])
+
+    def test_compose_builds_only_the_rust_writer(self):
+        for path in (SERVICES / "docker-compose.yml", SERVICES / "e2e-tests" / "explorer" / "docker-compose.e2e.yml"):
+            with self.subTest(path=path.name):
+                filler = path.read_text().split("  db-filler:\n", 1)[1].split("\n  # ", 1)[0]
+                self.assertIn("dockerfile: services/indexer/rust/docker/Dockerfile\n", filler)
+                self.assertIn("ADDRESS_PROFILE: pq-devnet-1\n", filler)
+                self.assertIn('ENABLE_STEALTH_INDEXING: "false"\n', filler)
 
     def test_the_writer_is_always_the_rust_executable(self):
         for name in ("run.sh", "integrated.sh"):

@@ -15,22 +15,12 @@ concurrency:
 
 jobs:
   indexer:
-    name: Indexer tests (parser + real PostgreSQL accepted state)
+    # the read-only probes the live-chain harness, the release bundle and the pilot run (tests.live_check, oracle,
+    # KaspadClient, models); the Python writer and its PostgreSQL tests are deleted (I6.5): the writer's tests are the
+    # Rust workspace's (indexer-rust below)
+    name: Indexer probe tests (gRPC client, models; live-node modules skip)
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    services:
-      postgres:
-        image: postgres:15-alpine
-        env:
-          POSTGRES_USER: test
-          POSTGRES_PASSWORD: test
-          POSTGRES_DB: qaspa_indexer_test
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U test -d qaspa_indexer_test"
-          --health-interval 2s --health-timeout 5s --health-retries 30
-    env:
-      INDEXER_TEST_DATABASE_URL: postgresql://test:test@localhost:5432/qaspa_indexer_test
     defaults:
       run:
         working-directory: services/indexer
@@ -40,16 +30,13 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt pytest
-      # -rs lists skips; the DB module must run here, not skip
-      # G7.6 runs pg_dump/pg_restore of the server's own version inside the service container
-      - env:
-          INDEXER_TEST_PG_TOOLS: docker exec -i ${{ job.services.postgres.id }}
-          INDEXER_TEST_PG_TOOLS_URL: postgresql://test:test@localhost:5432/qaspa_indexer_test
-        # pipefail: a failing pytest must fail the step even though tee succeeds
-        shell: bash
+      # -rs lists skips; only the live-node modules may skip
+      # pipefail: a failing pytest must fail the step even though tee succeeds
+      - shell: bash
         run: |
           set -euo pipefail
           python -m pytest -rs tests 2>&1 | tee pytest.log
+          grep -Eq '[1-9][0-9]* passed' pytest.log
           if grep -E '^SKIPPED' pytest.log | grep -v 'tests/test_live_'; then echo 'only live-node modules may skip here' >&2; exit 1; fi
   release-bundle:
     name: Release bundle manifest, verifier and preflight (real PostgreSQL)

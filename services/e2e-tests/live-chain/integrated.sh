@@ -17,8 +17,8 @@
 #           DATABASE_URL (disposable, name ends in _test; it and <name>_restored_test are wiped), PYTHON (indexer
 #           requirements + pytest + grpcio-tools), EVIDENCE_DIR, Docker (CLI container and socket server), Go, npm deps
 #           and Playwright Chromium in services/explorer.
-#           INDEXER_BIN (built Rust indexer, services/indexer/rust): the single writer under test. The Python writer
-#           (main.py) is retired from this harness (I6.5); only its read-only probes run here.
+#           INDEXER_BIN (built Rust indexer, services/indexer/rust): the only indexer writer (the Python writer is
+#           deleted, I6.5); the Python code under services/indexer is read-only probes.
 # Optional: PG_TOOLS (command prefix for pg_dump/pg_restore, e.g. "docker exec -i <postgres container>") with
 #           PG_TOOLS_URL (the same database as those tools see it); SOURCE_SHA, WALLET_SOURCE_SHA (provenance);
 #           INTEGRATED_PORT_BASE (default 27000).
@@ -708,7 +708,7 @@ same_chain_replacement() {
     local using_c="Using kaspad 127.0.0.1:$C_RPC (" using_a="Using kaspad 127.0.0.1:$A_RPC ("
     wait_for "$INDEX_DEADLINE" "indexer on C (first endpoint) at the sink" indexed
     wait_for 60 "indexer loop on C" grep -qF "$ready_marker" "$work/indexer-replace.log"
-    # C is the active source: the last endpoint that served a verified operation (KaspadMultiClient) is C, not A
+    # C is the active source: the last endpoint that served a verified operation (the writer's "Using kaspad" line) is C, not A
     wait_for 60 "a verified operation served by C" grep -Fq "$using_c" "$work/indexer-replace.log"
     [ "$(grep -o 'Using kaspad [^ ]* (' "$work/indexer-replace.log" | tail -n 1)" = "$using_c" ] \
         || fail "C was not the indexer's active source before it stopped: $(grep 'Using kaspad' "$work/indexer-replace.log")"

@@ -38,8 +38,8 @@ not a version registry:
 - The indexer's read-only probes (preflight, `tests.live_check`), Socket.IO and this directory run from source: each
   is bundled as `git archive` of its tree at the bundle commit, and `verify` recomputes the git tree id from the
   bundled files (no checkout needed), so a consistently resealed edit is still rejected. The `services/indexer`
-  tree is bundled whole, so it still contains the retired Python writer (`main.py` and its modules, kept in the
-  repository for the development Compose stack only); no bundle step runs it.
+  tree holds only those probes, their shared models and gRPC client, and the Rust writer's source (the Python writer
+  is deleted, I6.5).
 - Explorer: `services/explorer/build/` plus `package.json`/`package-lock.json` for `npm ci --omit=dev`; the
   build bakes `VITE_API_BASE=http://127.0.0.1:8080` and `VITE_SOCKET_URL=http://127.0.0.1:8081`
   (`build_env` of the explorer component).

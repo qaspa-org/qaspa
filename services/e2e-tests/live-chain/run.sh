@@ -7,8 +7,8 @@
 #   DATABASE_URL              disposable PostgreSQL database; its name must end in _test (it is wiped)
 #   PYTHON                    python with services/indexer/requirements.txt and pytest installed (probes and oracle)
 #   INDEXER_BIN               built Rust indexer (cargo build --release --locked -p simply-kaspa-indexer in
-#                             services/indexer/rust): the single writer under test. The Python writer (main.py) is
-#                             retired from this harness (I6.5); only its read-only probes run here.
+#                             services/indexer/rust): the only indexer writer (the Python writer is deleted,
+#                             I6.5); the Python code under services/indexer is read-only probes.
 # Optional: MINE_SECONDS (default 40), RPC_PORT (default 26610), API_PORT (default 28080),
 #           PAYOUT_ADDRESS (default: corpus r1 key 0 address)
 #           PQ_PAY_BIN: built `pq_pay` example (cargo build --release -p kaspa-testing-integration --example pq_pay):
