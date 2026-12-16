@@ -13,14 +13,8 @@ on:
       - 'testing/integration/examples/pq_pay.rs'
       - '.github/workflows/services-live-chain.yml'
       - '.github/workflows/cancel-stale-workflow-runs.yml'
+  # the single indexer writer under test is the Rust one (services/indexer/rust); the Python writer is retired here (I6.5)
   workflow_dispatch:
-    inputs:
-      indexer_writer:
-        # the single indexer writer under test; pull requests and pushes use rust
-        description: 'Indexer writer: rust (services/indexer/rust) or python (main.py, kept until the Python writer is retired)'
-        type: choice
-        options: [rust, python]
-        default: rust
   push:
     branches: [master, mvp/services]
     paths:
@@ -151,24 +145,18 @@ jobs:
           grep -F -- '--- PASS: TestStealthReadsFollowSelectedChainState_Integration' services-evidence/readiness.log
       - name: Build the exact devnet node, miner and Core-signed test payment
         shell: bash
-        env:
-          INDEXER_WRITER: ${{ inputs.indexer_writer || 'rust' }}
         run: |
           set -euo pipefail
           cargo build --release --locked -p kaspad -p miner-agent --bin kaspad --bin miner-agent
           cargo build --release --locked -p kaspa-testing-integration --example pq_pay
           target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
-          if [ "$INDEXER_WRITER" = rust ]; then
-            # its own nested workspace and pinned toolchain (services/indexer/rust/rust-toolchain.toml)
-            rustup toolchain install 1.96.0 --profile minimal
-            (cd services/indexer/rust && cargo build --release --locked -p simply-kaspa-indexer)
-            indexer_bin="$(cd services/indexer/rust && cargo metadata --locked --no-deps --format-version 1 | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/release/simply-kaspa-indexer"
-            "$indexer_bin" --version
-            echo "INDEXER_BIN=$indexer_bin" >> "$GITHUB_ENV"
-            echo "indexer writer: rust $(sha256sum "$indexer_bin" | cut -d' ' -f1)" | tee services-evidence/indexer-writer.txt
-          else
-            echo "indexer writer: python services/indexer/main.py" | tee services-evidence/indexer-writer.txt
-          fi
+          # the indexer writer: its own nested workspace and pinned toolchain (services/indexer/rust/rust-toolchain.toml)
+          rustup toolchain install 1.96.0 --profile minimal
+          (cd services/indexer/rust && cargo build --release --locked -p simply-kaspa-indexer)
+          indexer_bin="$(cd services/indexer/rust && cargo metadata --locked --no-deps --format-version 1 | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/release/simply-kaspa-indexer"
+          "$indexer_bin" --version
+          echo "INDEXER_BIN=$indexer_bin" >> "$GITHUB_ENV"
+          echo "indexer writer: rust $(sha256sum "$indexer_bin" | cut -d' ' -f1)" | tee services-evidence/indexer-writer.txt
           printf -- '- Indexer writer under test: %s\n' "$(cat services-evidence/indexer-writer.txt)" >> "$GITHUB_STEP_SUMMARY"
           {
             echo "KASPAD_BIN=$target_dir/release/kaspad"
@@ -385,8 +373,6 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Build node, miner and wallet CLI
         shell: bash
-        env:
-          INDEXER_WRITER: ${{ inputs.indexer_writer || 'rust' }}
         run: |
           set -euo pipefail
           target_dir="$(cargo metadata --locked --no-deps --format-version 1 | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
@@ -397,18 +383,14 @@ jobs:
           (cd "$wallet_src" && CARGO_TARGET_DIR="$target_dir" cargo build --release --locked -p kaspa-cli --bin kaspa-cli)
           mkdir -p "$RUNNER_TEMP/bin"
           cp "$target_dir/release/kaspad" "$target_dir/release/miner-agent" "$target_dir/release/kaspa-cli" "$RUNNER_TEMP/bin/"
-          if [ "$INDEXER_WRITER" = rust ]; then
-            # its own nested workspace and pinned toolchain (services/indexer/rust/rust-toolchain.toml)
-            rustup toolchain install 1.96.0 --profile minimal
-            (cd services/indexer/rust && cargo build --release --locked -p simply-kaspa-indexer)
-            indexer_bin="$(cd services/indexer/rust && cargo metadata --locked --no-deps --format-version 1 | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/release/simply-kaspa-indexer"
-            cp "$indexer_bin" "$RUNNER_TEMP/bin/"
-            "$RUNNER_TEMP/bin/simply-kaspa-indexer" --version
-            echo "INDEXER_BIN=$RUNNER_TEMP/bin/simply-kaspa-indexer" >> "$GITHUB_ENV"
-            printf -- '- Indexer writer under test: rust %s\n' "$(sha256sum "$RUNNER_TEMP/bin/simply-kaspa-indexer" | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"
-          else
-            printf -- '- Indexer writer under test: python services/indexer/main.py\n' >> "$GITHUB_STEP_SUMMARY"
-          fi
+          # the indexer writer: its own nested workspace and pinned toolchain (services/indexer/rust/rust-toolchain.toml)
+          rustup toolchain install 1.96.0 --profile minimal
+          (cd services/indexer/rust && cargo build --release --locked -p simply-kaspa-indexer)
+          indexer_bin="$(cd services/indexer/rust && cargo metadata --locked --no-deps --format-version 1 | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/release/simply-kaspa-indexer"
+          cp "$indexer_bin" "$RUNNER_TEMP/bin/"
+          "$RUNNER_TEMP/bin/simply-kaspa-indexer" --version
+          echo "INDEXER_BIN=$RUNNER_TEMP/bin/simply-kaspa-indexer" >> "$GITHUB_ENV"
+          printf -- '- Indexer writer under test: rust %s\n' "$(sha256sum "$RUNNER_TEMP/bin/simply-kaspa-indexer" | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"
           {
             echo "KASPAD_BIN=$RUNNER_TEMP/bin/kaspad"
             echo "MINER_BIN=$RUNNER_TEMP/bin/miner-agent"
