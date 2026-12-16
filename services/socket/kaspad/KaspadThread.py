@@ -29,6 +29,9 @@ def _to_dict(message):
     except TypeError:  # protobuf < 5.26
         return json_format.MessageToDict(message, including_default_value_fields=True)
 
+# The node network name of the pq-devnet-1 pilot (getBlockDagInfo); another profile is passed explicitly.
+DEFAULT_NETWORK = "kaspa-devnet"
+
 class KaspadCommunicationError(Exception): pass
 
 
@@ -117,7 +120,7 @@ class KaspadThread(object):
             self.__queue.put_nowait("done")
             await asyncio.sleep(0)
 
-    async def notify_verified_devnet(self, genesis, callback):
+    async def notify_verified_devnet(self, genesis, callback, network=DEFAULT_NETWORK):
         """Verify network and genesis on this very stream, then subscribe."""
         stream = self.stub.MessageStream()
 
@@ -145,7 +148,7 @@ class KaspadThread(object):
                     or block.get("verboseData", {}).get("hash") != genesis):
                 raise KaspadCommunicationError("wrong genesis on block stream")
             await send("getBlockDagInfoRequest")
-            if (await response("getBlockDagInfoResponse")).get("networkName") != "kaspa-devnet":
+            if (await response("getBlockDagInfoResponse")).get("networkName") != network:
                 raise KaspadCommunicationError("wrong network on block stream")
             await send("notifyBlockAddedRequest")
             # A notification may race the acknowledgement. Buffer a bounded

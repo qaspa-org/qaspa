@@ -8,7 +8,11 @@ from collections import deque
 
 from server import kaspad_client, sio
 from kaspad.dag_observation import dag_observation
+from kaspad.KaspadThread import DEFAULT_NETWORK
 from sockets.stealth import update_stealth_stats
+
+# A node network name as getBlockDagInfo reports it (kaspa-devnet, kaspa-testnet-1, kaspa-devnet-32).
+NETWORK_NAME = re.compile(r"kaspa-(mainnet|testnet|devnet|simnet)(-[0-9]+)?")
 
 # Use deque for thread-safe append/pop operations with maxlen
 BLOCKS_CACHE = deque(maxlen=10)
@@ -50,6 +54,9 @@ async def config():
     genesis = os.getenv("EXPECTED_GENESIS_HASH", "").strip().lower()
     if genesis and not re.fullmatch(r"[a-f0-9]{64}", genesis):
         raise RuntimeError("invalid expected genesis for block stream")
+    network = os.getenv("EXPECTED_NETWORK_NAME", DEFAULT_NETWORK).strip()
+    if not NETWORK_NAME.fullmatch(network):
+        raise RuntimeError("invalid expected network name for block stream")
     session = uuid.uuid4().hex
     async def on_new_block(e):
         if "notifyBlockAddedResponse" in e:
@@ -120,7 +127,7 @@ async def config():
         await kaspad_client.notify("notifyBlockAddedRequest", None, on_new_block)
         return
     try:
-        await kaspad_client.notify_verified_devnet(genesis, on_new_block)
+        await kaspad_client.notify_verified_devnet(genesis, on_new_block, network=network)
     finally:
         await sio.emit("dag-reset", {}, room="blocks")
 

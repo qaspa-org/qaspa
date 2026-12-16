@@ -3,7 +3,7 @@ import asyncio
 
 from kaspad.KaspadClient import KaspadClient
 # pipenv run python -m grpc_tools.protoc -I./protos --python_out=. --grpc_python_out=. ./protos/rpc.proto ./protos/messages.proto ./protos/p2p.proto
-from kaspad.KaspadThread import KaspadCommunicationError
+from kaspad.KaspadThread import DEFAULT_NETWORK, KaspadCommunicationError
 
 
 class NoAvailableKaspadError(Exception):
@@ -38,7 +38,7 @@ class KaspadMultiClient(object):
     async def notify(self, command, params, callback):
         return await self.__get_kaspad().notify(command, params, callback)
 
-    async def notify_verified_devnet(self, genesis, callback):
+    async def notify_verified_devnet(self, genesis, callback, network=DEFAULT_NETWORK):
         # Try every eligible endpoint; sync and UTXO indexing are not proof of identity.
         last_error = None
         start = self.__verified_start % len(self.kaspads) if self.kaspads else 0
@@ -53,7 +53,7 @@ class KaspadMultiClient(object):
                     established = True
                 await callback(event)
             try:
-                return await node.notify_verified_devnet(genesis, observed)
+                return await node.notify_verified_devnet(genesis, observed, network=network)
             except Exception as error:
                 if established:
                     raise  # normal follower reconnect/reset after an established stream

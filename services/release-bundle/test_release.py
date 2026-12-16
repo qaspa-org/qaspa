@@ -88,6 +88,33 @@ class Fixture(unittest.TestCase):
         self.assertIn(message, str(caught.exception))
 
 
+class DataDirTest(unittest.TestCase):
+    """The node data directory is read from either source form of Args::data_network_name, never guessed."""
+
+    def tree(self, args_rs):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        (root / "kaspad/src").mkdir(parents=True)
+        (root / "kaspad/src/args.rs").write_text(args_rs)
+        return root
+
+    def test_single_profile_literal(self):
+        root = self.tree('fn data_network_name(&self) -> String {\n'
+                         '    if self.pq_devnet { "qaspa-pq-devnet-1".into() } else { self.network().to_prefixed() }\n}\n')
+        self.assertEqual(release.data_dir_from_source(root, "pq-devnet-1"), "qaspa-pq-devnet-1")
+
+    def test_profile_derived_name_names_the_same_directory(self):
+        root = self.tree('fn data_network_name(&self) -> String {\n    self.pq_profile().map(|profile| '
+                         'format!("qaspa-{}", profile.name())).unwrap_or_else(|| self.network().to_prefixed())\n}\n')
+        self.assertEqual(release.data_dir_from_source(root, "pq-devnet-1"), "qaspa-pq-devnet-1")
+        self.assertEqual(release.data_dir_from_source(root, "pq-testnet-1"), "qaspa-pq-testnet-1")
+
+    def test_an_unknown_form_is_refused(self):
+        root = self.tree('fn data_network_name(&self) -> String { self.network().to_prefixed() }\n')
+        with self.assertRaises(release.Rejected):
+            release.data_dir_from_source(root, "pq-devnet-1")
+
+
 class GenerateTest(Fixture):
     def test_manifest_reads_canonical_sources(self):
         m = self.manifest
