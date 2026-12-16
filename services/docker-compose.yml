@@ -24,7 +24,9 @@ services:
       - qaspa-network
 
   # ============================================================
-  # Qaspad Node (for local testing)
+  # Qaspad Node (for local testing): the pq-devnet-1 profile, the flags of the live-chain harness
+  # (services/e2e-tests/live-chain run.sh/integrated.sh). A fresh pq-devnet-1 chain has only Genesis: the indexer
+  # waits ("lagging") until a miner (miner-agent against 127.0.0.1:16110) makes its newest block recent.
   # ============================================================
   qaspad:
     build:
@@ -32,9 +34,16 @@ services:
       dockerfile: docker/Dockerfile.kaspad
     container_name: qaspa-node
     command:
+      - /app/kaspad  # the image's ENTRYPOINT is tini; the command names the daemon
+      - --pq-devnet
       - --utxoindex
+      - --enable-unsynced-mining
+      - --nodnsseed
+      - --disable-upnp
+      - --appdir=/app/data
       - --rpclisten=0.0.0.0:16110
-      - --testnet
+      - --listen=0.0.0.0:16111
+      - --rpclisten-borsh=0.0.0.0:17110
     volumes:
       - qaspad_data:/app/data
     ports:
@@ -62,23 +71,24 @@ services:
       - qaspa-network
 
   # ============================================================
-  # Database Indexer (fills PostgreSQL from qaspad)
+  # Database Indexer (fills PostgreSQL from qaspad): the Rust writer (services/indexer/rust), the same executable as
+  # the live-chain harness and the release bundle (services/bin/qaspa-indexer)
   # ============================================================
   db-filler:
     build:
-      context: ./indexer
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: services/indexer/rust/docker/Dockerfile
     container_name: qaspa-db-filler
     environment:
       KASPAD_HOST_1: qaspad:16110
       DATABASE_URL: postgresql://qaspa:qaspa@postgres:5432/qaspa
-      # the indexer refuses to start without it; the Genesis hash of the network the qaspad service runs
+      ADDRESS_PROFILE: pq-devnet-1
+      # the indexer refuses to start without it: the pq-devnet-1 Genesis hash (it must be the profile's)
       EXPECTED_GENESIS_HASH: ${EXPECTED_GENESIS_HASH:?set EXPECTED_GENESIS_HASH to the qaspad network Genesis hash (64 lowercase hex)}
-      ENABLE_STEALTH_INDEXING: "true"
+      # the Rust writer refuses stealth indexing (D3); the UTXO and address tables are always written
+      ENABLE_STEALTH_INDEXING: "false"
       ENABLE_UTXO_TABLE: "true"
       ENABLE_ADDRESS_TX: "true"
-      BATCH_SIZE: "100"
-      LOG_LEVEL: info
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -99,6 +109,8 @@ services:
     environment:
       DATABASE_URL: postgresql://qaspa:qaspa@postgres:5432/qaspa
       EXPECTED_GENESIS_HASH: ${EXPECTED_GENESIS_HASH:?set EXPECTED_GENESIS_HASH to the qaspad network Genesis hash (64 lowercase hex)}
+      # pq-devnet-1 Bech32m addresses, as the live-chain harness and the release bundle configure the API
+      ADDRESS_PROFILE: pq-devnet-1
       PORT: "8080"
       LOG_LEVEL: debug
       CORS_ALLOWED_ORIGINS: "http://localhost:3000,http://127.0.0.1:3000"
@@ -128,9 +140,8 @@ services:
     container_name: qaspa-socket-server
     environment:
       KASPAD_HOST_1: qaspad:16110
-      # This local node uses --testnet. Verified DAG headers are DevNet-only;
-      # do not inherit the API/indexer's configured Testnet genesis here.
-      EXPECTED_GENESIS_HASH: ""
+      # the pq-devnet-1 node: the block stream is verified against the configured Genesis, as in the live-chain harness
+      EXPECTED_GENESIS_HASH: ${EXPECTED_GENESIS_HASH:?set EXPECTED_GENESIS_HASH to the qaspad network Genesis hash (64 lowercase hex)}
       HOST: "0.0.0.0"
       PORT: "8081"
       CORS_ORIGINS: "http://localhost:3000,http://127.0.0.1:3000"
@@ -152,12 +163,10 @@ services:
       context: ./explorer
       dockerfile: Dockerfile
       args:
+        # only the endpoints, as the live-chain harness and the release bundle build it (network id, address prefix
+        # and the Stage A stealth UI keep their defaults; the Rust writer stores no stealth rows)
         VITE_API_BASE: http://localhost:8080
         VITE_SOCKET_URL: http://localhost:8081
-        VITE_NETWORK_ID: qaspa-testnet
-        VITE_ADDRESS_PREFIX: kaspatest
-        VITE_ENABLE_STEALTH: "true"
-        VITE_ENABLE_MLDSA: "true"
     container_name: qaspa-explorer
     ports:
       - "3000:3000"

@@ -104,13 +104,27 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
-      - name: Testnet Compose keeps the legacy notification path
+      - name: Compose runs pq-devnet-1 with the Rust writer and a verified socket stream
         env:
           EXPECTED_GENESIS_HASH: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         run: |
           set -euo pipefail
           docker compose -f services/docker-compose.yml config --format json > "$RUNNER_TEMP/services-compose.json"
-          python -c 'import json,sys; s=json.load(open(sys.argv[1]))["services"]; assert "--testnet" in s["qaspad"]["command"]; assert not s["socket-server"]["environment"].get("EXPECTED_GENESIS_HASH"), "Testnet socket must not opt into DevNet observations"' "$RUNNER_TEMP/services-compose.json"
+          python - "$RUNNER_TEMP/services-compose.json" "$PWD" "$EXPECTED_GENESIS_HASH" <<'PY'
+          import json, os, sys
+          s, root, genesis = json.load(open(sys.argv[1]))["services"], os.path.realpath(sys.argv[2]), sys.argv[3]
+          node = s["qaspad"]["command"]
+          assert node[0] == "/app/kaspad" and "--pq-devnet" in node, node
+          assert not {"--testnet", "--devnet", "--simnet"} & set(node), node
+          filler, build = s["db-filler"]["environment"], s["db-filler"]["build"]
+          assert os.path.realpath(build["context"]) == root, build
+          assert build["dockerfile"] == "services/indexer/rust/docker/Dockerfile", build
+          assert filler["ADDRESS_PROFILE"] == "pq-devnet-1" and filler["ENABLE_STEALTH_INDEXING"] == "false", filler
+          for name in ("db-filler", "rest-api", "socket-server"):  # every Genesis check uses the one configured input
+              assert s[name]["environment"]["EXPECTED_GENESIS_HASH"] == genesis, name
+          assert s["rest-api"]["environment"]["ADDRESS_PROFILE"] == "pq-devnet-1"
+          print("Compose: pq-devnet-1 node, Rust writer (stealth off), Genesis verified by indexer, API and socket")
+          PY
       - run: python -m compileall -q services/socket
       # psycopg2 in the pinned requirements builds from source (as in services/socket/Dockerfile)
       - run: sudo apt-get update -q && sudo apt-get install -y -q libpq-dev

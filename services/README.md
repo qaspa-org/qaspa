@@ -12,7 +12,7 @@ See the [project vision and implementation inventory](../README.md) for the cryp
 | --- | --- | --- |
 | [`explorer/`](explorer/) | React Router interface for blocks, transactions, addresses and network data | `npm ci && npm run dev`; tests, typecheck and build scripts in `package.json` |
 | [`api/`](api/) | Go REST API with application/use-case and PostgreSQL repository layers | `make build`; configuration in [`.env.example`](api/.env.example) |
-| [`indexer/`](indexer/) | Block/transaction indexing. The Rust writer ([`indexer/rust/`](indexer/rust/)) is the only writer of the live-chain harness and the release bundle; Python read-only probes (`tests/live_check.py`, `tests/oracle.py`) serve both. The Python writer (`main.py`, with stealth indexing) is retired from those paths and kept only for the Compose stacks (`db-filler`), whose `--testnet` node the Rust writer does not accept | `cargo build --release --locked -p simply-kaspa-indexer` in `indexer/rust`; Compose: `Dockerfile`, `requirements.txt`, `main.py` |
+| [`indexer/`](indexer/) | Block/transaction indexing: the Rust writer ([`indexer/rust/`](indexer/rust/)), the only writer of the live-chain harness, the release bundle and Compose (`db-filler`); Python read-only probes and live checks (`tests/`) | `cargo build --release --locked -p simply-kaspa-indexer` in `indexer/rust`; image `indexer/rust/docker/Dockerfile` |
 | [`socket/`](socket/) | Python Socket.IO delivery for explorer updates | `Dockerfile`, `Pipfile`, `main.py` |
 | [`pool/`](pool/README.md) | Mining-pool, share/accounting and payment-processor source | Build the local WASM SDK first; see the component README |
 | [`faucet/`](faucet/README.md) | Rust faucet API and frontend for development networks | `config/` and the component README |
@@ -57,11 +57,11 @@ make test-unit
 make build
 ```
 
-From the repository root, validate the shared development configuration before starting it. Compose's indexer (`db-filler`) is the Python writer; it refuses to start without the Genesis hash of the network the `qaspad` service runs, so Compose requires it as an input:
+From the repository root, validate the shared development configuration before starting it. Compose runs a `pq-devnet-1` node (`--pq-devnet`, the live-chain harness flags) and the Rust indexer writer (`db-filler`, `ADDRESS_PROFILE=pq-devnet-1`, stealth indexing off). The indexer, the API and the socket server verify that profile's Genesis hash, so Compose requires it as an input. A fresh chain has only Genesis: the indexer waits until a miner (for example `miner-agent` against `127.0.0.1:16110`) makes the node's newest block recent:
 
 ```sh
-# Replace the placeholder with the 64 lowercase hex Genesis hash of the network qaspad runs:
-export EXPECTED_GENESIS_HASH='REPLACE_WITH_GENESIS_HASH'
+# the pq-devnet-1 Genesis (consensus/core/src/config/genesis.rs, docs/protocol/PQ_PAYMENT_V1.md)
+export EXPECTED_GENESIS_HASH=1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8
 docker compose -f services/docker-compose.yml config --quiet
 docker compose -f services/docker-compose.yml up --build
 ```
