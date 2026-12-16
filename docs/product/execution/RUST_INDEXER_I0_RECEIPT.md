@@ -2191,8 +2191,14 @@ A fresh reviewer read the writer cold at `3ae9346d`. It was given only the code 
 - **Test.** `mapping/src/tests.rs` now asserts that `u64::MAX` and `1 << 63` sequences, a `u32::MAX` outpoint index and a `u16::MAX` script version map and round-trip, where it used to assert the refusal.
 - **Remaining checked conversions,** consensus-bounded and not user-controlled: header blue score, DAA score, timestamp and version, parent level, output and input positions, amounts (below `MAX_SOMPI`), mass and block time.
 
+**M2, fixed in the next commit.** The address mapper's unresolved-input list counted inputs of transactions that are not accepted. A miner merging more than 10,000 never-acceptable inputs (spending outputs that never existed) could therefore pin `address_mapping_unresolved_overflow` and keep address history reported incomplete for good. This was ported from Python. The reviewer's suggestion, keeping only accepted ids, would lose an input whose transaction is accepted later. Instead:
+- the list keeps inputs of accepted transactions first, then the lowest others;
+- when some do not fit, the lowest of them is the durable rescan bound, so every one that does not fit is rescanned, and the bound clears only when the complete set fits again;
+- only accepted inputs that do not fit make the overflow gap.
+
+The two existing overflow tests now expect no gap while nothing is accepted. They keep every later assertion: the rescan still finds the late input once it is accepted. The new test `unaccepted_unresolved_inputs_beyond_the_limit_never_pin_readiness` (limit 0) covers junk inputs that never pin readiness, and an input accepted later that becomes the overflow gap. The previous rule fails it and both updated tests.
+
 **Open (not fixed here):**
-- **M2.** The address mapper's unresolved-input list counts inputs of transactions that are not accepted. A miner merging more than 10,000 never-acceptable inputs could therefore pin `address_mapping_unresolved_overflow` and keep address history reported incomplete for good. This is ported from Python. Fix direction: retain only ids of accepted transactions.
 - **L1–L4.** These are defensive or liveness items:
   - an already-accepted transaction is silently skipped on re-acceptance instead of failing closed (no path found that produces it);
   - `set_coverage` writes on idle acceptance polls;
