@@ -652,6 +652,9 @@ pub struct RawTiming {
     pub idle_poll: Duration,
     pub cluster_wait: Duration,
     pub max_queue: Duration,
+    /// A cluster is also stored once its staged transactions reach this many estimated bytes: 3600 full pq-devnet
+    /// blocks (2,000,000 mass, one mass per byte) would otherwise be gigabytes in memory and in one SQL transaction.
+    pub cluster_bytes: usize,
 }
 
 impl Default for RawTiming {
@@ -662,6 +665,7 @@ impl Default for RawTiming {
             idle_poll: Duration::from_secs(2),
             cluster_wait: Duration::from_secs(4),
             max_queue: Duration::from_secs(10),
+            cluster_bytes: 256 << 20,
         }
     }
 }
@@ -753,7 +757,10 @@ pub async fn run_raw<S: RawSource>(
         for block in &page.blocks {
             cluster.add_block(mapper, block).map_err(RawError::Fatal)?;
             let size = if walk.synced { timing.cluster_synced } else { timing.cluster_initial };
-            if cluster.len() >= size || cluster.queued_at.is_some_and(|t| t.elapsed() >= timing.max_queue) {
+            if cluster.len() >= size
+                || cluster.bytes >= timing.cluster_bytes
+                || cluster.queued_at.is_some_and(|t| t.elapsed() >= timing.max_queue)
+            {
                 store(&mut cluster, walk, database, epoch, &mut reported).await?;
                 wake.notify_one();
             }

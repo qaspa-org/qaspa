@@ -240,6 +240,7 @@ fn fast() -> RawTiming {
         idle_poll: Duration::from_millis(10),
         cluster_wait: Duration::from_millis(10),
         max_queue: Duration::from_secs(10),
+        cluster_bytes: 256 << 20,
     }
 }
 
