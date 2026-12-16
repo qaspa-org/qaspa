@@ -2252,7 +2252,7 @@ The test `every_writer_session_bounds_lock_waits_and_idle_transactions` connects
 
 ## G8 review L3: address columns without a length limit, migration 005 (16 December 2026)
 
-This fixes the second pass's L3. It was recorded as latent, but it is a launch item: it becomes reachable as soon as a profile with a regular prefix is trusted.
+This fixes the second pass's L3. It stays latent for the planned profiles: `qaspa-dev1`, and the `qaspa-test1` (pq-testnet-1) and `qaspa-t32d1` prefixes of the owner's draft #90, are all compact PQ (`is_compact_pq`), so their addresses are 70–71 characters. It becomes reachable as soon as a profile with a regular prefix is trusted, and the writer would then stop for good. This change removes that trap before any such profile, at a cost of seconds now.
 
 **The defect.** `extract_script_pub_key_address` (Core, unchanged) serves a raw ML-DSA-44 key (1312 bytes) as an output address under every regular prefix. Only `qaspa-dev1`, which admits only the 32-byte `PubKeyMLDSAHash`, and the stealth prefixes refuse it. Under `kaspatest` such an address is 2,119 characters. Four columns were `VARCHAR(128)`: `tx_outputs.script_public_key_address`, `utxos.address`, `address_tx.address` and `blocks.miner_address`.
 
@@ -2287,5 +2287,15 @@ The sqlc schema and the Python models (`String(128)` → `String`) match the mig
 
 **Operator consequence.** PILOT.md §3 updates a pilot in place only within one `db_schema.version`. A schema change is a new instance (§4): a Services reset, then a backfill from Genesis; the node DAG is kept. That is what moving a running schema-4 pilot to a bundle with this change requires. The update block refuses it before stopping anything (`not compatible: db_schema 4 -> 5`). The RUNBOOK install path (back up, `migrate`) applies 005 to an installation that is not a pilot. Landing the change before the Public Testnet starts keeps that the only cost. After the launch, the same widening would need a qualified in-place migration path first.
 
-**NOT RUN:** an upgrade of a large live 004 index (the two index rebuilds were not timed on real data), and Python writer coverage of a long address (the Python writer is retired in #108).
+**Measured: the upgrade time on a synthetic 004 database.**
+- Data: 2.5 M transactions and 5 M outputs, 30 % spent. The 69-character compact addresses come from a pool of 200,000.
+- Sizes: `tx_outputs` 977 MB; `idx_tx_outputs_address` 68 MB; `idx_tx_outputs_unspent` 52 MB.
+- Server: PostgreSQL 16.16 in Docker on 8 arm64 cores, `maintenance_work_mem` 64 MB, `shared_buffers` 128 MB.
+- Result: migration 005 took 13.6 s, almost all of it rebuilding the two `tx_outputs` indexes. The other three columns changed in milliseconds. The relfilenode of `tx_outputs` stayed the same, so the table was not rewritten; only the two indexes got new ones.
+- The rebuild scans the whole heap, so expect it to grow with the size of `tx_outputs`: about 14 s per GB on this machine.
+- A live index with more distinct addresses has larger indexes (less B-tree deduplication) and takes longer to sort.
+
+**NOT RUN:**
+- The upgrade on real pilot data.
+- Python writer coverage of a long address (the Python writer is retired in #108).
 
