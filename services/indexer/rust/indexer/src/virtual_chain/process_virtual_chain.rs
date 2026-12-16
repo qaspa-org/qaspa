@@ -128,7 +128,11 @@ pub async fn apply_answer(c: &mut PgConnection, start: &str, answer: &ChainAnswe
             gap = RAW_GAP_REASON.into();
         }
     }
-    set_coverage(c, "acceptance", &gap).await?;
+    // only a change is written: an idle poll every few seconds otherwise rewrote the coverage rows (review L2). The
+    // aggregate stays right: every coverage change recomputes it under the same lock.
+    if get(c, "coverage_acceptance").await?.as_deref() != Some(gap.as_str()) {
+        set_coverage(c, "acceptance", &gap).await?;
+    }
     if !gap.is_empty() {
         warn!("Incomplete index coverage: {gap}; preserving the accepted prefix");
     }

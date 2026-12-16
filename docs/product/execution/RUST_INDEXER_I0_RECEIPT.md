@@ -2199,10 +2199,12 @@ A fresh reviewer read the writer cold at `3ae9346d`. It was given only the code 
 The two existing overflow tests now expect no gap while nothing is accepted. They keep every later assertion: the rescan still finds the late input once it is accepted. The new test `unaccepted_unresolved_inputs_beyond_the_limit_never_pin_readiness` (limit 0) covers junk inputs that never pin readiness, and an input accepted later that becomes the overflow gap. The previous rule fails it and both updated tests.
 
 **Open (not fixed here):**
-- **L1–L4.** These are defensive or liveness items:
+- **L1–L4.** These are defensive or liveness items; L2 and L4 are fixed below:
   - an already-accepted transaction is silently skipped on re-acceptance instead of failing closed (no path found that produces it);
-  - `set_coverage` writes on idle acceptance polls;
-  - there is no timeout on the exclusive fence lock or on statements;
-  - session advisory locks need a direct PostgreSQL connection, not a transaction-mode pooler (operator docs).
+  - there is no timeout on the exclusive fence lock or on statements (L3, still open).
+
+**L2 and L4, fixed in the commit after M2.**
+- **L2:** an acceptance unit writes its coverage only when it changed. Idle polls every few seconds used to rewrite the coverage rows. The aggregate stays right, because every coverage change recomputes it under the same lock. The new test `an_unchanged_coverage_is_not_rewritten` checks that the rows keep their `xmin` across idle units; writing unconditionally fails it.
+- **L4:** RUNBOOK's `QASPA_DATABASE_URL` row now says to connect directly or through a session-mode pooler, never a transaction-mode pooler, because the single-writer lock is a session advisory lock.
 
 **Reviewed fully:** the money path and single-writer safety. **Read closely:** node identity and failover. **Skimmed:** the raw walk (`fetch_blocks.rs`) and `ready.go` agreement. **Not reviewed:** the `cli` and `signal` crates, and the tests. G8 still needs the owner's review and adoption.
