@@ -36,8 +36,7 @@ from sqlalchemy import func, select  # noqa: E402
 from dbsession import session_maker  # noqa: E402
 from helper import KeyValueStore  # noqa: E402
 from models import AddressTx, Block, Transaction, TransactionBlock, TxOutput, Utxo  # noqa: E402
-from VirtualChainProcessor import durable_cursor  # noqa: E402
-from tests.live_check import all_blocks, dag_at, dag_state, identity_at, selected_chain, utxos_at  # noqa: E402
+from tests.live_check import all_blocks, durable_cursor, dag_at, dag_state, identity_at, selected_chain, utxos_at  # noqa: E402
 from tests.oracle import Oracle  # noqa: E402
 
 STAGE = os.environ["LIVE_STAGE"]

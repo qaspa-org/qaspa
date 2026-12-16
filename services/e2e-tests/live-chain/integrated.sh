@@ -549,7 +549,7 @@ with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as c:
 import json, sys
 import dbsession
 from helper import KeyValueStore
-from VirtualChainProcessor import durable_cursor
+from tests.live_check import durable_cursor
 version = dbsession.require_schema()
 assert version >= dbsession.REQUIRED_SCHEMA_VERSION
 state = {"schema_version": version, "identity": KeyValueStore.chain_identity(), "cursor": durable_cursor(),
