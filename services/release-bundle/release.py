@@ -40,6 +40,17 @@ PROTOCOL = {"spec": "docs/protocol/PQ_PAYMENT_V1.md", "corpus": "testing/fixture
             "corpus_schema": "testing/fixtures/pq_payment_v1.schema.json"}
 PROFILE_SOURCES = ("testing/fixtures/pq_genesis_reference.py", "consensus/core/src/config/genesis.rs",
                    "consensus/core/src/config/params.rs", "kaspad/src/daemon.rs", "kaspad/src/args.rs")
+# The empty-state commitment source the reference script reads to compute each profile's Genesis: MuHash for
+# pq-devnet-1, the canonical-T32 hasher domains for the T32 profiles.
+STATE_SOURCES = {"pq-devnet-1": "crypto/muhash/src/lib.rs", "pq-t32-devnet-1": "crypto/hashes/src/hashers.rs",
+                 "pq-testnet-1": "crypto/hashes/src/hashers.rs"}
+
+
+def profile_sources(profile):
+    """Every source the profile's Genesis and kaspad selection are read from: they make its digest."""
+    return PROFILE_SOURCES + (STATE_SOURCES[profile],)
+
+
 METADATA = ("source.txt", "source-tree.txt", "toolchain.txt", "source-inputs.sha256", "genesis.json",
             "artifact-scope.txt", MANIFEST)
 # name, bundle path, kind, existing locked build command (from the Mining/Wallet/Services workflows), output
@@ -76,11 +87,27 @@ CONFIG_INPUTS = (  # names only; values, and secrets in particular, are never re
     ("KASPAD_ENABLED", "api", False), ("HOST", "api", False), ("PORT", "api", False),
     ("CORS_ALLOWED_ORIGINS", "api", False), ("RATE_LIMIT_ENABLED", "api", False),
     ("VITE_API_BASE", "explorer build", False), ("VITE_SOCKET_URL", "explorer build", False),
-    ("kaspad --pq-devnet --utxoindex --appdir --rpclisten --listen", "node", False),
+    ("kaspad NODE_FLAG --utxoindex --appdir --rpclisten --listen", "node", False),
 )
+# The bundle's profile: ADDRESS_PROFILE and genesis of testing/fixtures/pq_genesis_reference.py --profile, and the
+# kaspad flag that selects it (kaspad/src/args.rs). The default keeps every pq-devnet-1 bundle as it was.
+DEFAULT_PROFILE = "pq-devnet-1"
+NODE_FLAGS = {"pq-devnet-1": "--pq-devnet", "pq-t32-devnet-1": "--pq-t32-devnet", "pq-testnet-1": "--pq-testnet"}
+# Profile-specific scope statements; the general limitations follow them.
+PROFILE_LIMITATIONS = {
+    "pq-devnet-1": (
+        "Controlled pq-devnet-1 development/demo candidate only; no public Testnet/Mainnet or H6 claim",
+        "Chain identity is the provisional pq-devnet-1 Genesis; independent P0-03/G1 launch identity is not qualified"),
+    "pq-t32-devnet-1": (
+        "Local pq-t32-devnet-1 qualification candidate only; no public Testnet/Mainnet or H6 claim",
+        "Chain identity is the pq-t32-devnet-1 qualification Genesis; not a launch identity"),
+    "pq-testnet-1": (
+        "pq-testnet-1 Public Testnet software candidate; launching, seeding and exposing it are the owner's decision"
+        " and are not claimed by this bundle; no Mainnet or H6 claim",
+        "Chain identity is the pq-testnet-1 Genesis of the reference script; its independent launch qualification"
+        " (P0-03/G1) is recorded outside this bundle"),
+}
 LIMITATIONS = (
-    "Controlled pq-devnet-1 development/demo candidate only; no public Testnet/Mainnet or H6 claim",
-    "Chain identity is the provisional pq-devnet-1 Genesis; independent P0-03/G1 launch identity is not qualified",
     "Native Linux x86_64 (glibc) with default Cargo features only",
     "Byte-for-byte rebuild reproducibility is not demonstrated; Go VCS stamps and npm build metadata may vary",
     "The indexer writer is the bundled Rust executable services/bin/qaspa-indexer (nested workspace"
@@ -163,10 +190,28 @@ def source_identity(repo):
     return git(repo, "rev-parse", "HEAD"), git(repo, "rev-parse", "HEAD^{tree}")
 
 
-def genesis_from_source(repo):
-    out = subprocess.run([sys.executable, "-B", "testing/fixtures/pq_genesis_reference.py"], cwd=repo,
+def genesis_from_source(repo, profile=DEFAULT_PROFILE):
+    """The reference genesis of `profile`. The default profile runs the script without --profile, as trees whose
+    script knows only pq-devnet-1 require."""
+    require(profile in NODE_FLAGS, f"unknown profile {profile!r}; known: {', '.join(NODE_FLAGS)}")
+    args = [] if profile == DEFAULT_PROFILE else ["--profile", profile]
+    out = subprocess.run([sys.executable, "-B", "testing/fixtures/pq_genesis_reference.py", *args], cwd=repo,
                          check=True, capture_output=True, text=True).stdout
-    return json.loads(out)
+    genesis = json.loads(out)
+    require(genesis.get("profile") == profile, f"the reference script produced {genesis.get('profile')!r}, not {profile!r}")
+    return genesis
+
+
+def node_flag_from_source(repo, profile):
+    """The kaspad flag that selects `profile`, refused unless kaspad/src/args.rs declares it."""
+    flag = NODE_FLAGS[profile]
+    require(f'arg!(--"{flag[2:]}"' in (repo / "kaspad/src/args.rs").read_text(),
+            f"kaspad/src/args.rs declares no {flag} for {profile}")
+    return flag
+
+
+def config_inputs(flag):
+    return [{"name": n.replace("NODE_FLAG", flag), "components": c, "secret": s} for n, c, s in CONFIG_INPUTS]
 
 
 def data_dir_from_source(repo, profile):
@@ -203,7 +248,7 @@ def schema_from_source(root, migrations):
 
 
 def profile_digest(genesis, inputs):
-    material = {"genesis": genesis, "sources": {p: inputs[p] for p in PROFILE_SOURCES}}
+    material = {"genesis": genesis, "sources": {p: inputs[p] for p in profile_sources(genesis["profile"])}}
     return hashlib.sha256(json.dumps(material, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -247,7 +292,8 @@ def check_inventory(manifest):
             f"unexpected {sorted(set(listed) - expected)}")
 
 
-def generate(repo, bundle):
+def generate(repo, bundle, profile=DEFAULT_PROFILE):
+    require(profile in NODE_FLAGS, f"unknown profile {profile!r}; known: {', '.join(NODE_FLAGS)}")
     repo, bundle = Path(repo).resolve(), Path(bundle).resolve()
     commit, tree = source_identity(repo)
     (bundle / "source.txt").write_text(commit + "\n")
@@ -264,17 +310,18 @@ def generate(repo, bundle):
     for path in EXPLORER_RUNTIME:
         (bundle / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(repo / path, bundle / path)
-    tracked = list(LOCKFILES) + list(PROTOCOL.values()) + list(PROFILE_SOURCES) + \
+    tracked = list(LOCKFILES) + list(PROTOCOL.values()) + list(profile_sources(profile)) + \
         [f"{MIGRATIONS}/{p.name}" for p in (repo / MIGRATIONS).glob("*.sql")] + \
         [p for p in EXPLORER_RUNTIME if p not in LOCKFILES]
     write_sums(bundle / "source-inputs.sha256", repo, tracked)
     inputs = read_sums(bundle / "source-inputs.sha256")
-    genesis = genesis_from_source(repo)
+    genesis = genesis_from_source(repo, profile)
+    flag = node_flag_from_source(repo, profile)
     (bundle / "genesis.json").write_text(json.dumps(genesis, indent=2, sort_keys=True) + "\n")
     data_dir = data_dir_from_source(repo, genesis["profile"])
     # The PQ wallet commands exist only when the commit contains the Wallet module (master after #37).
     wallet_pq = (repo / "cli/src/modules/pq.rs").is_file()
-    limitations = list(LIMITATIONS) + [
+    limitations = list(PROFILE_LIMITATIONS[profile]) + list(LIMITATIONS) + [
         "kaspa-cli includes the PQ wallet (`pq` commands) from this commit" if wallet_pq else
         "kaspa-cli of this commit has no `pq` wallet module (Services-only commit); PQ payments need a Wallet build"]
     (bundle / "artifact-scope.txt").write_text("\n".join(limitations) + "\n")
@@ -303,11 +350,11 @@ def generate(repo, bundle):
         "lockfiles": {p: inputs[p] for p in LOCKFILES},
         "protocol": {k: {"path": p, "sha256": inputs[p]} for k, p in PROTOCOL.items()},
         "profile": {"name": genesis["profile"], "chain_id": genesis["chain_id"], "genesis_hash": genesis["genesis_hash"],
-                    "node_flag": "--pq-devnet", "data_dir": data_dir, "digest": profile_digest(genesis, inputs)},
+                    "node_flag": flag, "data_dir": data_dir, "digest": profile_digest(genesis, inputs)},
         "db_schema": schema_from_source(repo, repo / MIGRATIONS),
         "platform": PLATFORM,
         "components": components,
-        "config_inputs": [{"name": n, "components": c, "secret": s} for n, c, s in CONFIG_INPUTS],
+        "config_inputs": config_inputs(flag),
         "wallet_pq": wallet_pq,
         "limitations": limitations,
     }
@@ -359,6 +406,8 @@ def verify(bundle, repo=None, expect_commit=None):
     require((genesis["profile"], genesis["chain_id"], genesis["genesis_hash"])
             == (profile["name"], profile["chain_id"], profile["genesis_hash"]), "Genesis/Chain ID disagrees with manifest")
     require(profile_digest(genesis, inputs) == profile["digest"], "profile digest mismatch")
+    require(profile.get("node_flag") == NODE_FLAGS.get(profile["name"]),
+            f"node flag {profile.get('node_flag')!r} does not select profile {profile['name']!r}")
     schema = manifest["db_schema"]
     bundled = {f: f"{MIGRATIONS}/{Path(f).name}" for f in files if f.startswith("services/migrations/")}
     require(bundled == {f"services/migrations/{Path(p).name}": p for p in inputs if p.startswith(MIGRATIONS + "/")}
@@ -390,7 +439,7 @@ def verify(bundle, repo=None, expect_commit=None):
         for path, digest in inputs.items():
             require(sha256(repo / path) == digest, f"source input differs from bundle: {path}")
         require(git(repo, "rev-parse", "HEAD^{tree}") == source["tree"], "source tree mismatch")
-        require(genesis_from_source(repo) == genesis, "Genesis/Chain ID differs from the canonical source")
+        require(genesis_from_source(repo, profile["name"]) == genesis, "Genesis/Chain ID differs from the canonical source")
         require(schema_from_source(repo, repo / MIGRATIONS) == schema, "PostgreSQL schema differs from source")
         for c in manifest["components"]:
             if c["kind"] == "source":
@@ -436,7 +485,7 @@ def source_date_epoch(repo):
     return git(repo, "log", "-1", "--format=%ct", "HEAD")
 
 
-def build(repo, bundle):
+def build(repo, bundle, profile=DEFAULT_PROFILE):
     """Run the existing locked build commands from a clean checkout and stage their outputs."""
     repo, bundle = Path(repo).resolve(), Path(bundle).resolve()
     source_identity(repo)
@@ -477,7 +526,7 @@ def build(repo, bundle):
         elif name == "explorer":
             shutil.copytree(source, bundle / path / "build")
     (bundle / "toolchain.txt").write_text("".join(versions) + f"indexer: {indexer_rustc}")
-    return generate(repo, bundle)
+    return generate(repo, bundle, profile)
 
 
 def main():
@@ -486,6 +535,8 @@ def main():
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--repo", type=Path)
     parser.add_argument("--expect-commit")
+    parser.add_argument("--profile", default=DEFAULT_PROFILE, choices=tuple(NODE_FLAGS),
+                        help="build/generate: the chain profile of the bundle (default %(default)s)")
     parser.add_argument("--other", type=Path, help="compare: the independent rebuild")
     parser.add_argument("--explained", action="append", default=[], help="compare: GLOB=REASON for a known difference")
     args = parser.parse_args()
@@ -500,7 +551,7 @@ def main():
                   f"digest {m['profile']['digest']}; {scope}")
         else:
             require(args.repo, "--repo is required")
-            m = (build if args.command == "build" else generate)(args.repo, args.bundle)
+            m = (build if args.command == "build" else generate)(args.repo, args.bundle, args.profile)
             print(f"RELEASE_BUNDLE=GENERATED {m['source']['commit']} ({len(m['components'])} components)")
     except (Rejected, OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"RELEASE_BUNDLE=REJECTED {exc}\n")

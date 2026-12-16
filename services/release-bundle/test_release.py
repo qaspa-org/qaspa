@@ -13,7 +13,7 @@ import release
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = sorted(set(release.LOCKFILES) | set(release.PROTOCOL.values()) | set(release.PROFILE_SOURCES)
-                 | {"crypto/muhash/src/lib.rs", "services/indexer/dbsession.py", "services/api/cmd/api/ready.go",
+                 | set(release.STATE_SOURCES.values()) | {"services/indexer/dbsession.py", "services/api/cmd/api/ready.go",
                     "services/indexer/rust/database/src/client.rs",
                     "services/indexer/tests/live_check.py", "services/socket/main.py", "services/explorer/package.json"}
                  | {p.relative_to(ROOT).as_posix() for p in (ROOT / "services/release-bundle").iterdir()
@@ -132,6 +132,38 @@ class GenerateTest(Fixture):
         tree = {c["name"]: c for c in m["components"]}
         self.assertEqual(tree["indexer"]["git_tree"], git(self.repo, "rev-parse", "HEAD:services/indexer"))
         self.assertIn("services/explorer/build/server/index.js", tree["explorer"]["files"])
+
+    def test_the_default_profile_keeps_the_pilot_bundle(self):
+        m = self.manifest
+        self.assertEqual((m["profile"]["name"], m["profile"]["node_flag"]), ("pq-devnet-1", "--pq-devnet"))
+        self.assertIn("kaspad --pq-devnet --utxoindex --appdir --rpclisten --listen", [c["name"] for c in m["config_inputs"]])
+        self.assertTrue(m["limitations"][0].startswith("Controlled pq-devnet-1 development/demo candidate only"))
+
+    def test_a_testnet_bundle_carries_its_own_identity_and_flag(self):
+        """--profile pq-testnet-1: Genesis and Chain ID from the reference script's testnet profile, the --pq-testnet
+        flag kaspad declares, its own data directory and scope, and a bundle that verifies against its source."""
+        for profile, flag in (("pq-testnet-1", "--pq-testnet"), ("pq-t32-devnet-1", "--pq-t32-devnet")):
+            with self.subTest(profile=profile):
+                m = release.generate(self.repo, self.bundle, profile)
+                genesis = json.loads(subprocess.check_output(
+                    ["python3", "-B", ROOT / "testing/fixtures/pq_genesis_reference.py", "--profile", profile]))
+                self.assertEqual((m["profile"]["name"], m["profile"]["chain_id"], m["profile"]["genesis_hash"]),
+                                 (profile, genesis["chain_id"], genesis["genesis_hash"]))
+                self.assertNotEqual(m["profile"]["genesis_hash"], self.manifest["profile"]["genesis_hash"])
+                self.assertEqual((m["profile"]["node_flag"], m["profile"]["data_dir"]), (flag, f"qaspa-{profile}"))
+                self.assertIn(f"kaspad {flag} --utxoindex --appdir --rpclisten --listen", [c["name"] for c in m["config_inputs"]])
+                self.assertIn(profile, m["limitations"][0])
+                self.assertFalse(any("pq-devnet-1" in line for line in m["limitations"]), m["limitations"])
+                release.verify(self.bundle, self.repo)
+
+    def test_an_unknown_profile_or_a_flag_kaspad_lacks_is_refused(self):
+        with self.assertRaisesRegex(release.Rejected, "unknown profile"):
+            release.generate(self.repo, self.bundle, "pq-testnet-2")
+        args = self.repo / "kaspad/src/args.rs"
+        args.write_text(args.read_text().replace('arg!(--"pq-testnet"', 'arg!(--"pq-testnet-renamed"'))
+        git(self.repo, "commit", "-qam", "drop the flag")
+        with self.assertRaisesRegex(release.Rejected, "declares no --pq-testnet"):
+            release.generate(self.repo, self.bundle, "pq-testnet-1")
 
     def test_dirty_checkout_is_refused(self):
         (self.repo / "Cargo.lock").write_text("changed\n")
