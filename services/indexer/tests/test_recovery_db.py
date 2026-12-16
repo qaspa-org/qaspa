@@ -583,6 +583,16 @@ def test_mapping_backlog_and_coverage_views_join_in_the_readiness_reason(node, m
     assert KeyValueStore.get(INCOMPLETE_KEY) == ""
 
 
+def test_a_covered_mapping_records_its_coverage_view_from_the_first_pass(node):
+    """
+    A mapper that never had a gap still records coverage_address_mapping = "", so /ready lists address_mapping as
+    complete instead of omitting it. Mutation: the previous rule (absent read as "") fails it. Same as the Rust test.
+    """
+    ingest(node, "B1", "B2")
+    mapping_pass()
+    assert KeyValueStore.get("coverage_address_mapping") == ""
+
+
 def test_two_batches_completing_out_of_order(node):
     ingest(node, "B1", "B2", "B3", "B4")
     node.select(CHAIN_PAY)

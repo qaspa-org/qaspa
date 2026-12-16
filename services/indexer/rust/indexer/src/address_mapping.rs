@@ -75,7 +75,8 @@ pub async fn map_once(database: &KaspaDbClient, limits: MapperLimits) -> Result<
     if gap.is_empty() && (max_in, max_out) != (latest_in, latest_out) {
         gap = "address_mapping_behind".into();
     }
-    if get(&mut tx, "coverage_address_mapping").await?.unwrap_or_default() != gap {
+    // also when the key was never written: /ready lists a view only once its coverage key exists
+    if get(&mut tx, "coverage_address_mapping").await?.as_deref() != Some(gap.as_str()) {
         set_coverage(&mut tx, "address_mapping", &gap).await?;
     }
     set(&mut tx, INPUT_COUNTER_KEY, &max_in.to_string()).await?;

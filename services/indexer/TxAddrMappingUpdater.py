@@ -96,7 +96,8 @@ class TxAddrMappingUpdater(object):
 
             gap = self._unresolved_gap(s, old_in, max_in, max_out) or \
                 ("address_mapping_behind" if (max_in, max_out) != (latest_in, latest_out) else "")
-            if (KeyValueStore.get_in(s, "coverage_address_mapping") or "") != gap:
+            # also when the key was never written: /ready lists a view only once its coverage key exists
+            if KeyValueStore.get_in(s, "coverage_address_mapping") != gap:
                 KeyValueStore.set_coverage("address_mapping", gap, session=s)
 
             KeyValueStore.set("last_id_counter_inputs", max_in, session=s)
