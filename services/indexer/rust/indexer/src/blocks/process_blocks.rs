@@ -30,6 +30,17 @@ pub struct RawCluster {
     pub appearances: IndexSet<TransactionBlock>,
     /// When the oldest staged block was staged (Python `_queued_at`).
     pub queued_at: Option<Instant>,
+    /// Estimated bytes of the staged transactions (scripts, payloads and a per-row allowance), so a cluster of full
+    /// blocks is stored before it grows to gigabytes (independent review, second pass M1).
+    pub bytes: usize,
+}
+
+/// The staged size of one transaction: its byte fields plus a fixed allowance per row for ids and numbers.
+fn staged_bytes(t: &Transaction) -> usize {
+    const ROW: usize = 128;
+    let inputs: usize = t.inputs.iter().map(|i| i.signature_script.len() + ROW).sum();
+    let outputs: usize = t.outputs.iter().map(|o| o.script_public_key.len() + ROW).sum();
+    t.payload.as_ref().map_or(0, Vec::len) + inputs + outputs + ROW
 }
 
 impl RawCluster {
@@ -61,6 +72,7 @@ impl RawCluster {
                 Some(staged) if staged.payload.is_none() => staged.payload = t.payload,
                 Some(_) => {}
                 None => {
+                    self.bytes += staged_bytes(&t);
                     self.transactions.insert(t.transaction_id.clone(), t);
                 }
             }
