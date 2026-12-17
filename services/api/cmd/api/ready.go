@@ -382,6 +382,7 @@ func (c *daaCache) getAtLeast(ctx context.Context, key daaCacheKey, atLeast uint
 	if ctx.Err() != nil {
 		return nil
 	}
+
 	now := c.now()
 	if c.key == key && !c.at.IsZero() && now.Sub(c.at) < c.ttl && (c.value == nil || *c.value >= atLeast) {
 		return c.value

@@ -16,6 +16,12 @@ describe("node-observed graph",()=>{
   expect(live.reconcile(base,4).blocks.map(b=>b.hash)).toContain(hash(3));
   expect(live.reconcile({...base,indexedBlocks:"3",blocks:[block(3,2),...base.blocks]},5).blocks.filter(b=>b.hash===hash(3))).toHaveLength(1);
  });
+ it("retains verified node block details while the index catches up",()=>{
+  const live=new LiveBlocks();live.reconcile(base,0);
+  expect(live.observe({...event(block(3,2)),blueScore:"9007199254740993",txCount:7},1)).toBe(true);
+  expect(live.graph(2)?.blocks.find(b=>b.hash===hash(3))).toMatchObject({blueScore:"9007199254740993",txCount:7});
+  expect(live.reconcile({...base,indexedBlocks:"3",blocks:[block(3,2),...base.blocks]},3).blocks.find(b=>b.hash===hash(3))).toMatchObject({blueScore:"9007199254740993",txCount:7});
+ });
  it("rejects other chains, malformed headers and cycles; clears unindexed data on source change",()=>{
   const live=new LiveBlocks();live.reconcile(base,0);
   expect(live.observe(event(block(3,2),hash(9)),1)).toBe(false);

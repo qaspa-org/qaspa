@@ -3,9 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 
 const items = [
+  { value: "live-blockdag", label: "Live network" },
   { value: "ownership", label: "Ownership" },
   { value: "protocol", label: "Protocol" },
-  { value: "evidence", label: "Evidence" },
   { value: "faq", label: "FAQ" },
 ] as const;
 
@@ -14,6 +14,8 @@ const items = [
 function Nav({ size }: { size: "sm" | "md" }): React.ReactElement {
   const [active, setActive] = useState<string | null>(null);
   const lockUntil = useRef(0);
+  const track = useRef<HTMLDivElement>(null);
+  const [pill, setPill] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   useEffect(() => {
     let frame = 0;
     let settle: ReturnType<typeof setTimeout> | undefined;
@@ -27,9 +29,11 @@ function Nav({ size }: { size: "sm" | "md" }): React.ReactElement {
       }
       const line = window.innerHeight * 0.6;
       let current: string | null = null;
+      let nearest = -Infinity;
       for (const item of items) {
         const element = document.getElementById(item.value);
-        if (element && element.getBoundingClientRect().top <= line) current = item.value;
+        const top = element?.getBoundingClientRect().top;
+        if (top !== undefined && top <= line && top > nearest) { current = item.value; nearest = top; }
       }
       setActive(current);
     };
@@ -46,7 +50,21 @@ function Nav({ size }: { size: "sm" | "md" }): React.ReactElement {
       window.removeEventListener("hashchange", schedule);
     };
   }, []);
-  return <div className="qaspa-nav__links" data-size={size}>
+  useEffect(() => {
+    const updatePill = () => {
+      const container = track.current;
+      const link = container?.querySelector<HTMLElement>('a[aria-current="location"]');
+      if (!container || !link) { setPill(null); return; }
+      setPill({ left: link.offsetLeft, top: link.offsetTop, width: link.offsetWidth, height: link.offsetHeight });
+    };
+    updatePill();
+    const observer = new ResizeObserver(updatePill);
+    if (track.current) observer.observe(track.current);
+    window.addEventListener("resize", updatePill);
+    return () => { observer.disconnect(); window.removeEventListener("resize", updatePill); };
+  }, [active]);
+  return <div ref={track} className="qaspa-nav__links" data-size={size}>
+    <span className="qaspa-nav__pill" aria-hidden="true" style={pill ? { transform: `translate(${pill.left}px, ${pill.top}px)`, width: pill.width, height: pill.height, opacity: 1 } : undefined}/>
     {items.map(({value,label}) => <a key={value} href={"#" + value}
       aria-current={active === value ? "location" : undefined}
       onClick={event => {

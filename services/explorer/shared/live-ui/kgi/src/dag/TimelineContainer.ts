@@ -40,7 +40,7 @@ export default class TimelineContainer extends PIXI.Container {
     private daaScoreClickedListener: (daaScore: bigint) => void;
     private scaleGetter: () => number;
 
-    constructor(application: PIXI.Application, interactive: boolean) {
+    constructor(application: PIXI.Application, interactive: boolean, private readonly heightInteractive = interactive) {
         super();
 
         this.application = application;
@@ -157,7 +157,7 @@ export default class TimelineContainer extends PIXI.Container {
                 // Add the height to the heightSprite-by-heightKey map
                 const heightGroup = this.heightKeysToHeightGroups[heightKey];
                 const heightDAAScore = getHeightGroupDAAScore(this.currentBlocksAndEdgesAndHeightGroups!, heightGroup.height)
-                const heightSprite = new HeightSprite(this.application, heightGroup.height, heightDAAScore, this.interactive);
+                const heightSprite = new HeightSprite(this.application, heightGroup.height, heightDAAScore, this.heightInteractive);
                 heightSprite.setDAAScoreClickedListener(this.daaScoreClickedListener);
                 this.heightKeysToHeightSprites[heightKey] = heightSprite;
 

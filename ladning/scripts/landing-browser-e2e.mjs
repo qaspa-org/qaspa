@@ -45,13 +45,11 @@ async function inspect(page, label) {
 
 async function capture(page, name) {
   console.log("Capturing " + name);
-  // Trigger the original intersection-driven entrance and number animations.
+  // Trigger intersection-driven entrance animations.
   for (const section of await page.locator("main section").all()) {
     await section.scrollIntoViewIfNeeded();
     await page.waitForTimeout(180);
   }
-  await page.locator(".rr-home-benchmark").scrollIntoViewIfNeeded();
-  await page.waitForFunction(() => document.querySelector(".rr-home-count [aria-hidden=true]")?.textContent === "1.5M+");
   // decode() on an offscreen lazy image can remain pending indefinitely.
   // Force eager loading in this screenshot session only; production stays lazy.
   await page.evaluate(async () => {
@@ -114,16 +112,6 @@ try {
     try {
       const page = await keyboard.newPage();
       const errors = await inspect(page, device + "-keyboard");
-      const report = page.getByRole("link", { name: "Read the report" });
-      await report.focus();
-      assert(await report.evaluate(link => {
-        if (document.activeElement !== link) return false;
-        for (let element=link; element; element=element.parentElement) {
-          const style=getComputedStyle(element);
-          if (style.visibility==="hidden"||style.display==="none"||Number(style.opacity)===0) return false;
-        }
-        return true;
-      }), "focused evidence report is visible without waiting for scroll animation");
       // Reach the FAQ before the scroll-reveal has had a chance to finish.
       const earlyFaq = page.getByRole("button", { name: "What makes Qaspa different?" });
       await earlyFaq.focus();
@@ -146,7 +134,21 @@ try {
   const errors = await inspect(page, "reduced-motion");
   assert.equal(await page.locator(".rr-home-hero__squares canvas").count(), 0);
   assert.equal(await page.locator(".swarm-cursor").count(), 0);
-  assert.equal(await page.locator(".rr-home-count [aria-hidden=true]").first().textContent(), "1.5M+");
+  assert.equal(await page.locator(".rr-home-evidence").count(), 0);
+  // Force the existing flex layout to wrap, independent of font availability.
+  // The selected pill must cover exactly its active link, never another row.
+  const wrappedNav = page.getByRole("navigation", { name: "Primary navigation" }).locator(".qaspa-nav__links");
+  await wrappedNav.evaluate(el => { el.style.width = "180px"; el.style.flexShrink = "0"; });
+  assert(await wrappedNav.evaluate(el => new Set([...el.querySelectorAll("a")].map(a => a.offsetTop)).size > 1), "navigation actually wraps");
+  await wrappedNav.getByRole("link", { name: "FAQ", exact: true }).click();
+  await page.waitForFunction(() => {
+    const active = document.querySelector('nav[aria-label="Primary navigation"] a[aria-current="location"]');
+    const pill = active?.parentElement?.querySelector(".qaspa-nav__pill");
+    if (!active || active.textContent !== "FAQ" || !pill || Number(getComputedStyle(pill).opacity) !== 1) return false;
+    const a = active.getBoundingClientRect(), p = pill.getBoundingClientRect();
+    return Math.abs(a.top-p.top)<1 && Math.abs(a.left-p.left)<1 &&
+      Math.abs(a.width-p.width)<1 && Math.abs(a.height-p.height)<1;
+  });
   assert.deepEqual(errors, []);
   await context.close();
   const withoutJS = await browser.newContext({javaScriptEnabled:false, viewport:{width:1440,height:1000}});
