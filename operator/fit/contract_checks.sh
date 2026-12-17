@@ -68,6 +68,18 @@ wait "$holder"
 [ "$code" = 4 ] && [ "$(field result <<<"$out")" = conflict ] && [ "$(inv)" = "$first" ] || fail "lock conflict: $out"
 pass "a held operation lock makes a concurrent action conflict without touching the unit"
 
+# Review of the readable host lock (CWE-732): flock grants an exclusive lock on a read-only descriptor, so a lock file an
+# unprivileged account can open would let it refuse every root mutation. The lock is root-only: such an account cannot
+# open it at all, and the unprivileged status still answers (the lock state is then unknown, never "free").
+[ "$(id -u)" != 0 ] || fail "the host-lock permission check needs an unprivileged test controller"
+lock_stat=$(sudo -n stat -c '%a %U:%G' /var/lib/qaspa-operator/lock)
+set +e; lock_err=$(flock -n -x /var/lib/qaspa-operator/lock true 2>&1); lock_code=$?; set -e
+[ "$lock_stat" = "600 root:root" ] && [ "$lock_code" != 0 ] && [[ "$lock_err" == *"Permission denied"* ]] \
+    || fail "host lock $lock_stat; an unprivileged flock -x answered $lock_code: $lock_err"
+run "$H" status
+[ "$code" = 0 ] && [ "$(field schema <<<"$out")" = qaspa.operator.status.v1 ] || fail "unprivileged status with the root-only lock: $code $out"
+pass "the host lock is root-only (mode $lock_stat): an unprivileged flock -x is refused ($lock_err), and the unprivileged status still answers"
+
 # Detached submission reserves its record under the lock before dispatching the worker (contract §D):
 # an immediate lookup is never `unknown`, and a second detached action while it is pending conflicts.
 x_id=$(cat /proc/sys/kernel/random/uuid)

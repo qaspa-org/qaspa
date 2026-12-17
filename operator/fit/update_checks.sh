@@ -11,7 +11,7 @@
 # installation record unavailable to the service user or truncated, before the exact record is restored; 5d/8 set up and start the Bridge on A,
 # then observe it across the update; 9 interrupts an update B -> A with the test-only QASPA_OPERATOR_FAULT=switched and
 # checks that ordinary requests (CLI, the Cockpit page's detached call, config set) are refused until the same update
-# resumes; 10 uses the test-only QASPA_OPERATOR_FAULT=a-unit-not-restorable (a failed B whose A unit cannot be restored:
+# resumes, after an ungated act stop, starting and verifying the target the interrupted attempt required running; 10 uses the test-only QASPA_OPERATOR_FAULT=a-unit-not-restorable (a failed B whose A unit cannot be restored:
 # record failed with B's unit installed), then the same-A reinstall and an explicit start; 11 uses a SYNTHETIC stalled B
 # (kaspad is a minimal ELF that only waits: active, never verified) with the test-only QASPA_OPERATOR_FAULT
 # restoring-unpublished / restoring-unsynced / restoring-unconfirmed (the restoring record not replaced, not durable,
@@ -828,18 +828,31 @@ running=$(sudo -n readlink "/proc/$(systemctl show "$UNIT" -p MainPID --value)/e
     && [ "$(sudo -n cat "$INSTANCE" | field update.stage)" = switching ] \
     || fail "9) a refused request changed the host: $(diff <(echo "$before") <(fingerprint) || true), running $running"
 pass "9) during the interrupted switch CLI act start/restart, the Cockpit page's detached restart and config set (with and without --restart) are refused (exit 3, update.stage=switching, --expect-commit A); no new invocation, record still at switching, node.env and unit unchanged, B still running; status, journal and config show answer"
+# Review of 17 December 2026: the node stops while the switch is unresolved (act stop is not gated, as a crash would). The
+# update resumed in this boot must keep the recorded requirement that the node runs: A is started and verified, never
+# reported "switched while stopped" with the node stopped and unverified.
+run sudo -n "$H" act stop --op-id "$(new_id)"
+settle switched-stopped
+inst=$(sudo -n cat "$INSTANCE")
+obs switched step stop exit "$code" result "$(tail -n 1 <<<"$out")" active "$(active)" instance "$inst"
+[ "$code" = 0 ] && [ "$(field operation.outcome <<<"$out")" = succeeded ] && [ "$(active)" = inactive ] \
+    && [ "$(field update.stage <<<"$inst")/$(field update.was_running <<<"$inst")" = switching/true ] \
+    || fail "9) act stop during the interrupted switch: $code $out; $(active); record $inst"
+pass "9) act stop during the interrupted switch (not gated): node stopped, the record keeps update.stage=switching with was_running true"
 run sudo -n "$H" update --artifact "$A_ABS" --expect-seal "$A_SEAL" --expect-commit "$A_COMMIT" --op-id "$(new_id)"
 obs switched step resume exit "$code" result "$(tail -n 1 <<<"$out")"
 [ "$code" = 0 ] && [ "$(field operation.state <<<"$out")/$(field operation.outcome <<<"$out")" = final/succeeded ] \
-    || fail "9) the update to the same artifact after the interrupted switch: $code $out"
+    && [[ "$(field operation.message <<<"$out")" != *"switched while stopped"* ]] \
+    || fail "9) the update to the same artifact after the interrupted switch and a stop: $code $out"
 settle switched-resume
+[ "$(active)" = active ] || fail "9) the resumed update left the node $(active): $out"
 wait_identity switched-resume A
 inst=$(sudo -n cat "$INSTANCE")
 [ "$(field artifact.commit <<<"$inst")" = "$A_COMMIT" ] && [ "$(field previous_artifact.commit <<<"$inst")" = "$B_COMMIT" ] \
     && [ -z "$(field update <<<"$inst")" ] && [[ "$(exec_path)" == "$NODE_BINS/$A_COMMIT/"* ]] \
     && [ "$(readlink -f /usr/local/bin/qaspa-operator)" = "$NODE_BINS/$A_COMMIT/qaspa-operator" ] \
     || fail "9) after the resumed update: record $inst, unit $(exec_path), helper link $(readlink -f /usr/local/bin/qaspa-operator)"
-pass "9) the update to the same artifact with a new ID completed the switch with its own checks ('$(field operation.message <<<"$out" | cut -c1-120)'): sealed A running with identity match, record A with previous B and no transition, helper link A"
+pass "9) the update to the same artifact with a new ID, after the node had stopped, started and completed the switch with its own checks ('$(field operation.message <<<"$out" | cut -c1-120)'): sealed A running with identity match, record A with previous B and no transition, helper link A"
 
 # --- 10. a failed B whose A unit cannot be restored: record failed, B's unit installed (review 4915559692) -----------
 # The SYNTHETIC failing B (case 4) with the test-only QASPA_OPERATOR_FAULT=a-unit-not-restorable: B fails with the same

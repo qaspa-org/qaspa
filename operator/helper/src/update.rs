@@ -92,6 +92,16 @@ pub fn switching_record(record: &Value, art_commit: &str, art_db: u64, unit_back
     next
 }
 
+/// The run intent an update resumed in the same boot keeps (review 17 December 2026). The interrupted attempt recorded
+/// `update.was_running` before it changed the unit; when the node has stopped meanwhile (it failed, or `act stop`,
+/// which an unfinished switch does not gate), the retry observes it stopped. That observation must not replace the
+/// recorded requirement: B is then started and verified, never reported switched while stopped. Only the switch of
+/// this boot to this artifact carries over; a switch interrupted by a reboot is recovered instead (`interrupted_switch`).
+pub fn resumed_run_intent(record: &Value, art_commit: &str, boot: &str) -> bool {
+    let u = &record["update"];
+    u["stage"] == "switching" && u["to"] == art_commit && u["boot_id"] == boot && u["was_running"] == true
+}
+
 /// The unit must be settled: running (restart onto B) or stopped/fault (switch only). A unit in an automatic
 /// restart, or with a job queued, is neither: refused, because systemd would start B unverified.
 pub fn switch_mode(before: &Value) -> Result<bool, String> {
@@ -255,15 +265,16 @@ pub async fn update(config: &Config, tar: &Path, expect_seal: &str, expect_commi
         }
         // Re-observe right before the switch: verification took time and the unit may have changed meanwhile.
         let before = observe::service_view(&config.unit);
-        let was_running = switch_mode(&before)?;
+        let running = switch_mode(&before)?;
+        let was_running = running || resumed_run_intent(&record, &art.commit, &observe::boot_id());
         let mut next = switching_record(&record, &art.commit, art.db_version, &unit_backup_path, &observe::boot_id(), was_running);
         install::save_record(config, &mut next, "final")?;
         render_unit(config, &art, &node_bin, &id)?;
         run_cmd("systemctl", &["daemon-reload"])?;
         install::fault("switched");
-        Ok::<(PathBuf, Value, Value, bool), String>((node_bin, next, before, was_running))
+        Ok::<(PathBuf, Value, Value, bool, bool), String>((node_bin, next, before, was_running, running))
     };
-    let (node_bin, mut next, before, was_running) = match staged.await {
+    let (node_bin, mut next, before, was_running, running) = match staged.await {
         Ok(v) => v,
         // The installed unit, not the failed step, says what changed (review 6323590102): once the unit no longer starts
         // A's node-bin a later reload in this boot can start B, so the switch is unresolved (`update.stage=switching`);
@@ -283,7 +294,10 @@ pub async fn update(config: &Config, tar: &Path, expect_seal: &str, expect_commi
     run.op.before = before;
     run.op.target["artifact_commit"] = art.commit.clone().into();
     let (state, outcome, message) = if was_running {
-        let (s, o, m) = transition(config, &mut run, UnitAction::Restart, Service::Node).await;
+        // A node that ran when the switch began but is stopped now is started onto B, not restarted (a restart never
+        // starts a stopped unit): either way B must come up verified.
+        let action = if running { UnitAction::Restart } else { UnitAction::Start };
+        let (s, o, m) = transition(config, &mut run, action, Service::Node).await;
         let chain = observe::chain_view(&config.rpc_url, &config.profile).await;
         let service = observe::service_view(&config.unit);
         if o == Some("succeeded") && !runs_sealed(&chain, &service, &art.sums["built-cli/kaspad"]) {
@@ -786,6 +800,29 @@ mod tests {
             assert!(!install::switch_interrupted_by_reboot(&next, "boot-1"), "the same boot");
             assert!(install::switch_interrupted_by_reboot(&next, "boot-2"), "a later boot");
         }
+    }
+
+    /// Review of 17 December 2026: an update resumed in the same boot keeps the interrupted attempt's requirement that
+    /// the node runs, even when the node is found stopped now. A recorded stopped intent, another target, another boot or
+    /// another stage carries nothing over.
+    #[test]
+    fn a_switch_resumed_in_the_same_boot_keeps_its_recorded_run_intent() {
+        let (b, c) = ("b".repeat(40), "c".repeat(40));
+        let with = |stage: &str, was_running: Value| json!({ "update": { "to": b, "stage": stage, "boot_id": "boot-now", "was_running": was_running } });
+        assert!(resumed_run_intent(&with("switching", true.into()), &b, "boot-now"));
+        assert!(!resumed_run_intent(&with("switching", false.into()), &b, "boot-now"), "stopped before the switch");
+        assert!(!resumed_run_intent(&with("switching", Value::Null), &b, "boot-now"), "run state not recorded");
+        assert!(!resumed_run_intent(&with("switching", true.into()), &c, "boot-now"), "another target");
+        assert!(!resumed_run_intent(&with("switching", true.into()), &b, "boot-later"), "after a reboot: recovered instead");
+        for stage in ["finalizing", "restoring", "failed"] {
+            assert!(!resumed_run_intent(&with(stage, true.into()), &b, "boot-now"), "{stage}");
+        }
+        assert!(!resumed_run_intent(&json!({ "stage": "final" }), &b, "boot-now"), "no transition");
+        // The new switching record keeps the requirement for a further interruption.
+        let record = with("switching", true.into());
+        let next =
+            switching_record(&record, &b, 6, Path::new("/s/unit.prev"), "boot-now", resumed_run_intent(&record, &b, "boot-now"));
+        assert_eq!(next["update"]["was_running"], true);
     }
 
     /// Review of 980e75e2: what `update` does about a switch interrupted by a reboot. Same node DB: only the update to

@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -430,9 +430,20 @@ fn save_store(paths: &Paths, store: &mut Store) -> Result<(), String> {
         .map_err(|e| format!("cannot record operation result in {}: {e}", paths.store.display()))
 }
 
-/// Exclusive host lock for mutations. `None` means another Qaspa operation holds it.
+/// The host lock's mode: root only. `flock` grants an exclusive lock on a read-only descriptor, so any account that can
+/// open the file could hold the lock and refuse every root mutation (review of the readable host lock, CWE-732).
+const LOCK_MODE: u32 = 0o600;
+
+/// Exclusive host lock for mutations. `None` means another Qaspa operation holds it. The file is created root-only and
+/// an existing one from an earlier helper is narrowed to that mode before the lock is taken. A descriptor another
+/// account opened before the narrowing stays usable until it is closed (at the latest at the next boot).
 fn try_lock(paths: &Paths) -> Result<Option<File>, String> {
-    let file = OpenOptions::new().create(true).truncate(false).write(true).open(&paths.lock).map_err(|e| e.to_string())?;
+    let file =
+        OpenOptions::new().create(true).truncate(false).write(true).mode(LOCK_MODE).open(&paths.lock).map_err(|e| e.to_string())?;
+    let mode = file.metadata().map_err(|e| e.to_string())?.permissions().mode() & 0o7777;
+    if mode != LOCK_MODE {
+        file.set_permissions(fs::Permissions::from_mode(LOCK_MODE)).map_err(|e| format!("{}: {e}", paths.lock.display()))?;
+    }
     // SAFETY: flock on a descriptor we own.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 { Ok(Some(file)) } else { Ok(None) }
 }
@@ -448,9 +459,15 @@ async fn lock_waiting(paths: &Paths, wait: Duration) -> Result<Option<File>, Str
     }
 }
 
-/// Whether an operation worker currently holds the lock, testable without write access.
+/// Whether an operation worker currently holds the lock. `Some(false)` also when the lock file does not exist yet (no
+/// operation ever took it); `None` when it cannot be observed, as for an account that cannot open the root-only file
+/// (`LOCK_MODE`): that is no evidence either way.
 fn worker_active(paths: &Paths) -> Option<bool> {
-    let file = File::open(&paths.lock).ok()?;
+    let file = match File::open(&paths.lock) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(false),
+        Err(_) => return None,
+    };
     // SAFETY: flock on a descriptor we own; dropped (and released) at return.
     Some(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0)
 }
@@ -476,14 +493,15 @@ fn reservation_alive(p: &BTreeMap<String, String>) -> bool {
 /// state, not the record, is then the authority. A submitted reservation stays pending while its worker unit lives,
 /// and also while the host lock is held: between persisting the reservation and `systemd-run` returning, the
 /// dispatcher holds the lock and the worker unit does not exist yet (review 4900754865). Only a free lock with no
-/// live worker unit means the reservation was lost; a genuine dispatch failure is closed by the dispatcher itself.
+/// live worker unit means the reservation was lost; a genuine dispatch failure is closed by the dispatcher itself. A
+/// lock state that cannot be observed (`None`, an unprivileged view of the root-only lock) is no evidence of loss.
 fn reconcile(store: &mut Store, worker_active: Option<bool>, boot: &str, unit_alive: impl Fn(&str) -> bool) -> bool {
     let mut changed = false;
     for op in store.recent.iter_mut().filter(|op| op.state == "pending") {
         let gone = if op.boot_id != boot {
             true
         } else if op.submitted {
-            worker_active != Some(true) && !op.worker_unit.as_deref().is_some_and(&unit_alive)
+            worker_active == Some(false) && !op.worker_unit.as_deref().is_some_and(&unit_alive)
         } else {
             worker_active == Some(false)
         };
@@ -1506,9 +1524,13 @@ mod tests {
         assert!(!reconcile(&mut store, Some(true), "boot-a", |_| false));
         assert_eq!(store.recent[0].state, "pending");
         assert_eq!(exit_for(&store.recent[0]), 0);
-        // Lock unreadable (no lock file yet) is not evidence of a held lock: unchanged behaviour.
+        // A lock state that cannot be observed (an unprivileged view of the root-only lock) is no evidence of loss.
+        let mut unknown = Store { schema: String::new(), recent: store.recent.clone() };
+        assert!(!reconcile(&mut unknown, None, "boot-a", |_| false));
+        assert_eq!(unknown.recent[0].state, "pending");
+        // No lock file at all: nobody holds it, so without a live worker unit the reservation is lost.
         let mut lost = Store { schema: String::new(), recent: store.recent.clone() };
-        assert!(reconcile(&mut lost, None, "boot-a", |_| false));
+        assert!(reconcile(&mut lost, Some(false), "boot-a", |_| false));
         assert_eq!(lost.recent[0].state, "uncertain");
         // The dispatcher's genuine dispatch failure closes it explicitly; a later observation leaves it alone.
         assert!(close_failed_dispatch(&mut store, "op-00000006", "systemd-run: exit 1"));
@@ -1524,6 +1546,33 @@ mod tests {
         let mut store = Store { schema: String::new(), recent: vec![reserved] };
         assert!(reconcile(&mut store, Some(false), "boot-a", |_| false));
         assert_eq!(store.recent[0].state, "uncertain");
+    }
+
+    /// Review of the readable host lock (CWE-732): the lock is created root-only, an existing readable one is narrowed
+    /// before it is taken, and a lock file that cannot be opened is an unknown, not a free, lock.
+    #[test]
+    fn the_host_lock_is_root_only_and_an_unobservable_lock_is_unknown() {
+        let dir = std::env::temp_dir().join(format!("qaspa-operator-lock-mode-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let config = Config { state_dir: dir.clone(), ..config() };
+        let paths = Paths::new(&config);
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(worker_active(&paths), Some(false), "no lock file: nobody holds it");
+        let lock = try_lock(&paths).unwrap().expect("free lock");
+        assert_eq!(mode(&paths.lock), 0o600);
+        assert_eq!(worker_active(&paths), Some(true));
+        drop(lock);
+        assert_eq!(worker_active(&paths), Some(false));
+        fs::set_permissions(&paths.lock, fs::Permissions::from_mode(0o644)).unwrap();
+        drop(try_lock(&paths).unwrap().expect("free lock"));
+        assert_eq!(mode(&paths.lock), 0o600, "a readable lock from an earlier helper is narrowed");
+        // What an account without access sees (simulated by removing every permission; root would still open it).
+        fs::set_permissions(&paths.lock, fs::Permissions::from_mode(0o000)).unwrap();
+        if File::open(&paths.lock).is_err() {
+            assert_eq!(worker_active(&paths), None);
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

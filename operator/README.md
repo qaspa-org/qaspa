@@ -126,7 +126,10 @@ The page does not run updates. Its Installation section shows the recorded artif
 retained update transition (`status.install.update`: stage, target, error), with the console command that continues it.
 These come from the installation record, so a later unrelated operation does not hide them.
 
-Operations: one host lock (`flock`) serializes every Qaspa mutation from any tab or console. Each record is bound
+Operations: one host lock (`flock`) serializes every Qaspa mutation from any tab or console. The lock file is root-only
+(`0600`, an older readable one is narrowed when the lock is next taken): `flock` grants an exclusive lock on a read-only
+descriptor, so an account that could open it could refuse every root mutation. An unprivileged `status`/`op` cannot see
+whether the lock is held, so it reports a submitted reservation as pending until a privileged view decides it. Each record is bound
 to its parameters and target (instance, profile, unit, settings revision, artifact commit); the same ID with other
 parameters is a conflict, the same ID again returns the original result. `--detach` reserves the ID durably before
 the transient worker unit is dispatched, so a lookup never reports a submitted ID as unknown; a reservation whose
@@ -200,8 +203,10 @@ does not switch again: it recovers A through the durable recovery below (`update
 unit changes, A's kept unit restored and reloaded, the transition cleared only when A is verified; `final`/`failed`, B
 not installed). It keeps the operator's intent: A is started and verified only if the node ran before the switch
 (`update.was_running`) and the unit is enabled at boot; otherwise A's unit is restored and loaded and the node stays
-stopped (`act start` then starts A). Any other update is refused until then. A `finalizing` B is started at boot as
-before. On data bound to a newer node DB than the recorded artifact supports, the recorded artifact is not started at
+stopped (`act start` then starts A). Any other update is refused until then. In the same boot, `update` to the same B
+resumes the switch and keeps the interrupted attempt's `update.was_running`: if the node ran when the switch began but
+is stopped now (it failed, or `act stop`, which is not gated), B is started and verified, never reported switched while
+stopped. A `finalizing` B is started at boot as before. On data bound to a newer node DB than the recorded artifact supports, the recorded artifact is not started at
 any update stage (also not during `switching`, when B may already have opened the data): after such a reboot neither B
 nor A starts, the data is kept and nothing is downgraded; the explicit recovery is a verified `update` to an artifact
 that supports that node DB (e.g. B again, which switches while the unit is stopped; `act start` then starts and
