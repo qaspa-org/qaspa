@@ -61,4 +61,4 @@ class KaspadMultiClient(object):
             finally:
                 if established:  # the next attempt starts at the next endpoint, each verified on its own stream
                     self.__verified_start = index + 1
-        raise NoAvailableKaspadError("No eligible endpoint verified the expected DevNet") from last_error
+        raise NoAvailableKaspadError(f"No eligible endpoint verified the expected network {network} and Genesis") from last_error
