@@ -893,7 +893,7 @@ The implementation adds are below the plan envelope (800–1,500) and the I0.6 r
 
 | Change | Where | F / review row |
 |---|---|---|
-| `Failure { transient, message }`: a SQL error is transient if the connection or server went away or is restarting (I/O, pool timeout, worker crash, SQLSTATE class 08, 57P01–57P03), the server is out of a resource (class 53), or a concurrency abort (40001, 40P01, 55P03, 57014). Every other error (constraint, data, syntax, decode, closed pool) and every refusal of our own (payload contradiction, invalid metadata, READ COMMITTED check, lock held by another session) is an invariant violation. The write paths (`vars.rs`, raw unit, acceptance SQL, fence) now return it; `RawError` gains `Database` (transient) beside `Source` and `Fatal` | `database/src/failure.rs`, `vars.rs`, `process_blocks.rs`, `virtual_chain/*`, `fetch_blocks.rs` | F34, F51; owner decision 1 |
+| `Failure { transient, message }`: a SQL error is transient if the connection or server went away or is restarting (I/O, pool timeout, worker crash, SQLSTATE class 08, 57P01–57P03), the server ended a session idle in a transaction (25P03; added in the G8 review of 17 December 2026), the server is out of a resource (class 53), or a concurrency abort (40001, 40P01, 55P03, 57014). Every other error (constraint, data, syntax, decode, closed pool) and every refusal of our own (payload contradiction, invalid metadata, READ COMMITTED check, lock held by another session) is an invariant violation. The write paths (`vars.rs`, raw unit, acceptance SQL, fence) now return it; `RawError` gains `Database` (transient) beside `Source` and `Fatal` | `database/src/failure.rs`, `vars.rs`, `process_blocks.rs`, `virtual_chain/*`, `fetch_blocks.rs` | F34, F51; owner decision 1 |
 | Writer lock after a database restart: `fence_write` refuses as **transient** when this process's lock session ended and no other session of this database holds the lock, and as an **invariant** ("indexer writer lock lost: refusing to commit") when another session holds it. `restore_writer_lock` checks ownership and, if the session ended, takes the lock again on a new session with the same exclusive fence pass as at start; if another session holds it, ownership is lost (invariant). The held check is scoped to the current database (`pg_locks` lists advisory locks of every database on the server) and ignores this process's own ending backend | `database/src/client.rs` | F04, F05 |
 | Retry: `Backoff` (1 s doubling to 30 s while the database stays unavailable, Python `SourceFollower`), then `restore_writer_lock`, then the unit is retried from the durable state. Used by the acceptance task (`run_acceptance`, also for the source-gap write), the raw follower (`follow_raw`: drops the staged cluster, resumes at the durable cursor; the source-loss `reconnect` writes are classed the same way) and the mapper (I4.1). `verified_node` waits through an index that is unreadable only because the database is down | `indexer/src/recovery.rs`, `process_virtual_chain.rs`, `main.rs` | F14, F34, F51 |
 | Removed unreachable upstream code (owner question 4): client methods `insert_address_transactions`, `insert_script_transactions`, `insert_transaction_acceptances`, `upsert_var`, `delete_transaction_acceptances`, the eight `prune_*`, `select_var`, `retry_on_deadlock`; `query/delete.rs`, `query/upsert.rs`, the three upstream inserts; models `address_transaction`, `script_transaction`, `transaction_acceptance`; the upstream address/script mappers in `mapping`; `indexer/src/prune.rs` (runtime pruning, excluded since I1.1) | `database/src/*`, `mapping/src/*`, `indexer/src/prune.rs` | U10, B06; review 4906506351, X4 |
@@ -2352,7 +2352,7 @@ This fixes the first pass's L3 and the second pass's L2 (the same finding): no l
 
 - Every writer session now sets `lock_timeout = 30s` and `idle_in_transaction_session_timeout = 5min` (`SESSION_TIMEOUTS` in `database/src/client.rs`). This covers pooled connections and the dedicated writer-lock session, which share the connect options. The values are appended after any `options` in the database URL, so they win.
 - A lock wait that runs out ends as SQLSTATE 55P03. `is_transient` already classes that as transient, so the unit is retried from the durable state. At startup, an exclusive fence pass that runs out fails the start, and the supervisor restarts the process.
-- A transaction left idle for 5 minutes (a stalled or frozen process) is ended by the server, so its locks never hold the database. The writer-lock session is idle outside any transaction, so this setting does not end it.
+- A transaction left idle for 5 minutes (a stalled or frozen process) is ended by the server, so its locks never hold the database. The writer-lock session is idle outside any transaction, so this setting does not end it. The server ends such a session with SQLSTATE 25P03. This change left 25P03 classed as an invariant, so the writer exited instead of retrying; see "G8 review: 25P03 is transient" below.
 - There is deliberately no `statement_timeout`: a large cluster commit runs as long as it must.
 - Inside one process no lock is expected to wait for long: only the acceptance task takes `ACCEPTANCE_LOCK_ID`, and the shared fence waits only during an ownership change.
 
@@ -2411,3 +2411,88 @@ The sqlc schema and the Python models (`String(128)` → `String`) match the mig
 - The upgrade on real pilot data.
 - Python writer coverage of a long address (the Python writer is retired in #108).
 
+## G8 review: 25P03 is transient (17 December 2026)
+
+The owner's review of 17 December found this gap. When `idle_in_transaction_session_timeout` runs out, PostgreSQL ends the session with SQLSTATE 25P03, `terminating connection due to idle-in-transaction timeout`. `is_transient` did not list 25P03, so the failed unit was classed as an invariant violation and the indexer exited. pilot.sh does not restart the indexer, so a process that stalled for 5 minutes inside a transaction became an outage.
+
+**Fix.** `is_transient` now lists 25P03. Nothing of the ended unit committed, so it is retried from the durable state like any other ended session (class 08, 57P01). The 5-minute bound itself is unchanged.
+
+**Test.** `a_transaction_the_server_ended_for_idling_is_retried_from_the_durable_cursor` in `indexer/tests/transient.rs` makes the timeout really run out:
+
+- The writer connects through a TCP relay in the test. While the relay's flag is set, it holds every client message for 50 ms, so the client stalls between the statements of a transaction, as a frozen or starved process does.
+- A trigger on the acceptance cursor write lowers `idle_in_transaction_session_timeout` to 10 ms for that one transaction (`set_config(..., true)`, first firing only).
+- Part 1 reads the error a plain connection gets through the stalling relay. It asserts SQLSTATE 25P03 and that `Failure::sql` classes it as transient.
+- Part 2 runs the acceptance task under the same stall. The server ends the unit's session, and the task keeps running. The cursor reaches B4, and the stored state equals that of an undisturbed run (applied once, nothing of the ended unit kept).
+
+Results:
+- **Mutation M-G8.c** (25P03 not transient, the previous code): part 1 fails. With part 1's assertion removed, part 2 fails with `acceptance ended: index metadata cannot be read: error returned from database: terminating connection due to idle-in-transaction timeout`.
+- **Stability:** 10 of 10 local runs passed (about 8 s each).
+- **Local run:** PostgreSQL 16.16 in Docker. The whole `transient.rs` passes (5 tests), as does the full workspace with `--include-ignored`.
+
+**Not changed:** 57P05 (`idle_session_timeout`, which ends a session idle outside a transaction). The indexer does not set it. The pool checks a connection before handing it out (sqlx's `test_before_acquire`), so a pooled connection ended that way is replaced rather than surfacing the error. No test covers 57P05.
+
+## I6.4: upstream three-way update exercise, v2.3.1-beta1 → v2.4.0 (17 December 2026)
+
+The owner's review of 17 December listed this as still open. The plan allows a synthetic example if there is no suitable new release; there is one, so this exercise uses a real release. It is a dry run in a disposable worktree. **The pin is not moved and no upstream change is adopted into this branch.** The two owner decisions this needs are listed at the end.
+
+**Inputs.**
+
+| | Commit | Tree |
+|---|---|---|
+| Old pin `v2.3.1-beta1` (`UPSTREAM.md`) | `5e7ffb7ee2f154ca9f18ff89e527440ca849bbf3` | `2ccdca151f54ce2654ecf4c02c4d68eec840ecaa` (matches the pin) |
+| New `v2.4.0` (stable, tagged 2026-12-14) | `4650b542b874f0a3c8f69d85ad5a7e7bdcdf0675` | `577bddffaf76618bdbc4ee639002619702c6b010` |
+
+- The organisation fork named in `UPSTREAM.md` has nothing past the pin: its `HEAD` is still `5e7ffb7e`. `v2.4.0` exists only in the original upstream repository, `github.com/supertypo/simply-kaspa-indexer`. That repository was read with a read-only bare clone into a scratch directory; nothing was pushed or posted anywhere.
+- The delta is 19 commits and 24 paths. Without `Cargo.lock` it is 23 paths, +482/−131.
+- The adapted tree is the head of this branch, `a691f008`.
+
+**Mechanics (plan §7.2 step 3).**
+
+    git diff --binary --full-index --no-renames v2.3.1-beta1 v2.4.0 > ski-2.4.0.patch
+    git apply --3way --index --directory=services/indexer/rust ski-2.4.0.patch
+
+1. The first attempt was refused as a whole, exit 1, with nothing staged. Five upstream paths no longer exist in the adaptation: `database/src/query/misc.rs`, `database/src/query/select.rs`, `indexer/src/checkpoint.rs`, `indexer/src/prune.rs` and `indexer/src/web/web_server.rs`.
+2. The second attempt excluded those five paths explicitly (`--exclude=services/indexer/rust/<path>`; a pattern without the prefix matches nothing). It still exited 1. Result: 12 paths conflicted, 5 applied cleanly, 1 added and 1 deleted.
+   - Conflicted: `Cargo.lock`, `Cargo.toml`, `kaspad/Cargo.toml`, `cli/src/cli_args.rs`, `database/src/client.rs`, `database/src/query/insert.rs`, `indexer/src/lib.rs`, `indexer/src/main.rs`, `indexer/src/vars.rs`, `indexer/src/virtual_chain/accept_transactions.rs`, `indexer/src/virtual_chain/process_virtual_chain.rs` and `kaspad/src/manager.rs`.
+   - Applied cleanly: two inert workflows, `README.md`, `indexer/src/virtual_chain/mod.rs` and `signal/src/signal_handler.rs`.
+   - Added: `remove_unfinished_batch.rs`. Deleted: `indexer/src/macros.rs`.
+3. All changed paths stayed under `services/indexer/rust/`.
+
+**A clean apply is not correctness.** Upstream `6cf5e14` applied without a conflict. It replaces `SignalHandler::subscribe()` with `wait_shutdown()`. With only that file taken from upstream, `cargo check --locked --workspace --all-targets` fails with `E0599: no method named subscribe` in the signal crate. Qaspa's own `pause()` and its callers in `address_mapping.rs` and `fetch_blocks.rs` need that method.
+
+**Disposition per upstream commit.**
+
+| Upstream change | Paths | Decision | Reason |
+|---|---|---|---|
+| `dbcfc6a` VCP tip distance counted its own decrease as a reorg | `process_virtual_chain.rs` | REJECT | The adaptation has no tip-distance heuristic. Acceptance is the fenced delta from the durable cursor (F31–F34). |
+| `385eaa6` stop pruning at the first failed step; `macros.rs` removed | `prune.rs`, `macros.rs`, `lib.rs` | REJECT (prune); PORT (macro removal) | Pruning is excluded from the runtime. `return_on_shutdown!` is used nowhere locally either. |
+| `d5f5de8` disconnect rejected kaspad clients; no panic on network mismatch | `kaspad/src/manager.rs`, `kaspad/Cargo.toml`, lock | KEEP_QASPA; one DEFER | Qaspa uses a gRPC client. `admit_first` already closes every rejected client, and `recycle` closes a lost one. A wrong network or Genesis is a classified rejection (`WrongChain`/`UnknownIdentity`), not a panic. The DEFER: upstream bounds `disconnect()` at 5 s because the wRPC close handshake can wait forever. A hang of the gRPC `disconnect()` in `close()` is not shown, so this stays a candidate for an ADAPT with its own test, not part of this exercise. |
+| `6cf5e14` missed shutdown signal; Windows close/shutdown signals | `signal_handler.rs`, `web_server.rs` | KEEP_QASPA (race); DEFER (Windows) | The race is already fixed locally: subscribe before checking the flag (`pause()`, review X6, F51). Taking upstream's API breaks the build, as shown above. Windows is not a supported runtime. `web/` is excluded. |
+| `8945184` VCP and checkpoint after a restart: pending checkpoint, `remove_unfinished_batch`, last-acceptance-wins upsert, a load error no longer read as no checkpoint | `main.rs`, `vars.rs`, `client.rs`, `insert.rs`, `select.rs`, `checkpoint.rs`, `accept_transactions.rs`, `process_virtual_chain.rs`, `virtual_chain/mod.rs`, `remove_unfinished_batch.rs` | REJECT | Upstream's batch is several separate commits, so a crash can leave part of one. Here the raw cluster and the acceptance delta each commit in one fenced transaction together with their cursor (F17, F31, F34). A partly saved batch cannot exist, so there is nothing to remove at startup. A failed metadata read is a classified failure, never read as absent (I3). |
+| `0ce143c` DDL splitter: dollar quotes and nested comments | `database/src/query/misc.rs` | REJECT | Goose migrations own the schema. The upstream DDL runner is not in the adaptation (F02). |
+| `e81877c` rusty-kaspa `v2.1.0` and other dependency upgrades | `Cargo.toml`, `Cargo.lock` | REJECT (rusty-kaspa); DEFER (others) | The Kaspa crates are Qaspa path crates, not upstream's git tags (D5). No opportunistic dependency upgrade without a need (§7.2 step 5). |
+| `191b480` hide the database password in logs; `DATABASE_URL` from the environment | `cli_args.rs`, `client.rs`, `main.rs`, `Cargo.toml` (clap `env`) | KEEP_QASPA | The Qaspa configuration already takes the URL from the environment, and logs name only host, port and database (`describe_url`, F01, review X5/A5). |
+| `2efc365` README; `4650b54` release workflows | `README.md`, `.github/workflows/*` | DEFER | Both are inert here (`UPSTREAM.md`). The README line describes upstream's CLI, not the Qaspa binary. |
+
+**Resulting tree and tests.**
+- The exercise tree is this branch's head plus one PORT: `indexer/src/macros.rs` deleted and `pub mod macros;` removed from `indexer/src/lib.rs` (2 files, −9 lines).
+- `cargo test --locked --workspace -- --include-ignored` passed: 171 tests, 0 failed.
+  - Run with a separate target directory, host `rustc` 1.98.1 on macOS arm64, and PostgreSQL 16.16 in Docker.
+  - These are the same 171 tests as on `a691f008`. The removed macro was not used.
+- The exercise worktree was then discarded. That dead-code removal is not committed here: it would change the adapted tree without a matching pin update.
+
+**What this shows.** The §7.2 procedure works on the adapted tree with a real release:
+- the patch is pinned by commit and tree;
+- the paths removed in the adaptation have to be excluded explicitly;
+- every conflict and every clean apply is reviewed by behaviour, not by Git's result.
+
+For `v2.4.0` none of the behaviour fixes applies to the Qaspa writer: each one addresses a path the adaptation replaced or excluded. One candidate remains (bounded `disconnect()`, DEFER above).
+
+**Owner decisions.**
+1. Should the pin move to `v2.4.0`, recording these dispositions? If so, should `UPSTREAM.md` read from the original repository, or should the organisation fork be synced first? Both change the intake source, so this is not done here.
+2. Is the bounded kaspad `disconnect()` wanted as a separate ADAPT with a test?
+
+**NOT RUN:**
+- Live-chain, release-bundle or installed runs on the exercise tree. Its only code change removes an unused macro, and the code otherwise equals `a691f008`, whose own CI is the reference.
+- A Linux build of the exercise tree.
+- A full read of the `Cargo.lock` delta (the rusty-kaspa and other dependency upgrades). It is rejected or deferred as a whole, not reviewed line by line.

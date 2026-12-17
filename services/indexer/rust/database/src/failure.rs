@@ -29,16 +29,17 @@ impl Failure {
 }
 
 /// Errors the same statement may not give again: the connection or server went away or is restarting (I/O, pool
-/// timeout, SQLSTATE class 08, 57P01-57P03), the server is out of a resource (class 53), or a concurrency abort
-/// (serialization failure 40001, deadlock 40P01, lock timeout 55P03, statement timeout 57014). Constraint, data,
-/// syntax and every other database error is not transient.
+/// timeout, SQLSTATE class 08, 57P01-57P03), the server ended a session that idled in a transaction (25P03, the
+/// `idle_in_transaction_session_timeout` of `SESSION_TIMEOUTS`: a stalled process, review 17 December 2026), the
+/// server is out of a resource (class 53), or a concurrency abort (serialization failure 40001, deadlock 40P01, lock
+/// timeout 55P03, statement timeout 57014). Constraint, data, syntax and every other database error is not transient.
 pub fn is_transient(e: &sqlx::Error) -> bool {
     match e {
         sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut | sqlx::Error::WorkerCrashed => true,
         sqlx::Error::Database(db) => db.code().is_some_and(|c| {
             c.starts_with("08")
                 || c.starts_with("53")
-                || matches!(&*c, "40001" | "40P01" | "55P03" | "57014" | "57P01" | "57P02" | "57P03")
+                || matches!(&*c, "25P03" | "40001" | "40P01" | "55P03" | "57014" | "57P01" | "57P02" | "57P03")
         }),
         _ => false,
     }

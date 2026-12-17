@@ -91,7 +91,8 @@ pub trait BindingCheck: Send + Sync {
 /// is retried from the durable state, and a stop never waits on a commit blocked behind another session's lock (a
 /// table lock of a reset or a migration, an old owner's write the fence pass waits for). `idle_in_transaction_session_timeout`:
 /// a transaction this process opened and then left idle for 5 min (a stalled or frozen process) is ended by the
-/// server, so its locks never hold the database. No `statement_timeout`: a large cluster commit runs as long as it must.
+/// server, so its locks never hold the database; that ends as SQLSTATE 25P03, also transient: nothing of the unit
+/// committed, and it is retried from the durable state. No `statement_timeout`: a large cluster commit runs as long as it must.
 /// Appended after any `options` of the database URL, so these values win.
 pub const SESSION_TIMEOUTS: [(&str, &str); 2] = [("lock_timeout", "30s"), ("idle_in_transaction_session_timeout", "5min")];
 
