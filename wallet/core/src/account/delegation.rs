@@ -229,10 +229,37 @@ pub fn verify_against_anchor(anchor: &MasterAnchor, master_pubkey: &[u8], record
     Ok(false)
 }
 
+/// The revocation boundary of one anchor/account: the highest nonce of its `Revoked` records, if any.
+///
+/// A revocation withdraws every grant of that anchor/account issued before it. An `Active` record at or below the
+/// boundary is never selectable again, whatever happens later: a new grant above the boundary is allowed, but its
+/// expiry or a later revocation of it does not bring back the authority revoked earlier (#76, #112).
+pub fn revocation_boundary<'a>(
+    records: impl IntoIterator<Item = &'a DelegationRecordV1>,
+    anchor: &[u8; 32],
+    account_id: &AccountId,
+) -> Option<u64> {
+    records
+        .into_iter()
+        .filter(|r| r.anchor == *anchor && r.account_id == *account_id)
+        .filter(|r| matches!(r.status, DelegationStatus::Revoked { .. }))
+        .map(|r| r.nonce)
+        .max()
+}
+
+/// Whether `record` is an `Active` grant that no revocation in `records` has withdrawn: its nonce is above the
+/// [`revocation_boundary`] of its own anchor/account. Its validity window is not checked here.
+pub fn is_unrevoked_active<'a>(record: &DelegationRecordV1, records: impl IntoIterator<Item = &'a DelegationRecordV1>) -> bool {
+    matches!(record.status, DelegationStatus::Active)
+        && revocation_boundary(records, &record.anchor, &record.account_id).is_none_or(|boundary| record.nonce > boundary)
+}
+
+/// The selectable grant: the highest-nonce `Active` record above its anchor/account's [`revocation_boundary`]. The
+/// validity window is left to the caller, which knows the DAA score.
 pub fn select_active(records: &[DelegationRecordV1]) -> Option<DelegationRecordV1> {
     records
         .iter()
-        .filter(|r| matches!(r.status, DelegationStatus::Active))
+        .filter(|r| is_unrevoked_active(r, records))
         .max_by_key(|r| (r.nonce, r.valid_from_daa, r.valid_until_daa.unwrap_or(u64::MAX)))
         .cloned()
 }
@@ -306,7 +333,7 @@ mod tests {
     }
 
     #[test]
-    fn select_active_prefers_highest_nonce_and_skips_inactive() {
+    fn select_active_prefers_highest_nonce_above_the_revocation_boundary() {
         let mut a = base_record();
         a.nonce = 1;
 
@@ -317,9 +344,20 @@ mod tests {
         c.nonce = 3;
         c.status = DelegationStatus::Revoked { revoked_daa: 150 };
 
-        let selected = select_active(&[a.clone(), b.clone(), c.clone()]).expect("active record");
-        assert_eq!(selected.nonce, b.nonce);
-        assert_eq!(selected.status, DelegationStatus::Active);
+        // a revocation withdraws every older grant of the same anchor/account
+        assert_eq!(select_active(&[a.clone(), b.clone(), c.clone()]), None);
+        // without it the highest-nonce active grant wins
+        assert_eq!(select_active(&[a.clone(), b.clone()]).map(|r| r.nonce), Some(b.nonce));
+
+        // a new grant above the revocation is selectable
+        let mut d = base_record();
+        d.nonce = 4;
+        assert_eq!(select_active(&[a.clone(), b.clone(), c.clone(), d.clone()]).map(|r| r.nonce), Some(d.nonce));
+
+        // a revocation of another account does not withdraw this one's grants
+        let mut other = c.clone();
+        other.account_id = AccountId(Hash::from_u64_word(43));
+        assert_eq!(select_active(&[a, b.clone(), other]).map(|r| r.nonce), Some(b.nonce));
     }
 
     #[test]

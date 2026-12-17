@@ -6,13 +6,14 @@
 //! can identify and spend.
 //!
 
-use crate::account::delegation::{DelegationId, DelegationRecordV1, DelegationStatus};
+use crate::account::delegation::{DelegationId, DelegationRecordV1, DelegationStatus, is_unrevoked_active, revocation_boundary};
 use crate::account::{Account, AccountKind, GenerationNotifier, Inner};
 use crate::deterministic::{AccountId, make_account_hashes};
 use crate::events::Events;
 use crate::imports::*;
 use crate::serializer::StorageHeader;
 use crate::storage::account::{AccountSettings, AccountStorable, AccountStorage};
+use crate::storage::delegation_store::DelegationStore;
 use crate::storage::ephemeral_keys::{EphemeralKeyData, EphemeralKeyStatus, EphemeralKeyStore, OrphanReason};
 use crate::storage::{AccountMetadata, PrvKeyDataId, Storable};
 use crate::tx::generator::stealth_change::{DynStealthChangeCreator, PendingStealthChange, StealthChangeCreator};
@@ -409,6 +410,13 @@ fn delegation_window_ok(record: &DelegationRecordV1, current_daa: u64) -> bool {
     }
 }
 
+/// Whether `record` is a grant the store's records still allow: `Active` and above the revocation boundary of its
+/// anchor/account ([`is_unrevoked_active`]). The validity window is checked separately.
+fn is_unrevoked_in_store(store: &DelegationStore, record: &DelegationRecordV1) -> bool {
+    let records = store.by_anchor(&record.anchor);
+    is_unrevoked_active(record, records.iter().filter(|(_, r)| r.account_id == record.account_id).map(|(_, r)| r))
+}
+
 fn select_delegation_from_records(
     block_daa: u64,
     candidates: Vec<(DelegationId, DelegationRecordV1)>,
@@ -430,9 +438,17 @@ fn select_delegation_from_records(
         return (None, Some(latest.clone()), Some(OrphanReason::DelegationRevoked));
     }
 
+    // A revocation withdraws every older grant of this anchor/account, not only when it is the newest record: an
+    // `Active` record at or below the revocation boundary is never selected again, even after a newer grant above the
+    // boundary expires (#112). Candidates are all of one anchor and account.
+    let boundary = candidates
+        .first()
+        .and_then(|(_, first)| revocation_boundary(candidates.iter().map(|(_, r)| r), &first.anchor, &first.account_id));
+    let above_boundary = |rec: &DelegationRecordV1| boundary.is_none_or(|boundary| rec.nonce > boundary);
+
     let mut covering: Option<(DelegationId, DelegationRecordV1)> = None;
     for (id, rec) in candidates.iter().cloned() {
-        if !matches!(rec.status, DelegationStatus::Active) {
+        if !matches!(rec.status, DelegationStatus::Active) || !above_boundary(&rec) {
             continue;
         }
         let starts = rec.valid_from_daa <= block_daa;
@@ -446,7 +462,9 @@ fn select_delegation_from_records(
         return (Some(id), Some(rec), None);
     }
 
-    let max_until = candidates.iter().filter_map(|(_, r)| r.valid_until_daa).max();
+    // Only grants above the boundary decide between "expired" and "not yet valid": a revoked older grant's longer
+    // window does not count.
+    let max_until = candidates.iter().filter(|(_, r)| above_boundary(r)).filter_map(|(_, r)| r.valid_until_daa).max();
     if max_until.is_some_and(|limit| block_daa > limit) {
         return (None, None, Some(OrphanReason::DelegationExpired));
     }
@@ -596,7 +614,7 @@ impl StealthAccount {
                         should_clear = true;
                     } else {
                         let current_daa = account.wallet().utxo_processor().current_daa_score().unwrap_or(0);
-                        if !matches!(record.status, DelegationStatus::Active) || !account.delegation_window_ok(&record, current_daa) {
+                        if !is_unrevoked_in_store(store, &record) || !account.delegation_window_ok(&record, current_daa) {
                             log_warn!(
                                 "Stealth account {} delegation_id={} inactive/outside validity window; clearing delegation_id",
                                 account.id().short(),
@@ -810,7 +828,7 @@ impl StealthAccount {
         // Try explicit delegation id first
         if let Some(id) = self.delegation_id()
             && let Some(record) = store.by_id(id)
-            && matches!(record.status, crate::account::delegation::DelegationStatus::Active)
+            && is_unrevoked_in_store(&store, &record)
             && self.delegation_window_ok(&record, current_daa)
             && self.validate_delegation_record(&record, Some(anchor)).is_ok()
         {
@@ -1741,14 +1759,12 @@ impl StealthUtxoHandler for StealthAccount {
                 }
             }
 
-            // 2) Revoked: если самая свежая запись (по nonce) — revoked, то она перекрывает
-            // предыдущие active-делегации. Помечаем UTXO, которые были получены под такими
-            // делегациями, как orphaned (DelegationRevoked).
-            if let Some((_latest_id, latest_rec)) = records.iter().max_by_key(|(_, r)| r.nonce)
-                && matches!(latest_rec.status, DelegationStatus::Revoked { .. })
-            {
+            // 2) Revoked: a revocation withdraws every older active grant of this anchor/account, also when a newer
+            // grant follows it (#112). UTXOs received under a grant at or below the revocation boundary are marked
+            // orphaned (DelegationRevoked).
+            if let Some(boundary) = revocation_boundary(records.iter().map(|(_, r)| r), &anchor, self.id()) {
                 for (id, rec) in records.iter() {
-                    if rec.nonce < latest_rec.nonce
+                    if rec.nonce < boundary
                         && matches!(rec.status, DelegationStatus::Active)
                         && self.mark_delegation_as_orphaned(*id, OrphanReason::DelegationRevoked, current_daa_score)
                     {
@@ -2007,6 +2023,72 @@ mod tests {
         assert!(id.is_none(), "revoked must supersede older active records");
         assert!(matches!(reason, Some(OrphanReason::DelegationRevoked)));
         assert_eq!(rec.unwrap().nonce, revoked.nonce);
+    }
+
+    /// The revocation boundary in the real consumer (#112 review): a revocation withdraws every older grant of the same
+    /// anchor/account, a new grant above it is selectable, and that grant's expiry does not revive the revoked one.
+    #[test]
+    fn select_delegation_honours_the_revocation_boundary() {
+        let active = |nonce: u64, until: Option<u64>| DelegationRecordV1 { nonce, ..make_record(10, until) };
+        let revoked =
+            |nonce: u64| DelegationRecordV1 { nonce, status: DelegationStatus::Revoked { revoked_daa: 12 }, ..make_record(10, None) };
+
+        // Active1 -> Revoked2: nothing is selected
+        let (id, _, reason) =
+            select_delegation_from_records(15, vec![(DelegationId(1), active(1, None)), (DelegationId(2), revoked(2))]);
+        assert!(id.is_none());
+        assert!(matches!(reason, Some(OrphanReason::DelegationRevoked)), "{reason:?}");
+
+        // Active1 -> Revoked2 -> Active3: the new grant is selected
+        let records = vec![(DelegationId(1), active(1, None)), (DelegationId(2), revoked(2)), (DelegationId(3), active(3, Some(20)))];
+        let (id, rec, reason) = select_delegation_from_records(15, records.clone());
+        assert_eq!(id, Some(DelegationId(3)));
+        assert_eq!(rec.unwrap().nonce, 3);
+        assert!(reason.is_none());
+
+        // the new grant has expired: Active1, revoked before it, does not come back
+        let (id, _, reason) = select_delegation_from_records(30, records);
+        assert!(id.is_none(), "a revoked grant must not be revived by a later grant's expiry");
+        assert!(matches!(reason, Some(OrphanReason::DelegationExpired)), "{reason:?}");
+
+        // the same with a finite revoked grant whose window is longer than the new one's
+        let records =
+            vec![(DelegationId(1), active(1, Some(100))), (DelegationId(2), revoked(2)), (DelegationId(3), active(3, Some(20)))];
+        let (id, _, reason) = select_delegation_from_records(30, records);
+        assert!(id.is_none());
+        assert!(matches!(reason, Some(OrphanReason::DelegationExpired)), "{reason:?}");
+
+        // an older grant without expiry and a newer expired one, no revocation: the older grant stays in force
+        let (id, rec, reason) =
+            select_delegation_from_records(30, vec![(DelegationId(1), active(1, None)), (DelegationId(2), active(2, Some(20)))]);
+        assert_eq!(id, Some(DelegationId(1)));
+        assert_eq!(rec.unwrap().nonce, 1);
+        assert!(reason.is_none());
+    }
+
+    /// The same boundary for a linked `delegation_id` (transaction metadata and account load): a grant revoked by a
+    /// later record is no longer usable, even with a newer grant above the revocation.
+    #[test]
+    fn a_linked_grant_below_the_revocation_boundary_is_not_usable() {
+        let store = DelegationStore::new();
+        let record = |nonce: u64, status: DelegationStatus| DelegationRecordV1 { nonce, status, ..make_record(10, None) };
+        let first = record(1, DelegationStatus::Active);
+        store.upsert(first.clone(), None).unwrap();
+        assert!(is_unrevoked_in_store(&store, &first));
+
+        store.upsert(record(2, DelegationStatus::Revoked { revoked_daa: 12 }), None).unwrap();
+        let third = record(3, DelegationStatus::Active);
+        store.upsert(third.clone(), None).unwrap();
+        assert!(!is_unrevoked_in_store(&store, &first), "revoked by the record at nonce 2");
+        assert!(is_unrevoked_in_store(&store, &third), "a new grant above the revocation");
+
+        // a revocation of another account does not withdraw this one's grant
+        let other = DelegationRecordV1 {
+            account_id: AccountId(Hash::from_u64_word(2)),
+            ..record(9, DelegationStatus::Revoked { revoked_daa: 1 })
+        };
+        store.upsert(other, None).unwrap();
+        assert!(is_unrevoked_in_store(&store, &third));
     }
 
     #[test]
