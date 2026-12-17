@@ -489,6 +489,20 @@ async fn test_unusable_archive_keeps_the_verified_index_and_cursor() {
     }
 }
 
+/// A mapper that never had a gap still records its coverage view (`coverage_address_mapping` = ""), so `/ready` lists
+/// `address_mapping` as complete instead of omitting it. Mutation: writing the key only when it differs from the absent
+/// value read as "" (the previous rule) fails it.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn a_covered_mapping_records_its_coverage_view_from_the_first_pass() {
+    let (db, w) = bound().await;
+    ingest(&w, &[B1, B2]).await;
+    assert_eq!(map_once(&w, limits()).await.unwrap().gap, "");
+    let vars = db.vars().await;
+    assert!(vars.contains(&("coverage_address_mapping".to_string(), Some(String::new()))), "{vars:?}");
+    db.drop().await;
+}
+
 /// Independent review M2: inputs of transactions that are not accepted (a miner can merge any number spending outputs
 /// that never existed) must not pin readiness through the retention limit, and one that is accepted later must still
 /// be found. Limit 0 keeps nothing. Mutation: reporting the overflow for any id not kept (the previous rule) fails it.
