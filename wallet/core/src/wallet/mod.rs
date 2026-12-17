@@ -426,6 +426,10 @@ impl Wallet {
             }
         }
 
+        // Serialized with rotation, issuance and revocation (#76): the master resolved here is the one that signs.
+        let guard_handle = self.guard();
+        let _guard = guard_handle.lock().await;
+
         let anchor = MasterAnchor::new(request.master_anchor);
         let master = self.find_active_master_by_anchor(&anchor).ok_or_else(|| Error::Custom("master anchor not found".to_string()))?;
 
@@ -562,6 +566,10 @@ impl Wallet {
             }
         }
 
+        // Held from resolving the master until the commit, so a rotation cannot change the anchor in between (#76).
+        let guard_handle = self.guard();
+        let guard = guard_handle.lock().await;
+
         let anchor = MasterAnchor::new(response.master_anchor);
         let master = self.find_active_master_by_anchor(&anchor).ok_or_else(|| Error::Custom("master anchor not found".to_string()))?;
         if master.level() as u8 != response.master_level {
@@ -584,8 +592,6 @@ impl Wallet {
             expected_keys.insert(key);
         }
 
-        let guard_handle = self.guard();
-        let guard = guard_handle.lock().await;
         let account_store = self.inner.store.clone().as_account_store()?;
 
         let mut applied = 0usize;
@@ -712,10 +718,10 @@ impl Wallet {
 
             applied += 1;
         }
-        drop(guard);
 
         self.save_delegations(wallet_secret).await?;
         self.inner.store.commit(wallet_secret).await?;
+        drop(guard);
 
         Ok(MasterDelegationApplyResponse { applied, skipped, missing_accounts })
     }
@@ -1697,6 +1703,11 @@ impl Wallet {
             .find_map(|acc| acc.clone().downcast_arc::<MldsaMasterAccount>().ok().filter(|m| m.anchor() == anchor))
     }
 
+    /// [`live_delegations`] under `anchor`, judged against the node's current DAA score.
+    fn live_delegations_for_anchor(&self, anchor: &[u8; 32]) -> Vec<DelegationId> {
+        live_delegations(self.delegation_store().by_anchor(anchor), self.current_daa_score())
+    }
+
     pub async fn rotate_master_account(
         self: &Arc<Wallet>,
         wallet_secret: &Secret,
@@ -1707,6 +1718,11 @@ impl Wallet {
         use crate::encryption::encrypt_xchacha20poly1305;
         use crate::storage::keydata::PrvKeyData;
         use crate::storage::keydata::data::{MlDsaMasterPayload, PrvKeyDataPayload};
+
+        // The same guard as issuance, offline signing, apply and revocation (#76): none of them can resolve the old
+        // master while its key material is being replaced.
+        let guard_handle = self.guard();
+        let _guard = guard_handle.lock().await;
 
         let account_store = self.inner.store.clone().as_account_store()?;
         let (stored_account, _meta) = account_store.load_single(account_id).await?.ok_or(Error::AccountNotFound(*account_id))?;
@@ -1736,6 +1752,20 @@ impl Wallet {
         };
 
         let (pair, new_anchor) = MlDsaKeypair::from_master_seed(&master_seed, level)?;
+
+        // The old seed and public key are overwritten below and not kept, so after this point nothing can sign a
+        // revocation for a delegation under the old anchor. Refuse while any of them may still be in force (#76).
+        if *new_anchor.as_bytes() != old_anchor {
+            let live = self.live_delegations_for_anchor(&old_anchor);
+            if !live.is_empty() {
+                let ids = live.iter().map(|id| id.0.to_string()).collect::<Vec<_>>().join(", ");
+                return Err(Error::Custom(format!(
+                    "master rotation refused: {} delegation(s) under the current master anchor may still be in force (ids {ids}); \
+                     revoke them, or wait until their valid_until_daa has passed with the wallet connected to a node, then rotate",
+                    live.len()
+                )));
+            }
+        }
 
         let seed_cipher = if new_master_seed.is_some() {
             encrypt_xchacha20poly1305(master_seed.as_bytes(), wallet_secret)?
@@ -1770,9 +1800,40 @@ impl Wallet {
             account_payload,
         )?;
 
+        // A loaded object keeps the old anchor, public key and possibly an unlocked keypair. Lock and stop it before the
+        // key material changes: from here on it is out of `active_accounts` and cannot be resolved to sign again.
+        let loaded = self.active_accounts().get(account_id);
+        let was_selected = self.inner.selected_account.lock().unwrap().as_ref().is_some_and(|account| account.id() == account_id);
+        if let Some(old) = &loaded {
+            if let Ok(old_master) = old.clone().downcast_arc::<MldsaMasterAccount>() {
+                old_master.lock().await;
+            }
+            old.clone().stop().await?;
+        }
+
         prv_store.store(wallet_secret, prv_key_data).await?;
         account_store.store_single(&updated_account_storage, None).await?;
         self.inner.store.commit(wallet_secret).await?;
+
+        // Replace it with an object loaded from the committed record, in the same state: selected, running or neither.
+        // If that fails the old object stays locked and stopped; the rotation is committed and a reopen loads it.
+        if loaded.is_some() || was_selected {
+            let replaced = async {
+                let (stored, meta) = account_store.load_single(account_id).await?.ok_or(Error::AccountNotFound(*account_id))?;
+                let replacement = try_load_account(self, stored, meta).await?;
+                if was_selected { self.select(Some(&replacement)).await } else { replacement.start().await }
+            }
+            .await;
+            if let Err(err) = replaced {
+                if was_selected {
+                    *self.inner.selected_account.lock().unwrap() = None;
+                }
+                return Err(Error::Custom(format!(
+                    "master rotation is committed, but the account could not be reloaded with the new key ({err}); \
+                     the old in-memory account is locked and stopped: reopen the wallet"
+                )));
+            }
+        }
 
         self.notify(Events::MasterAccountRotated { account_id: *account_id, old_anchor, new_anchor: *new_anchor.as_bytes() }).await?;
 
@@ -1900,6 +1961,10 @@ impl Wallet {
     }
 
     pub async fn revoke_delegation(self: &Arc<Self>, wallet_secret: &Secret, delegation_id: DelegationId) -> Result<()> {
+        // One guard from reading the record to the commit: rotation cannot replace the signing master in between (#76).
+        let guard_handle = self.guard();
+        let guard = guard_handle.lock().await;
+
         let record = self.delegation_store().by_id(delegation_id).ok_or(Error::Custom("delegation not found".to_string()))?;
         let anchor = MasterAnchor::new(record.anchor);
         let master = self.find_active_master_by_anchor(&anchor).ok_or_else(|| Error::Custom("master anchor not found".to_string()))?;
@@ -1923,8 +1988,6 @@ impl Wallet {
         );
 
         // Очистить ссылку на делегацию в самом stealth-аккаунте, чтобы UI/метаданные не оставались активными.
-        let guard_handle = self.guard();
-        let guard = guard_handle.lock().await;
         if let Some(account) = self.get_account_by_id(&record.account_id, &guard).await? {
             let stealth = account.as_stealth_account()?;
             stealth.set_delegation(record.anchor, None);
@@ -3143,6 +3206,34 @@ fn ensure_response_versions(response: &MasterDelegationResponseBodyV1) -> Result
         }
     }
     Ok(())
+}
+
+/// Delegations of one master anchor that may still be in force: for each delegated account its newest record (highest
+/// nonce; a revocation is a newer record) is `Active` and its `valid_until_daa` is not known to have passed. Expiry is
+/// judged only against a known current DAA score: without one, a finite delegation still counts. Nothing in the wallet
+/// moves records to `Expired`, so a delegation ends either by a `Revoked`/`Expired` record or by a passed
+/// `valid_until_daa`. Sorted by id.
+pub(crate) fn live_delegations(records: Vec<(DelegationId, DelegationRecordV1)>, current_daa: Option<u64>) -> Vec<DelegationId> {
+    let mut newest: HashMap<AccountId, (DelegationId, DelegationRecordV1)> = HashMap::new();
+    for (id, record) in records {
+        match newest.get(&record.account_id) {
+            Some((_, kept)) if kept.nonce >= record.nonce => {}
+            _ => {
+                newest.insert(record.account_id, (id, record));
+            }
+        }
+    }
+    let mut live = newest
+        .into_values()
+        .filter(|(_, record)| matches!(record.status, DelegationStatus::Active))
+        .filter(|(_, record)| match (record.valid_until_daa, current_daa) {
+            (Some(until), Some(now)) => now <= until,
+            _ => true,
+        })
+        .map(|(id, _)| id)
+        .collect::<Vec<_>>();
+    live.sort_by_key(|id| id.0);
+    live
 }
 
 // fn decrypt_mnemonic<T: AsRef<[u8]>>(

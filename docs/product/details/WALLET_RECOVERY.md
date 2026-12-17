@@ -196,6 +196,18 @@ In the compromise case, already-published destinations and previously submitted 
 
 Test current unlock/reopen, old-artifact restore using its applicable credentials, failed replacement backup, late old export acknowledgement and cleanup interruption. Do not delete an old covering artifact solely because the live password changed. A user who deliberately removes the last usable copy must see the resulting coverage boundary rather than a false green status.
 
+### 6.4 ML-DSA master rotation and issued delegations
+
+Policy chosen for [#76](https://github.com/qaspa-org/qaspa/issues/76); implemented in `Wallet::rotate_master_account`. It adds no protocol bytes and no new record kind.
+
+1. **One writer.** Rotation, delegation signing/apply and revocation run under the same wallet guard, so a revocation either completes against the old master before rotation or sees the new one afterwards. It is never signed with a key that a concurrent rotation has already replaced in storage.
+2. **No orphaned authority.** A rotation that changes the master anchor (new seed, or the same seed at another level) is refused while any delegation issued under the old anchor may still be in force: the newest record per account is `Active` and either has no `valid_until_daa`, or the wallet does not currently know the DAA score, or that score has not yet passed it. The user revokes those delegations first (or waits for a finite one to expire with the wallet connected). After restart the old signing key is no longer retained, so this check is what keeps every old-anchor delegation revocable or expired.
+3. **Same anchor is not a rotation of authority.** Re-encrypting the same seed at the same level keeps the anchor and is allowed with live delegations; they stay valid and revocable with the same key.
+4. **Memory and storage agree.** If the master is loaded, it is locked and stopped before the new key is committed, then reloaded from storage (and reselected if it was selected). If the reload fails, the old in-memory account stays locked and stopped and the user reopens the wallet; it is never left able to sign with the replaced key.
+5. **History is kept.** Old delegation records are neither deleted, marked revoked nor rebound to the new anchor. A revocation is a new signed record; nothing in the wallet marks a record expired.
+
+Not covered: an external verifier or relayer that has cached an old delegation is outside the wallet, and the policy does not claim to recall one.
+
 ## 7. Selecting and restoring snapshots safely
 
 ### 7.1 Startup is not blind fallback
