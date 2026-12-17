@@ -8,10 +8,17 @@ import pytest
 class TestSchemaContract:
     """The indexer must refuse to write against an API schema missing required columns."""
 
-    def test_requires_selected_chain_stealth_migration(self):
+    def test_requires_the_newest_migration(self):
+        """The writer requires the newest API migration (005 lifts the address length limit), as the Rust writer's
+        SCHEMA_VERSIONS and the API's knownSchemaVersion do."""
+        import re
+        from pathlib import Path
+
         from dbsession import REQUIRED_SCHEMA_VERSION
 
-        assert REQUIRED_SCHEMA_VERSION == 4
+        migrations = Path(__file__).resolve().parents[2] / "api" / "db" / "migrations"
+        newest = max(int(m[1]) for p in migrations.glob("*.sql") if (m := re.match(r"(\d+)_", p.name)))
+        assert REQUIRED_SCHEMA_VERSION == newest == 5
 
 
 class TestModelConstants:

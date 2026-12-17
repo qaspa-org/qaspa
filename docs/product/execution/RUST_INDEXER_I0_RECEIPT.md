@@ -2250,3 +2250,52 @@ The test `every_writer_session_bounds_lock_waits_and_idle_transactions` connects
 
 **Still open from the second pass:** the page-size part of M1, L3 (`VARCHAR(128)`, latent), L4 and L5, as listed above.
 
+## G8 review L3: address columns without a length limit, migration 005 (16 December 2026)
+
+This fixes the second pass's L3. It stays latent for the planned profiles: `qaspa-dev1`, and the `qaspa-test1` (pq-testnet-1) and `qaspa-t32d1` prefixes of the owner's draft #90, are all compact PQ (`is_compact_pq`), so their addresses are 70–71 characters. It becomes reachable as soon as a profile with a regular prefix is trusted, and the writer would then stop for good. This change removes that trap before any such profile, at a cost of seconds now.
+
+**The defect.** `extract_script_pub_key_address` (Core, unchanged) serves a raw ML-DSA-44 key (1312 bytes) as an output address under every regular prefix. Only `qaspa-dev1`, which admits only the 32-byte `PubKeyMLDSAHash`, and the stealth prefixes refuse it. Under `kaspatest` such an address is 2,119 characters. Four columns were `VARCHAR(128)`: `tx_outputs.script_public_key_address`, `utxos.address`, `address_tx.address` and `blocks.miner_address`.
+
+The first output with such an address ended the raw commit with `value too long for type character varying(128)`. That error is classed as an invariant (`transient: false`), so the writer stopped, and every restart stopped on the same block. Running the new end-to-end test against the 004 schema reproduces exactly that.
+
+**The fix.**
+- `005_unbounded_addresses.sql` makes the four columns `VARCHAR`, as `tx_id_address_mapping.address` (003) already is.
+- Lifting a length limit is a catalog change: no table is rewritten. PostgreSQL still rebuilds every index whose predicate names the altered column. Here that is `idx_tx_outputs_address` and `idx_tx_outputs_unspent` (`WHERE script_public_key_address IS NOT NULL`): a scan of `tx_outputs` under its exclusive lock, while the services are stopped for the upgrade (RUNBOOK section 4.2: back up, then `migrate`).
+- The longest address fits a B-tree entry (at most 2,704 bytes), alone and in `address_tx`'s unique key with `(transaction_id, is_input)`.
+- Down narrows the columns again and is refused while a longer address is stored, so it never truncates one.
+
+**Version pins moved to 5:**
+- Rust `SCHEMA_VERSIONS` `5..=5`;
+- Python `REQUIRED_SCHEMA_VERSION`;
+- API `knownSchemaVersion`. API `requiredSchemaVersion` stays 3, because the API reads the widened columns unchanged.
+
+The sqlc schema and the Python models (`String(128)` → `String`) match the migration. The 59 test databases built at "version 4" now use `TestDb::current()`, the writer's own `SCHEMA_VERSIONS`, so the next migration changes one line. The Python contract test now compares against the newest migration file.
+
+**Tests:**
+- `the_longest_node_address_is_stored_whole_in_every_address_column` (`address_mapping.rs`) runs alice's address, replaced by the 2,119-character one, through the raw unit, acceptance and the mapper. It checks the output, the UTXO, both history rows (received, then spent) and both mapping rows. With an empty migration 005 it fails on the raw commit, as above.
+- `the_address_migration_rewrites_nothing_and_its_down_never_truncates` (`startup.rs`) applies 005 to a populated 004 database. It checks that only those two partial indexes change their relfilenode and that the four columns have no length limit. It also checks that Down is refused while a 2,119-character address is stored. A rewriting `USING address || ''` fails it. A trivial `USING address::varchar` does not rewrite and is not a mutation.
+
+**Run locally:**
+- Rust: 167 passed (`--include-ignored`, disposable PostgreSQL), clippy `-D warnings` clean.
+- Python indexer: 180 passed, 7 skipped.
+- Go API: `go test ./...` passed, with the PostgreSQL tests in testcontainers; `TestKnownSchemaVersionIsTheNewestMigration` passed at 5.
+- release-bundle: `test_release` and `test_runbook_steps` passed.
+
+**Not caused here:**
+- `sqlc diff` with sqlc 1.31.1 reports the same 329-line drift on the base branch byte for byte. The generated code predates that sqlc version, and the schema change alters no generated type.
+- Four PostgreSQL cases of `test_preflight.py` fail locally on this branch and on its base alike (the local URL setup). CI runs them.
+
+**Operator consequence.** PILOT.md §3 updates a pilot in place only within one `db_schema.version`. A schema change is a new instance (§4): a Services reset, then a backfill from Genesis; the node DAG is kept. That is what moving a running schema-4 pilot to a bundle with this change requires. The update block refuses it before stopping anything (`not compatible: db_schema 4 -> 5`). The RUNBOOK install path (back up, `migrate`) applies 005 to an installation that is not a pilot. Landing the change before the Public Testnet starts keeps that the only cost. After the launch, the same widening would need a qualified in-place migration path first.
+
+**Measured: the upgrade time on a synthetic 004 database.**
+- Data: 2.5 M transactions and 5 M outputs, 30 % spent. The 69-character compact addresses come from a pool of 200,000.
+- Sizes: `tx_outputs` 977 MB; `idx_tx_outputs_address` 68 MB; `idx_tx_outputs_unspent` 52 MB.
+- Server: PostgreSQL 16.16 in Docker on 8 arm64 cores, `maintenance_work_mem` 64 MB, `shared_buffers` 128 MB.
+- Result: migration 005 took 13.6 s, almost all of it rebuilding the two `tx_outputs` indexes. The other three columns changed in milliseconds. The relfilenode of `tx_outputs` stayed the same, so the table was not rewritten; only the two indexes got new ones.
+- The rebuild scans the whole heap, so expect it to grow with the size of `tx_outputs`: about 14 s per GB on this machine.
+- A live index with more distinct addresses has larger indexes (less B-tree deduplication) and takes longer to sort.
+
+**NOT RUN:**
+- The upgrade on real pilot data.
+- Python writer coverage of a long address (the Python writer is retired in #108).
+

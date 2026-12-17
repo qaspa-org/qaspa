@@ -31,7 +31,7 @@ def create_all(drop=False):
 
 
 # version of services/api/db/migrations the indexer writes against
-REQUIRED_SCHEMA_VERSION = 4  # migration 004 adds selected-chain acceptance to stealth_outputs
+REQUIRED_SCHEMA_VERSION = 5  # migration 005 lifts the 128-character limit of the address columns
 
 
 def require_schema(min_version=REQUIRED_SCHEMA_VERSION, max_version=REQUIRED_SCHEMA_VERSION):
