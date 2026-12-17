@@ -68,7 +68,9 @@ fn startup_refusal_fixture_child() {
                 println!("{HANDLES_RELEASED}: {reason}");
             }
         },
-        // The CLI path: exits with code 1 after the handles are dropped.
+        // The exiting wrapper `create_core_with_runtime` (what the kaspad binary calls), run in this libtest child
+        // with a default `Runtime`: it exits with code 1 after the handles are dropped. This is not an execution of
+        // the shipped kaspad binary and its logger setup.
         Ok("cli") => {
             let (core, rpc) = create_core_with_runtime(&Default::default(), &args(&root), 128);
             drop(rpc);
@@ -134,7 +136,8 @@ fn a_refused_confirmation_is_returned_with_every_database_closed() {
     }
 }
 
-/// The CLI path, repeated: the flake in #111 was intermittent, so one run would prove little.
+/// The exiting wrapper, repeated: the flake in #111 was intermittent, so one run would prove little. It runs in a
+/// libtest child with a default `Runtime`, not as the shipped kaspad binary.
 #[test]
 fn a_refused_confirmation_exits_the_cli_with_code_one_and_no_signal() {
     for run in 0..10 {
