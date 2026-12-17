@@ -198,6 +198,11 @@ A wallet that talks to the node directly needs neither the indexer nor the Explo
 
 ### 4.1 Node
 
+On `pq-testnet-1` the node reports itself synced only while it has at least one peer: Core counts a Testnet node
+without peers as unsynced (`has_sufficient_peer_connectivity`), whatever its sink. Until then the indexer waits
+(`lagging: an unbound index waits for a synced node`) and the Socket.IO stream is not established. Connect the node
+to a peer of the same network before starting the services; a lone `pq-devnet-1` node has no such requirement.
+
 <!-- step: start-node -->
 ```bash
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
