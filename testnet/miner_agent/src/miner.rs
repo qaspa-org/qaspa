@@ -18,11 +18,11 @@ use crate::config::Config;
 
 #[derive(Debug, thiserror::Error)]
 #[error("PQ mining RPC identity verification failed: {0}")]
-struct IdentityMismatch(kaspa_rpc_core::RpcError);
+pub(crate) struct IdentityMismatch(kaspa_rpc_core::RpcError);
 
 /// Each transport is verified before it can supply work. `connect` deliberately
 /// disables transparent reconnect, which would otherwise bypass this check.
-async fn connect_verified(url: &str, payout: &Address) -> anyhow::Result<GrpcClient> {
+pub(crate) async fn connect_verified(url: &str, payout: &Address) -> anyhow::Result<GrpcClient> {
     let client = GrpcClient::connect(url.to_owned()).await?;
     let server_info = match client.get_server_info().await {
         Ok(info) => info,
@@ -368,6 +368,7 @@ mod tests {
             threads: 1,
             target_bps: Some(20.0),
             extra_data: "pq-miner-reconnect-test".into(),
+            bridge_node_oracle: None,
             stats_host: std::net::Ipv4Addr::LOCALHOST.into(),
             stats_port: 0,
         };

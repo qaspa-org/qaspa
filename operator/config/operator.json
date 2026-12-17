@@ -1,0 +1,9 @@
+{
+    "schema": "qaspa.operator.config.v1",
+    "instance": "node",
+    "unit": "qaspa-node.service",
+    "profile": "pq-devnet",
+    "rpc_url": "grpc://127.0.0.1:16610",
+    "appdir": "/var/lib/qaspa/node",
+    "state_dir": "/var/lib/qaspa-operator"
+}
