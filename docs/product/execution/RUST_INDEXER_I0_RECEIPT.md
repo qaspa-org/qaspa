@@ -2315,6 +2315,72 @@ The owner's review of 17 December found this gap. When `idle_in_transaction_sess
 Results:
 - **Mutation M-G8.c** (25P03 not transient, the previous code): part 1 fails. With part 1's assertion removed, part 2 fails with `acceptance ended: index metadata cannot be read: error returned from database: terminating connection due to idle-in-transaction timeout`.
 - **Stability:** 10 of 10 local runs passed (about 8 s each).
-- **Local run:** PostgreSQL 15 in Docker. The whole `transient.rs` passes (5 tests), as does the full workspace with `--include-ignored`.
+- **Local run:** PostgreSQL 16.16 in Docker. The whole `transient.rs` passes (5 tests), as does the full workspace with `--include-ignored`.
 
 **Not changed:** 57P05 (`idle_session_timeout`, which ends a session idle outside a transaction). The indexer does not set it. The pool checks a connection before handing it out (sqlx's `test_before_acquire`), so a pooled connection ended that way is replaced rather than surfacing the error. No test covers 57P05.
+
+## I6.4: upstream three-way update exercise, v2.3.1-beta1 → v2.4.0 (17 December 2026)
+
+The owner's review of 17 December listed this as still open. The plan allows a synthetic example if there is no suitable new release; there is one, so this exercise uses a real release. It is a dry run in a disposable worktree. **The pin is not moved and no upstream change is adopted into this branch.** The two owner decisions this needs are listed at the end.
+
+**Inputs.**
+
+| | Commit | Tree |
+|---|---|---|
+| Old pin `v2.3.1-beta1` (`UPSTREAM.md`) | `5e7ffb7ee2f154ca9f18ff89e527440ca849bbf3` | `2ccdca151f54ce2654ecf4c02c4d68eec840ecaa` (matches the pin) |
+| New `v2.4.0` (stable, tagged 2026-12-14) | `4650b542b874f0a3c8f69d85ad5a7e7bdcdf0675` | `577bddffaf76618bdbc4ee639002619702c6b010` |
+
+- The organisation fork named in `UPSTREAM.md` has nothing past the pin: its `HEAD` is still `5e7ffb7e`. `v2.4.0` exists only in the original upstream repository, `github.com/supertypo/simply-kaspa-indexer`. That repository was read with a read-only bare clone into a scratch directory; nothing was pushed or posted anywhere.
+- The delta is 19 commits and 24 paths. Without `Cargo.lock` it is 23 paths, +482/−131.
+- The adapted tree is the head of this branch, `a691f008`.
+
+**Mechanics (plan §7.2 step 3).**
+
+    git diff --binary --full-index --no-renames v2.3.1-beta1 v2.4.0 > ski-2.4.0.patch
+    git apply --3way --index --directory=services/indexer/rust ski-2.4.0.patch
+
+1. The first attempt was refused as a whole, exit 1, with nothing staged. Five upstream paths no longer exist in the adaptation: `database/src/query/misc.rs`, `database/src/query/select.rs`, `indexer/src/checkpoint.rs`, `indexer/src/prune.rs` and `indexer/src/web/web_server.rs`.
+2. The second attempt excluded those five paths explicitly (`--exclude=services/indexer/rust/<path>`; a pattern without the prefix matches nothing). It still exited 1. Result: 12 paths conflicted, 5 applied cleanly, 1 added and 1 deleted.
+   - Conflicted: `Cargo.lock`, `Cargo.toml`, `kaspad/Cargo.toml`, `cli/src/cli_args.rs`, `database/src/client.rs`, `database/src/query/insert.rs`, `indexer/src/lib.rs`, `indexer/src/main.rs`, `indexer/src/vars.rs`, `indexer/src/virtual_chain/accept_transactions.rs`, `indexer/src/virtual_chain/process_virtual_chain.rs` and `kaspad/src/manager.rs`.
+   - Applied cleanly: two inert workflows, `README.md`, `indexer/src/virtual_chain/mod.rs` and `signal/src/signal_handler.rs`.
+   - Added: `remove_unfinished_batch.rs`. Deleted: `indexer/src/macros.rs`.
+3. All changed paths stayed under `services/indexer/rust/`.
+
+**A clean apply is not correctness.** Upstream `6cf5e14` applied without a conflict. It replaces `SignalHandler::subscribe()` with `wait_shutdown()`. With only that file taken from upstream, `cargo check --locked --workspace --all-targets` fails with `E0599: no method named subscribe` in the signal crate. Qaspa's own `pause()` and its callers in `address_mapping.rs` and `fetch_blocks.rs` need that method.
+
+**Disposition per upstream commit.**
+
+| Upstream change | Paths | Decision | Reason |
+|---|---|---|---|
+| `dbcfc6a` VCP tip distance counted its own decrease as a reorg | `process_virtual_chain.rs` | REJECT | The adaptation has no tip-distance heuristic. Acceptance is the fenced delta from the durable cursor (F31–F34). |
+| `385eaa6` stop pruning at the first failed step; `macros.rs` removed | `prune.rs`, `macros.rs`, `lib.rs` | REJECT (prune); PORT (macro removal) | Pruning is excluded from the runtime. `return_on_shutdown!` is used nowhere locally either. |
+| `d5f5de8` disconnect rejected kaspad clients; no panic on network mismatch | `kaspad/src/manager.rs`, `kaspad/Cargo.toml`, lock | KEEP_QASPA; one DEFER | Qaspa uses a gRPC client. `admit_first` already closes every rejected client, and `recycle` closes a lost one. A wrong network or Genesis is a classified rejection (`WrongChain`/`UnknownIdentity`), not a panic. The DEFER: upstream bounds `disconnect()` at 5 s because the wRPC close handshake can wait forever. A hang of the gRPC `disconnect()` in `close()` is not shown, so this stays a candidate for an ADAPT with its own test, not part of this exercise. |
+| `6cf5e14` missed shutdown signal; Windows close/shutdown signals | `signal_handler.rs`, `web_server.rs` | KEEP_QASPA (race); DEFER (Windows) | The race is already fixed locally: subscribe before checking the flag (`pause()`, review X6, F51). Taking upstream's API breaks the build, as shown above. Windows is not a supported runtime. `web/` is excluded. |
+| `8945184` VCP and checkpoint after a restart: pending checkpoint, `remove_unfinished_batch`, last-acceptance-wins upsert, a load error no longer read as no checkpoint | `main.rs`, `vars.rs`, `client.rs`, `insert.rs`, `select.rs`, `checkpoint.rs`, `accept_transactions.rs`, `process_virtual_chain.rs`, `virtual_chain/mod.rs`, `remove_unfinished_batch.rs` | REJECT | Upstream's batch is several separate commits, so a crash can leave part of one. Here the raw cluster and the acceptance delta each commit in one fenced transaction together with their cursor (F17, F31, F34). A partly saved batch cannot exist, so there is nothing to remove at startup. A failed metadata read is a classified failure, never read as absent (I3). |
+| `0ce143c` DDL splitter: dollar quotes and nested comments | `database/src/query/misc.rs` | REJECT | Goose migrations own the schema. The upstream DDL runner is not in the adaptation (F02). |
+| `e81877c` rusty-kaspa `v2.1.0` and other dependency upgrades | `Cargo.toml`, `Cargo.lock` | REJECT (rusty-kaspa); DEFER (others) | The Kaspa crates are Qaspa path crates, not upstream's git tags (D5). No opportunistic dependency upgrade without a need (§7.2 step 5). |
+| `191b480` hide the database password in logs; `DATABASE_URL` from the environment | `cli_args.rs`, `client.rs`, `main.rs`, `Cargo.toml` (clap `env`) | KEEP_QASPA | The Qaspa configuration already takes the URL from the environment, and logs name only host, port and database (`describe_url`, F01, review X5/A5). |
+| `2efc365` README; `4650b54` release workflows | `README.md`, `.github/workflows/*` | DEFER | Both are inert here (`UPSTREAM.md`). The README line describes upstream's CLI, not the Qaspa binary. |
+
+**Resulting tree and tests.**
+- The exercise tree is this branch's head plus one PORT: `indexer/src/macros.rs` deleted and `pub mod macros;` removed from `indexer/src/lib.rs` (2 files, −9 lines).
+- `cargo test --locked --workspace -- --include-ignored` passed: 171 tests, 0 failed.
+  - Run with a separate target directory, host `rustc` 1.98.1 on macOS arm64, and PostgreSQL 16.16 in Docker.
+  - These are the same 171 tests as on `a691f008`. The removed macro was not used.
+- The exercise worktree was then discarded. That dead-code removal is not committed here: it would change the adapted tree without a matching pin update.
+
+**What this shows.** The §7.2 procedure works on the adapted tree with a real release:
+- the patch is pinned by commit and tree;
+- the paths removed in the adaptation have to be excluded explicitly;
+- every conflict and every clean apply is reviewed by behaviour, not by Git's result.
+
+For `v2.4.0` none of the behaviour fixes applies to the Qaspa writer: each one addresses a path the adaptation replaced or excluded. One candidate remains (bounded `disconnect()`, DEFER above).
+
+**Owner decisions.**
+1. Should the pin move to `v2.4.0`, recording these dispositions? If so, should `UPSTREAM.md` read from the original repository, or should the organisation fork be synced first? Both change the intake source, so this is not done here.
+2. Is the bounded kaspad `disconnect()` wanted as a separate ADAPT with a test?
+
+**NOT RUN:**
+- Live-chain, release-bundle or installed runs on the exercise tree. Its only code change removes an unused macro, and the code otherwise equals `a691f008`, whose own CI is the reference.
+- A Linux build of the exercise tree.
+- A full read of the `Cargo.lock` delta (the rusty-kaspa and other dependency upgrades). It is rejected or deferred as a whole, not reviewed line by line.
