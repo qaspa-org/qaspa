@@ -8,7 +8,8 @@ the first failing command then ends that shell and with it the procedure. If you
 that is a runbook defect: record it (section 15).
 
 **Acceptance status of this runbook: an end-to-end execution by a person who did not write it is NOT RUN.**
-Only the automated literal execution in CI exists.
+Only the automated literal execution in CI exists. The brief and result sheet for that pass are in
+[`RUNBOOK_PASS.md`](RUNBOOK_PASS.md).
 
 Responsibilities stay separate: the service operator backs up PostgreSQL and service configuration; each wallet
 owner backs up their own wallet. Service recovery never collects wallet backups, seeds or private keys.
