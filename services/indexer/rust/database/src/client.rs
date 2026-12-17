@@ -27,6 +27,10 @@ pub const WRITER_LOCK_ID: i64 = 0x7161737061_00;
 /// Every write transaction holds this shared until it ends; a new owner takes it exclusively once.
 #[allow(clippy::unusual_byte_groupings)]
 pub const WRITE_FENCE_ID: i64 = 0x7161737061_02;
+/// Orders a raw commit that lowers a stored `block_time` after an address-mapping pass that copied the old value: the
+/// mapper holds it for its whole pass, a raw commit takes it before it corrects `tx_id_address_mapping`.
+#[allow(clippy::unusual_byte_groupings)]
+pub const BLOCK_TIME_LOCK_ID: i64 = 0x7161737061_03;
 const OWNER_SQL: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
     WHERE l.locktype = 'advisory' AND l.granted AND l.pid = $1 AND (extract(epoch FROM a.backend_start) * 1000000)::bigint = $2 \
     AND ((l.classid::bigint << 32) | l.objid::bigint) = $3)";

@@ -61,8 +61,12 @@ pub fn tx(id: u8, coinbase: bool, payload: &[u8], spends: &[(u8, u32)]) -> RpcTr
 }
 
 /// A block `n` (blue work = blue score = daa = n) with parents and body; `header_only` serves it without a body.
-pub fn block(n: u8, parents: &[u8], transactions: Vec<RpcTransaction>) -> RpcBlock {
+pub fn block(n: u8, parents: &[u8], mut transactions: Vec<RpcTransaction>) -> RpcBlock {
     let hash = h(n);
+    for t in &mut transactions {
+        // as a node serves it: a transaction's block_time is its containing block's header timestamp
+        t.verbose_data.as_mut().unwrap().block_time = 1_700_000_000_000 + n as u64;
+    }
     RpcBlock {
         header: RpcHeader {
             hash,

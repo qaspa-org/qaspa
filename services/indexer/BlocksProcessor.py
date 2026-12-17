@@ -6,9 +6,9 @@ import logging
 import time
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 
-from dbsession import session_maker, check_writer_lock
+from dbsession import BLOCK_TIME_LOCK_ID, session_maker, check_writer_lock
 from helper import KeyValueStore
 from models.Block import Block
 from models.BlockParent import BlockParent
@@ -166,6 +166,7 @@ class BlocksProcessor(object):
             self._add_block_parents(session)
             self._add_txs(session)
             self._add_transaction_blocks(session)
+            self._settle_block_times(session)
             self._add_stealth_outputs(session)
             if self.blocks_to_add:  # raw progress, distinct from the acceptance cursor (restart resumes from that)
                 KeyValueStore.set("raw_last_block_hash", self.blocks_to_add[-1].hash, session=session)
@@ -542,6 +543,32 @@ class BlocksProcessor(object):
         session.add_all([o for o in self.txs_output if o.transaction_id in new])
         session.add_all([i for i in self.txs_input if i.transaction_id in new])
         session.flush()
+
+    def _settle_block_times(self, session):
+        """
+        transactions.block_time of the queued transactions becomes the earliest timestamp of their stored containing
+        blocks, so it no longer depends on which appearance was observed first (a transaction is often mined in
+        several parallel blocks; a node serves its blockTime as the containing block's header timestamp). Runs after
+        the appearances are staged. A value copied into tx_id_address_mapping follows under BLOCK_TIME_LOCK_ID, which
+        a mapping pass holds for its whole transaction. Same rule as the Rust writer's insert::settle_block_times.
+        """
+        if not self.txs:
+            return
+        session.flush()
+        changed = session.execute(text(
+            "UPDATE transactions t SET block_time = m.block_time "
+            "FROM (SELECT tb.transaction_id, min(b.timestamp) AS block_time FROM transaction_blocks tb "
+            "      JOIN blocks b ON b.hash = tb.block_hash WHERE tb.transaction_id = ANY(:ids) "
+            "      GROUP BY tb.transaction_id) m "
+            "WHERE t.transaction_id = m.transaction_id AND t.block_time IS DISTINCT FROM m.block_time "
+            "RETURNING t.transaction_id"), {"ids": list(self.txs)}).scalars().all()
+        if not changed:
+            return
+        session.execute(text("SELECT pg_advisory_xact_lock(:id)"), {"id": BLOCK_TIME_LOCK_ID})
+        session.execute(text(
+            "UPDATE tx_id_address_mapping m SET block_time = t.block_time FROM transactions t "
+            "WHERE t.transaction_id = ANY(:ids) AND m.transaction_id = t.transaction_id "
+            "AND m.block_time IS DISTINCT FROM t.block_time"), {"ids": list(changed)})
 
     async def __add_block_to_queue(self, block_hash, block):
         """
