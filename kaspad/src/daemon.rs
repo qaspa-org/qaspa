@@ -180,7 +180,8 @@ fn delete_v5_relation_ranges(consensus_db: &kaspa_database::prelude::DB, max_blo
     }
 }
 
-/// The operator declined an interactive startup confirmation, or it could not be read. Nothing was changed.
+/// The operator declined an interactive startup confirmation, or it could not be read. The declined operation was not
+/// performed; an earlier step that was confirmed separately (for example a DB version upgrade) may already be persisted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartupRefused(pub String);
 
@@ -359,7 +360,8 @@ pub fn create_core_with_runtime(runtime: &Runtime, args: &Args, fd_total_budget:
 }
 
 /// [`create_core_with_runtime`], but a declined startup confirmation is returned instead of ending the process. When
-/// it returns `Err`, nothing was changed and every database it opened has been closed.
+/// it returns `Err`, the declined operation was not performed and every database it opened has been closed. Steps
+/// confirmed before the refusal (for example a DB version upgrade) are not rolled back.
 pub fn try_create_core_with_runtime(
     runtime: &Runtime,
     args: &Args,
