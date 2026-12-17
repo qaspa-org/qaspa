@@ -57,5 +57,6 @@ rustbridge_*.log
 **/*.log
 **/*.pyc
 /services/api/api
+/services/api/cmd/api/api
 /services/api/bin/
 !services/**/pubspec.lock
