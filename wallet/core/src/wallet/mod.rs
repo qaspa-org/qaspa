@@ -15,7 +15,7 @@ pub mod maps;
 pub mod payments;
 pub use args::*;
 
-use crate::account::delegation::{DelegationId, DelegationRecordV1, DelegationStatus, delegation_message_hash};
+use crate::account::delegation::{DelegationId, DelegationRecordV1, DelegationStatus, delegation_message_hash, is_unrevoked_active};
 use crate::account::delegation_watch::DelegationExpiryWatcher;
 use crate::account::variants::mldsa_master::{MasterStatus, MldsaMasterAccount, MldsaMasterAccountPayloadV1};
 use crate::account::{Account, AccountKind, ScanNotifier};
@@ -3233,10 +3233,11 @@ pub(crate) struct LiveDelegations {
     pub revoke: Vec<DelegationId>,
 }
 
-/// Which delegations of one master anchor may still be accepted (#76). A consumer may select any `Active` record, not
-/// only the newest one (`select_active` picks the highest-nonce `Active` record whatever came after it), so a newer
-/// `Active` record does not retire an older one. An `Active` record ends only when
-/// - a `Revoked` record of the same account has a higher nonce, or
+/// Which delegations of one master anchor may still be accepted (#76), by the rule the consumers use
+/// (`select_active`, the stealth account's delegation selection). A newer `Active` record does not retire an older
+/// one: a consumer falls back to the older grant when the newer one expires. An `Active` record ends only when
+/// - it is at or below its account's revocation boundary ([`crate::account::delegation::revocation_boundary`]: a `Revoked` record of the same
+///   anchor/account has a higher nonce), or
 /// - its `valid_until_daa` is known to have passed: judged only against a known current DAA score, so without one a
 ///   finite delegation still counts.
 ///
@@ -3248,15 +3249,9 @@ pub(crate) fn live_delegations(records: Vec<(DelegationId, DelegationRecordV1)>,
     }
     let mut result = LiveDelegations::default();
     for records in by_account.into_values() {
-        let revoked_above = records
-            .iter()
-            .filter(|(_, record)| matches!(record.status, DelegationStatus::Revoked { .. }))
-            .map(|(_, record)| record.nonce)
-            .max();
         let live = records
             .iter()
-            .filter(|(_, record)| matches!(record.status, DelegationStatus::Active))
-            .filter(|(_, record)| revoked_above.is_none_or(|revoked| record.nonce > revoked))
+            .filter(|(_, record)| is_unrevoked_active(record, records.iter().map(|(_, r)| r)))
             .filter(|(_, record)| match (record.valid_until_daa, current_daa) {
                 (Some(until), Some(now)) => now <= until,
                 _ => true,

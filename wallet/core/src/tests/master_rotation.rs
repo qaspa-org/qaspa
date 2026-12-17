@@ -333,14 +333,18 @@ fn live_delegations_counts_every_active_record_a_consumer_may_still_select() {
         // account 6 (#112 review): a grant without expiry, then a finite one that expires first
         (DelegationId(8), record(6, 1, None, DelegationStatus::Active)),
         (DelegationId(9), record(6, 2, Some(100), DelegationStatus::Active)),
+        // account 7 (#112 review): a grant without expiry, its revocation, then a finite grant above it
+        (DelegationId(11), record(7, 1, None, DelegationStatus::Active)),
+        (DelegationId(12), record(7, 2, None, DelegationStatus::Revoked { revoked_daa: 3 })),
+        (DelegationId(13), record(7, 3, Some(100), DelegationStatus::Active)),
     ];
     let unknown = live_delegations(records.clone(), None);
-    assert_eq!(unknown.live, ids(&[1, 2, 6, 8, 9]));
-    assert_eq!(unknown.revoke, ids(&[1, 2, 6, 9]));
-    assert_eq!(live_delegations(records.clone(), Some(100)).live, ids(&[1, 2, 6, 8, 9]));
+    assert_eq!(unknown.live, ids(&[1, 2, 6, 8, 9, 13]));
+    assert_eq!(unknown.revoke, ids(&[1, 2, 6, 9, 13]));
+    assert_eq!(live_delegations(records.clone(), Some(100)).live, ids(&[1, 2, 6, 8, 9, 13]));
 
     // once the finite grants have expired, account 6's older grant without expiry still blocks, and is ended by
-    // revoking account 6's newest record
+    // revoking account 6's newest record; account 7's grant without expiry stays revoked and does not block
     let expired = live_delegations(records.clone(), Some(101));
     assert_eq!(expired.live, ids(&[1, 6, 8]));
     assert_eq!(expired.revoke, ids(&[1, 6, 9]));
