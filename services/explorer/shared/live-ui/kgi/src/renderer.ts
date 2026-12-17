@@ -25,7 +25,7 @@ function applyQaspaTheme(dark: boolean) {
     palette.block.gray.color.contrastText = 0x102033;
     palette.block.gray.color.highlight = dark ? 0xc9ff7d : 0x187b88;
     palette.block.gray.border.color = dark ? 0x254f63 : 0x8db7bf;
-    palette.edge.normal.color = dark ? 0x608c9c : 0x68909d;
+    palette.edge.normal.color = dark ? 0x608c9c : 0x587f8c;
     palette.height.color.contrastText = dark ? 0xa8c1cd : 0x475569;
     updateTheme();
 }
