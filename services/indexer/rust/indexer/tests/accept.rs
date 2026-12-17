@@ -511,7 +511,7 @@ async fn test_incomplete_rpc_never_moves_cursor_or_claims_complete_history() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_pruned_start_missing_accepted_transaction_keeps_history_unverified() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     common::set_vars(
         &db.pool,
         &[

@@ -125,7 +125,7 @@ async fn until(db: &TestDb, bound: Duration, done: impl Fn(&[String]) -> bool) -
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_idle_tail_is_stored_without_later_blocks() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let signal = SignalHandler::new();
     // a fresh start, three blocks (far below a cluster), then a quiet tip: no later block ever arrives
     let source = feed(vec![Ok(page(chain(1..=3))), Ok(page(chain(3..=3)))]);
@@ -143,7 +143,7 @@ async fn test_idle_tail_is_stored_without_later_blocks() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_final_payment_is_applied_within_the_flush_bound() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let signal = SignalHandler::new();
     // steady traffic never gives an idle poll and never fills a cluster: the oldest staged block's age stores it
     let timing = RawTiming { max_queue: Duration::from_millis(300), ..fast() };
@@ -158,7 +158,7 @@ async fn test_final_payment_is_applied_within_the_flush_bound() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn a_full_cluster_is_stored_without_an_idle_poll() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let signal = SignalHandler::new();
     let mut source = feed(vec![Ok(page(chain(1..=6)))]);
     source.tip = Some(h(1)); // synced at the tip: clusters of two
@@ -176,7 +176,7 @@ async fn a_full_cluster_is_stored_without_an_idle_poll() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn a_cluster_is_stored_once_its_staged_bytes_reach_the_bound() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let signal = SignalHandler::new();
     let mut source = feed(vec![Ok(page(chain(1..=6)))]);
     source.hang = true; // backfill (not synced): the cluster size is 3600 blocks, and the next request never answers
@@ -190,7 +190,7 @@ async fn a_cluster_is_stored_once_its_staged_bytes_reach_the_bound() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_shutdown_stores_the_staged_cluster_while_a_request_is_in_flight() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let signal = SignalHandler::new();
     let mut source = feed(vec![Ok(page(chain(1..=3)))]);
     source.hang = true;
@@ -209,7 +209,7 @@ async fn test_shutdown_stores_the_staged_cluster_while_a_request_is_in_flight() 
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_source_loss_drops_staged_work_and_resumes_from_the_durable_cursor() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     common::set_vars(
         &db.pool,
         &[("network_name", "kaspa-devnet"), ("history_start_hash", &hex_of(1)), ("history_from_genesis", "true")],
@@ -247,7 +247,7 @@ async fn test_source_loss_drops_staged_work_and_resumes_from_the_durable_cursor(
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_header_only_body_is_not_archived_and_is_recovered_with_its_exact_appearances() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let signal = SignalHandler::new();
     let pay = tx(30, false, b"\x07", &[(1, 0)]);
     let b2 = block(2, &[1], vec![tx(2, true, b"", &[]), pay.clone()]);
@@ -297,7 +297,7 @@ async fn a_malformed_page_stores_nothing_and_claims_no_coverage() {
     repeated.block_hashes[2] = h(2);
     repeated.blocks[2] = full(2);
     for bad in [page(vec![]), page(vec![full(2), full(3)]), repeated] {
-        let db = TestDb::new(Some(4)).await;
+        let db = TestDb::current().await;
         let before = (db.snapshot().await, db.vars().await);
         let task = spawn(feed(vec![Ok(bad)]), writer(&db).await, SignalHandler::new(), fast(), 1);
         // bounded: an invalid page taken for an idle poll would keep the walk polling forever
@@ -383,7 +383,7 @@ async fn appearances(db: &TestDb, tx: u8) -> Vec<String> {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn a_body_missing_on_one_verified_source_is_read_from_another() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let signal = SignalHandler::new();
     let pay = tx(30, false, b"\x07", &[(1, 0)]);
     let b2 = block(2, &[1], vec![tx(2, true, b"", &[]), pay.clone()]);
@@ -408,7 +408,7 @@ async fn a_body_missing_on_one_verified_source_is_read_from_another() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn a_body_missing_on_every_verified_source_stays_a_gap() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let signal = SignalHandler::new();
     let pay = tx(30, false, b"\x07", &[(1, 0)]);
     let b2 = block(2, &[1], vec![tx(2, true, b"", &[]), pay.clone()]);
@@ -441,7 +441,7 @@ async fn a_body_missing_on_every_verified_source_stays_a_gap() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn a_page_that_omits_the_missing_block_never_discharges_its_gap() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let pay = tx(30, false, b"\x07", &[(1, 0)]);
     let b2 = block(2, &[1], vec![tx(2, true, b"", &[]), pay.clone()]);
     let b3 = block(3, &[2], vec![tx(3, true, b"", &[]), pay]);
@@ -483,7 +483,7 @@ async fn a_page_that_omits_the_missing_block_never_discharges_its_gap() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn an_owed_body_survives_a_restart_and_a_page_that_omits_it() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     // a bound genesis-backed index from block 1, as raw_pass (the restart path) reads it
     let one = hex_of(1);
     let binding = [("network_name", "kaspa-devnet"), ("history_start_hash", one.as_str()), ("history_from_genesis", "true")];
@@ -602,7 +602,7 @@ async fn polls(lows: &Arc<Mutex<Vec<RpcHash>>>, n: usize) {
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_an_unchanged_page_writes_nothing() {
     // synced clusters of 5: the first page is stored once; the alternating pages that follow write nothing
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     count_raw_commits(&db).await;
     let (signal, lows) = (SignalHandler::new(), Arc::new(Mutex::new(vec![])));
     let task = spawn(Anticone(lows.clone()), writer(&db).await, signal.clone(), fast(), C);
@@ -615,7 +615,7 @@ async fn test_an_unchanged_page_writes_nothing() {
     db.drop().await;
 
     // clusters never full, a long age bound: the staged first page is stored at the first poll with nothing new
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     count_raw_commits(&db).await;
     let (signal, lows) = (SignalHandler::new(), Arc::new(Mutex::new(vec![])));
     let timing = RawTiming { cluster_synced: 1000, max_queue: Duration::from_secs(60), ..fast() };
@@ -691,7 +691,7 @@ async fn owed(db: &TestDb) -> Vec<String> {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn an_older_owed_body_is_kept_when_a_later_page_omits_it_and_owes_another() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     bind_at_one(&db).await;
     let (pay, pay2) = (tx(30, false, b"\x07", &[(1, 0)]), tx(31, false, b"\x08", &[(5, 0)]));
     let b2 = block(2, &[1], vec![tx(2, true, b"", &[]), pay.clone()]);
@@ -740,7 +740,7 @@ async fn an_older_owed_body_is_kept_when_a_later_page_omits_it_and_owes_another(
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn a_gap_is_durable_before_the_commits_of_its_page_with_clusters_of_one() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     bind_at_one(&db).await;
     let ones = RawTiming { cluster_initial: 1, cluster_synced: 1, ..fast() };
     let pay = tx(30, false, b"\x07", &[(1, 0)]);
@@ -782,7 +782,7 @@ async fn a_gap_is_durable_before_the_commits_of_its_page_with_clusters_of_one() 
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn a_multi_hash_record_written_by_the_python_writer_is_owed_whole() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     bind_at_one(&db).await;
     let python_value = format!("{},{}", hex_of(2), hex_of(6));
     common::set_vars(&db.pool, &[("raw_body_unavailable_block", python_value.as_str())]).await;
@@ -870,12 +870,12 @@ async fn recovered(db: &TestDb, lows: &[RpcHash]) {
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn an_owed_block_beyond_the_first_bounded_page_is_recovered_from_a_healthy_archive() {
     let (pages, archive) = bounded_archive();
-    let clean = TestDb::new(Some(4)).await;
+    let clean = TestDb::current().await;
     bind_at_one(&clean).await;
     restart_with(&clean, healthy(pages.clone(), archive.clone()), fast(), 5).await.0.unwrap();
     assert_eq!(stored(&clean).await.len(), 9);
 
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     bind_at_one(&db).await;
     common::set_vars(&db.pool, &[("raw_body_unavailable_block", hex_of(7).as_str())]).await;
     let source = healthy(pages, archive);
@@ -896,7 +896,7 @@ async fn an_owed_block_beyond_the_first_bounded_page_is_recovered_from_a_healthy
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn two_owed_bodies_on_separate_pages_with_stored_parents_are_staged_by_hash() {
     let (pages, archive) = bounded_archive();
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     bind_at_one(&db).await;
     let upto6 = vec![pages[0].clone(), page(vec![full(4), full(5), full(6)])];
     restart_with(&db, healthy(upto6, vec![]), fast(), 4).await.0.unwrap();
@@ -923,7 +923,7 @@ async fn two_owed_bodies_on_separate_pages_with_stored_parents_are_staged_by_has
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn two_owed_bodies_on_separate_pages_with_parents_on_later_pages_are_recovered_by_the_walk() {
     let (pages, archive) = bounded_archive();
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     bind_at_one(&db).await;
     let both = format!("{},{}", hex_of(7), hex_of(8));
     common::set_vars(&db.pool, &[("raw_body_unavailable_block", both.as_str())]).await;
@@ -941,7 +941,7 @@ async fn an_owed_block_no_endpoint_serves_by_hash_still_stops_the_page() {
     let (pages, mut archive) = bounded_archive();
     archive.retain(|b| b.header.hash != h(7));
     archive.push(header_only(block(7, &[6], vec![tx(7, true, b"", &[])])));
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     bind_at_one(&db).await;
     common::set_vars(&db.pool, &[("raw_body_unavailable_block", hex_of(7).as_str())]).await;
     let (result, lows) = restart_with(&db, healthy(pages, archive), fast(), 3).await;
@@ -1008,7 +1008,7 @@ async fn the_owed_block_lookup_rotates_past_an_endpoint_without_its_body() {
     let b7 = block(7, &[6], vec![tx(7, true, b"", &[]), pay]);
     let pages = vec![page(vec![full(1), full(2), full(3), full(4)]), page(vec![full(4), full(5), full(6)])];
     for a_answer in [Ok(header_only(b7.clone())), Err("cannot find header 0707".to_string())] {
-        let db = TestDb::new(Some(4)).await;
+        let db = TestDb::current().await;
         bind_at_one(&db).await;
         restart_with(&db, healthy(pages.clone(), vec![]), fast(), 4).await.0.unwrap();
         assert_eq!(stored(&db).await.len(), 6);

@@ -5,9 +5,10 @@ mod common;
 use common::TestDb;
 use common::chain::{CORPUS_ADDRESS, CORPUS_SCRIPT, block, h, hex_of, tx};
 use kaspa_rpc_core::RpcBlock;
-use simply_kaspa_database::client::KaspaDbClient;
+use simply_kaspa_database::client::{BLOCK_TIME_LOCK_ID, KaspaDbClient};
 use simply_kaspa_database::models::transaction::{Transaction, TransactionBlock};
 use simply_kaspa_database::query::insert;
+use simply_kaspa_indexer::address_mapping::{MapperLimits, map_once};
 use simply_kaspa_indexer::blocks::fetch_blocks::BodyIndex;
 use simply_kaspa_indexer::blocks::process_blocks::{RawCluster, RawCommit, StoredBodies};
 use simply_kaspa_mapping::mapper::KaspaDbMapper;
@@ -19,7 +20,7 @@ fn mapper() -> KaspaDbMapper {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn numeric_and_optional_fields_roundtrip_exactly() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let m = mapper();
     let mut rpc = block(7, &[5, 6], vec![tx(7, true, b"\x00\xff\x80\x41", &[]), tx(8, false, b"", &[(7, 0)])]);
     rpc.header.parents_by_level.push(vec![common::chain::h(6), common::chain::h(4)]);
@@ -169,7 +170,7 @@ fn chain() -> Vec<RpcBlock> {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_observed_transaction_has_no_monetary_effect() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let w = writer(&db).await;
     let stored = cluster(&chain()).commit(&w, w.epoch()).await.unwrap();
     assert_eq!(stored, RawCommit { blocks: 4, refetched: 0, new_transactions: 6, new_appearances: 7 });
@@ -195,7 +196,7 @@ async fn test_observed_transaction_has_no_monetary_effect() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_duplicate_delta_and_duplicate_appearance() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let w = writer(&db).await;
     let blocks = chain();
     cluster(&blocks[..2]).commit(&w, w.epoch()).await.unwrap();
@@ -223,7 +224,7 @@ async fn test_duplicate_delta_and_duplicate_appearance() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_crash_while_reobserving_accepted_blocks_keeps_their_rows() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let w = writer(&db).await;
     cluster(&chain()).commit(&w, w.epoch()).await.unwrap();
     // acceptance state as acceptance writes it (I3): chain flags, acceptance, spend, projections and the cursor
@@ -260,7 +261,7 @@ async fn test_crash_while_reobserving_accepted_blocks_keeps_their_rows() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_crash_before_raw_commit() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let w = writer(&db).await;
     let blocks = chain();
     cluster(&blocks[..1]).commit(&w, w.epoch()).await.unwrap();
@@ -293,7 +294,7 @@ async fn test_crash_before_raw_commit() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_payload_bytes_preserve_history_and_fill_only_missing_rows_on_reobservation() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let w = writer(&db).await;
     let payloads = || async {
         let r: Vec<(String, Option<Vec<u8>>)> =
@@ -331,7 +332,7 @@ async fn test_payload_bytes_preserve_history_and_fill_only_missing_rows_on_reobs
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn a_stored_gap_body_clears_the_raw_gap_and_raw_progress_never_moves_the_cursor() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let w = writer(&db).await;
     common::set_vars(&db.pool, &[("raw_body_unavailable_block", &hex_of(3)), ("vspc_last_start_hash", &hex_of(1))]).await;
     let blocks = chain();
@@ -344,6 +345,83 @@ async fn a_stored_gap_body_clears_the_raw_gap_and_raw_progress_never_moves_the_c
     assert_eq!(var(&db, "raw_body_unavailable_block").await, Some(String::new()));
     assert_eq!(var(&db, "raw_last_block_hash").await, Some(hex_of(4)));
     assert_eq!(var(&db, "vspc_last_start_hash").await, Some(hex_of(1)));
+    db.drop().await;
+}
+
+/// Block `n` with the header timestamp `at` (ms after 1_700_000_000_000), its transactions' block_time with it.
+fn timed(n: u8, parents: &[u8], at: u64, transactions: Vec<kaspa_rpc_core::RpcTransaction>) -> RpcBlock {
+    let mut b = block(n, parents, transactions);
+    b.header.timestamp = 1_700_000_000_000 + at;
+    for t in &mut b.transactions {
+        t.verbose_data.as_mut().unwrap().block_time = b.header.timestamp;
+    }
+    b
+}
+
+async fn block_times(db: &TestDb, table: &str, id: &str) -> Vec<Option<i64>> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT block_time FROM {table} WHERE transaction_id = $1 ORDER BY 1")))
+        .bind(id)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap()
+}
+
+/// `transactions.block_time` is the earliest stored containing block's timestamp, whatever the observation order:
+/// within one cluster, and when a later cluster stores an earlier parallel block. A mapping row that copied the old
+/// value follows. Mutations: dropping `settle_block_times` from the commit (first observed wins: 1_700_000_000_050
+/// stays) or its mapping update (the mapping keeps 1_700_000_000_050) fail it.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn block_time_is_the_earliest_stored_appearance_in_any_observation_order() {
+    let db = TestDb::new(Some(4)).await;
+    let w = writer(&db).await;
+    let (pay, other) = (hex_of(30), hex_of(31));
+    // one cluster, the later appearance first: pay in B5 (t=50) then in the parallel B6 (t=20)
+    cluster(&[
+        timed(5, &[0], 50, vec![tx(5, true, b"", &[]), tx(30, false, b"", &[(5, 0)])]),
+        timed(6, &[0], 20, vec![tx(6, true, b"", &[]), tx(30, false, b"", &[(5, 0)])]),
+    ])
+    .commit(&w, w.epoch())
+    .await
+    .unwrap();
+    assert_eq!(block_times(&db, "transactions", &pay).await, vec![Some(1_700_000_000_020)]);
+
+    // a stored transaction, then mapped, then an earlier parallel block in a later cluster
+    cluster(&[timed(7, &[5, 6], 90, vec![tx(7, true, b"", &[]), tx(31, false, b"", &[(7, 0)])])]).commit(&w, w.epoch()).await.unwrap();
+    let pass = map_once(&w, MapperLimits::default()).await.unwrap();
+    assert!(pass.outputs > 0);
+    assert_eq!(block_times(&db, "tx_id_address_mapping", &other).await, vec![Some(1_700_000_000_090)]);
+    let changed = cluster(&[timed(8, &[5, 6], 60, vec![tx(8, true, b"", &[]), tx(31, false, b"", &[(7, 0)])])]);
+    changed.commit(&w, w.epoch()).await.unwrap();
+    assert_eq!(block_times(&db, "transactions", &other).await, vec![Some(1_700_000_000_060)]);
+    assert_eq!(block_times(&db, "tx_id_address_mapping", &other).await, vec![Some(1_700_000_000_060)]);
+    // a later appearance never raises it, and a replay changes nothing
+    cluster(&[timed(9, &[8], 95, vec![tx(9, true, b"", &[]), tx(31, false, b"", &[(7, 0)])])]).commit(&w, w.epoch()).await.unwrap();
+    assert_eq!(block_times(&db, "transactions", &other).await, vec![Some(1_700_000_000_060)]);
+    let times = "SELECT string_agg(transaction_id || ':' || block_time, ',' ORDER BY transaction_id, block_time) \
+                 FROM (SELECT transaction_id, block_time FROM transactions UNION ALL \
+                       SELECT transaction_id, block_time FROM tx_id_address_mapping) t";
+    let settled: String = sqlx::query_scalar(times).fetch_one(&db.pool).await.unwrap();
+    changed.commit(&w, w.epoch()).await.unwrap(); // a replay moves only the raw progress marker
+    assert_eq!(sqlx::query_scalar::<_, String>(times).fetch_one(&db.pool).await.unwrap(), settled);
+    db.drop().await;
+}
+
+/// A mapping pass holds `BLOCK_TIME_LOCK_ID` for its whole transaction, so a raw commit that lowers a copied
+/// block_time waits for the pass to commit and then corrects the rows it inserted. Mutation: the mapper without the
+/// lock completes while another session holds it, and fails this test.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn a_mapping_pass_waits_for_the_block_time_lock() {
+    let db = TestDb::new(Some(4)).await;
+    let w = writer(&db).await;
+    cluster(&chain()).commit(&w, w.epoch()).await.unwrap();
+    let mut holder = db.pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(BLOCK_TIME_LOCK_ID).execute(&mut *holder).await.unwrap();
+    let waiting = tokio::time::timeout(std::time::Duration::from_secs(2), map_once(&w, MapperLimits::default())).await;
+    assert!(waiting.is_err(), "the mapping pass ran while the block-time lock was held");
+    holder.rollback().await.unwrap();
+    assert!(map_once(&w, MapperLimits::default()).await.unwrap().outputs > 0);
     db.drop().await;
 }
 

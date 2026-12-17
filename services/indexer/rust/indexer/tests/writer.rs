@@ -35,7 +35,7 @@ async fn has_var(db: &TestDb, key: &str) -> bool {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_a_second_indexer_process_is_refused() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let first = writer(&db).await;
     let mut second = KaspaDbClient::new(&db.url, 2).await.unwrap();
     assert_eq!(second.hold_writer_lock().await.unwrap_err(), "another indexer process is writing this database");
@@ -56,7 +56,7 @@ async fn test_a_second_indexer_process_is_refused() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_a_stale_writer_never_commits_after_its_replacement_started() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let old = writer(&db).await;
     fenced_write(&old, "before").await.unwrap();
     // the old owner's lock session ends (connection loss); a replacement takes over
@@ -72,7 +72,7 @@ async fn test_a_stale_writer_never_commits_after_its_replacement_started() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_a_replacement_waits_for_a_write_already_past_its_ownership_check() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let old = writer(&db).await;
     let mut tx = old.pool().begin().await.unwrap();
     sqlx::query("INSERT INTO vars (key, value) VALUES ('in_flight', 'x')").execute(&mut *tx).await.unwrap();
@@ -95,7 +95,7 @@ async fn test_a_replacement_waits_for_a_write_already_past_its_ownership_check()
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_overlapping_writers_never_share_the_lock_connection() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let w = writer(&db).await;
     let lock_pid = w.writer_session_pid().unwrap();
     let mut pids = vec![];
@@ -116,7 +116,7 @@ fn bootstrap(start: &str, from_genesis: bool) -> Bootstrap {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_new_identity_is_bound_once_and_retains_cursor() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let w = writer(&db).await;
     initialize_chain_identity(&w, &bootstrap(GENESIS, true), GENESIS).await.unwrap();
     let caps = r#"{"accepted_transactions": "incomplete", "address_history": "incomplete", "current_funds": "unavailable", "full_history_to_checkpoint": false, "history_from_genesis": true, "history_start_hash": "1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8"}"#;
@@ -141,7 +141,7 @@ async fn test_new_identity_is_bound_once_and_retains_cursor() {
     let id = chain_identity(&mut db.pool.acquire().await.unwrap()).await.unwrap().unwrap();
     assert_eq!(id.cursor.to_string(), START);
     // genesis-backed history must start at the expected genesis
-    let db2 = TestDb::new(Some(4)).await;
+    let db2 = TestDb::current().await;
     let w2 = writer(&db2).await;
     assert!(initialize_chain_identity(&w2, &bootstrap(START, true), GENESIS).await.is_err());
     assert_eq!(db2.vars().await, vec![]);
@@ -152,7 +152,7 @@ async fn test_new_identity_is_bound_once_and_retains_cursor() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn a_binding_commit_without_writer_ownership_writes_nothing() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let unlocked = KaspaDbClient::new(&db.url, 2).await.unwrap();
     assert!(
         initialize_chain_identity(&unlocked, &bootstrap(GENESIS, true), GENESIS).await.unwrap_err().contains("no indexer writer lock")
@@ -165,7 +165,7 @@ async fn a_binding_commit_without_writer_ownership_writes_nothing() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_partial_index_persists_expected_genesis_and_rejects_a_changed_configuration() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let w = writer(&db).await;
     initialize_chain_identity(&w, &bootstrap(START, false), GENESIS).await.unwrap();
     let mut c = db.pool.acquire().await.unwrap();
@@ -179,7 +179,7 @@ async fn test_partial_index_persists_expected_genesis_and_rejects_a_changed_conf
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_legacy_genesis_index_can_prove_expected_genesis_from_its_immutable_start() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     set_vars(&db.pool, &[("network_name", "kaspa-devnet"), ("history_start_hash", GENESIS), ("history_from_genesis", "true")]).await;
     let mut c = db.pool.acquire().await.unwrap();
     verify_expected_genesis(&mut c, GENESIS).await.unwrap();
@@ -191,7 +191,7 @@ async fn test_legacy_genesis_index_can_prove_expected_genesis_from_its_immutable
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn coverage_keeps_every_view_gap_in_the_aggregate() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let w = writer(&db).await;
     initialize_chain_identity(&w, &bootstrap(START, false), GENESIS).await.unwrap();
     record_coverage(&w, "address_mapping", "mapping_backlog").await.unwrap();
@@ -211,7 +211,7 @@ async fn coverage_keeps_every_view_gap_in_the_aggregate() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn every_writer_session_bounds_lock_waits_and_idle_transactions() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let sep = if db.url.contains('?') { '&' } else { '?' };
     let url = format!("{}{sep}options=-c%20lock_timeout%3D0", db.url);
     let c = KaspaDbClient::new(&url, 2).await.unwrap();

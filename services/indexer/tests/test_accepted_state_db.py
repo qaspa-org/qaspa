@@ -59,8 +59,11 @@ def tx(name, outputs, inputs=(), coinbase=False):
                             "blockTime": "1700000000000"}}
 
 
-def block(name, daa, txs, selected_parent="genesis"):
-    return {"header": {"daaScore": str(daa), "blueScore": str(daa), "timestamp": str(1700000000000 + daa),
+def block(name, daa, txs, selected_parent="genesis", timestamp=None):
+    timestamp = 1700000000000 + daa if timestamp is None else timestamp
+    # as a node serves it: a transaction's blockTime is its containing block's header timestamp
+    txs = [{**t, "verboseData": {**t["verboseData"], "blockTime": str(timestamp)}} for t in txs]
+    return {"header": {"daaScore": str(daa), "blueScore": str(daa), "timestamp": str(timestamp),
                        "parents": [{"parentHashes": [h(selected_parent)]}], "acceptedIdMerkleRoot": h("amr"),
                        "bits": 1, "blueWork": "1", "hashMerkleRoot": h("hmr"), "nonce": "0",
                        "pruningPoint": h("genesis"), "utxoCommitment": h("uc"), "version": 1},

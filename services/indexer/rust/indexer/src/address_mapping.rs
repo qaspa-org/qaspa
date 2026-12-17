@@ -7,7 +7,7 @@
 use crate::recovery::{Backoff, Retry};
 use crate::vars::{get, set, set_coverage};
 use log::{debug, info, warn};
-use simply_kaspa_database::client::KaspaDbClient;
+use simply_kaspa_database::client::{BLOCK_TIME_LOCK_ID, KaspaDbClient};
 use simply_kaspa_database::failure::Failure;
 use simply_kaspa_signal::signal_handler::SignalHandler;
 use sqlx::PgConnection;
@@ -64,6 +64,8 @@ async fn counter(c: &mut PgConnection, key: &str) -> Result<i64, Failure> {
 pub async fn map_once(database: &KaspaDbClient, limits: MapperLimits) -> Result<MappingPass, Failure> {
     let epoch = database.epoch();
     let mut tx = database.pool().begin().await.map_err(sql)?;
+    // held for the pass: a raw commit that lowers a copied block_time waits for it, then corrects what it inserted
+    sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(BLOCK_TIME_LOCK_ID).execute(&mut *tx).await.map_err(sql)?;
     let (old_in, old_out) = (counter(&mut tx, INPUT_COUNTER_KEY).await?, counter(&mut tx, OUTPUT_COUNTER_KEY).await?);
     let latest_in: i64 = sqlx::query_scalar("SELECT coalesce(max(id), 0) FROM tx_inputs").fetch_one(&mut *tx).await.map_err(sql)?;
     let latest_out: i64 = sqlx::query_scalar("SELECT coalesce(max(id), 0) FROM tx_outputs").fetch_one(&mut *tx).await.map_err(sql)?;
@@ -75,7 +77,8 @@ pub async fn map_once(database: &KaspaDbClient, limits: MapperLimits) -> Result<
     if gap.is_empty() && (max_in, max_out) != (latest_in, latest_out) {
         gap = "address_mapping_behind".into();
     }
-    if get(&mut tx, "coverage_address_mapping").await?.unwrap_or_default() != gap {
+    // also when the key was never written: /ready lists a view only once its coverage key exists
+    if get(&mut tx, "coverage_address_mapping").await?.as_deref() != Some(gap.as_str()) {
         set_coverage(&mut tx, "address_mapping", &gap).await?;
     }
     set(&mut tx, INPUT_COUNTER_KEY, &max_in.to_string()).await?;
