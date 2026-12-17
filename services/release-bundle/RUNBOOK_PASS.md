@@ -9,7 +9,7 @@ services with the Rust writer by following that file alone. CI runs the same blo
 `rehearse.sh`. CI cannot show that a reader understands the text, finds the inputs or notices a missing step.
 
 **Who:** anyone except the author of `RUNBOOK.md` and of the Rust writer branch. The owner or someone the owner
-delegates.
+delegates. On 17 December 2026 the owner took this pass. Until the filled sheet is linked, it stays NOT RUN.
 
 ## Ground rules
 
