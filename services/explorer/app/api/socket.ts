@@ -37,13 +37,14 @@ export interface StealthStatsEvent {
   blockCount: number;
 }
 
-// Socket instance with exponential backoff for reconnection
+// Socket instance with exponential backoff for reconnection. It never gives up: after a socket server restart or an
+// outage longer than ten attempts (about a minute) the open page must reconnect by itself, without a reload.
 export const socket = io(config.api.socketUrl, {
   path: "/ws/socket.io",
   autoConnect: true,
   transports: ["websocket", "polling"],
   reconnection: true,
-  reconnectionAttempts: 10,
+  reconnectionAttempts: Infinity,
   reconnectionDelay: 1000,
   reconnectionDelayMax: 10000,
   randomizationFactor: 0.5,

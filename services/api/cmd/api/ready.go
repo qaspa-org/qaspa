@@ -370,7 +370,8 @@ func (c *daaCache) get(ctx context.Context, key daaCacheKey, fetch func(context.
 // getAtLeast is get, but a cached score below atLeast is observed again: the index cursor moved past it after it
 // was cached. On a busy chain (10 bps) the cursor advances within the TTL, and a stale score would report
 // node_behind_index although the node is not behind. A cached failure is still served for the TTL.
-func (c *daaCache) getAtLeast(ctx context.Context, key daaCacheKey, atLeast uint64, fetch func(context.Context) (uint64, error)) *uint64 {
+func (c *daaCache) getAtLeast(ctx context.Context, key daaCacheKey, atLeast uint64,
+	fetch func(context.Context) (uint64, error)) *uint64 {
 	c.init.Do(func() { c.gate = make(chan struct{}, 1) })
 	select {
 	case c.gate <- struct{}{}:

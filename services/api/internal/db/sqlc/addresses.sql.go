@@ -281,7 +281,7 @@ const getTopAddresses = `-- name: GetTopAddresses :many
 SELECT address, SUM(amount)::bigint AS total_amount
 FROM utxos
 GROUP BY address
-ORDER BY total_amount DESC
+ORDER BY total_amount DESC, address
 LIMIT $1
 `
 

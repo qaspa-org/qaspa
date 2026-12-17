@@ -12,6 +12,7 @@ import (
 
 	sqlcdb "github.com/qaspa-org/qaspa/services/api/internal/db/sqlc"
 	"github.com/qaspa-org/qaspa/services/api/internal/features/blocks/adapters/postgres"
+	"github.com/qaspa-org/qaspa/services/api/internal/features/blocks/domain"
 	"github.com/qaspa-org/qaspa/services/api/internal/testutil"
 )
 
@@ -426,5 +427,157 @@ func TestRepository_LargeBlockList_Integration(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, blocks, 100)
 		assert.Less(t, elapsed, 5*time.Second, "Query took too long")
+	})
+}
+
+// =============================================================================
+// Deterministic Order Tests
+// =============================================================================
+
+// Blocks that share a score, parents at the same level and a block's transactions come back in hash order, not in
+// whatever order the rows happen to sit on disk. Rows are inserted in reverse of the expected order so that a query
+// without an explicit tie-breaker would return them the wrong way round.
+func TestRepository_DeterministicOrder_Integration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping integration test in short mode")
+	}
+
+	db := testutil.NewTestDB(t)
+	defer db.Close(t)
+
+	repo := postgres.NewRepository(sqlcdb.New(db.Pool), zap.NewNop())
+	ctx := context.Background()
+
+	hashA := "a000000000000000000000000000000000000000000000000000000000000000"
+	hashB := "b000000000000000000000000000000000000000000000000000000000000000"
+	hashC := "c000000000000000000000000000000000000000000000000000000000000000"
+	low := "0100000000000000000000000000000000000000000000000000000000000000"
+	high := "ff00000000000000000000000000000000000000000000000000000000000000"
+
+	hashesOf := func(blocks []*domain.Block) []string {
+		out := make([]string, len(blocks))
+		for i, b := range blocks {
+			out[i] = b.Hash
+		}
+		return out
+	}
+
+	// low (daa 100) < three blocks tied at daa/blue 200 < high (daa 300); ties inserted as b, c, a.
+	seed := func(t *testing.T) {
+		db.Truncate(t, "tx_inputs", "transactions", "block_parents", "transaction_blocks", "blocks")
+		now := time.Now().UnixMilli()
+		db.InsertBlockWithDetails(t, low, 100, 100, now, true)
+		db.InsertBlockWithDetails(t, hashB, 200, 200, now, false)
+		db.InsertBlockWithDetails(t, hashC, 200, 200, now, false)
+		db.InsertBlockWithDetails(t, hashA, 200, 200, now, true)
+		db.InsertBlockWithDetails(t, high, 300, 300, now, true)
+	}
+
+	t.Run("ListRecent breaks daa_score ties by hash DESC across pages", func(t *testing.T) {
+		seed(t)
+
+		all, err := repo.ListRecent(ctx, 10, 0)
+		require.NoError(t, err)
+		assert.Equal(t, []string{high, hashC, hashB, hashA, low}, hashesOf(all))
+
+		var paged []string
+		for offset := 0; offset < 5; offset += 2 {
+			page, err := repo.ListRecent(ctx, 2, offset)
+			require.NoError(t, err)
+			paged = append(paged, hashesOf(page)...)
+		}
+		assert.Equal(t, hashesOf(all), paged)
+	})
+
+	t.Run("ListAfterHash breaks daa_score ties by hash ASC", func(t *testing.T) {
+		seed(t)
+
+		blocks, err := repo.ListAfterHash(ctx, low, 10)
+		require.NoError(t, err)
+		assert.Equal(t, []string{hashA, hashB, hashC, high}, hashesOf(blocks))
+
+		// The LIMIT boundary falls inside the tie group: the first two by hash, not two arbitrary ones.
+		blocks, err = repo.ListAfterHash(ctx, low, 2)
+		require.NoError(t, err)
+		assert.Equal(t, []string{hashA, hashB}, hashesOf(blocks))
+	})
+
+	t.Run("ListAfterHash paging from a tied lowHash returns the rest of its tie group", func(t *testing.T) {
+		seed(t)
+
+		// Each page's last hash is the next lowHash. With `daa_score > low` alone, paging from
+		// hashA would skip hashB and hashC (same DAA score) and jump to high.
+		blocks, err := repo.ListAfterHash(ctx, hashA, 10)
+		require.NoError(t, err)
+		assert.Equal(t, []string{hashB, hashC, high}, hashesOf(blocks))
+
+		var walked []string
+		cursor := low
+		for i := 0; i < 10; i++ {
+			page, err := repo.ListAfterHash(ctx, cursor, 1)
+			require.NoError(t, err)
+			if len(page) == 0 {
+				break
+			}
+			walked = append(walked, page[0].Hash)
+			cursor = page[0].Hash
+		}
+		assert.Equal(t, []string{hashA, hashB, hashC, high}, walked, "a one-per-page walk visits every block once")
+	})
+
+	t.Run("ListFromBlueScore breaks blue_score ties by hash ASC", func(t *testing.T) {
+		seed(t)
+
+		blocks, err := repo.ListFromBlueScore(ctx, 200, 10)
+		require.NoError(t, err)
+		assert.Equal(t, []string{hashA, hashB, hashC, high}, hashesOf(blocks))
+
+		blocks, err = repo.ListFromBlueScore(ctx, 200, 2)
+		require.NoError(t, err)
+		assert.Equal(t, []string{hashA, hashB}, hashesOf(blocks))
+	})
+
+	t.Run("parents at the same level are ordered by hash", func(t *testing.T) {
+		seed(t)
+		db.InsertBlockParent(t, high, hashC, 0)
+		db.InsertBlockParent(t, high, low, 1)
+		db.InsertBlockParent(t, high, hashA, 0)
+		db.InsertBlockParent(t, high, hashB, 0)
+
+		parents, err := repo.GetParentHashes(ctx, high)
+		require.NoError(t, err)
+		assert.Equal(t, []string{hashA, hashB, hashC, low}, parents)
+	})
+
+	t.Run("transaction IDs are ordered per block, single and batched", func(t *testing.T) {
+		seed(t)
+		tx1 := "1100000000000000000000000000000000000000000000000000000000000000"
+		tx2 := "2200000000000000000000000000000000000000000000000000000000000000"
+		tx3 := "3300000000000000000000000000000000000000000000000000000000000000"
+		now := time.Now().UnixMilli()
+		for _, tx := range []string{tx3, tx1, tx2} {
+			db.InsertTransaction(t, tx, now, true)
+		}
+		// tx2 is in two blocks; links are inserted out of order.
+		db.InsertBlockTransaction(t, hashA, tx3)
+		db.InsertBlockTransaction(t, hashB, tx2)
+		db.InsertBlockTransaction(t, hashA, tx2)
+		db.InsertBlockTransaction(t, hashA, tx1)
+
+		ids, err := repo.GetTransactionIDs(ctx, hashA)
+		require.NoError(t, err)
+		assert.Equal(t, []string{tx1, tx2, tx3}, ids)
+
+		block, err := repo.GetByHash(ctx, hashA)
+		require.NoError(t, err)
+		require.NotNil(t, block)
+		assert.Equal(t, []string{tx1, tx2, tx3}, block.TransactionIDs)
+
+		blocks, err := repo.ListFromBlueScore(ctx, 200, 10)
+		require.NoError(t, err)
+		require.Equal(t, []string{hashA, hashB, hashC, high}, hashesOf(blocks))
+		assert.Equal(t, []string{tx1, tx2, tx3}, blocks[0].TransactionIDs)
+		assert.Equal(t, []string{tx2}, blocks[1].TransactionIDs)
+		assert.Empty(t, blocks[2].TransactionIDs)
 	})
 }

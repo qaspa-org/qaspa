@@ -3,14 +3,12 @@ import PageTable from "../PageTable";
 import Box from "../assets/box.svg";
 import { AnimatedValue } from "../components/AnimatedValue";
 import { useBlockdagInfo } from "../hooks/useBlockDagInfo";
-import { useBlockReward } from "../hooks/useBlockReward";
 import { useBlocks } from "../hooks/useBlocks";
 import { useIncomingBlocks } from "../hooks/useIncomingBlocks";
 import { useTransactionsCount } from "../hooks/useTransactionsCount";
 import Card from "../layout/Card";
 import CardContainer from "../layout/CardContainer";
 import FooterHelper from "../layout/FooterHelper";
-import HelperBox from "../layout/HelperBox";
 import MainBox from "../layout/MainBox";
 import dayjs from "dayjs";
 import localeData from "dayjs/plugin/localeData";
@@ -26,19 +24,13 @@ dayjs.extend(localizedFormat);
 
 export function meta() {
   return [
-    { title: "Kaspa Blocks List | Kaspa Explorer" },
-    {
-      name: "description",
-      content:
-        "Explore recent Kaspa blocks. View height, timestamp, transactions, block hash, and miner details in real-time.",
-    },
-    { name: "keywords", content: "Kaspa blocks, blockchain explorer, latest blocks, transactions, miners" },
+    { title: "Blocks | Qaspa Explorer" },
+    { name: "description", content: "Recent Qaspa blocks." },
   ];
 }
 
 export default function Blocks() {
   const { data: blockDagInfo, isLoading: isLoadingBlockDagInfo } = useBlockdagInfo();
-  const { data: blockReward, isLoading: isLoadingBlockReward } = useBlockReward();
   const { data: transactionsCount, isLoading: isLoadingTxCount } = useTransactionsCount();
   const { data: blocks = [], isError: isBlocksError } = useBlocks(20);
   const { blocksPerSecond, newBlockHashes, blocks: liveBlocks } = useIncomingBlocks();
@@ -65,12 +57,9 @@ export default function Blocks() {
     );
   }, [displayBlocks, newBlockHashes]);
 
-  const totalTxCount = isLoadingTxCount || !transactionsCount
-    ? ""
-    : Math.floor(((transactionsCount?.regular ?? 0) + (transactionsCount?.coinbase ?? 0)) / 1_000_000).toString();
-
-  // Format BPS - use live data if available, fallback to network design (10 bps)
-  const bpsDisplay = blocksPerSecond > 0 ? `${numeral(blocksPerSecond).format("0.0")} bps` : "10 bps";
+  const totalTxCount = transactionsCount ? (transactionsCount.regular ?? 0) + (transactionsCount.coinbase ?? 0) : undefined;
+  // observed from live block events while the page is open; nothing is assumed before the first one
+  const bpsDisplay = blocksPerSecond > 0 ? `${numeral(blocksPerSecond).format("0.0")} bps` : "Not observed yet";
 
   return (
     <>
@@ -86,9 +75,9 @@ export default function Blocks() {
               />
             }
           />
-          <Card loading={isLoadingTxCount} title="Total transactions" value={`> ${totalTxCount} M `} />
+          <Card loading={isLoadingTxCount} title="Accepted transactions" value={numeral(totalTxCount).format("0,0")} />
           <Card
-            title="Average block time"
+            title="Blocks per second"
             value={
               <AnimatedValue
                 value={bpsDisplay}
@@ -96,29 +85,10 @@ export default function Blocks() {
               />
             }
           />
-          <Card
-            loading={isLoadingBlockReward}
-            title="Block rewards"
-            value={`${numeral(Number(blockReward?.blockreward || 0) / 100000000).format("0.00")} KAS`}
-          />
         </CardContainer>
       </MainBox>
 
       <div className="flex w-full flex-col rounded-4xl bg-white dark:bg-slate-800 p-4 text-left sm:p-8">
-        <HelperBox>
-          Blocks are arriving with a speed of{" "}
-          <AnimatedValue
-            value={blocksPerSecond > 0 ? numeral(blocksPerSecond).format("0.0") : "~10"}
-            className="font-medium"
-            duration={800}
-          />{" "}
-          blocks per second. The network is currently at block{" "}
-          <AnimatedValue
-            value={numeral(blockDagInfo?.virtualDaaScore).format("0,0")}
-            className="font-medium"
-            duration={1200}
-          />.
-        </HelperBox>
 
         <PageTable
           className="text-black"

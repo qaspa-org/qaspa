@@ -101,3 +101,22 @@ class VerifiedStreamTest(unittest.IsolatedAsyncioTestCase):
         bad.notify_verified_devnet.assert_awaited_once()
         good.notify_verified_devnet.assert_awaited_once()
         callback.assert_awaited_once_with({"notifyBlockAddedResponse": {}})
+
+    async def test_next_attempt_starts_after_an_endpoint_whose_established_stream_ended(self):
+        from kaspad.KaspadMultiClient import KaspadMultiClient
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        async def ack_then_close(genesis, callback):
+            await callback({"notifyBlockAddedResponse": {}})
+        async def ack_then_fail(genesis, callback):
+            await callback({"notifyBlockAddedResponse": {}})
+            raise KaspadCommunicationError("stream lost")
+        a, b = (SimpleNamespace(is_utxo_indexed=True, is_synced=True, notify_verified_devnet=AsyncMock(side_effect=f))
+                for f in (ack_then_close, ack_then_fail))
+        client = KaspadMultiClient([])
+        client.kaspads = [a, b]
+        await client.notify_verified_devnet(GENESIS, AsyncMock())  # A acknowledges, then closes normally
+        with self.assertRaises(KaspadCommunicationError):  # the next attempt starts at B, which fails after its ack
+            await client.notify_verified_devnet(GENESIS, AsyncMock())
+        await client.notify_verified_devnet(GENESIS, AsyncMock())  # and the one after that at A again
+        self.assertEqual((a.notify_verified_devnet.await_count, b.notify_verified_devnet.await_count), (2, 1))

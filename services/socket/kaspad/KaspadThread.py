@@ -14,6 +14,12 @@ _logger = logging.getLogger(__name__)
 
 MAX_MESSAGE_LENGTH = 1024 * 1024 * 1024  # 1GB
 
+# HTTP/2 keepalive on the async (subscription) channel: a stream whose connection stops carrying anything, while TCP
+# stays open, ends after an unanswered ping instead of waiting forever, so the follower clears /ready and subscribes
+# again. The node answers pings at the HTTP/2 layer, so a quiet chain with no blocks keeps its subscription.
+KEEPALIVE_TIME_MS = 20_000
+KEEPALIVE_TIMEOUT_MS = 10_000
+
 
 
 def _to_dict(message):
@@ -40,6 +46,10 @@ class KaspadThread(object):
                                                      options=[
                                                          ('grpc.max_send_message_length', MAX_MESSAGE_LENGTH),
                                                          ('grpc.max_receive_message_length', MAX_MESSAGE_LENGTH),
+                                                         ('grpc.keepalive_time_ms', KEEPALIVE_TIME_MS),
+                                                         ('grpc.keepalive_timeout_ms', KEEPALIVE_TIMEOUT_MS),
+                                                         # the client sends nothing after subscribing: keep pinging
+                                                         ('grpc.http2.max_pings_without_data', 0),
                                                      ])
         else:
             self.channel = grpc.insecure_channel(f'{kaspad_host}:{kaspad_port}',
@@ -59,21 +69,26 @@ class KaspadThread(object):
         return self
 
     def __exit__(self, *args):
+        # only the synchronous channel closes synchronously; an aio channel is closed by `async with` (close() is a
+        # coroutine there: not awaiting it leaks the channel and warns "coroutine 'Channel.close' was never awaited")
         self.__closing = True
-        self._close_channel()
+        if self.channel and not isinstance(self.channel, grpc.aio.Channel):
+            self.channel.close()
 
     async def __aenter__(self):
         return self
 
     async def __aexit__(self, *args):
         self.__closing = True
-        self._close_channel()
+        await self.close()
 
-    def _close_channel(self):
-        """Close the gRPC channel safely."""
+    async def close(self):
+        """Close the gRPC channel (cancels a stream still open on it)."""
         if self.channel:
             try:
-                self.channel.close()
+                closed = self.channel.close()
+                if asyncio.iscoroutine(closed):
+                    await closed
             except Exception as e:
                 _logger.warning(f"Error closing gRPC channel: {e}")
 
@@ -97,7 +112,10 @@ class KaspadThread(object):
 
         except (grpc.aio._call.AioRpcError, _MultiThreadedRendezvous) as e:
             raise KaspadCommunicationError(str(e))
-
+        finally:
+            # let the request iterator finish, so closing the channel does not cancel it mid-await
+            self.__queue.put_nowait("done")
+            await asyncio.sleep(0)
 
     async def notify_verified_devnet(self, genesis, callback):
         """Verify network and genesis on this very stream, then subscribe."""

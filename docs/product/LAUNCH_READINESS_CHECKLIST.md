@@ -104,6 +104,10 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 - [ ] D18: publish a measured capacity profile: transaction shapes, valid/invalid verification CPU, p50/p95/p99, bandwidth, storage/RSS, sustained block rate and reward-consolidation workload.
 - [ ] D19: preserve reserved identifiers and a future-upgrade boundary without introducing an unneeded activation framework into B. Review offline-owner/backup access, historical output meanings and pre-compromise migration capacity; 10/20/100-year planning horizons are not algorithm warranties.
 
+### Mainnet wallet recovery — existing D08–D10/G4
+
+- [ ] Qualify [native PQ root/mnemonic recovery](execution/PQ_ROOT_WALLET_PLAN.md): reviewed derivation vectors, bounded complete mnemonic-only discovery, real restored ordinary spend with change and continued use, old random-backup spend, exact original recovery where available, supported format transition, resources and explicit recovery limits. Required before monetary genesis, not a new Testnet gate.
+
 ### Fair launch, early hashrate and 51% risk — D07/D17, R19, RQ-18
 
 - [ ] Reproduce the final genesis and full supply from public source/parameters; no hidden premine or unaccounted spendable allocation.
@@ -145,7 +149,7 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 - [ ] Wallet/Explorer/API distinguish observed confirmations from deterministic finality and show pending/accepted/reversed states honestly.
 - [ ] Release artifacts, genesis manifest, node/miner/bridge versions, source revisions and rollback/incident procedures are reproducible and archived.
 
-**Mainnet residual estimate:** approximately **300–900 additional LOC** for economic simulations, monitoring and operational hardening after Testnet evidence. Conditional pool implementation (+1,500–3,000 LOC) and UTXO commitment replacement (+1,500–4,000+ LOC) are excluded unless separately selected by the owner; see the ledger.
+**Mainnet additional allowances (not a current total):** historical economic/operational hardening **300–900 LOC**, plus owner-required [root wallet](execution/PQ_ROOT_WALLET_PLAN.md) **1,610–3,260 LOC**, giving **1,910–4,160 LOC** for these two nonoverlapping planning increments only. Extra RQ-15 lifetime continuation if required, conditional pool/different crypto or state design, Rust indexer adaptation, existing unfinished Testnet/integration work and hardware/qualification are not included. Do not count the already-written #90 T32 candidate as wholly unwritten replacement work. See the [current cross-PR decision overlay](REMAINING_WORK_LEDGER.md#10-current-cross-pr-decision-overlay--13-december-2026) and its source-specific evidence/remaining decisions.
 
 ## 4. RQ-18/RQ-19 research is deliberately not a design decision
 

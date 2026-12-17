@@ -15,6 +15,7 @@ type TransactionDTO struct {
 	Hash                     string         `json:"hash"`
 	Mass                     string         `json:"mass"`
 	Payload                  string         `json:"payload"`
+	PayloadAvailable         bool           `json:"payload_available"`
 	BlockHash                []string       `json:"block_hash"`
 	BlockTime                int64          `json:"block_time"`
 	IsAccepted               bool           `json:"is_accepted"`
@@ -60,6 +61,10 @@ type TxOutputDTO struct {
 	ScriptPublicKeyAddress   *string        `json:"script_public_key_address"`
 	ScriptPublicKeyType      string         `json:"script_public_key_type"`
 	AcceptingBlockHash       *string        `json:"accepting_block_hash,omitempty"`
+	// IsSpent is the indexed selected-chain state: an accepted transaction spends this output. A reorg that removes
+	// the spender clears it (services/indexer/VirtualChainProcessor.py).
+	IsSpent                  bool           `json:"is_spent"`
+	SpendingTransactionID    *string        `json:"spending_transaction_id,omitempty"`
 	StealthData              *StealthDataDTO `json:"stealth_data,omitempty"`
 }
 
@@ -141,6 +146,8 @@ func TransactionToDTO(tx *domain.Transaction) *TransactionDTO {
 			ScriptPublicKeyAddress: out.ScriptPublicKeyAddress,
 			ScriptPublicKeyType:    out.ScriptType,
 			AcceptingBlockHash:     tx.AcceptingBlockHash,
+			IsSpent:                out.IsSpent,
+			SpendingTransactionID:  out.SpendingTxID,
 		}
 
 		// Add stealth data if present
@@ -162,16 +169,17 @@ func TransactionToDTO(tx *domain.Transaction) *TransactionDTO {
 	}
 
 	dto := &TransactionDTO{
-		SubnetworkID:   tx.SubnetworkID,
-		TransactionID:  tx.TransactionID,
-		Hash:           tx.Hash,
-		Mass:           fmt.Sprintf("%d", tx.Mass),
-		Payload:        tx.Payload,
-		BlockHash:      blockHashes,
-		BlockTime:      tx.BlockTime.UnixMilli(),
-		IsAccepted:     tx.IsAccepted,
-		Inputs:         inputs,
-		Outputs:        outputs,
+		SubnetworkID:     tx.SubnetworkID,
+		TransactionID:    tx.TransactionID,
+		Hash:             tx.Hash,
+		Mass:             fmt.Sprintf("%d", tx.Mass),
+		Payload:          tx.Payload,
+		PayloadAvailable: tx.PayloadAvailable,
+		BlockHash:        blockHashes,
+		BlockTime:        tx.BlockTime.UnixMilli(),
+		IsAccepted:       tx.IsAccepted,
+		Inputs:           inputs,
+		Outputs:          outputs,
 	}
 
 	if tx.AcceptingBlockHash != nil {
