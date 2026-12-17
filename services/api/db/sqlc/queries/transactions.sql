@@ -36,13 +36,15 @@ WHERE transaction_id = ANY(@tx_ids::text[]);
 -- Получение block hashes для транзакции
 SELECT block_hash
 FROM transaction_blocks
-WHERE transaction_id = $1;
+WHERE transaction_id = $1
+ORDER BY block_hash;
 
 -- name: GetTransactionsBlockHashes :many
 -- Batch получение block hashes для нескольких транзакций
 SELECT transaction_id, block_hash
 FROM transaction_blocks
-WHERE transaction_id = ANY(@tx_ids::text[]);
+WHERE transaction_id = ANY(@tx_ids::text[])
+ORDER BY transaction_id, block_hash;
 
 -- name: GetTransactionInputs :many
 -- Получение inputs для транзакции

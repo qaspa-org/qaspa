@@ -587,3 +587,43 @@ func BenchmarkRepository_GetCountsByDays_Integration(b *testing.B) {
 		_, _ = repo.GetCountsByDays(context.Background(), 30)
 	}
 }
+
+// A transaction included in several blocks lists its block hashes in hash order, for single and batched lookups,
+// regardless of the order the links were written in.
+func TestRepository_BlockHashesOrder_Integration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping integration test in short mode")
+	}
+	db := testutil.NewTestDB(t)
+	defer db.Close(t)
+	ctx := context.Background()
+	repo := postgres.NewRepository(sqlcdb.New(db.Pool), zap.NewNop())
+
+	hashA := "a000000000000000000000000000000000000000000000000000000000000000"
+	hashB := "b000000000000000000000000000000000000000000000000000000000000000"
+	hashC := "c000000000000000000000000000000000000000000000000000000000000000"
+	for _, h := range []string{hashC, hashA, hashB} {
+		db.InsertBlock(t, h, 100, 100)
+	}
+	txMulti := "1100000000000000000000000000000000000000000000000000000000000000"
+	txSingle := "2200000000000000000000000000000000000000000000000000000000000000"
+	db.InsertTransaction(t, txMulti, time.Now().UnixMilli(), true)
+	db.InsertTransaction(t, txSingle, time.Now().UnixMilli(), true)
+	db.InsertBlockTransaction(t, hashC, txMulti)
+	db.InsertBlockTransaction(t, hashB, txSingle)
+	db.InsertBlockTransaction(t, hashA, txMulti)
+	db.InsertBlockTransaction(t, hashB, txMulti)
+
+	one, err := repo.GetByID(ctx, txMulti, false)
+	require.NoError(t, err)
+	require.NotNil(t, one)
+	assert.Equal(t, []string{hashA, hashB, hashC}, one.BlockHashes)
+
+	batch, err := repo.GetByIDs(ctx, []string{txSingle, txMulti})
+	require.NoError(t, err)
+	require.Len(t, batch, 2)
+	assert.Equal(t, txSingle, batch[0].TransactionID)
+	assert.Equal(t, []string{hashB}, batch[0].BlockHashes)
+	assert.Equal(t, txMulti, batch[1].TransactionID)
+	assert.Equal(t, []string{hashA, hashB, hashC}, batch[1].BlockHashes)
+}

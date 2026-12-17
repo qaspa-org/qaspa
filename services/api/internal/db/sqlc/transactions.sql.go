@@ -27,6 +27,7 @@ const getTransactionBlockHashes = `-- name: GetTransactionBlockHashes :many
 SELECT block_hash
 FROM transaction_blocks
 WHERE transaction_id = $1
+ORDER BY block_hash
 `
 
 // Получение block hashes для транзакции
@@ -316,6 +317,7 @@ const getTransactionsBlockHashes = `-- name: GetTransactionsBlockHashes :many
 SELECT transaction_id, block_hash
 FROM transaction_blocks
 WHERE transaction_id = ANY($1::text[])
+ORDER BY transaction_id, block_hash
 `
 
 // Batch получение block hashes для нескольких транзакций
