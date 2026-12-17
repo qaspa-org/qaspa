@@ -1,0 +1,11 @@
+{
+  "records": 10000,
+  "record_bytes": 64,
+  "root": "a50e7896ccae5acb62484d9dfbd5ba0ab5b959dfd234d6e469cbf943dcb83fb0ea300fe943dc45ed3c36720936e98360",
+  "root_bytes": 48,
+  "proof_bytes": 672,
+  "positive": 5,
+  "negative": 30,
+  "build_ms": 155.465,
+  "scope": "synthetic in-memory hashing only; no blockchain throughput or application validity claim"
+}

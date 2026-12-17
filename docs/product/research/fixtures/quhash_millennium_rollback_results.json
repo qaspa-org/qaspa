@@ -1,0 +1,13 @@
+{
+  "scope": "logical frame rollback and independent incremental Patricia model; no cryptographic hashes, DB, wire, or native timing",
+  "transitions": 13184,
+  "emptyS": 12189,
+  "nonemptyS": 995,
+  "mixed": 12460,
+  "consumedParentEvents": 116769,
+  "branchPairs": 770,
+  "fullyDrained": 104,
+  "treeChecks": 20000,
+  "replacements": 6337,
+  "undoChecks": 1177
+}

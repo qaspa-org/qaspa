@@ -37,6 +37,10 @@ The time to build secure ownership is before the threat becomes practical. Addin
 
 Speed and scalability are architectural priorities, not a published Qaspa throughput result. Post-quantum signatures have different size and verification costs from classical signatures; Qaspa-specific benchmarks and resource limits are part of the release work.
 
+### Built to endure for millennia
+
+Our ambition is to build Qaspa as a monetary network intended to endure for millennia, not merely the next product cycle. Reliable self-custody, independently verifiable monetary history, recoverability, and decentralized validation come before maximum transaction throughput. We aim to minimize foreseeable forced migrations and protect the ability of dormant owners to recover and spend their funds, while preserving explicit, owner-respecting ways to evolve the protocol if cryptography or infrastructure changes. No present-day algorithm is proven secure for a thousand years; this is a design horizon, not a cryptographic lifetime guarantee. Security claims require reproducible evidence and independently challengeable assumptions. [Read the longevity and cryptographic assurance research](docs/product/research/MILLENNIUM_QUHASH_ASSURANCE_2026-12-14.md).
+
 ### Ownership first: why start with a PQ genesis
 
 **A balance you cannot spend is not financial sovereignty.** Digital cash must protect the owner's ability to spend, not merely preserve a number in a ledger. Saving for decades, keeping funds in cold storage and choosing not to transact are legitimate uses of money. Inactivity is not abandonment.
