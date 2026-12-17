@@ -32,4 +32,4 @@ sqlx.workspace = true
 
 [dev-dependencies]
 # Qaspa DB-backed startup tests (tests/common: disposable PostgreSQL)
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
