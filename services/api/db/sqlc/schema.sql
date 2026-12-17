@@ -34,7 +34,7 @@ CREATE TABLE blocks (
     is_chain_block    BOOLEAN NOT NULL DEFAULT FALSE,
 
     -- Extra (from kaspa-explorer)
-    miner_address     VARCHAR(128),
+    miner_address     VARCHAR,
     miner_info        TEXT,
     color             VARCHAR(16),
 
@@ -147,7 +147,7 @@ CREATE TABLE tx_outputs (
     script_type              script_type NOT NULL,
 
     -- Address (NULL for stealth and non_standard)
-    script_public_key_address VARCHAR(128),
+    script_public_key_address VARCHAR,
 
     -- Spending info
     is_spent                 BOOLEAN NOT NULL DEFAULT FALSE,
@@ -223,7 +223,7 @@ CREATE TABLE utxos (
     output_index             INT NOT NULL,
 
     -- Address (NOT NULL - only for addressable outputs)
-    address                  VARCHAR(128) NOT NULL,
+    address                  VARCHAR NOT NULL,
 
     -- Value
     amount                   BIGINT NOT NULL,
@@ -250,7 +250,7 @@ CREATE INDEX idx_utxos_address_amount ON utxos(address, amount DESC);
 CREATE TABLE address_tx (
     id                       BIGSERIAL PRIMARY KEY,
 
-    address                  VARCHAR(128) NOT NULL,
+    address                  VARCHAR NOT NULL,
     transaction_id           VARCHAR(64) NOT NULL,
 
     -- Direction

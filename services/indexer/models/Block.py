@@ -21,7 +21,7 @@ class Block(Base):
     timestamp = Column(BigInteger)
     utxo_commitment = Column(String(64))
     version = Column(Integer)
-    miner_address = Column(String(128))
+    miner_address = Column(String)
     miner_info = Column(String)
     color = Column(String(16))
 
