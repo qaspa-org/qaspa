@@ -46,6 +46,12 @@
 
 ## Strategic research — token compatibility and PQ upgrade timing
 
+**Owner update, 13 December 2026:** bounded signed native payload is now selected
+for the pre-public B candidate; the [Core increment](../execution/CORE_FOUNDATION.md#owner-approved-payload-increment--13-december-2026)
+and [MVP](../QASPA_MVP.md) own implementation and archive-retention requirements.
+The report below retains its inspected baseline; only carrier deferral is
+superseded. Token engines, covenants and bridges remain separate deferred scope.
+
 - [Tokens, Kaspa ecosystem compatibility and PQ prelaunch timing (12 Dec 2026)](TOKEN_COMPATIBILITY_AND_PQ_PRELAUNCH_RESEARCH_2026-12-12.md) — pinned KRC20/KRC721/KCC20 source inventory and reuse licenses; current strict-PQ payload/script limits; existing V2 RPC surfaces; Testnet/Mainnet timing; first-A compatibility; optional existing-token migration and source/bridge PQ dependencies. **Recommendation: defer token runtime work unless it is a concrete launch requirement.** Payload fields already exist; later newly accepted payload/covenant semantics need a separately qualified consensus upgrade. No token-specific launch gate, copied native balances, new D/RQ item, implementation or bridge is approved.
 
 ## Current research register

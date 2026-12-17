@@ -1547,7 +1547,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             mldsa_master_activation_daa,
             pq_chain_id: params.pq_chain_id.map(RpcHash::from_bytes),
             genesis_hash: Some(params.genesis.hash),
-            pq_payment_version: params.pq_chain_id.map(|_| 1),
+            pq_payment_version: params.pq_chain_id.map(|_| kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION),
         })
     }
 

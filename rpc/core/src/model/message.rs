@@ -2768,7 +2768,7 @@ pub struct GetServerInfoResponse {
     /// Configured genesis, compared with trusted client configuration.
     #[serde(default)]
     pub genesis_hash: Option<RpcHash>,
-    /// The supported compact monetary contract, not a software version.
+    /// The supported monetary admission revision, not the signing format or software version.
     #[serde(default)]
     pub pq_payment_version: Option<u16>,
 }
@@ -2781,7 +2781,7 @@ impl GetServerInfoResponse {
         if self.network_id != RpcNetworkId::new(kaspa_consensus_core::network::NetworkType::Devnet)
             || self.pq_chain_id != Some(expected_chain)
             || self.genesis_hash != Some(expected_genesis)
-            || self.pq_payment_version != Some(1)
+            || self.pq_payment_version != Some(kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION)
         {
             return Err(crate::RpcError::General("PQ payment identity, genesis or contract mismatch".into()));
         }

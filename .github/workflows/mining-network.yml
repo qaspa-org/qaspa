@@ -63,6 +63,12 @@ on:
       - 'testing/fixtures/**'
       - '.github/workflows/mining-network.yml'
       - '.github/workflows/cancel-stale-workflow-runs.yml'
+      # Wallet H4 consumes an H3 producer from this same checked-out revision.
+      - '.github/workflows/wallet-stage-b.yml'
+      - 'wallet/core/src/**'
+      - 'wallet/e2e/**'
+      - 'cli/src/modules/mod.rs'
+      - 'cli/src/modules/pq.rs'
       - 'AGENTS.md'
       - 'README.md'
       - 'docs/product/execution/**'
@@ -220,7 +226,7 @@ jobs:
         run: |
           set -o pipefail
           cargo test --release --locked -p kaspad --lib profile::tests -- --nocapture 2>&1 | tee mining-network-logs/profile-directory.log
-          grep -F 'test result: ok. 3 passed; 0 failed; 0 ignored;' mining-network-logs/profile-directory.log
+          grep -F 'test result: ok. 4 passed; 0 failed; 0 ignored;' mining-network-logs/profile-directory.log
           cargo test --release --locked -p kaspad --lib pq_ -- --nocapture 2>&1 | tee mining-network-logs/profile-startup.log
           grep -F 'test result: ok. 8 passed; 0 failed; 0 ignored;' mining-network-logs/profile-startup.log
           cargo test --release --locked -p kaspad --lib --features devnet-prealloc args::pq_network_tests::pq_profile_rejects_preallocated_utxos -- --exact --nocapture 2>&1 | tee mining-network-logs/profile-prealloc.log

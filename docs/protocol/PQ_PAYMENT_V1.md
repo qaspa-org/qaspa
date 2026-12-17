@@ -1,11 +1,44 @@
 # Qaspa compact PQ payment v1
 
-**State:** implementation candidate for disposable `pq-devnet-1`, native Linux
-x86_64. This is the byte-level authority for bounded core PR #33. Defined,
-implemented and qualified are separate. Public launch, wallet recovery,
+**State:** implementation candidate for controlled `pq-devnet-1`, native Linux
+x86_64. This is the byte-level authority for the PQ payment signing format.
+Defined, implemented and qualified are separate. Public launch, wallet recovery,
 independent cryptographic approval and P0-15 release freeze remain separate.
 
-## P0-01/P0-02 intake and dispatch
+## Native payload extension — 13 December 2026
+
+The owner approved ordinary native transaction payloads before public launch.
+Admission contract **2** permits opaque payload bytes, including an empty payload,
+within the existing transaction and block resource limits. This changes the
+accepted transaction set; it does not enable arbitrary scripts, classical
+authorization, a token interpreter or execution of payload bytes.
+
+Signing format **v1**, its message domain/context, output/witness encoding, Chain
+ID and genesis remain unchanged. The existing preimage already encodes the
+payload length and bytes. Old empty-payload transactions and the frozen corpus
+retain exactly the same signing bytes and verification result. The u32 length
+field is checked before conversion; actual admission limits are much smaller
+and come from the existing mass rules, not a new independently chosen byte cap.
+
+`PQ_PAYMENT_CONTRACT_VERSION` identifies admission contract 2 in the existing
+P2P network identity and RPC payment-version check. Contract-1 nodes and clients
+must reject the new candidate at those boundaries: they would reject its
+payload-bearing blocks. Preserving genesis and signing bytes does not make a
+mixed-version network compatible. The persistent node marker also records
+admission contract 2: the new candidate refuses a contract-1 node database, and
+old binaries cannot reopen a contract-2 database. An existing pilot therefore
+cannot be upgraded merely by replacing binaries. Any state migration or import
+requires separate qualification; this implementation does not redeploy, reset
+or migrate that pilot. Qualification uses separate disposable candidate directories.
+No public network identity or generic activation framework is allocated here.
+
+Historical Core #33 and pilot receipts qualify their named contract-1 sources;
+they are not evidence for payload admission. The new candidate needs its own
+normal relay, accepted-block, retrieval and restart results. Payload availability
+after pruning depends on retained archival data; a signed commitment does not
+promise that every node keeps transaction bodies forever.
+
+## Historical P0-01/P0-02 intake and dispatch
 
 C/integration owns the contract; separate crypto, consensus and resource agents
 review implementation. They are not an independent assurance provider. Root
@@ -69,7 +102,8 @@ No full wallet, invoices, service DB, ASIC or public deployment is added.
 | Output | ScriptPublicKey version 1, commitment[32]; appended ScriptClass 6 |
 | Address | Bech32m HRP qaspa-dev1; data 03 followed by commitment[32]; length 70 |
 | Witness | Minimal push of signature[2420]+ALL01, then minimal push of public key[1312]; length 3739 |
-| Ordinary shape | Version 0/native/gas0/empty payload; 1–6 inputs and 1–2 outputs; sigops1/input |
+| Admission contract | 2; shared P2P/RPC identification, distinct from unchanged signing format v1 |
+| Ordinary shape | Version 0/native/gas0; arbitrary payload within existing mass limits; 1–6 inputs and 1–2 outputs; sigops1/input |
 | Chain ID | SHA-256 of ASCII Qaspa/pq-devnet-1/2026-12-06 |
 
 Chain ID is `3962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d`.
@@ -129,14 +163,17 @@ is in byte order; input and output groups repeat in transaction order.
 | Lock time | u64 | Exact transaction value |
 | Subnetwork | 20 bytes | Native, all zero bytes |
 | Gas | u64 | 0 |
-| Payload length, payload | u32, zero bytes | Length 0; empty payload |
+| Payload length, payload | u32, exact byte count | Checked length followed by the opaque payload bytes, including length 0 |
 
 Every input's outpoint, sequence, amount and authorization is included, even
 when another input is signed. Missing entries, zero chain identity, invalid
 selected input, unsupported shape or unsupported class return an error. Amount
 conservation, fee/dust, current acceptance, maturity and finality remain explicit
 resource/consensus checks. The helper does not acquire or authenticate a UTXO
-view. For N inputs and M outputs the message is `116 + 91*N + 46*M` bytes.
+view. For N inputs, M outputs and P payload bytes the message is
+`116 + 91*N + 46*M + P` bytes. Every input signature commits to all P bytes and
+their length. Changing, appending, truncating or clearing a nonempty payload
+requires a new transaction with new signatures.
 
 ### Witness, omissions and finalization
 
@@ -235,13 +272,18 @@ payment-key inventory recoverable from a master mnemonic.
 
 ## Exact size and provisional resource evidence
 
-The inherited deterministic size meter is `94 + 3791*N + 50*M` bytes for this
+The inherited deterministic size meter is `94 + 3791*N + 50*M + P` bytes for this
 shape. This is a mass-accounting size, not a gRPC, Borsh or network packet size:
 it includes a 32-byte payload-hash allowance and counts different fields than
 the full-hash preimage. Current development coefficients are one mass unit per
 metered byte, two per output-script byte including its two-byte version, 800
 per signature operation, and four transient mass units per metered byte. Their
 use does not qualify actual ML-DSA verification cost.
+
+The table below is the unchanged **empty-payload** baseline (`P = 0`). Each
+payload byte adds one metered byte, one compute mass unit and four transient
+mass units under the current development coefficients. Payload alone does not
+change storage mass; actual input/output values still do.
 
 | Inputs | Outputs | Message bytes/input | Metered bytes | Compute mass | Transient mass |
 |---:|---:|---:|---:|---:|---:|
@@ -256,6 +298,11 @@ current minimum relay rate, minimum fee equals compute mass in sompi, and the
 compact output dust boundary is 11,523 sompi. These are current code results,
 not final production fee policy. The normal 100,000 mass admission bound remains
 in place. Larger shapes fail this contract instead of being silently split.
+For example, with sufficient fee and unchanged values, the transient limit
+leaves at most 21,065 payload bytes in the 1-input/1-output shape and 2,060 in
+the 6-input/2-output shape. These are derived current-profile admission examples,
+not independent constants or promised public-network limits. Existing block
+budgets, fee policy and contextual checks also remain applicable.
 
 An explicit finite, nonnegative generator `fee_rate` is sompi per overall mass
 unit: `max(ceil(rate * max(compute, transient, storage)), minimum_relay_fee)`,
@@ -267,6 +314,11 @@ six-input bound, and reassesses storage after paying the fee. A bounded
 Absorbed dust change contributes to the fee once, including `ReceiverPays`;
 pending amount/fee/mass/change metadata and the finalized ID describe the same
 transaction. This accounting is not a new network fee-policy setting.
+Input selection, the final sweep fee and final assessment include the actual
+payload; intermediate relay pricing remains unchanged. The signer
+checks the existing full-witness resource shape before cryptographic signing,
+using internal fixed-size placeholders that are replaced before any successful
+return, then reassesses and verifies the actual signed result.
 
 `pq_payment_calibration` consumes the common corpus and times actual uncached
 VM verification, recording CPU, OS/architecture, toolchain, release mode,
@@ -285,6 +337,10 @@ Revision `pq-payment-v1-r1` is
 SHA-256 of exact UTF-8 file bytes, including final LF:
 `cb1d258df7d0ef05d2182e21b7bc8494078bfaecc9120e0bdfda1256df71edef`.
 The adjacent schema/README define fields, disposable seed provenance and checks.
+The corpus remains the historical empty-payload signing-format-v1 baseline;
+its digest and witnesses are not regenerated for admission contract 2. New
+payload framing, signature-mutation, resource-boundary and generator tests
+extend this baseline without relabelling the old evidence.
 All 16 frozen witnesses use the production hedged signer; no placeholder or
 funded secret is included. Python derives commitment/address/message/hash
 encodings independently; Rust consumers check cryptography and monetary APIs.
@@ -293,7 +349,7 @@ Regenerating randomized signatures requires a reviewed corpus/digest update.
 ### Public observation and integer transport
 
 `GetServerInfoResponse::verify_pq_identity` compares trusted expected chain ID,
-genesis and payment version 1 on the development profile, and rejects advertised
+genesis and admission contract version 2 on the development profile, and rejects advertised
 legacy monetary capabilities. Native response version 5 carries these fields;
 older responses decode them as absent and cannot qualify. `isSynced` is separate
 readiness information. It neither supplies identity nor proves the currentness
@@ -336,16 +392,26 @@ owned commitments, final resources and authorization before returning.
 
 ### Writer/API boundary for W
 
-API revision is payment contract v1: owned `PaymentKey` records enter
+API revision is admission contract 2 with unchanged signing format v1: owned `PaymentKey` records enter
 `PqPaymentSigner`; `SignerT::try_sign` returns a finalized complete transaction
 with recalculated fee/mass metadata. `MassCalculator::estimate_pq_transaction`
 accepts matching unsigned prevouts; `assess_pq_transaction` checks the signed
 shape. Neither submits nor establishes durable backup coverage.
 
+Payload construction is available through the existing native
+`GeneratorSettings::try_new_with_iterator` payload argument, `Generator` and
+`PqPaymentSigner`; submission and retrieval use existing transaction RPC fields.
+The inventory wallet's `pq_send`/`pq_send_all` and `pq send` CLI currently expose
+no payload argument and retain their empty-payload default. This increment adds
+no CLI flag or payment-intent storage migration and does not claim that the
+inventory wallet can prepare or resume a payload-bearing payment intent.
+
 The initial `generator.rs` handoff source blob is
 `522ebbaf5e06f2defb5b91092115d655c37b167b`. After this core slice its next writer
 is W under the shared-file plan; signer/mass primitives remain C-owned. Later
-generator changes must update this revision. `pending.rs` is unchanged by this
+generator changes must update this revision. The 13 December payload extension
+now carries the existing `final_transaction_payload` through PQ preflight,
+fee-based input selection and the finalized signed transaction. `pending.rs` is unchanged by this
 slice and stays W-owned. This records the interface and writer boundary, not
 consumer approval or completed H2/H3 joins.
 

@@ -310,7 +310,6 @@ impl MassCalculator {
         if tx.version != 0
             || tx.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_NATIVE
             || tx.gas != 0
-            || !tx.payload.is_empty()
             || !(1..=PQ_PAYMENT_MAX_INPUTS).contains(&tx.inputs.len())
             || !(1..=PQ_PAYMENT_MAX_OUTPUTS).contains(&tx.outputs.len())
         {
@@ -371,7 +370,6 @@ impl MassCalculator {
     pub fn estimate_pq_transaction(&self, tx: &Transaction, utxos: &[UtxoEntryReference]) -> Result<PqResourceAssessment> {
         if !(1..=PQ_PAYMENT_MAX_INPUTS).contains(&tx.inputs.len())
             || !(1..=PQ_PAYMENT_MAX_OUTPUTS).contains(&tx.outputs.len())
-            || !tx.payload.is_empty()
             || tx.inputs.len() != utxos.len()
             || tx.inputs.iter().zip(utxos).any(|(input, utxo)| {
                 !input.signature_script.is_empty() || input.previous_outpoint != utxo.utxo.outpoint.clone().into()

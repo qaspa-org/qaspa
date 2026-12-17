@@ -17,8 +17,10 @@ pub const PQ_PAYMENT_MESSAGE_DOMAIN: &[u8] = b"Qaspa/PQPayment/Message/v1\0";
 pub enum PqSigningError {
     #[error("PQ payment signing requires an explicit nonzero chain identity")]
     MissingChainIdentity,
-    #[error("PQ payments require version 0, native subnetwork, zero gas and empty payload")]
+    #[error("PQ payments require version 0, native subnetwork and zero gas")]
     UnsupportedTransaction,
+    #[error("PQ payload length does not fit its u32 signing-message field")]
+    PayloadLengthOverflow,
     #[error("unsupported PQ payment input/output count")]
     UnsupportedShape,
     #[error("PQ payment input index {0} is out of range")]
@@ -48,9 +50,10 @@ pub fn pq_payment_signing_message(
         return Err(PqSigningError::MissingChainIdentity);
     }
     let tx = transaction.tx();
-    if tx.version != 0 || !tx.subnetwork_id.is_native() || tx.gas != 0 || !tx.payload.is_empty() {
+    if tx.version != 0 || !tx.subnetwork_id.is_native() || tx.gas != 0 {
         return Err(PqSigningError::UnsupportedTransaction);
     }
+    let payload_length = u32::try_from(tx.payload.len()).map_err(|_| PqSigningError::PayloadLengthOverflow)?;
     if !(1..=PQ_PAYMENT_MAX_INPUTS).contains(&tx.inputs.len()) || !(1..=PQ_PAYMENT_MAX_OUTPUTS).contains(&tx.outputs.len()) {
         return Err(PqSigningError::UnsupportedShape);
     }
@@ -90,7 +93,7 @@ pub fn pq_payment_signing_message(
     message.extend_from_slice(&tx.lock_time.to_le_bytes());
     message.extend_from_slice(tx.subnetwork_id.as_ref());
     message.extend_from_slice(&tx.gas.to_le_bytes());
-    message.extend_from_slice(&(tx.payload.len() as u32).to_le_bytes());
+    message.extend_from_slice(&payload_length.to_le_bytes());
     message.extend_from_slice(&tx.payload);
     Ok(message)
 }
@@ -155,6 +158,25 @@ mod tests {
             assert_eq!(&encoded[66..68], &0u16.to_le_bytes());
             assert_eq!(&encoded[68..72], &(inputs as u32).to_le_bytes());
         }
+    }
+
+    #[test]
+    fn payload_bytes_and_length_are_bound_without_changing_empty_framing() {
+        let (mut tx, entries) = fixture(2, 2);
+        let empty = message(&tx, &entries);
+        assert_eq!(&empty[empty.len() - 4..], &0u32.to_le_bytes());
+        tx.payload = vec![0, 0xff, 0x80, 1];
+        let encoded = message(&tx, &entries);
+        assert_eq!(&encoded[..empty.len() - 4], &empty[..empty.len() - 4]);
+        assert_eq!(&encoded[empty.len() - 4..empty.len()], &4u32.to_le_bytes());
+        assert_eq!(&encoded[empty.len()..], &tx.payload);
+        assert_eq!(encoded.len(), empty.len() + tx.payload.len());
+        tx.payload[0] ^= 1;
+        assert_ne!(encoded, message(&tx, &entries));
+        tx.payload.pop();
+        assert_ne!(encoded, message(&tx, &entries));
+        tx.payload.clear();
+        assert_eq!(empty, message(&tx, &entries));
     }
 
     #[test]
@@ -236,7 +258,6 @@ mod tests {
         for mutate in [
             |t: &mut Transaction| t.version = 1,
             |t: &mut Transaction| t.gas = 1,
-            |t: &mut Transaction| t.payload.push(1),
             |t: &mut Transaction| t.subnetwork_id = SUBNETWORK_ID_COINBASE,
         ] {
             let mut changed = tx.clone();
