@@ -36,6 +36,8 @@ The product goals for Genesis v1 are:
 Performance is a product objective, not a claim. Publish measured throughput, latency, signature verification cost, resource use and network behavior only after reproducible benchmarks. Do not compare 2,080-byte Kaspa OTS primitive signatures against 3,739-byte Qaspa *full witnesses* without also counting Kaspa's redeem scripts, actual transaction wire bytes, CPU, mass and wallet recovery.
 
 ## 2. MVP boundary
+**Owner amendment, 13 December 2026:** qualify native 24-word PQ root recovery before monetary Mainnet; keep current Testnet/#90 independent and old random keys/backups usable. [PQ root wallet plan](execution/PQ_ROOT_WALLET_PLAN.md) refines existing D08–D10/RQ-13/G4. No consensus change or automatic Stage A expansion. Older random-only wording applies to the existing foundation/legacy profiles.
+
 
 ### Release sequence accepted on 5 December 2026
 

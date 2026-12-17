@@ -6,6 +6,8 @@
 
 **Current owner-approved scope / research reference (7 December 2026):** the [branch-local research impact matrix](../research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) marks **RQ-06 critical for actual durable H2/H4 key ownership**, and **RQ-13 high for choosing the final public wallet-backup design**. The accepted W0 approach remains independent random `ml-dsa-seed` v1 keys in verified backup-covered batches. An HD root→child derivation is **an unapproved alternative for study**, not a new KDF/signer requirement or reason to delay existing W1 atomic storage, W2 typed-key integration or current Wallet PR. The source of exact crypto/witness bytes remains Core's candidate [PQ_PAYMENT_V1.md](../../protocol/PQ_PAYMENT_V1.md), not these R&D notes. Separate local storage durability, key-set backup coverage and original signed-operation journals.
 
+**13 December owner follow-up:** [root wallet plan](PQ_ROOT_WALLET_PLAN.md) is a separate pre-Mainnet increment, not a prerequisite of current Testnet/#90. Preserve historical #58 scope and receipts below; no duplicate wallet engine.
+
 ## Goal and exact finish line
 
 Deliver one supported native Stage B wallet path that can safely create and own ordinary compact PQ payment keys, receive a real PQ reward/payment, send an ordinary PQ payment with correct change and fee, survive restart and uncertain submission, export and independently restore the covered keys into a clean profile, discover recovered funds and spend them again through the actual client path.

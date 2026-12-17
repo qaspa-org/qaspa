@@ -6,6 +6,8 @@
 
 **Read with:** [Phase 1](../phases/PHASE_1_PQ_WALLET.md), [Phase 4](../phases/PHASE_4_PRIVATE_RECEIVE.md), [decision register](../DECISION_REGISTER.md), [qualification](../QUALIFICATION_PLAN.md) and [upgrade compatibility](../UPGRADE_COMPATIBILITY.md).
 
+**13 December owner amendment:** [pre-Mainnet root wallet](../execution/PQ_ROOT_WALLET_PLAN.md) is approved in goal/timing; exact KDF, storage, discovery and continuation require qualification. The independent-key contract remains applicable to Testnet/legacy. Never relabel old random keys, weaken original retry guarantees or create another encrypted authority.
+
 ## 1. The implementation choice
 
 Keep the minimum authoritative ownership and operation state in the wallet's existing authenticated encrypted snapshot. Use its existing key/account abstractions and extend its versioned payload/cache together. Continue using the existing transaction-history store for derived history and presentation; it is not the sole authority for whether a key was exposed or a payment may have been broadcast.
