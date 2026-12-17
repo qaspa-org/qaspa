@@ -3,7 +3,7 @@
 //! `QASPA_TEST_DATABASE_URL=postgres://postgres:…@127.0.0.1:5432/postgres cargo test -p simply-kaspa-indexer -- --ignored`.
 mod common;
 
-use common::{TestDb, url_with_db};
+use common::{SCHEMA, TestDb, url_with_db};
 use simply_kaspa_indexer::markers;
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
@@ -75,26 +75,76 @@ async fn an_unmigrated_database_is_refused_without_creating_anything() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_schema_outside_the_known_range_is_refused() {
-    let old = TestDb::new(Some(3)).await;
+    let old = TestDb::new(Some(SCHEMA - 1)).await;
     let before = old.snapshot().await;
     let (code, log) = indexer(&old.url, &[], &[]);
-    assert!(code == 1 && log.contains("database schema version Some(3) < 4"), "{log}");
+    assert!(code == 1 && log.contains(&format!("database schema version Some({}) < {SCHEMA}", SCHEMA - 1)), "{log}");
     assert_eq!(old.snapshot().await, before);
     old.drop().await;
 
-    let newer = TestDb::new(Some(4)).await;
-    sqlx::query("INSERT INTO goose_db_version (version_id, is_applied) VALUES (5, true)").execute(&newer.pool).await.unwrap();
+    let newer = TestDb::current().await;
+    sqlx::query("INSERT INTO goose_db_version (version_id, is_applied) VALUES ($1, true)")
+        .bind(SCHEMA + 1)
+        .execute(&newer.pool)
+        .await
+        .unwrap();
     let before = newer.snapshot().await;
     let (code, log) = indexer(&newer.url, &[], &[]);
-    assert!(code == 1 && log.contains("database schema version 5 is newer than this indexer supports"), "{log}");
+    assert!(
+        code == 1 && log.contains(&format!("database schema version {} is newer than this indexer supports", SCHEMA + 1)),
+        "{log}"
+    );
     assert_eq!(newer.snapshot().await, before);
     newer.drop().await;
+}
+
+/// Migration 005 lifts the address length limit in the catalog: on a populated 004 database no table is rewritten
+/// (its relfilenode stays); only the two partial indexes whose predicate names `script_public_key_address` are
+/// rebuilt, as PostgreSQL does for any type change of a predicate column. Its Down refuses to narrow a column while a
+/// longer address is stored. Mutation: a rewriting USING expression (`USING address || ''`) fails it.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn the_address_migration_rewrites_nothing_and_its_down_never_truncates() {
+    let db = TestDb::new(Some(4)).await;
+    sqlx::raw_sql(
+        "INSERT INTO utxos (transaction_id, output_index, address, amount, script_public_key, script_type, block_daa_score) \
+         VALUES (repeat('a', 64), 0, 'qaspa-dev1short', 1, '\\x00', 'pubkey_mldsa', 1)",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let files = "SELECT c.relname::text, c.relfilenode::bigint FROM pg_class c \
+                 WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'i')";
+    let before: std::collections::BTreeMap<String, i64> =
+        sqlx::query_as(files).fetch_all(&db.pool).await.unwrap().into_iter().collect();
+    let migration = std::fs::read_to_string(format!("{}/005_unbounded_addresses.sql", common::MIGRATIONS)).unwrap();
+    let (up, down) = migration.split_once("-- +goose Down").unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(up.to_string())).execute(&db.pool).await.unwrap();
+    let after: std::collections::BTreeMap<String, i64> =
+        sqlx::query_as(files).fetch_all(&db.pool).await.unwrap().into_iter().collect();
+    let rebuilt: Vec<&str> = before.iter().filter(|(name, file)| after[*name] != **file).map(|(name, _)| name.as_str()).collect();
+    assert_eq!(rebuilt, ["idx_tx_outputs_address", "idx_tx_outputs_unspent"]);
+    let limits: Vec<Option<i32>> = sqlx::query_scalar(
+        "SELECT character_maximum_length FROM information_schema.columns WHERE table_schema = 'public' AND \
+         (table_name, column_name) IN (('blocks', 'miner_address'), ('tx_outputs', 'script_public_key_address'), \
+         ('utxos', 'address'), ('address_tx', 'address'))",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(limits, vec![None; 4]);
+
+    sqlx::query("UPDATE utxos SET address = repeat('q', 2119)").execute(&db.pool).await.unwrap();
+    let refused = sqlx::raw_sql(sqlx::AssertSqlSafe(down.to_string())).execute(&db.pool).await.unwrap_err();
+    assert!(refused.to_string().contains("value too long"), "{refused}");
+    assert_eq!(sqlx::query_scalar::<_, i32>("SELECT length(address) FROM utxos").fetch_one(&db.pool).await.unwrap(), 2119);
+    db.drop().await;
 }
 
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn upstream_destructive_flags_never_reach_the_database() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let before = db.snapshot().await;
     for flag in [
         &["--initialize-db"][..],
@@ -113,7 +163,7 @@ async fn upstream_destructive_flags_never_reach_the_database() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_a_disabled_projection_is_refused_before_anything_is_written() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let before = db.snapshot().await;
     for env in [[("ENABLE_UTXO_TABLE", "false")], [("ENABLE_ADDRESS_TX", "false")], [("ENABLE_STEALTH_INDEXING", "true")]] {
         let (code, log) = indexer(&db.url, &env, &[]);
@@ -127,7 +177,7 @@ async fn test_a_disabled_projection_is_refused_before_anything_is_written() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn the_log_names_host_and_database_but_never_the_password_of_any_role() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let (role, secret) = (format!("{}_rw", db.name), format!("N0t-In-Logs-{}", std::process::id()));
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE ROLE {role} LOGIN PASSWORD '{secret}'"))).execute(&db.pool).await.unwrap();
     let base = url_with_db(&db.url, "");
@@ -146,7 +196,7 @@ async fn the_log_names_host_and_database_but_never_the_password_of_any_role() {
         let (code, log) = indexer(&url, env, &[]);
         assert!(code == 0 && log.contains("nothing was indexed"), "{log}");
         assert!(log.contains(&format!("Connected to PostgreSQL {host}/{}", db.name)), "{log}");
-        assert!(log.contains("Database schema version 4."), "{log}");
+        assert!(log.contains(&format!("Database schema version {SCHEMA}.")), "{log}");
         assert!(!log.contains(&secret), "the password of role {role} is in the log:\n{log}");
     }
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP OWNED BY {role}; DROP ROLE {role}"))).execute(&db.pool).await.unwrap();
@@ -163,7 +213,7 @@ fn a_refused_configuration_names_no_credential() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn without_a_verified_node_nothing_is_written_and_sigterm_stops_the_wait() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let before = db.snapshot().await;
     let (code, log) = indexer(&db.url, &[("KASPAD_HOST_2", "127.0.0.1:2")], &[]);
     assert!(code == 0 && log.contains("Shutdown requested while no endpoint was usable; nothing was indexed."), "{log}");
@@ -202,7 +252,7 @@ async fn test_a_refused_start_mutates_nothing_before_the_binding_is_checked() {
             "The index is bound to expected Genesis abab",
         ),
     ] {
-        let db = TestDb::new(Some(4)).await;
+        let db = TestDb::current().await;
         common::set_vars(&db.pool, &vars).await;
         let before = db.snapshot().await;
         let (code, log) = indexer(&db.url, &[], &[]);
@@ -220,7 +270,7 @@ async fn test_a_refused_start_mutates_nothing_before_the_binding_is_checked() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn a_second_writer_process_is_refused_while_the_lock_is_held() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let mut holder = simply_kaspa_database::client::KaspaDbClient::new(&db.url, 2).await.unwrap();
     holder.hold_writer_lock().await.unwrap();
     let before = db.snapshot().await;
@@ -233,7 +283,7 @@ async fn a_second_writer_process_is_refused_while_the_lock_is_held() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn a_bound_index_without_a_verified_source_records_the_source_gap() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     common::set_vars(
         &db.pool,
         &[
@@ -271,7 +321,7 @@ async fn bind_kaspa_devnet(db: &TestDb) {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn a_bound_index_maps_its_stored_backlog_while_no_node_is_verified() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     bind_kaspa_devnet(&db).await;
     {
         let mut w = simply_kaspa_database::client::KaspaDbClient::new(&db.url, 2).await.unwrap();
@@ -294,7 +344,7 @@ async fn a_bound_index_maps_its_stored_backlog_while_no_node_is_verified() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn a_failed_mapper_ends_the_process_nonzero_while_it_waits_for_a_node() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     bind_kaspa_devnet(&db).await;
     common::set_vars(&db.pool, &[("last_id_counter_inputs", "x")]).await;
     let (code, log) = indexer_until(&db.url, &[], &[], &["never logged"]);

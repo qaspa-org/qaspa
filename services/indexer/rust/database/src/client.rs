@@ -11,7 +11,7 @@ use crate::failure::Failure;
 
 /// The Goose migrations (services/api/db/migrations) this writer is written against. Goose owns the schema: the
 /// writer only reads its version and refuses anything outside this range (F02; Python dbsession.require_schema).
-pub const SCHEMA_VERSIONS: std::ops::RangeInclusive<i64> = 4..=4;
+pub const SCHEMA_VERSIONS: std::ops::RangeInclusive<i64> = 5..=5;
 
 /// host, port and database of a PostgreSQL URL, never its user or password (F01, review X5/A5)
 pub fn describe_url(url: &str) -> String {
@@ -27,6 +27,10 @@ pub const WRITER_LOCK_ID: i64 = 0x7161737061_00;
 /// Every write transaction holds this shared until it ends; a new owner takes it exclusively once.
 #[allow(clippy::unusual_byte_groupings)]
 pub const WRITE_FENCE_ID: i64 = 0x7161737061_02;
+/// Orders a raw commit that lowers a stored `block_time` after an address-mapping pass that copied the old value: the
+/// mapper holds it for its whole pass, a raw commit takes it before it corrects `tx_id_address_mapping`.
+#[allow(clippy::unusual_byte_groupings)]
+pub const BLOCK_TIME_LOCK_ID: i64 = 0x7161737061_03;
 const OWNER_SQL: &str = "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
     WHERE l.locktype = 'advisory' AND l.granted AND l.pid = $1 AND (extract(epoch FROM a.backend_start) * 1000000)::bigint = $2 \
     AND ((l.classid::bigint << 32) | l.objid::bigint) = $3)";

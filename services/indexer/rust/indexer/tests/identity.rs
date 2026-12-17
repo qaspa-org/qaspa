@@ -19,7 +19,7 @@ async fn identity(db: &TestDb) -> Result<Option<ChainIdentity>, String> {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn an_empty_index_is_unbound_and_a_bound_one_continues_from_its_cursor() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     assert_eq!(identity(&db).await, Ok(None));
     set_vars(&db.pool, &[("network_name", "kaspa-devnet"), ("history_start_hash", GENESIS), ("history_from_genesis", "true")]).await;
     let start = ChainIdentity { network: "kaspa-devnet".into(), cursor: Hash::from_str(GENESIS).unwrap() };
@@ -32,7 +32,7 @@ async fn an_empty_index_is_unbound_and_a_bound_one_continues_from_its_cursor() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_unbound_observed_data_is_not_a_fresh_index() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     insert_block(&db.pool, CURSOR, 50).await;
     let err = identity(&db).await.unwrap_err();
     assert!(err.contains("Unbound existing index"), "{err}");
@@ -49,14 +49,14 @@ async fn test_legacy_partial_index_without_expected_genesis_fails_closed() {
         (&[("expected_genesis_hash", GENESIS), ("vspc_last_start_hash", "")], "Incomplete legacy index identity"),
         (&[("expected_genesis_hash", GENESIS), ("vspc_last_start_hash", "not-a-hash")], "Invalid stored cursor"),
     ] {
-        let db = TestDb::new(Some(4)).await;
+        let db = TestDb::current().await;
         set_vars(&db.pool, &partial).await;
         set_vars(&db.pool, extra).await;
         let err = identity(&db).await.unwrap_err();
         assert!(err.contains(reason), "{extra:?}: {err}");
         db.drop().await;
     }
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     set_vars(&db.pool, &[("network_name", "kaspa-devnet")]).await;
     assert!(identity(&db).await.unwrap_err().contains("Incomplete legacy index identity"));
     db.drop().await;
@@ -65,7 +65,7 @@ async fn test_legacy_partial_index_without_expected_genesis_fails_closed() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn a_metadata_read_error_is_an_error_never_an_unbound_index() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     sqlx::raw_sql("DROP TABLE vars").execute(&db.pool).await.unwrap();
     let err = identity(&db).await.unwrap_err();
     assert!(err.contains("index metadata cannot be read"), "{err}");
@@ -77,7 +77,7 @@ async fn a_metadata_read_error_is_an_error_never_an_unbound_index() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn the_anchor_carries_the_stored_daa_of_the_cursor() {
-    let db = TestDb::new(Some(4)).await;
+    let db = TestDb::current().await;
     let anchors = DbAnchors(KaspaDbClient::new(&db.url, 2).await.unwrap());
     assert!(anchors.anchor().await.unwrap().is_none());
     set_vars(&db.pool, &[("network_name", "kaspa-devnet"), ("history_start_hash", GENESIS), ("history_from_genesis", "true")]).await;
