@@ -181,7 +181,8 @@ fn delete_v5_relation_ranges(consensus_db: &kaspa_database::prelude::DB, max_blo
 }
 
 /// The operator declined an interactive startup confirmation, or it could not be read. The declined operation was not
-/// performed; an earlier step that was confirmed separately (for example a DB version upgrade) may already be persisted.
+/// performed; an earlier step that was confirmed separately (for example a DB version upgrade) may already be
+/// persisted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartupRefused(pub String);
 
