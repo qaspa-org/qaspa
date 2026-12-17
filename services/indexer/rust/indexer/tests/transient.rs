@@ -9,12 +9,17 @@ use common::chain::{block, h, hex_of, origin, tx};
 use common::plan::*;
 use kaspa_rpc_core::{GetBlocksResponse, RpcHash};
 use simply_kaspa_database::client::KaspaDbClient;
+use simply_kaspa_database::failure::Failure;
 use simply_kaspa_indexer::blocks::fetch_blocks::{RawError, RawSource, RawTiming, RawWalk, SourceLost, run_raw};
 use simply_kaspa_indexer::recovery::Retry;
 use simply_kaspa_indexer::virtual_chain::process_virtual_chain::run_acceptance;
 use simply_kaspa_signal::signal_handler::SignalHandler;
+use sqlx::Connection;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
@@ -120,6 +125,95 @@ async fn an_invariant_violation_ends_acceptance_without_writing() {
     assert!(ended(task).await.contains("injected"));
     assert_eq!(state(&db).await.cursor, None);
     db.drop().await;
+}
+
+/// A TCP relay to the database server of `url` (returned: the same URL through the relay). While the flag is set,
+/// every client message waits `STALL` before it is passed on: a client that stalls between the statements of a
+/// transaction, as a frozen or starved process does. Server messages pass at once.
+async fn stalling_relay(url: &str) -> (String, Arc<AtomicBool>) {
+    let (scheme, rest) = url.split_once("://").unwrap();
+    let (user, rest) = rest.rsplit_once('@').map_or(("", rest), |(u, r)| (u, r));
+    let (server, path) = rest.split_once('/').unwrap();
+    let server = server.to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = listener.local_addr().unwrap();
+    let stalling = Arc::new(AtomicBool::new(false));
+    let flag = stalling.clone();
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let (server, flag) = (TcpStream::connect(&server).await.unwrap(), flag.clone());
+            let ((mut client_rx, mut client_tx), (mut server_rx, mut server_tx)) = (client.into_split(), server.into_split());
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 64 << 10];
+                while let Ok(n @ 1..) = client_rx.read(&mut buf).await {
+                    if flag.load(Ordering::SeqCst) {
+                        tokio::time::sleep(STALL).await;
+                    }
+                    if server_tx.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            tokio::spawn(async move { tokio::io::copy(&mut server_rx, &mut client_tx).await });
+        }
+    });
+    let at = if user.is_empty() { String::new() } else { format!("{user}@") };
+    (format!("{scheme}://{at}{relay}/{path}"), stalling)
+}
+
+const STALL: Duration = Duration::from_millis(50);
+/// For the rest of the transaction: the server ends the session once the client stalls between two statements.
+const IDLE_TIMEOUT: &str = "PERFORM set_config('idle_in_transaction_session_timeout', '10ms', true)";
+
+/// Review 17 December 2026: the server ending a session for idling in a transaction (SQLSTATE 25P03,
+/// `idle_in_transaction_session_timeout` of `SESSION_TIMEOUTS`) is a stalled process, not an invariant violation.
+/// The timeout really expires here: the client stalls between statements through a relay. Mutation M-G8.c (25P03
+/// not transient) fails both parts.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn a_transaction_the_server_ended_for_idling_is_retried_from_the_durable_cursor() {
+    let (clean_db, cw) = bound().await;
+    ingest(&cw, &[B1, B2, B3, B4]).await;
+    let (task, _) = acceptance(&cw);
+    until_cursor(&clean_db, B4, &task).await;
+    task.abort();
+    let clean = state(&clean_db).await;
+
+    let db = TestDb::current().await;
+    bind(&db).await;
+    let (url, stalling) = stalling_relay(&db.url).await;
+
+    // the error the server ends such a session with, and its class
+    let mut c = sqlx::PgConnection::connect(&url).await.unwrap();
+    let mut tx = c.begin().await.unwrap();
+    sqlx::query("SELECT set_config('idle_in_transaction_session_timeout', '10ms', true)").execute(&mut *tx).await.unwrap();
+    stalling.store(true, Ordering::SeqCst);
+    let e = sqlx::query("SELECT 1").execute(&mut *tx).await.unwrap_err();
+    stalling.store(false, Ordering::SeqCst);
+    assert_eq!(e.as_database_error().and_then(|d| d.code()).as_deref(), Some("25P03"), "{e}");
+    assert!(Failure::sql("write", e).transient);
+    drop(tx);
+    drop(c);
+
+    // inside a write unit: acceptance retries it and applies the chain once
+    let mut w = KaspaDbClient::new(&url, 4).await.unwrap();
+    w.hold_writer_lock().await.unwrap();
+    ingest(&w, &[B1, B2, B3, B4]).await;
+    inject(&db, "vars", CURSOR_WRITE, &[(1, IDLE_TIMEOUT)]).await;
+    stalling.store(true, Ordering::SeqCst);
+    let (task, _) = acceptance(&w);
+    let t = Instant::now();
+    while cursor(&db).await != hex_of(B4) {
+        assert!(!task.is_finished(), "acceptance ended: {}", ended(task).await);
+        assert!(t.elapsed() < Duration::from_secs(60), "the cursor did not reach B4");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(fired(&db).await >= 2, "the unit whose session ended was applied again");
+    assert!(!task.is_finished(), "a transient failure must not end acceptance");
+    assert_eq!(state(&db).await, clean, "nothing of the ended unit was kept; the retry applied it once");
+    task.abort();
+    db.drop().await;
+    clean_db.drop().await;
 }
 
 async fn terminate(db: &TestDb, pid: i32) {
