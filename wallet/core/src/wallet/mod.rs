@@ -1704,7 +1704,7 @@ impl Wallet {
     }
 
     /// [`live_delegations`] under `anchor`, judged against the node's current DAA score.
-    fn live_delegations_for_anchor(&self, anchor: &[u8; 32]) -> Vec<DelegationId> {
+    fn live_delegations_for_anchor(&self, anchor: &[u8; 32]) -> LiveDelegations {
         live_delegations(self.delegation_store().by_anchor(anchor), self.current_daa_score())
     }
 
@@ -1756,13 +1756,16 @@ impl Wallet {
         // The old seed and public key are overwritten below and not kept, so after this point nothing can sign a
         // revocation for a delegation under the old anchor. Refuse while any of them may still be in force (#76).
         if *new_anchor.as_bytes() != old_anchor {
-            let live = self.live_delegations_for_anchor(&old_anchor);
+            let LiveDelegations { live, revoke } = self.live_delegations_for_anchor(&old_anchor);
             if !live.is_empty() {
-                let ids = live.iter().map(|id| id.0.to_string()).collect::<Vec<_>>().join(", ");
+                let list = |ids: &[DelegationId]| ids.iter().map(|id| id.0.to_string()).collect::<Vec<_>>().join(", ");
                 return Err(Error::Custom(format!(
-                    "master rotation refused: {} delegation(s) under the current master anchor may still be in force (ids {ids}); \
-                     revoke them, or wait until their valid_until_daa has passed with the wallet connected to a node, then rotate",
-                    live.len()
+                    "master rotation refused: {} delegation(s) under the current master anchor may still be in force (ids {}); \
+                     revoke the newest delegation of each of their accounts (ids {}), or wait until every one of them has \
+                     passed its valid_until_daa with the wallet connected to a node, then rotate",
+                    live.len(),
+                    list(&live),
+                    list(&revoke)
                 )));
             }
         }
@@ -1800,14 +1803,18 @@ impl Wallet {
             account_payload,
         )?;
 
-        // A loaded object keeps the old anchor, public key and possibly an unlocked keypair. Lock and stop it before the
-        // key material changes: from here on it is out of `active_accounts` and cannot be resolved to sign again.
-        let loaded = self.active_accounts().get(account_id);
-        let was_selected = self.inner.selected_account.lock().unwrap().as_ref().is_some_and(|account| account.id() == account_id);
-        if let Some(old) = &loaded {
+        // An object in memory keeps the old anchor, public key and possibly an unlocked keypair. It can be running (in
+        // `active_accounts`) or only selected: a selected account that was stopped is no longer in `active_accounts` but
+        // still reachable through the selection. Lock every such object before the key material changes, and stop the
+        // running one, so neither can sign again.
+        let running = self.active_accounts().get(account_id);
+        let selected = self.inner.selected_account.lock().unwrap().clone().filter(|account| account.id() == account_id);
+        for old in running.iter().chain(selected.iter()) {
             if let Ok(old_master) = old.clone().downcast_arc::<MldsaMasterAccount>() {
                 old_master.lock().await;
             }
+        }
+        if let Some(old) = &running {
             old.clone().stop().await?;
         }
 
@@ -1815,17 +1822,25 @@ impl Wallet {
         account_store.store_single(&updated_account_storage, None).await?;
         self.inner.store.commit(wallet_secret).await?;
 
-        // Replace it with an object loaded from the committed record, in the same state: selected, running or neither.
-        // If that fails the old object stays locked and stopped; the rotation is committed and a reopen loads it.
-        if loaded.is_some() || was_selected {
+        // Replace it with an object loaded from the committed record, in the same state: running, selected, both or
+        // neither. A selected master that was stopped stays stopped. If that fails the old objects stay locked (and
+        // stopped); the rotation is committed and a reopen loads it.
+        if running.is_some() || selected.is_some() {
             let replaced = async {
                 let (stored, meta) = account_store.load_single(account_id).await?.ok_or(Error::AccountNotFound(*account_id))?;
                 let replacement = try_load_account(self, stored, meta).await?;
-                if was_selected { self.select(Some(&replacement)).await } else { replacement.start().await }
+                match (running.is_some(), selected.is_some()) {
+                    (true, true) => self.select(Some(&replacement)).await,
+                    (true, false) => replacement.start().await,
+                    _ => {
+                        *self.inner.selected_account.lock().unwrap() = Some(replacement);
+                        Ok(())
+                    }
+                }
             }
             .await;
             if let Err(err) = replaced {
-                if was_selected {
+                if selected.is_some() {
                     *self.inner.selected_account.lock().unwrap() = None;
                 }
                 return Err(Error::Custom(format!(
@@ -3208,32 +3223,55 @@ fn ensure_response_versions(response: &MasterDelegationResponseBodyV1) -> Result
     Ok(())
 }
 
-/// Delegations of one master anchor that may still be in force: for each delegated account its newest record (highest
-/// nonce; a revocation is a newer record) is `Active` and its `valid_until_daa` is not known to have passed. Expiry is
-/// judged only against a known current DAA score: without one, a finite delegation still counts. Nothing in the wallet
-/// moves records to `Expired`, so a delegation ends either by a `Revoked`/`Expired` record or by a passed
-/// `valid_until_daa`. Sorted by id.
-pub(crate) fn live_delegations(records: Vec<(DelegationId, DelegationRecordV1)>, current_daa: Option<u64>) -> Vec<DelegationId> {
-    let mut newest: HashMap<AccountId, (DelegationId, DelegationRecordV1)> = HashMap::new();
+/// Delegations of one master anchor that may still be accepted, and what to revoke to end them.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct LiveDelegations {
+    /// Every `Active` record that may still be in force, sorted by id.
+    pub live: Vec<DelegationId>,
+    /// The newest record of each account with a live record, sorted by id: revoking it writes a `Revoked` record with a
+    /// higher nonce than all of that account's records (revoking an older one is refused as a stale nonce).
+    pub revoke: Vec<DelegationId>,
+}
+
+/// Which delegations of one master anchor may still be accepted (#76). A consumer may select any `Active` record, not
+/// only the newest one (`select_active` picks the highest-nonce `Active` record whatever came after it), so a newer
+/// `Active` record does not retire an older one. An `Active` record ends only when
+/// - a `Revoked` record of the same account has a higher nonce, or
+/// - its `valid_until_daa` is known to have passed: judged only against a known current DAA score, so without one a
+///   finite delegation still counts.
+///
+/// Nothing in the wallet moves records to `Expired`.
+pub(crate) fn live_delegations(records: Vec<(DelegationId, DelegationRecordV1)>, current_daa: Option<u64>) -> LiveDelegations {
+    let mut by_account: HashMap<AccountId, Vec<(DelegationId, DelegationRecordV1)>> = HashMap::new();
     for (id, record) in records {
-        match newest.get(&record.account_id) {
-            Some((_, kept)) if kept.nonce >= record.nonce => {}
-            _ => {
-                newest.insert(record.account_id, (id, record));
-            }
+        by_account.entry(record.account_id).or_default().push((id, record));
+    }
+    let mut result = LiveDelegations::default();
+    for records in by_account.into_values() {
+        let revoked_above = records
+            .iter()
+            .filter(|(_, record)| matches!(record.status, DelegationStatus::Revoked { .. }))
+            .map(|(_, record)| record.nonce)
+            .max();
+        let live = records
+            .iter()
+            .filter(|(_, record)| matches!(record.status, DelegationStatus::Active))
+            .filter(|(_, record)| revoked_above.is_none_or(|revoked| record.nonce > revoked))
+            .filter(|(_, record)| match (record.valid_until_daa, current_daa) {
+                (Some(until), Some(now)) => now <= until,
+                _ => true,
+            })
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        if !live.is_empty() {
+            result.live.extend(live);
+            let (newest, _) = records.iter().max_by_key(|(_, record)| record.nonce).expect("an account with a live record");
+            result.revoke.push(*newest);
         }
     }
-    let mut live = newest
-        .into_values()
-        .filter(|(_, record)| matches!(record.status, DelegationStatus::Active))
-        .filter(|(_, record)| match (record.valid_until_daa, current_daa) {
-            (Some(until), Some(now)) => now <= until,
-            _ => true,
-        })
-        .map(|(id, _)| id)
-        .collect::<Vec<_>>();
-    live.sort_by_key(|id| id.0);
-    live
+    result.live.sort_by_key(|id| id.0);
+    result.revoke.sort_by_key(|id| id.0);
+    result
 }
 
 // fn decrypt_mnemonic<T: AsRef<[u8]>>(

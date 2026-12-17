@@ -5,7 +5,7 @@
 //! be in force, replaces a loaded master object with one loaded from the committed record, and serializes rotation with
 //! issuance, offline signing, apply and revocation through the wallet guard.
 
-use crate::account::delegation::{DelegationId, DelegationRecordV1, DelegationStatus, verify_against_anchor};
+use crate::account::delegation::{DelegationId, DelegationRecordV1, DelegationStatus, delegation_message_hash, verify_against_anchor};
 use crate::account::variants::mldsa_master::{MasterSignDomain, MldsaMasterAccount};
 use crate::api::traits::WalletApi;
 use crate::encryption::{EncryptionKind, encrypt_xchacha20poly1305};
@@ -125,7 +125,7 @@ async fn rotation_waits_for_an_active_delegation_without_expiry_which_stays_revo
     let new_seed = master_seed(1);
     let err = f.wallet.rotate_master_account(&secret, &f.master_id, None, Some(new_seed.clone())).await.expect_err("refused");
     assert!(err.to_string().contains("master rotation refused"), "{err}");
-    assert!(err.to_string().contains(&format!("ids {}", delegation.0)), "{err}");
+    assert!(err.to_string().contains(&format!("in force (ids {})", delegation.0)), "{err}");
     assert_eq!(stored_anchor(&f.wallet, &f.master_id).await, *f.anchor.as_bytes(), "nothing was rotated");
     assert_eq!(loaded_master(&f.wallet, &f.master_id).anchor(), &f.anchor, "the loaded master is untouched");
 
@@ -253,26 +253,99 @@ async fn concurrent_rotation_and_revocation_serialize() {
     println!("revoke then rotate: {}, rotate refused first: {}", orders[0], orders[1]);
 }
 
-/// The rule itself: per account only the newest record counts, and a finite delegation ends only when a known current
-/// DAA score is past its `valid_until_daa`.
+/// #112 review: a grant without expiry followed by a finite one. The older grant keeps rotation refused; it cannot be
+/// revoked by its own id (its nonce is no longer the account's newest), so the error names the newest record, and
+/// revoking that ends both and lets the rotation through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_grant_without_expiry_blocks_rotation_until_the_newest_record_is_revoked() {
+    let f = populate(create_wallet(Wallet::resident_store().unwrap()).await).await;
+    let secret = secret();
+    let unbounded = f.wallet.link_stealth_to_master(&secret, f.stealth_id, *f.anchor.as_bytes(), 0, None).await.expect("link");
+    // A finite grant needs the node's DAA score to issue, so the second grant is written as the wallet would: the next
+    // nonce of the account, signed by the same master.
+    let mut record = f.wallet.delegation_store().by_id(unbounded).expect("first grant");
+    record.nonce += 1;
+    record.valid_until_daa = Some(10);
+    record.signature.clear();
+    let hash = delegation_message_hash(&record).expect("hash");
+    record.signature = loaded_master(&f.wallet, &f.master_id).sign_delegation_hash(&hash).await.expect("sign").as_bytes().to_vec();
+    let finite = f.wallet.delegation_store().upsert(record, None).expect("second grant");
+    assert_ne!(unbounded, finite);
+
+    let new_seed = master_seed(1);
+    let err = f.wallet.rotate_master_account(&secret, &f.master_id, None, Some(new_seed.clone())).await.expect_err("refused");
+    let err = err.to_string();
+    assert!(err.contains(&format!("may still be in force (ids {}, {})", unbounded.0, finite.0)), "{err}");
+    assert!(err.contains(&format!("of their accounts (ids {})", finite.0)), "{err}");
+
+    assert!(f.wallet.revoke_delegation(&secret, unbounded).await.is_err(), "the older record's nonce is stale");
+    f.wallet.revoke_delegation(&secret, finite).await.expect("revoke the newest record");
+    f.wallet.rotate_master_account(&secret, &f.master_id, None, Some(new_seed.clone())).await.expect("rotation after revoke");
+    assert_eq!(stored_anchor(&f.wallet, &f.master_id).await, *anchor_of(&new_seed, MlDsaLevel::Level2).0.as_bytes());
+}
+
+/// #112 review: a selected master that was stopped is no longer in `active_accounts` but is still reachable through the
+/// selection. Rotation locks it, replaces the selection with the rotated master and keeps it stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_selected_but_stopped_master_is_locked_replaced_and_stays_stopped() {
+    let f = populate(create_wallet(Wallet::resident_store().unwrap()).await).await;
+    let old = loaded_master(&f.wallet, &f.master_id);
+    f.wallet.select(Some(&old.clone().as_dyn_arc())).await.expect("select");
+    old.clone().as_dyn_arc().stop().await.expect("stop");
+    assert!(f.wallet.active_accounts().get(&f.master_id).is_none(), "stopped");
+    old.sign_message(&MasterSignDomain::AnchorExport, b"before").await.expect("still unlocked while stopped");
+
+    let new_seed = master_seed(1);
+    f.wallet.rotate_master_account(&secret(), &f.master_id, None, Some(new_seed.clone())).await.expect("rotate");
+
+    assert!(old.sign_message(&MasterSignDomain::AnchorExport, b"after").await.is_err(), "the old object is locked");
+    assert!(f.wallet.active_accounts().get(&f.master_id).is_none(), "the replacement is not started");
+    let selected = f.wallet.account().expect("selected").downcast_arc::<MldsaMasterAccount>().expect("master");
+    assert!(!Arc::ptr_eq(&selected, &old), "the selection was replaced");
+    assert_eq!(selected.anchor(), &anchor_of(&new_seed, MlDsaLevel::Level2).0);
+}
+
+/// The rule itself. A consumer may select any `Active` record, so a newer `Active` record does not retire an older one;
+/// only a `Revoked` record with a higher nonce of the same account, or a known DAA score past `valid_until_daa`, does.
+/// `revoke` names the newest record of each blocking account, the one a revocation must be issued for.
 #[test]
-fn live_delegations_judges_expiry_only_against_a_known_daa_score() {
+fn live_delegations_counts_every_active_record_a_consumer_may_still_select() {
     let record = |account: u64, nonce: u64, until: Option<u64>, status: DelegationStatus| {
         let id = AccountId(kaspa_hashes::Hash::from_u64_word(account));
         let mut r = DelegationRecordV1::new(MlDsaLevel::Level2, [7; 32], id, [0; 32], [0; 32], 0, until, nonce, status);
         r.signature = vec![1];
         r
     };
+    let ids = |ids: &[u64]| ids.iter().map(|id| DelegationId(*id)).collect::<Vec<_>>();
     let records = vec![
+        // account 1: one grant without expiry
         (DelegationId(1), record(1, 1, None, DelegationStatus::Active)),
+        // account 2: one finite grant
         (DelegationId(2), record(2, 1, Some(100), DelegationStatus::Active)),
+        // account 3: a grant, then its revocation
         (DelegationId(3), record(3, 1, None, DelegationStatus::Active)),
         (DelegationId(4), record(3, 2, None, DelegationStatus::Revoked { revoked_daa: 5 })),
+        // account 4: only an expired record
         (DelegationId(5), record(4, 1, Some(50), DelegationStatus::Expired { expired_daa: 50 })),
+        // account 5: a revocation, then a new grant above it
         (DelegationId(6), record(5, 2, None, DelegationStatus::Active)),
         (DelegationId(7), record(5, 1, None, DelegationStatus::Revoked { revoked_daa: 1 })),
+        // account 6 (#112 review): a grant without expiry, then a finite one that expires first
+        (DelegationId(8), record(6, 1, None, DelegationStatus::Active)),
+        (DelegationId(9), record(6, 2, Some(100), DelegationStatus::Active)),
     ];
-    assert_eq!(live_delegations(records.clone(), None), vec![DelegationId(1), DelegationId(2), DelegationId(6)]);
-    assert_eq!(live_delegations(records.clone(), Some(100)), vec![DelegationId(1), DelegationId(2), DelegationId(6)]);
-    assert_eq!(live_delegations(records, Some(101)), vec![DelegationId(1), DelegationId(6)]);
+    let unknown = live_delegations(records.clone(), None);
+    assert_eq!(unknown.live, ids(&[1, 2, 6, 8, 9]));
+    assert_eq!(unknown.revoke, ids(&[1, 2, 6, 9]));
+    assert_eq!(live_delegations(records.clone(), Some(100)).live, ids(&[1, 2, 6, 8, 9]));
+
+    // once the finite grants have expired, account 6's older grant without expiry still blocks, and is ended by
+    // revoking account 6's newest record
+    let expired = live_delegations(records.clone(), Some(101));
+    assert_eq!(expired.live, ids(&[1, 6, 8]));
+    assert_eq!(expired.revoke, ids(&[1, 6, 9]));
+
+    let mut revoked = records;
+    revoked.push((DelegationId(10), record(6, 3, Some(100), DelegationStatus::Revoked { revoked_daa: 90 })));
+    assert_eq!(live_delegations(revoked, Some(101)).live, ids(&[1, 6]));
 }
