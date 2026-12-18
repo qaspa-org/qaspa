@@ -10,7 +10,7 @@
 |---|---|---:|---:|
 | Logical structure | Canonical binary Patricia tree (the T family). Not MuHash, ECMH, LtHash, QuHash or an append-only (QMDB-style) log | 8 | 7 |
 | Width | **Keep 256 bits (T32)** and state the system level honestly. Widening only the root does not raise system security; the ASIC-compatible PoW binds every header through a 32-byte pre-PoW hash | 7 | 7 |
-| Performance | T32 is materially slower than MuHash today; treat it as an engineering problem with a measured plan before freeze, not as solved | 7 | 6 |
+| Performance | **Superseded by §8:** a prototype of a new physical design (flat UTXO store as authority, upper tree as an in-memory rebuildable cache) is 10–20× faster than the current store and matches the reference root | 8 | 7 |
 | IBD | Keep the tree at the pruning point so snapshot chunks can be verified with range proofs (protocol decision, not consensus) | 8 | 6 |
 | Fallback | QuHash at 384 bits only if the tree cannot meet the budget at 10^8 UTXOs after the engineering plan | 7 | 5 |
 
@@ -110,3 +110,155 @@ Estimated changed lines for the storage redesign: 1,500–3,000 including tests 
 4. Reorg at depth 10^3, 10^4 and finality with one tree.
 5. Chunked snapshot with range proofs: bandwidth overhead and detection latency.
 6. If the tree fails the budget after redesign: a native QuHash-384 implementation on the same workloads.
+
+## 8. Follow-up later on 18 Dec 2026 — physical design v2 (measured prototype)
+
+The owner asked for a deeper, critical look at the tree's performance.
+
+Evidence base for this section:
+- a code audit of the hot path;
+- microbenchmarks of the current store;
+- a working prototype of an alternative physical layout;
+- an adversarial critique of that layout;
+- a precise integration map with line counts;
+- prior art (Reth, Erigon, Solana, Bitcoin Core).
+
+Measurements: Apple M1 Max, single thread unless stated, warm OS cache, `ConnBuilder` defaults. Scratch crates are not committed. Treat the figures as relative; the CI runners are Linux x86_64 with 4 vCPU.
+
+### 8.1 Why the current store is slow
+
+| Measurement (current RocksDB node store, #90) | Value |
+|---|---|
+| Cost per UTXO change, N = 10^5 / 10^6 | 270 / 620 µs |
+| Cost per UTXO change, block with a single change | 914 µs |
+| Throughput, N = 10^6 | ≈ 1,600 changes/s |
+| Share of time in RocksDB / in BLAKE2b | ≈ 90% / ≈ 5–8% |
+| Key reads / key writes per change (N = 10^6) | ≈ 58 / ≈ 63 |
+| Bytes written per change (WAL + flush + compaction) | ≈ 16 KB |
+| Block-cache misses per change, N = 10^5 → 10^6 | 2.7 → 39 |
+| Same tree in memory (HashMap) | 30–48 µs |
+| Full rebuild (`root_from_sorted_entries`) | 0.66 µs per entry, linear |
+
+Causes found in the code:
+- nodes keyed by hash, with refcounts stored inside the node (neighbours are rewritten in full);
+- no node cache, by design;
+- double hash verification on every read;
+- an existential `get` without a bloom filter;
+- GC-queue seeks over tombstones on every transaction;
+- the pruning processor replays every chain block.
+
+**DoS consequence.**
+- Full blocks of the current #90 shape can carry ≈ 3,750 UTXO changes per second at 10 BPS.
+- The current store sustains ≈ 1,600 per second at 10^6 UTXOs.
+- An attacker paying for full blocks could therefore make T32 nodes fall behind. MuHash does not have this problem.
+
+### 8.2 Design v2: flat store as authority, upper tree as a rebuildable cache
+
+Consensus is unchanged: the root is byte-identical.
+
+1. **The existing flat UTXO store is the only authority.** Its key order equals the tree key order (`utxo_set.rs:75`; tested at `utxo_set.rs:197-210`, including index boundaries).
+2. **Only Patricia nodes whose subtree has more than S leaves live in memory** (S = 16–32).
+   - Hashes of small subtrees are recomputed from one range of the flat store merged with an ordered (BTreeMap) block overlay.
+   - Optionally, the leaf hash is cached inside the flat record: +32 bytes per UTXO; it saves ≈ 9 µs per change.
+3. **No persistent node store.** `utxo_tree.rs` (712 lines), refcounts, GC, root owners and pruning replay are deleted.
+4. **The tree follows `diff_point` during sink search**, with a per-block overlay that is committed or aborted. A block with a bad commitment never mutates the tree. Immutable `Arc` nodes would give O(1) snapshots and aborts.
+5. **Reorg.** The tree rolls back through the existing reverse `UtxoDiffs`. Diffs are kept to pruning depth (≥ 1,080,000), which is deeper than finality (432,000). Above a threshold the tree is fully rebuilt instead.
+6. **Start, crash, IBD import and pruning-proof application** invalidate the tree and trigger a full rebuild from the flat store.
+
+### 8.3 Prototype results (S = 32, leaf-hash cache on)
+
+| N | µs per change, B = 1 / 10 / 100 / 1000 | Flat store alone (B = 1000) | Changes/s (single thread) |
+|---|---|---|---|
+| 10^5 | 23.4 / 21.0 / 28.6 / 25.4 | 1.1 µs | ≈ 35–48 k |
+| 10^6 | 34.7 / 27.5 / 28.5 / 26.9 | 1.2 µs | ≈ 29–37 k |
+| 10^7 | 45.1 / 34.7 / 31.9 / 26.3 | 1.05 µs | ≈ 22–38 k |
+
+| Other result | Value |
+|---|---|
+| Correctness | Root equal to `root_from_sorted_entries` after every block in 3 × 10^4 small-N blocks (S = 4/16/32, prefixes of 24/48 bits, combs, bursts) and in 300 blocks of ≈ 1,000 changes at N = 10^6; also equal at 10^5, 10^6 and 10^7 after all runs |
+| In-memory nodes | 1.4–1.6·N/S. At 10^7 and S = 32: 478k nodes, ≈ 73 MB at 160 B per node |
+| Worst cases at N = 10^6 | Scattered random block of 4,200 changes: 27.4 µs per change (≈ 36.5 k/s). Hot 48-bit region: 3.6–15.4 µs per change |
+| Full rebuild from the flat store, 10^7 | 5.4 s single thread; 0.93 s on 8 threads |
+| BLAKE2b with personalization instead of key | Leaf 337 → 149 ns, branch 280 → 148 ns. Saves 15–24% per change and about half of rebuild hashing. This changes the consensus hash definition, so it must be decided before genesis. |
+
+Compared with the current store this is 10–20× faster per change, and the 914 µs single-change block drops to 45 µs.
+- Full-block load at the #90 shape (≈ 3,750 changes/s): sustained with 7–10× headroom on one thread.
+- Worst case with groups and a Kaspa-density floor (≈ 42,000 changes/s at 10 BPS): needs 2–4 cores. Parallel update was not implemented; this is an estimate.
+
+### 8.4 Integration map and code volume
+
+Counted against #90 at `2985c982`; ±30%.
+
+| Component | New | Removed |
+|---|---:|---:|
+| In-memory Patricia (nodes above S, bulk build, apply/rollback, snapshot) | +550 | 0 |
+| Flat-store range reader + ordered overlay merge | +175 | 0 |
+| Tree manager in the virtual processor (hooks at the diff-point moves, commit/abort, deep-reorg rebuild, start) | +250 | −30 |
+| Full-rebuild verification before `StatusDisqualifiedFromChain`, rate-limited | +40 | 0 |
+| `utxo_tree.rs`, `PreparedTreeUpdate`, `TreeEditor`, store wiring | 0 | −930 |
+| `VirtualState` / store, IBD import, pruning processor | +90 | −300 |
+| **Production code** | **≈ +1,100** | **≈ −1,260** |
+| Tests: differential vs reference, reorg, crash, import | ≈ +650 | ≈ −660 |
+| **Total** | **≈ +1,750** | **≈ −1,920 (net ≈ −165)** |
+
+Hash personalization adds 50–150 lines plus regenerated vectors.
+
+### 8.5 Lessons from prior art and the safety design
+
+**Prior art [P]:**
+- Reth persists branch nodes (`AccountsTrie`/`StoragesTrie` in MDBX) and keeps a sparse trie in memory as a cache. When `parent != stored`, it clears the cache.
+- Erigon persists branch data by path. Its full rebuild is an administrative tool: about 4–8 h on Ethereum mainnet.
+- Solana's sort-and-Merkle "accounts hash" took ≈ 15 s and motivated LtHash.
+- Bitcoin Core hashes 174M UTXOs in ≈ 56 s (single-thread SHA-256d), which matches this tree's ≈ 0.6 µs per entry.
+
+**The most important lesson** comes from real bugs:
+- Erigon #24711 and #26438;
+- Reth #22118 and #26499.
+
+After a reorg or unwind, a state cache diverged from canonical state. A valid block was then rejected and the node halted. No production client treats "no nodes on disk, full rebuild at every start" as its normal mode. At the target scale (≤ 10^7 UTXOs for years) the rebuild costs ≈ 1 s on 8 threads, so it is affordable. At 10^8 it should be re-measured.
+
+**Required safety design.** These are the reviewer's conclusions from the critique and the bugs above.
+1. **The tree is a cache.** On any doubt, drop it and rebuild from the flat store. Doubt covers: a panic during resolve, an aborted block, a reorg above the threshold, IBD import, pruning-proof application.
+2. **Never persist `StatusDisqualifiedFromChain` for `BadUTXOCommitment` without first confirming the mismatch by a full rebuild** of the parent state (flat store plus overlay).
+   - The confirmation is rate-limited.
+   - If the limit is exhausted, the candidate is skipped without persisting a status.
+   - Today this status is permanent (`processor.rs:505`).
+3. **Unconditional full rebuild of the pruning-point set at every pruning-point move** (≈ every 12 h at 10 BPS), compared with the header.
+   - This replaces the sanity-only `assert_eq!` (`pruning_processor/processor.rs:307-310`) with an error path.
+   - It also catches the scenario where all nodes share an incremental bug, write wrong roots into headers and then cannot onboard new nodes.
+4. **A periodic background self-check:** a full rebuild of virtual compared with the incremental root.
+5. **Tests:**
+   - differential fuzzing against `root_from_sorted_entries`;
+   - reorgs at 10^3, 10^4 and finality depth (threshold → rebuild);
+   - crash in the middle of a block;
+   - a test that no non-canonical data remains after a reorg.
+
+### 8.6 Remaining risks and measurements before freezing
+
+1. **Cold I/O (main risk).** All prototype numbers ran with a warm OS cache (≈ 1.3 GB DB at 10^7).
+   - At 10^8 (≈ 13 GB flat store) the set may not fit in RAM. Each insertion region then becomes a random SSD read.
+   - Mitigation: outputs of one transaction share a region, and deletions sit next to the input record that validation already reads. So the extra I/O is ≈ 1 random read per transaction, not per change. This is an assumption to measure.
+   - Measure on Linux NVMe with a cold cache at 10^7 and 10^8.
+2. **Node-count bound under grinding.** The bound "≤ 2N/S nodes" is false: single-big-child chains are bounded only by the number of keys. An attacker grinding about N/S hashes per key gains ≈ 1 node per own UTXO.
+   - Mitigation: store such chains compactly (≈ 40 B: sibling hash plus bit index). The bound becomes ≈ 2N/S plus the attacker's UTXO count. Those UTXOs are already priced by storage mass.
+3. **Tail latency.** Individual blocks at 10^7 took 0.3–0.48 s, probably due to RocksDB flush and compaction. Measure and tune on reference hardware.
+4. **Parallel update** across top-level subtrees is not yet implemented. It is needed for the ≈ 42 k/s worst case.
+5. **Restart time at 10^8:** estimated tens of seconds on 8 threads. A non-authoritative node snapshot, like MemIAVL or Solana's snapshot of the LtHash, can be added later without consensus change.
+
+### 8.7 Options
+
+| Option | Reliability | Confidence | Lines |
+|---|---:|---:|---:|
+| **A. Design v2 with the safety design of §8.5 (recommended for T32)** | 8 | 7 | ≈ +1,750 / −1,920 (±30%) |
+| B. Quick fixes to the current store (bloom filter, single hash check, no pruning replay, GC cursor) | 4 | 7 | 70–200; estimated 2–5× gain, which falls short of the 10–20× gap |
+| C. Mainnet on MuHash, T32 later | 6 | 7 | 0 now; ≈ 2,000–3,500 later |
+| Later, if N reaches 10^8+: persist path-keyed branch nodes (Reth-like) for instant restart, without consensus change | — | — | — |
+
+Notes on option C:
+- The later switch is a consensus hard fork for all nodes and miners, although it needs no movement of coins.
+- MuHash relies on discrete log.
+- It contradicts the PQ-native positioning at launch.
+
+**Hash personalization** (consensus, before genesis): reliability 8, confidence 7. 50–150 lines plus vectors.
+
+The Testnet decision (MuHash) is unchanged. Whether to use T32 on Mainnet stays an owner decision, after the measurements in §8.6.
