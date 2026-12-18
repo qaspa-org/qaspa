@@ -1,3 +1,4 @@
+from sockets.activity import node_activity
 # encoding: utf-8
 import asyncio
 import os
@@ -94,6 +95,7 @@ async def config():
             'totalAmount': str(total_amount),
             'txs': [{
                 'txId': x["verboseData"]["transactionId"],
+                **node_activity(x),
                 'outputs': [
                     {
                         'address': output.get("verboseData", {}).get("scriptPublicKeyAddress"),

@@ -12,6 +12,8 @@
 
 **New bounded P1-05/H4 source-review case (not a new package or a W1/H2 block):** [RQ-16/RQ-17 evidence and PoC](../research/PQ_UNCERTAINTY_ASSURANCE_REGRESSION_2026-12-07.md) notes that current Wallet #37 `PaymentKeyInventory::reconcile` may infer `Accepted` merely from all inputs being spent, even if a competing TxB spent them and original TxA was not selected-chain accepted. The final client must prove **acceptance of the exact saved signed transaction ID** (or equally authoritative same-transaction evidence), report Unknown if history/RPC is incomplete, handle accepted-then-reorg and outputs spent later, and confirm actual serialized recipient/input/amount/fee matches the user's durable intent before broadcast. Test with normal C signer and actual node/selected-chain evidence in **P1-05/H4**. Research PoCs are Python toy checks only, not native E2E. Current W1 atomic persistence and W2 backup-covered key allocation proceed unaffected.
 
+**13 December owner amendment:** [root recovery for Mainnet](../execution/PQ_ROOT_WALLET_PLAN.md) is a bounded follow-on within P1-04–P1-08/D08–D10; preserve existing random-key Testnet/H2/H4. Earlier “no HD” wording excludes it from initial Testnet, not the separately approved pre-Mainnet increment. One writer/signer/inventory/payment engine; no generic HD framework.
+
 ## 1. Required outcome
 
 A user creates a PQ wallet, receives ordinary transparent payments and mining rewards, sends payments with correct fees and change, restarts the application, restores an encrypted backup on a clean installation, and spends the recovered funds. Transactions pass real consensus, ordinary mempool policy and P2P relay.

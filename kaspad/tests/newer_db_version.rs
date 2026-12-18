@@ -12,7 +12,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Command, ExitStatus, Output, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -80,6 +80,36 @@ fn assert_v6_migration_fixture(root: &Path, max_level: u8) {
     }
 }
 
+/// The full exit status of a child: how it ended (exit code, or the signal that ended it and whether it dumped core)
+/// and its debug form, so a child that a signal ended is never reported as just a missing exit code.
+fn describe_status(status: &ExitStatus) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        format!(
+            "{status:?} (code {:?}, signal {:?}, core dumped {}, stopped signal {:?})",
+            status.code(),
+            status.signal(),
+            status.core_dumped(),
+            status.stopped_signal()
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        format!("{status:?} (code {:?})", status.code())
+    }
+}
+
+/// Everything a failed assertion on a child needs: its full exit status, stdout and stderr.
+fn describe(output: &Output) -> String {
+    format!(
+        "exit status: {}\n--- stdout ---\n{}\n--- stderr ---\n{}",
+        describe_status(&output.status),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
 const FIXTURE_ROOT: &str = "QASPA_NEWER_DB_TEST_FIXTURE_ROOT";
 
 #[test]
@@ -112,7 +142,7 @@ fn run_child(root: &Path, answer: &[u8]) -> Output {
         if Instant::now() >= deadline {
             child.kill().unwrap();
             let output = child.wait_with_output().unwrap();
-            panic!("database fixture timed out: {}", String::from_utf8_lossy(&output.stderr));
+            panic!("database fixture timed out:\n{}", describe(&output));
         }
         thread::sleep(Duration::from_millis(20));
     }
@@ -132,15 +162,16 @@ fn newer_db_requires_confirmation_and_preserves_refused_data() {
 
         let output = run_child(root, answer);
         let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(stdout.contains("newer Kaspad DB version"), "{stdout}");
+        let case = format!("answer {:?}", String::from_utf8_lossy(answer));
+        assert!(stdout.contains("newer Kaspad DB version"), "{case}: {}", describe(&output));
         if approved {
-            assert!(output.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
-            assert!(stdout.contains("DB_FIXTURE_CONSTRUCTION_COMPLETED"));
+            assert!(output.status.success(), "{case}: {}", describe(&output));
+            assert!(stdout.contains("DB_FIXTURE_CONSTRUCTION_COMPLETED"), "{case}: {}", describe(&output));
             assert!(!marker.exists(), "approved reset did not replace the database");
             assert_eq!(open_metadata(root).version().unwrap(), LATEST_DB_VERSION);
         } else {
-            assert_eq!(output.status.code(), Some(1), "{stdout}");
-            assert!(!stdout.contains("DB_FIXTURE_CONSTRUCTION_COMPLETED"));
+            assert_eq!(output.status.code(), Some(1), "{case}: {}", describe(&output));
+            assert!(!stdout.contains("DB_FIXTURE_CONSTRUCTION_COMPLETED"), "{case}: {}", describe(&output));
             assert_eq!(fs::read(marker).unwrap(), b"test-only database data");
             assert_eq!(open_metadata(root).version().unwrap(), LATEST_DB_VERSION + 1);
         }
@@ -154,13 +185,8 @@ fn v5_database_migrates_and_reopens_preserving_level_zero_relations() {
 
     // Create a real simnet daemon database first, including its genesis and active consensus.
     let initial = run_child(root, b"y\n");
-    assert!(
-        initial.status.success(),
-        "initial daemon fixture failed:\n{}\n{}",
-        String::from_utf8_lossy(&initial.stdout),
-        String::from_utf8_lossy(&initial.stderr)
-    );
-    assert!(String::from_utf8_lossy(&initial.stdout).contains("DB_FIXTURE_CONSTRUCTION_COMPLETED"));
+    assert!(initial.status.success(), "initial daemon fixture failed:\n{}", describe(&initial));
+    assert!(String::from_utf8_lossy(&initial.stdout).contains("DB_FIXTURE_CONSTRUCTION_COMPLETED"), "{}", describe(&initial));
 
     let max_level = max_block_level(root);
     assert!(max_level > 1, "fixture requires a non-genesis maximum level");
@@ -182,21 +208,11 @@ fn v5_database_migrates_and_reopens_preserving_level_zero_relations() {
 
     // This invokes the actual daemon startup migration and explicitly accepts the safe v5 upgrade.
     let upgraded = run_child(root, b"y\n");
-    assert!(
-        upgraded.status.success(),
-        "v5 migration failed:\n{}\n{}",
-        String::from_utf8_lossy(&upgraded.stdout),
-        String::from_utf8_lossy(&upgraded.stderr)
-    );
+    assert!(upgraded.status.success(), "v5 migration failed:\n{}", describe(&upgraded));
     assert_v6_migration_fixture(root, max_level);
 
     // A second daemon startup proves the upgraded database is reusable without another prompt.
     let restarted = run_child(root, b"");
-    assert!(
-        restarted.status.success(),
-        "reopened v6 daemon fixture failed:\n{}\n{}",
-        String::from_utf8_lossy(&restarted.stdout),
-        String::from_utf8_lossy(&restarted.stderr)
-    );
+    assert!(restarted.status.success(), "reopened v6 daemon fixture failed:\n{}", describe(&restarted));
     assert_v6_migration_fixture(root, max_level);
 }

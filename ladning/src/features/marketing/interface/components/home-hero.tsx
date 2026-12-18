@@ -28,7 +28,7 @@ export function HomeHero(): React.ReactElement {
             <HomeCtaCluster className="rr-home-hero__install" />
             <a
               href={repoUrl}
-              className="rr-home-source"
+              className="qaspa-action"
               target="_blank"
               rel="noopener noreferrer"
             >
@@ -40,12 +40,12 @@ export function HomeHero(): React.ReactElement {
       </div>
       <div className="rr-home-hero__bottom">
         <a
-          href={`${repoUrl}#vision`}
+          href="https://coinmarketcap.com/currencies/kaspa/"
           className="rr-home-hero__powered"
           target="_blank"
           rel="noopener noreferrer"
         >
-          BUILT ON <b>Rusty Kaspa</b>
+          INDEPENDENT NETWORK · FORKED FROM <b>Kaspa code</b> <span>(Kaspa market cap $500M+)</span>
           <ArrowUpRight size={13} aria-hidden="true" />
         </a>
       </div>

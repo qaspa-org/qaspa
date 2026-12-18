@@ -1923,7 +1923,7 @@ A run at `7251520e` was aborted by hand after its release build, when `8e226b7d`
 | G5 live money | **BLOCKED on #55** | Exact-source H3→H4→H5 needs the merged harness and the Wallet H4 artifact. Ordinary PQ spends, removal and reacceptance are covered by G3 only. |
 | G6 performance | **MEASURED, requirement met** (adoption is the owner's decision) | See the G6 section and "G6 repetitions" above. 3 × 10-min sustained repetitions plus a 30-min run: parity EQUAL 4/4, flat lag and RSS, Rust ~11× less CPU, ~4× less RSS, 30–37 % lower lag. Catch-up 3+3 reused. Not saturated (load-generator- and host-limited). |
 | G7 installed cutover | **BLOCKED on #55** | Needs the integration diff, a sealed bundle and the pilot. |
-| G8 final | **NOT RUN** | Independent review, owner adoption and I6.4/I6.5 are pending. |
+| G8 final | **NOT RUN** | Independent review, owner adoption and I6.5 are pending. I6.4 is done (owner decision of 17 December, see the I6.4 section). |
 
 ### BLOCKED on #55: exact steps after it merges
 
@@ -2488,9 +2488,9 @@ The owner's review of 17 December listed this as still open. The plan allows a s
 
 For `v2.4.0` none of the behaviour fixes applies to the Qaspa writer: each one addresses a path the adaptation replaced or excluded. One candidate remains (bounded `disconnect()`, DEFER above).
 
-**Owner decisions.**
-1. Should the pin move to `v2.4.0`, recording these dispositions? If so, should `UPSTREAM.md` read from the original repository, or should the organisation fork be synced first? Both change the intake source, so this is not done here.
-2. Is the bounded kaspad `disconnect()` wanted as a separate ADAPT with a test?
+**Owner decisions (17 December 2026).**
+1. The pin stays `v2.3.1-beta1`. I6.4 counts as done with this exercise. Moving to `v2.4.0` is a separate change, so that #98's final qualification is not widened. The owner checked the new tag independently (commit `4650b542…`, tree `577bddff…`) and confirmed that the organisation fork does not have it yet.
+2. The bounded `disconnect()` is not added to #98. Upstream's fix targets wRPC; Qaspa uses gRPC. If it is taken, it is a separate small change with a test of a hung close.
 
 **NOT RUN:**
 - Live-chain, release-bundle or installed runs on the exercise tree. Its only code change removes an unused macro, and the code otherwise equals `a691f008`, whose own CI is the reference.

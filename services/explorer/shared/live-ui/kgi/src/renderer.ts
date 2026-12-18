@@ -46,7 +46,7 @@ export class KgiRenderer {
     private readonly canvas: HTMLCanvasElement;
 
     constructor(canvas: HTMLCanvasElement, private readonly interactive: boolean, dark: boolean,
-        private readonly select: (hash: string) => void, reducedMotion: boolean) {
+        private readonly select: (hash: string) => void, reducedMotion: boolean, private readonly clickable = false) {
         this.canvas = canvas;
         this.dark = dark;
         this.reducedMotion = reducedMotion;
@@ -57,7 +57,9 @@ export class KgiRenderer {
         this.app = new PIXI.Application({
             view: canvas, width: 1, height: 1, autoStart: false,
             autoDensity: true, resolution: Math.min(window.devicePixelRatio || 1, 2),
-            backgroundColor: theme.components.dag.backgroundColor,
+            // A transparent WebGL clear must also have zero RGB: the browser
+            // composites a premultiplied canvas over the landing background.
+            backgroundColor: interactive ? theme.components.dag.backgroundColor : 0x000000, backgroundAlpha: 0,
             antialias: true, sharedTicker: false,
         });
         // The non-interactive preview must not swallow a native touch scroll.
@@ -67,7 +69,7 @@ export class KgiRenderer {
             const interaction = this.app.renderer.plugins.interaction;
             if (interaction) interaction.autoPreventDefault = false;
             canvas.style.touchAction = "pan-y";
-            canvas.style.pointerEvents = "none";
+            if (!clickable) canvas.style.pointerEvents = "none";
         }
         canvas.addEventListener("pointermove", this.onPointerFeedback);
         canvas.addEventListener("pointerleave", this.onPointerFeedback);
@@ -80,9 +82,9 @@ export class KgiRenderer {
     }
 
     private makeTimeline(): TimelineContainer {
-        const timeline = new TimelineContainer(this.app, this.interactive);
+        const timeline = new TimelineContainer(this.app, this.interactive || this.clickable, this.interactive);
         timeline.setScaleGetter(() => this.scale);
-        if (this.interactive) {
+        if (this.interactive || this.clickable) {
             timeline.setBlockClickedListener(block => this.select(block.blockHash));
         }
         this.app.stage.addChild(timeline);
@@ -143,7 +145,7 @@ export class KgiRenderer {
         if (this.disposed || dark === this.dark) return;
         this.dark = dark;
         applyQaspaTheme(dark);
-        this.app.renderer.backgroundColor = theme.components.dag.backgroundColor;
+        this.app.renderer.backgroundColor = this.interactive ? theme.components.dag.backgroundColor : 0x000000;
         this.canvas.dataset.theme = dark ? "dark" : "light";
         this.restore();
     }

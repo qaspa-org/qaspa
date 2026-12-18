@@ -1,16 +1,15 @@
 "use client";
-import type { ComponentType } from "react";
+import type { ComponentType, ReactNode } from "react";
 import type { DagState } from "../application/use-dag";
 import type { KgiGraphProps } from "./kgi-graph";
 import { formatUnsigned, formatIndexedSupply, formatHashrate } from "../domain/snapshot";
 import { RollingValue } from "./rolling-value";
 const labels = {loading:"Connecting",live:"Live",delayed:"Delayed",unavailable:"Unavailable"} as const;
 const timeLabel = (time:string) => new Date(time).toISOString().slice(11,19)+" UTC";
-export function DagStatus({ snapshot,status }:DagState) {
+export function DagStatus({ status }:DagState) {
   return <div className="qaspa-dag__status" data-status={status}>
     <span className="qaspa-dag__dot" aria-hidden="true"/><strong role="status">{labels[status]}</strong>
     <span>DevNet</span>
-    {snapshot && <time dateTime={snapshot.observedAt}>Updated {timeLabel(snapshot.observedAt)}</time>}
   </div>;
 }
 function LiveMetric({label,value,detail,testId}:{label:string;value:string;detail:string;testId:string}) {
@@ -33,10 +32,10 @@ export function DagMetrics({snapshot,status,lastSupply}:DagState) {
       detail={snapshot?.hashrateHps === undefined ? "Node estimate unavailable" : prefix + "Node estimate · " + metricTime} testId="dag-hashrate"/>
     <LiveMetric label="Indexed blocks" value={snapshot ? formatUnsigned(snapshot.indexedBlocks) : "—"}
       detail={snapshot ? prefix + "Count at " + countTime : "Awaiting source"} testId="dag-count"/>
-    <LiveMetric label="Indexed supply" value={supplyValue === undefined ? "—" : formatIndexedSupply(supplyValue)}
+    <LiveMetric label="Indexed supply" value={supplyValue === undefined ? "—" : formatIndexedSupply(supplyValue).replace(/ QASPA$/, "")}
       detail={supplyDetail} testId="dag-supply"/>
     <LiveMetric label="Indexed BPS" value={snapshot?.indexedBps === undefined ? "—" : snapshot.indexedBps.toFixed(2)}
-      detail={snapshot?.indexedBps === undefined ? "Awaiting two count samples" : prefix + "Sampled indexed blocks/s · " + countTime} testId="dag-bps"/>
+      detail={snapshot?.indexedBps === undefined ? "Awaiting two count samples" : prefix + "Rolling indexed blocks/s · " + countTime} testId="dag-bps"/>
   </dl>;
 }
 
@@ -45,14 +44,16 @@ export function EmptyGraph({status}:Pick<DagState,"status">) {
 }
 const noSelection = () => {};
 
-export function LiveDagPreview({state, Graph, href, showMetrics=true}:{state:DagState;Graph:ComponentType<KgiGraphProps>;href:string;showMetrics?:boolean}) {
+export function LiveDagPreview({state, Graph, href, showMetrics=true, heading, onBlockClick, actionBelow=false}:{state:DagState;Graph:ComponentType<KgiGraphProps>;href:string;showMetrics?:boolean;heading?:ReactNode;onBlockClick?:(hash:string)=>void;actionBelow?:boolean}) {
   const graph=state.graph??state.snapshot;
+  const action=<a className="qaspa-dag__expand" href={href} target="_blank" rel="noopener noreferrer">Explore BlockDAG <span aria-hidden="true">↗</span></a>;
   return <div className="qaspa-dag__live">
-    <DagStatus {...state}/>
+    <div className="qaspa-dag__heading">{heading}<DagStatus {...state}/></div>
     <div className="qaspa-dag__preview">
-      {graph?<Graph snapshot={graph} interactive={false} scale={0.95} offset={0} selected={null} onSelect={noSelection}/>:<EmptyGraph status={state.status}/>}
-      <a className="qaspa-dag__expand" href={href} target="_blank" rel="noopener noreferrer">Explore BlockDAG <span aria-hidden="true">↗</span></a>
+      {graph?<Graph snapshot={graph} interactive={false} clickable={!!onBlockClick} scale={0.95} offset={0} selected={null} onSelect={onBlockClick??noSelection}/>:<EmptyGraph status={state.status}/>}
+      {!actionBelow&&action}
     </div>
+    {actionBelow&&<div className="qaspa-dag__action">{action}</div>}
     {showMetrics&&<DagMetrics {...state}/>}
   </div>;
 }

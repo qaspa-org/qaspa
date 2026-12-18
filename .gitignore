@@ -18,6 +18,7 @@ analyzer-target
 testing/integration/perflogs*
 Servers.toml
 release
+!/operator/release/
 package-sizes.js
 .clinerules/byterover-rules.md
 .kilocode/rules/byterover-rules.md

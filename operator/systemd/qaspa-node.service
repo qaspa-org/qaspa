@@ -1,0 +1,37 @@
+# Qaspa node, controlled pq-devnet profile. systemd is the only lifecycle owner of this process.
+# qaspa-operator: owned instance @INSTANCE_ID@
+# Rendered by `qaspa-operator install` from the verified node-role artifact; @NODE_BIN@ is the read-only
+# /opt/qaspa/node-bin/<commit> directory. Editable settings live only in /etc/qaspa/node.env (see
+# `qaspa-operator config show`); do not add them here. Profile, data directory and listeners are fixed at install.
+[Unit]
+Description=Qaspa node (PQ devnet)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=qaspa
+Group=qaspa
+EnvironmentFile=/etc/qaspa/node.env
+# Activation check, also at boot: only the recorded artifact's node-bin starts (not on data bound to a newer node DB),
+# or the update's target once it ran verified (finalizing) or while its switch runs in this boot; any other unit is
+# skipped (not failed, not restarted), e.g. the rejected B after a failed update, or the unverified B of a switch
+# interrupted by a reboot (then `update` to B recovers A). Fails closed: a missing, unreadable or invalid instance
+# record or operator.json also skips the start. See `qaspa-operator update`. Read-only, as User=.
+ExecCondition=@NODE_BIN@/qaspa-operator activation-check --node-bin @NODE_BIN@
+ExecStart=@NODE_BIN@/kaspad --pq-devnet --utxoindex --enable-unsynced-mining --disable-upnp --nodnsseed \
+    --appdir=/var/lib/qaspa/node --rpclisten=127.0.0.1:16610 --rpclisten-borsh=127.0.0.1:17610 \
+    --listen=127.0.0.1:16611 --async-threads=2 \
+    --outpeers=${QASPA_OUTPEERS} --maxinpeers=${QASPA_MAXINPEERS} --ram-scale=${QASPA_RAM_SCALE} \
+    --loglevel=${QASPA_LOG_LEVEL}
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=120
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/qaspa/node
+
+[Install]
+WantedBy=multi-user.target

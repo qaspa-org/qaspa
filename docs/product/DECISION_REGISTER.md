@@ -216,6 +216,8 @@ Use an explicit small migration for a real schema change. Avoid a migration fram
 **Closure:** Fault/interruption evidence, reopen and clean-machine restore, stable key ownership, and a documented safe path for unsupported older software.
 
 ### D09 — Backup coverage, key inventory and restore semantics
+**13 December owner amendment (Mainnet only):** [bounded root/mnemonic wallet plan](execution/PQ_ROOT_WALLET_PLAN.md) implements the selected RQ-13 direction before monetary genesis under existing D08–D10/G4. Random-key coverage below stays normative for Testnet/legacy. New root profiles use their separately qualified coverage, discovery and continuation rules with the same writer, signer and preserved originals; no new consensus or Testnet gate.
+
 
 **Direction:** A bounded inventory of independently generated, durably stored and backup-covered keys is shared B foundation for receive, change and reward destinations. A reuses this primitive for invoice reservations; it does not introduce a second recovery system or an unreviewed HD derivation scheme.
 

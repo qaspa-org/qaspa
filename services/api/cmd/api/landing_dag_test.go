@@ -70,6 +70,7 @@ func TestLandingSampledBPS(t *testing.T) {
 	for _, tc := range []struct { old, next uint64; elapsed time.Duration; want float64; valid bool }{
 		{100, 400, 30*time.Second, 10, true},
         {100, 110, 5*time.Second, 2, true},
+        {100, 106, 3*time.Second, 2, true},
 		{400, 400, 30*time.Second, 0, true},
 		{400, 399, 30*time.Second, 0, false},
 		{100, 400, 2*time.Second, 0, false},
@@ -78,6 +79,22 @@ func TestLandingSampledBPS(t *testing.T) {
 		got := sampledBPS(tc.old, tc.next, tc.elapsed)
 		if (got != nil) != tc.valid || (got != nil && *got != tc.want) { t.Fatalf("bad rate: %+v => %v", tc, got) }
 	}
+}
+
+func TestIndexedRateSmoothsBatchCommitsAndShowsRealStalls(t *testing.T) {
+    var rate indexedRate
+    start := time.Unix(1000, 0)
+    samples := []uint64{100, 100, 109, 109, 118, 118, 127}
+    for i, count := range samples {
+        got := rate.observe(1, count, start.Add(time.Duration(i)*3*time.Second))
+        if i < 4 && got != nil { t.Fatalf("rate should warm up: %v", *got) }
+        if i >= 4 && (got == nil || *got <= 0) { t.Fatalf("batch created false zero at %d: %v", i, got) }
+    }
+    for i := 7; i <= 12; i++ { rate.observe(1, 127, start.Add(time.Duration(i)*3*time.Second)) }
+    got := rate.observe(1, 127, start.Add(39*time.Second))
+    if got == nil || *got != 0 { t.Fatalf("sustained stall should be zero: %v", got) }
+    if rate.observe(2, 200, start.Add(42*time.Second)) != nil { t.Fatal("new epoch must warm up") }
+    if rate.observe(2, 1, start.Add(45*time.Second)) != nil { t.Fatal("count regression must reset") }
 }
 
 func TestLandingCacheRejectsOldEpoch(t *testing.T) {
