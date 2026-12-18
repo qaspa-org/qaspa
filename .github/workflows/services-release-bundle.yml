@@ -115,7 +115,7 @@ jobs:
           rm "$RUNNER_TEMP/neg-missing-file/services/bin/api"
           rejects missing-file "missing artifact(s): ['services/bin/api']"
           copy resealed-source
-          echo '# patched' >> "$RUNNER_TEMP/neg-resealed-source/services/indexer/main.py"
+          echo '# patched' >> "$RUNNER_TEMP/neg-resealed-source/services/indexer/tests/live_check.py"
           (cd services/release-bundle && python3 -B -c 'import sys, release
           b = sys.argv[1]; files = release.bundle_files(b)
           release.write_sums(f"{b}/{release.SEAL}", b, [f for f in files if f != release.SEAL])' "$RUNNER_TEMP/neg-resealed-source")

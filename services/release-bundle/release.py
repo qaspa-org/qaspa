@@ -34,7 +34,7 @@ RELEASE_CLASS = "development"
 MIGRATIONS = "services/api/db/migrations"
 LOCKFILES = ("Cargo.lock", "services/api/go.sum", "services/explorer/package-lock.json",
              "services/explorer/shared/live-ui/kgi/package-lock.json",
-             "services/indexer/Pipfile.lock", "services/indexer/requirements.txt", "services/indexer/rust/Cargo.lock",
+             "services/indexer/requirements.txt", "services/indexer/rust/Cargo.lock",
              "services/socket/Pipfile.lock", "services/socket/requirements.txt")
 PROTOCOL = {"spec": "docs/protocol/PQ_PAYMENT_V1.md", "corpus": "testing/fixtures/pq_payment_v1.json",
             "corpus_schema": "testing/fixtures/pq_payment_v1.schema.json"}
@@ -85,7 +85,7 @@ LIMITATIONS = (
     "Byte-for-byte rebuild reproducibility is not demonstrated; Go VCS stamps and npm build metadata may vary",
     "The indexer writer is the bundled Rust executable services/bin/qaspa-indexer (nested workspace"
     " services/indexer/rust, its own Cargo.lock and pinned toolchain); the bundled services/indexer source tree only"
-    " serves read-only probes (preflight, live checks)",
+    " serves read-only probes (preflight, live checks); the Python writer is deleted from it",
     "Socket.IO and the indexer probes run from the bundled source trees (git tree ids recorded); their Python packages"
     " are installed from PyPI: Socket.IO with --require-hashes, the probes from version ranges (not hash-locked)",
     "Explorer bakes VITE_API_BASE=http://127.0.0.1:8080 and VITE_SOCKET_URL=http://127.0.0.1:8081 at build time;"
@@ -167,6 +167,23 @@ def genesis_from_source(repo):
     out = subprocess.run([sys.executable, "-B", "testing/fixtures/pq_genesis_reference.py"], cwd=repo,
                          check=True, capture_output=True, text=True).stdout
     return json.loads(out)
+
+
+def data_dir_from_source(repo, profile):
+    """The node's data directory name for `profile`, read from `Args::data_network_name` (kaspad/src/args.rs; older
+    trees had it inline in daemon.rs). Two source forms name the same directory: the literal of the single-profile
+    node (`if self.pq_devnet { "qaspa-pq-devnet-1".into() }`) and the profile-derived name of the multi-profile node
+    (`format!("qaspa-{}", profile.name())`). Any other form is refused rather than guessed."""
+    for f in ("kaspad/src/args.rs", "kaspad/src/daemon.rs"):
+        path = repo / f
+        if not path.is_file():
+            continue
+        text = path.read_text()
+        if m := re.search(r'(?:args|self)\.pq_devnet \{ "([^"]+)"', text):
+            return m[1]
+        if re.search(r'format!\("qaspa-\{\}", profile\.name\(\)\)', text):
+            return f"qaspa-{profile}"
+    require(False, "pq profile data directory not found in kaspad/src/args.rs or daemon.rs")
 
 
 def schema_from_source(root, migrations):
@@ -254,10 +271,7 @@ def generate(repo, bundle):
     inputs = read_sums(bundle / "source-inputs.sha256")
     genesis = genesis_from_source(repo)
     (bundle / "genesis.json").write_text(json.dumps(genesis, indent=2, sort_keys=True) + "\n")
-    # Args::data_network_name (kaspad/src/args.rs); older trees had it inline in daemon.rs
-    data_dir = next(filter(None, (re.search(r'(?:args|self)\.pq_devnet \{ "([^"]+)"', (repo / f).read_text())
-                                  for f in ("kaspad/src/args.rs", "kaspad/src/daemon.rs"))), None)
-    require(data_dir, "pq profile data directory not found in kaspad/src/args.rs or daemon.rs")
+    data_dir = data_dir_from_source(repo, genesis["profile"])
     # The PQ wallet commands exist only when the commit contains the Wallet module (master after #37).
     wallet_pq = (repo / "cli/src/modules/pq.rs").is_file()
     limitations = list(LIMITATIONS) + [
@@ -289,7 +303,7 @@ def generate(repo, bundle):
         "lockfiles": {p: inputs[p] for p in LOCKFILES},
         "protocol": {k: {"path": p, "sha256": inputs[p]} for k, p in PROTOCOL.items()},
         "profile": {"name": genesis["profile"], "chain_id": genesis["chain_id"], "genesis_hash": genesis["genesis_hash"],
-                    "node_flag": "--pq-devnet", "data_dir": data_dir[1], "digest": profile_digest(genesis, inputs)},
+                    "node_flag": "--pq-devnet", "data_dir": data_dir, "digest": profile_digest(genesis, inputs)},
         "db_schema": schema_from_source(repo, repo / MIGRATIONS),
         "platform": PLATFORM,
         "components": components,

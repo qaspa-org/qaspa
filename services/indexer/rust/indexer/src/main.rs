@@ -6,6 +6,7 @@ use simply_kaspa_database::client::{KaspaDbClient, SCHEMA_VERSIONS};
 use simply_kaspa_database::failure::Failure;
 use simply_kaspa_indexer::address_mapping::{MapperLimits, run_mapper};
 use simply_kaspa_indexer::blocks::fetch_blocks::{PoolSource, RawError, RawTiming, SourceLost, raw_pass};
+use simply_kaspa_indexer::markers;
 use simply_kaspa_indexer::recovery::{Backoff, Retry};
 use simply_kaspa_indexer::settings::QaspaConfig;
 use simply_kaspa_indexer::vars::{
@@ -118,9 +119,9 @@ async fn run(cli_args: CliArgs) -> Result<(), String> {
     };
     // raw replay and acceptance both start at the durable accepted cursor (or the bound history start), I1.3
     info!("Start hash: {cursor}; verified kaspad for the bound index");
-    // the Python writer's marker, kept for its consumers (run.sh, integrated.sh, pilot.sh `indexer_ready`): the
-    // SIGTERM/SIGINT handlers are installed and the identity check passed; TERM/KILL may be sent from here on
-    info!("Indexer loop ready.");
+    // the operator marker (run.sh, integrated.sh, pilot.sh `indexer_ready`): the SIGTERM/SIGINT handlers are installed
+    // and the identity check passed; TERM/KILL may be sent from here on
+    info!("{}", markers::READY);
     // acceptance runs beside the raw walk, woken after every raw commit and idle poll (Python main/SourceFollower)
     let wake = Arc::new(Notify::new());
     let mut acceptance = {
@@ -164,7 +165,7 @@ async fn run(cli_args: CliArgs) -> Result<(), String> {
     if !mapper_stopped {
         stop_mapper(Some(mapper)).await?;
     }
-    info!("Shutdown complete.");
+    info!("{}", markers::STOPPED);
     Ok(())
 }
 

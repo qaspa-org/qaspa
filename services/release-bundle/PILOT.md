@@ -81,8 +81,10 @@ bound (`READY_MAX_DAA_LAG`, 600 DAA by default).
 The indexer uses only a synced node. A node is synced while its newest block is less than about 10 minutes old.
 Keep the paced miner running. After a longer pause, or on a fresh chain that has only Genesis, `$P start` waits
 for the indexer ("No usable kaspad ... lagging" in `logs indexer`) until mining resumes, then fails with a hint.
-If the indexer process exits during start (database, schema or node identity), `$P start` fails at once and prints
-the process state and the indexer log of that start.
+`$P start` treats the indexer as started once `logs indexer` shows
+`Indexer writer ready: chain identity verified, indexing started.` (after its Genesis or stored-chain check); a
+graceful stop ends with `Indexer writer stopped cleanly.`. If the indexer process exits during start (database,
+schema or node identity), `$P start` fails at once and prints the process state and the indexer log of that start.
 
 - **Crash of a service:** run `$P start`. It starts only the services that are missing; the indexer resumes from
   its stored cursor.

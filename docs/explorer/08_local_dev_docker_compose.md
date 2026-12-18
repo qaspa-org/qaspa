@@ -1,5 +1,9 @@
 # Этап 8: Local Development / Docker Compose
 
+> **Note (17 December 2026).** The `db-filler` service below shows the original Python writer. Compose now runs the
+> Rust writer (`services/indexer/rust/docker/Dockerfile`, PR #108); see `services/docker-compose.yml` for the current
+> definition. The rest of this page is the original stage plan.
+
 ## Цель
 
 Создать единый `docker-compose.yml` для локальной разработки всего стека Qaspa Explorer.

@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCES = sorted(set(release.LOCKFILES) | set(release.PROTOCOL.values()) | set(release.PROFILE_SOURCES)
                  | {"crypto/muhash/src/lib.rs", "services/indexer/dbsession.py", "services/api/cmd/api/ready.go",
                     "services/indexer/rust/database/src/client.rs",
-                    "services/indexer/main.py", "services/socket/main.py", "services/explorer/package.json"}
+                    "services/indexer/tests/live_check.py", "services/socket/main.py", "services/explorer/package.json"}
                  | {p.relative_to(ROOT).as_posix() for p in (ROOT / "services/release-bundle").iterdir()
                     if p.is_file() and p.suffix in (".py", ".md", ".example")}
                  | {p.relative_to(ROOT).as_posix() for p in (ROOT / release.MIGRATIONS).glob("*.sql")})
@@ -86,6 +86,33 @@ class Fixture(unittest.TestCase):
         with self.assertRaises(release.Rejected) as caught:
             release.verify(self.bundle, **kwargs)
         self.assertIn(message, str(caught.exception))
+
+
+class DataDirTest(unittest.TestCase):
+    """The node data directory is read from either source form of Args::data_network_name, never guessed."""
+
+    def tree(self, args_rs):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        (root / "kaspad/src").mkdir(parents=True)
+        (root / "kaspad/src/args.rs").write_text(args_rs)
+        return root
+
+    def test_single_profile_literal(self):
+        root = self.tree('fn data_network_name(&self) -> String {\n'
+                         '    if self.pq_devnet { "qaspa-pq-devnet-1".into() } else { self.network().to_prefixed() }\n}\n')
+        self.assertEqual(release.data_dir_from_source(root, "pq-devnet-1"), "qaspa-pq-devnet-1")
+
+    def test_profile_derived_name_names_the_same_directory(self):
+        root = self.tree('fn data_network_name(&self) -> String {\n    self.pq_profile().map(|profile| '
+                         'format!("qaspa-{}", profile.name())).unwrap_or_else(|| self.network().to_prefixed())\n}\n')
+        self.assertEqual(release.data_dir_from_source(root, "pq-devnet-1"), "qaspa-pq-devnet-1")
+        self.assertEqual(release.data_dir_from_source(root, "pq-testnet-1"), "qaspa-pq-testnet-1")
+
+    def test_an_unknown_form_is_refused(self):
+        root = self.tree('fn data_network_name(&self) -> String { self.network().to_prefixed() }\n')
+        with self.assertRaises(release.Rejected):
+            release.data_dir_from_source(root, "pq-devnet-1")
 
 
 class GenerateTest(Fixture):
@@ -257,7 +284,7 @@ class VerifyTest(Fixture):
         self.assertIn("services/release-bundle/release.py",
                       next(c for c in self.manifest["components"] if c["name"] == "release-bundle")["files"])
         # A consistently resealed edit still breaks the recorded git tree id, without a checkout.
-        self.put("services/indexer/main.py", b"print('patched')\n")
+        self.put("services/indexer/tests/live_check.py", b"print('patched')\n")
         self.reseal()
         self.rejects("indexer source does not match its git tree")
 
