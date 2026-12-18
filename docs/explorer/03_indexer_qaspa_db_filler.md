@@ -1,5 +1,10 @@
 # Этап 3: Индексатор (qaspa-db-filler)
 
+> **Superseded (17 December 2026).** The Python `kaspa-db-filler` writer described here was replaced by the Rust
+> writer (`services/indexer/rust`, PR #98) and deleted in PR #108. This page is the original stage plan, kept for
+> history. For building and running the current writer, see `services/indexer/rust/README.md`; for operating it,
+> `services/release-bundle/RUNBOOK.md`; for Compose, `services/docker-compose.yml`.
+
 ## Цель
 
 Адаптировать форк `kaspa-db-filler` под:

@@ -17,8 +17,8 @@
 #           DATABASE_URL (disposable, name ends in _test; it and <name>_restored_test are wiped), PYTHON (indexer
 #           requirements + pytest + grpcio-tools), EVIDENCE_DIR, Docker (CLI container and socket server), Go, npm deps
 #           and Playwright Chromium in services/explorer.
-# Writer:   INDEXER_BIN (built Rust indexer, services/indexer/rust) is the writer under test when set; unset, the
-#           Python writer (main.py) runs, kept until it is retired. Either way exactly one writer runs at a time.
+#           INDEXER_BIN (built Rust indexer, services/indexer/rust): the only indexer writer (the Python writer is
+#           deleted, I6.5); the Python code under services/indexer is read-only probes.
 # Optional: PG_TOOLS (command prefix for pg_dump/pg_restore, e.g. "docker exec -i <postgres container>") with
 #           PG_TOOLS_URL (the same database as those tools see it); SOURCE_SHA, WALLET_SOURCE_SHA (provenance);
 #           INTEGRATED_PORT_BASE (default 27000).
@@ -28,6 +28,8 @@ live=$(cd "$(dirname "$0")" && pwd)
 services=$(cd "$live/../.." && pwd)
 repo=$(cd "$services/.." && pwd)
 : "${KASPAD_BIN:?}" "${MINER_BIN:?}" "${CLI_LINUX_BIN:?}" "${WALLET_E2E:?}" "${DATABASE_URL:?}" "${PYTHON:?}" "${EVIDENCE_DIR:?}"
+[[ -n "${INDEXER_BIN:-}" && -x "$INDEXER_BIN" ]] || { echo "INDEXER_BIN must name the built Rust indexer executable" \
+    "(services/indexer/rust, simply-kaspa-indexer); the Python writer is retired from this harness" >&2; exit 2; }
 DATABASE_URL=${DATABASE_URL%%\?*}
 [[ "$DATABASE_URL" =~ ^postgres(ql)?://[^/]+/[A-Za-z0-9_]+_test$ ]] \
     || { echo "DATABASE_URL must be postgresql://host/<name>_test without a query string" >&2; exit 2; }
@@ -219,8 +221,10 @@ use_db() { # url: the database the indexer, checks and browser phase use from no
         SQL_URI="$db_url")
 }
 use_db "$DATABASE_URL"
-# the writer under test (see Writer above); ADDRESS_PROFILE is required by the Rust writer, ignored by Python
-if [[ -n "${INDEXER_BIN:-}" ]]; then indexer_cmd=("$INDEXER_BIN" --log-no-color); else indexer_cmd=("$PYTHON" main.py); fi
+# the writer under test (see INDEXER_BIN above); it requires ADDRESS_PROFILE
+indexer_cmd=("$INDEXER_BIN" --log-no-color)
+# its readiness marker (services/indexer/rust/indexer/src/markers.rs READY), matched as a whole fixed string
+ready_marker='Indexer writer ready: chain identity verified, indexing started.'
 echo "== indexer writer: ${indexer_cmd[*]}"
 start_indexer() {
     spawn in_dir "$services/indexer" "${indexer_env[@]}" "${indexer_cmd[@]}" >>"$work/indexer.log" 2>&1
@@ -320,8 +324,7 @@ json.dump({"source_sha": "${SOURCE_SHA:-$(git -C "$repo" rev-parse HEAD 2>/dev/n
            "binaries": {"kaspad": {"path": "$KASPAD_BIN", "sha256": "$(sha "$KASPAD_BIN")"},
                         "miner-agent": {"path": "$MINER_BIN", "sha256": "$(sha "$MINER_BIN")"},
                         "kaspa-cli (linux/amd64)": {"path": "$CLI_LINUX_BIN", "sha256": "$(sha "$CLI_LINUX_BIN")"}},
-           "indexer_writer": ({"rust": {"path": "${INDEXER_BIN:-}", "sha256": "$(if [ -n "${INDEXER_BIN:-}" ]; then sha "$INDEXER_BIN"; fi)"}}
-                              if "${INDEXER_BIN:-}" else "python services/indexer/main.py"),
+           "indexer_writer": {"rust": {"path": "$INDEXER_BIN", "sha256": "$(sha "$INDEXER_BIN")"}},
            "profile": "pq-devnet-1 (--pq-devnet --utxoindex --enable-unsynced-mining --nodnsseed --disable-upnp)",
            "expected_genesis": "$EXPECTED_GENESIS_HASH", "coinbase_maturity_daa": $COINBASE_MATURITY,
            "deadlines_s": {"node_start": $NODE_START_DEADLINE, "sync": $SYNC_DEADLINE, "fund": $FUND_DEADLINE,
@@ -546,7 +549,7 @@ with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as c:
 import json, sys
 import dbsession
 from helper import KeyValueStore
-from VirtualChainProcessor import durable_cursor
+from tests.live_check import durable_cursor
 version = dbsession.require_schema()
 assert version >= dbsession.REQUIRED_SCHEMA_VERSION
 state = {"schema_version": version, "identity": KeyValueStore.chain_identity(), "cursor": durable_cursor(),
@@ -668,12 +671,13 @@ lagging_source_failover() {
     before=$(source_fingerprint)
     start_indexer_on indexer-lagging.log "127.0.0.1:$B_RPC"
     wait_for "$REFUSAL_DEADLINE" "the lagging-only source is not used" \
-        grep -Fq "No usable kaspad: {'127.0.0.1:$B_RPC': 'lagging'}" "$work/indexer-lagging.log" \
+        awk -v m="No usable kaspad: 127.0.0.1:$B_RPC lagging" 'substr($0, length($0) - length(m) + 1) == m { f = 1 } END { exit !f }' \
+            "$work/indexer-lagging.log" \
         || { tail -n 30 "$work/indexer-lagging.log"; return 1; }
     wait_for "$READY_DEADLINE" "/ready 503 naming source_lagging" lagging_ready \
         || { cat "$work/lagging-ready.json"; return 1; }
     browser_index_state lagging incomplete_history
-    if grep -Eq 'Indexer loop ready|Start hash:' "$work/indexer-lagging.log"; then
+    if grep -qF -e 'Start hash:' -e "$ready_marker" "$work/indexer-lagging.log"; then
         fail "the indexer entered its loop with only a lagging source"
     fi
     stop_pids "$indexer"
@@ -684,7 +688,7 @@ lagging_source_failover() {
     mine_blocks A 5
     wait_for "$INDEX_DEADLINE" "indexer (lagging B first, A second) at A's sink" indexed \
         || { tail -n 30 "$work/indexer-failover.log"; return 1; }
-    grep -q 'Indexer loop ready' "$work/indexer-failover.log" || fail "the failover indexer did not start its loop"
+    grep -qF "$ready_marker" "$work/indexer-failover.log" || fail "the failover indexer did not start its loop"
     if grep -q 'No usable kaspad' "$work/indexer-failover.log"; then fail "a synced A was not used"; fi
     after=$(cursor_daa)
     [ "$after" -gt "$cursor" ] || fail "the cursor did not continue from the verified one ($cursor -> $after)"
@@ -704,8 +708,8 @@ same_chain_replacement() {
     local p=$indexer before after mark
     local using_c="Using kaspad 127.0.0.1:$C_RPC (" using_a="Using kaspad 127.0.0.1:$A_RPC ("
     wait_for "$INDEX_DEADLINE" "indexer on C (first endpoint) at the sink" indexed
-    wait_for 60 "indexer loop on C" grep -q 'Indexer loop ready' "$work/indexer-replace.log"
-    # C is the active source: the last endpoint that served a verified operation (KaspadMultiClient) is C, not A
+    wait_for 60 "indexer loop on C" grep -qF "$ready_marker" "$work/indexer-replace.log"
+    # C is the active source: the last endpoint that served a verified operation (the writer's "Using kaspad" line) is C, not A
     wait_for 60 "a verified operation served by C" grep -Fq "$using_c" "$work/indexer-replace.log"
     [ "$(grep -o 'Using kaspad [^ ]* (' "$work/indexer-replace.log" | tail -n 1)" = "$using_c" ] \
         || fail "C was not the indexer's active source before it stopped: $(grep 'Using kaspad' "$work/indexer-replace.log")"
@@ -719,7 +723,7 @@ same_chain_replacement() {
     if grep -Eq 'No usable kaspad|script crashed' "$work/indexer-replace.log"; then
         fail "the replacement source was not used"
     fi
-    [ "$(grep -c 'Indexer loop ready' "$work/indexer-replace.log")" = 1 ] || fail "the indexer restarted"
+    [ "$(grep -cF "$ready_marker" "$work/indexer-replace.log")" = 1 ] || fail "the indexer restarted"
     grep -Fq "$using_a" < <(tail -n "+$((mark + 1))" "$work/indexer-replace.log") \
         || fail "the indexer did not switch its active source from C to A"
     after=$(cursor_daa)

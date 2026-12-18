@@ -170,11 +170,12 @@ indexer_failed() {
     die "indexer $2: the process exited; see the log above (database, schema or node identity)"
 }
 
-# indexer_ready LOG-OFFSET SECONDS: the identity check passed ("Indexer loop ready."), or fail at once on process exit
+# indexer_ready LOG-OFFSET SECONDS: the identity check passed (the writer's READY marker,
+# services/indexer/rust/indexer/src/markers.rs), or fail at once on process exit
 indexer_ready() {
     local i
     for i in $(seq "$2"); do
-        grep -q 'Indexer loop ready\.' < <(tail -c +$(($1 + 1)) "$LOGS/indexer.log") && return 0
+        grep -qF 'Indexer writer ready: chain identity verified, indexing started.' < <(tail -c +$(($1 + 1)) "$LOGS/indexer.log") && return 0
         running indexer || indexer_failed "$1" "exited during startup"
         sleep 1
     done
@@ -203,7 +204,7 @@ cmd_start() {
         start_service indexer "$B/services/indexer" "$B/services/bin/qaspa-indexer" --log-no-color
         # The indexer uses only a synced node: its newest block (sink) must be recent (< ~10 min). On a pilot whose
         # miner has been stopped longer than that it waits ("lagging") until mining resumes.
-        # "Indexer loop ready." follows the identity check: Genesis on a fresh index, the stored chain on resume.
+        # The READY marker follows the identity check: Genesis on a fresh index, the stored chain on resume.
         indexer_ready "$offset" "${PILOT_INDEXER_START_SECONDS:-300}"
     fi
     caught_up "${PILOT_CATCHUP_SECONDS:-1800}" "$(cat "$RUN/indexer.pid")" || indexer_failed "${offset:-0}" "not caught up"

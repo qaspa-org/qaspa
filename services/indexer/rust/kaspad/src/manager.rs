@@ -353,11 +353,11 @@ impl KaspadManager {
     }
 }
 
-/// Every endpoint's state in configuration order, as the Python writer's `No usable kaspad: {...}` line (a Python dict
-/// literal) that the pilot and the live-chain scripts read.
+/// Every endpoint's state in configuration order, `host:port state` separated by ", ", for the
+/// `No usable kaspad: ...` line that the pilot and the live-chain scripts read.
 fn no_usable(hosts: &[String], states: &HashMap<String, SourceState>) -> String {
     let state = |h: &String| states.get(h).copied().unwrap_or(SourceState::Unavailable).as_str();
-    format!("{{{}}}", hosts.iter().map(|h| format!("'{h}': '{}'", state(h))).collect::<Vec<_>>().join(", "))
+    hosts.iter().map(|h| format!("{h} {}", state(h))).collect::<Vec<_>>().join(", ")
 }
 
 async fn connect_grpc(host: String) -> Result<GrpcClient, String> {
@@ -754,15 +754,12 @@ mod tests {
     }
 
     #[test]
-    fn the_no_usable_summary_lists_every_endpoint_in_order_like_the_python_writer() {
-        // I5.2: pilot.sh and integrated.sh read `No usable kaspad: {'host:port': 'state', ...}`
+    fn the_no_usable_summary_lists_every_endpoint_in_order() {
+        // pilot.sh and integrated.sh read `No usable kaspad: host:port state, ...`
         let hosts = ["127.0.0.1:2".to_string(), "127.0.0.1:1".to_string(), "127.0.0.1:3".to_string()];
         let states =
             HashMap::from([("127.0.0.1:1".to_string(), SourceState::Lagging), ("127.0.0.1:2".to_string(), SourceState::WrongChain)]);
-        assert_eq!(
-            no_usable(&hosts, &states),
-            "{'127.0.0.1:2': 'wrong_chain', '127.0.0.1:1': 'lagging', '127.0.0.1:3': 'unavailable'}"
-        );
+        assert_eq!(no_usable(&hosts, &states), "127.0.0.1:2 wrong_chain, 127.0.0.1:1 lagging, 127.0.0.1:3 unavailable");
     }
 
     #[tokio::test]

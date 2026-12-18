@@ -32,14 +32,19 @@ not a version registry:
   whose schema lies outside either range. This is local storage compatibility, separate from
   consensus/relay compatibility.
 - Lockfiles, PQ spec/corpus: digests in `source-inputs.sha256`.
-- Indexer, Socket.IO and this directory run from source: each is bundled as `git archive` of its tree at the
-  bundle commit, and `verify` recomputes the git tree id from the bundled files (no checkout needed), so a
-  consistently resealed edit is still rejected.
+- Indexer writer: the Rust executable `services/bin/qaspa-indexer` (nested workspace `services/indexer/rust`, its
+  own `Cargo.lock` and pinned toolchain), sealed by its sha256 like the other executables. It is the only writer any
+  bundle step starts; its readiness line is `Indexer writer ready: chain identity verified, indexing started.`
+- The indexer's read-only probes (preflight, `tests.live_check`), Socket.IO and this directory run from source: each
+  is bundled as `git archive` of its tree at the bundle commit, and `verify` recomputes the git tree id from the
+  bundled files (no checkout needed), so a consistently resealed edit is still rejected. The `services/indexer`
+  tree holds only those probes, their shared models and gRPC client, and the Rust writer's source (the Python writer
+  is deleted, I6.5).
 - Explorer: `services/explorer/build/` plus `package.json`/`package-lock.json` for `npm ci --omit=dev`; the
   build bakes `VITE_API_BASE=http://127.0.0.1:8080` and `VITE_SOCKET_URL=http://127.0.0.1:8081`
   (`build_env` of the explorer component).
 
-Contents (G9.4): `built-cli/{kaspad,kaspa-cli,miner-agent,stratum-bridge}`, `services/bin/api`,
+Contents (G9.4): `built-cli/{kaspad,kaspa-cli,miner-agent,stratum-bridge}`, `services/bin/{api,qaspa-indexer}`,
 `services/migrations/`, `services/explorer/`, `services/{indexer,socket,release-bundle}/` (sources),
 the identity files above. Install order, configuration, backup/restore and unsupported modes are in
 `RUNBOOK.md`; the manifest `limitations` list is the authoritative known-limitations list. A wallet that talks to

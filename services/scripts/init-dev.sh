@@ -30,11 +30,13 @@ POSTGRES_DB=qaspa
 LOG_LEVEL=debug
 CORS_ALLOWED_ORIGINS=http://localhost:3000
 
-# Network
-NETWORK=testnet
+# Network: the Compose node runs the pq-devnet-1 profile; the indexer, API and socket server verify its Genesis
+# (consensus/core/src/config/genesis.rs, docs/protocol/PQ_PAYMENT_V1.md)
+NETWORK=pq-devnet-1
+EXPECTED_GENESIS_HASH=1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8
 
-# Features
-ENABLE_STEALTH_INDEXING=true
+# Features (the Rust indexer refuses stealth indexing)
+ENABLE_STEALTH_INDEXING=false
 EMIT_STEALTH_STATS=true
 EOF
 fi
@@ -57,7 +59,7 @@ echo "PostgreSQL is ready!"
 
 # Wait for qaspad
 echo "Waiting for qaspad to start..."
-echo "(Initial sync may take a while)"
+echo "(a fresh pq-devnet-1 chain has only Genesis: the indexer waits until a miner, e.g. miner-agent against 127.0.0.1:16110, mines)"
 sleep 10
 
 # Health check

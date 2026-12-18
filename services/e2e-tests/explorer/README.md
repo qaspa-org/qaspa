@@ -8,6 +8,9 @@ End-to-end тесты для Qaspa Explorer. Тесты проверяют по�
 - Docker & Docker Compose
 - Python 3.11+
 - Make
+- `EXPECTED_GENESIS_HASH` (the pq-devnet-1 Genesis hash). db-filler is the Rust indexer writer
+  (`services/indexer/rust`); it accepts only a pq-devnet-1 node, so the testnet stack's nodes must run `--pq-devnet`
+  (today `testnet/compose/docker-compose.devnet.yml` runs `--devnet`; changing it is a C/N decision).
 
 ## Структура
 

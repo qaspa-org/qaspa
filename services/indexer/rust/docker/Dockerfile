@@ -1,66 +1,41 @@
+# Qaspa: the Compose indexer writer image (services/docker-compose.yml `db-filler`). Adapted from upstream's
+# reference Dockerfile: the nested workspace depends on path crates of the enclosing repository (rpc, consensus/core,
+# crypto), so the build context is the repository root (`context: ..` from services/), and the build is the same
+# locked command as the release bundle and CI (`cargo build --release --locked -p simply-kaspa-indexer` in
+# services/indexer/rust) with the pinned toolchain of services/indexer/rust/rust-toolchain.toml.
+# Excluded from the context: Dockerfile.dockerignore next to this file.
+
 ##
 # builder image
 ##
-FROM rust:1.96.0-alpine AS builder
+FROM rust:1.96.0-bookworm AS builder
 
-ARG REPO_DIR=.
-
-RUN apk --no-cache add \
-  musl-dev \
-  protobuf-dev \
-  g++ \
-  clang18-dev \
-  linux-headers \
-  wasm-pack \
-  openssl-dev \
-  postgresql-dev \
-  curl
+RUN apt-get update -q && apt-get install -y -q --no-install-recommends protobuf-compiler libclang-dev \
+  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /work
+COPY . .
 
-ENV RUSTFLAGS="-C target-feature=-crt-static -C link-args=-s" \
-  CARGO_REGISTRIES_CRATES_IO_PROTOCOL="sparse"
-
-# Cache dependencies
-COPY "$REPO_DIR"/Cargo.toml "$REPO_DIR"/Cargo.lock ./
-COPY "$REPO_DIR"/cli/Cargo.toml ./cli/
-COPY "$REPO_DIR"/kaspad/Cargo.toml ./kaspad/
-COPY "$REPO_DIR"/database/Cargo.toml ./database/
-COPY "$REPO_DIR"/mapping/Cargo.toml ./mapping/
-COPY "$REPO_DIR"/signal/Cargo.toml ./signal/
-COPY "$REPO_DIR"/indexer/Cargo.toml ./indexer/
-RUN mkdir cli/src kaspad/src database/src mapping/src signal/src indexer/src && \
-    echo "fn main() {}" > cli/build.rs && \
-    echo "pub fn placeholder() {}" > cli/src/lib.rs && \
-    echo "pub fn placeholder() {}" > kaspad/src/lib.rs && \
-    echo "pub fn placeholder() {}" > database/src/lib.rs && \
-    echo "pub fn placeholder() {}" > mapping/src/lib.rs && \
-    echo "pub fn placeholder() {}" > signal/src/lib.rs && \
-    echo "pub fn placeholder() {}" > indexer/src/lib.rs && \
-    echo "fn main() {}" > indexer/src/main.rs && \
-    cargo build --release
-
-COPY "$REPO_DIR" .
-RUN find . -type f \( -name build.rs -or -name lib.rs -or -name main.rs \) -exec touch {} +
-RUN cargo build --release
+WORKDIR /work/services/indexer/rust
+RUN --mount=type=cache,id=qaspa-indexer-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=qaspa-indexer-target,target=/work/services/indexer/rust/target,sharing=locked \
+    cargo build --release --locked -p simply-kaspa-indexer \
+    && cp target/release/simply-kaspa-indexer /usr/local/bin/simply-kaspa-indexer
 
 
 ##
 # runtime image
 ##
-FROM alpine
+FROM debian:bookworm-slim
 
-RUN apk --no-cache add \
-  libstdc++ \
-  postgresql-client
+RUN apt-get update -q && apt-get install -y -q --no-install-recommends ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /work/target/release/simply-kaspa-indexer /usr/local/bin/
-RUN ln -s /usr/local/bin/simply-kaspa-indexer /usr/local/bin/kaspa-db-filler-ng
+COPY --from=builder /usr/local/bin/simply-kaspa-indexer /usr/local/bin/
 
 USER 13337:13337
 
-ARG VERSION
-ENV VERSION=$VERSION
-
+# configured by environment only (SQL_URI or DATABASE_URL, KASPAD_HOST_n, ADDRESS_PROFILE, EXPECTED_GENESIS_HASH,
+# ENABLE_STEALTH_INDEXING=false); --log-no-color as on every other launch path
 ENTRYPOINT ["simply-kaspa-indexer"]
-CMD ["--help"]
+CMD ["--log-no-color"]
