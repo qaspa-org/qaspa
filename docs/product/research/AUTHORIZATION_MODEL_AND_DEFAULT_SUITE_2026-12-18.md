@@ -18,13 +18,101 @@ Evidence labels:
 
 The analysis and proposals are the reviewer's.
 
+## 0. Revision later on 18 Dec 2026: minimal genesis set, no policy language yet
+
+The owner asked whether diverging from Kaspa is justified and whether typed policy v1 over-complicates the launch. After checking the accepted scope and Kaspa's actual trajectory, **the recommendation changes** from "typed policy v1 at genesis" to a minimal fixed set.
+
+**Facts behind the change:**
+- [QASPA_MVP.md](../QASPA_MVP.md) lists "General smart-contract/L2 scope" as explicitly deferred (P2).
+- The first Stage A release must reuse the exact released B output, script and signing domain, with no consensus change.
+- OPEN_DECISIONS §10 already accepted a compact, enforceably-PQ output, and notes that "a generic script hash is not enough if arbitrary classical scripts remain spendable".
+- On #90 the PQ profile bypasses the inherited script engine entirely (`crypto/txscript/src/lib.rs:442-445`). The inherited baseline predates Kaspa's Toccata covenant and ZK opcodes.
+- Kaspa itself [P], checked 18 Dec 2026:
+  - Toccata has been active on mainnet since 30 Jun 2026: covenants, plus ZK verification through `OpZkPrecompile`.
+  - Covenants are authorized by Schnorr/ECDSA.
+  - The usable ZK system is Groth16, which KIP-16 itself calls "not quantum safe". The STARK path is deprecated for new deployments.
+  - PQ opcodes exist only on the `pq` branch and testnet 14, as P2SH scripts. No native PQ address type has been decided.
+
+So Kaspa's direction solves a different problem: it adds programmability, and opt-in PQ, to a classical chain. Following it now would mean several things at once:
+- syncing Toccata;
+- re-enabling the script engine;
+- disabling every classical signature opcode;
+- giving up on PQ for ZK.
+
+All of that would happen before the PQ payment network launches.
+
+**Revised recommendation:**
+
+| Option | Reliability | Confidence | Authorization-specific lines |
+|---|---:|---:|---:|
+| **A. Minimal fixed set at genesis (recommended).** Single-key suite plus one fixed vault template `AND(ML-DSA, SLH-DSA)`, closed versioned list, "unknown = invalid at creation". Optionally a fixed k-of-n multisig template. Programmability decided later as a separate proposal. | 8 | 7 | 500–1,000; +600–1,200 with multisig |
+| B. Typed policy v1 at genesis (§5) | 6 | 5 | 3,800–7,000 |
+| C. Kaspa-style script engine with PQ opcodes | 4 | 6 | 2,500–5,000, plus a Toccata sync and an interpreter audit |
+
+**Notes on the options:**
+- All three need the same signature-groups work (900–1,700 lines), the per-suite witness cap and the suite framework.
+- When programmability is actually wanted, evaluate C against B again. By then Kaspa's PQ path may be activated and reviewed.
+- Several weaknesses listed in §4 are fixable within a script design rather than inherent to it: the 32-byte message and flat pricing. The OR weakness applies to any language with alternative paths, including §5.
+
+§3 (curated list, creation-time sunset) and §7 (65 vs 87) remain valid. §5 is kept as a candidate design for a later, separately approved proposal.
+
+**Owner direction, 18 Dec 2026 — MVP first.** Do not overcomplicate the launch; add features later. This is guidance only. It is not a D-item, and it does not change the decision register.
+
+The reviewer's split under that guidance:
+
+| When | What | Why there |
+|---|---|---|
+| Genesis (MVP) | One default single-key suite. Closed versioned suite list with "unknown = invalid at creation". Signing message keeps its suite/version/mode bytes (already in #90: `[1,1,1]`, `pq_payment.rs:63`), so a v2 message can be added cleanly later. | Cheap now; these are what make later additions clean |
+| First upgrade after launch (planned activation) | Security+ vault template, signature groups with the per-change floor, more outputs, coinbase merging, per-suite witness cap | Valuable, but none is needed to launch. Each can be added without moving existing coins. |
+| Later, separate proposal | Multisig/policies, programmability (script engine vs policy) | Outside the accepted MVP scope (P2) |
+
+**Code volume for bringing the vault and signature groups into genesis** (reviewer estimate, confidence 4–5). Calibrated against #90:
+- `crypto/mldsa/src/payment.rs`: 255 lines.
+- `consensus/core/src/hashing/pq_payment.rs`: 271 lines.
+- `execute_pq_spend`: about 50 lines.
+- Wallet `payments.rs`: 2,480 lines. `payment_keys.rs`: 1,903 lines.
+- `cli/src/modules/pq.rs`: 392 lines.
+- Go `pqaddress.go`: 149 lines.
+
+SLH-DSA comes from the RustCrypto `slh-dsa` 0.2.0 stable crate. No in-house implementation is needed.
+
+| Component | Vault | Groups |
+|---|---:|---:|
+| Default suite switch 44 → 65/87 (constants, sizes, vectors) | 100–300 (needed in any case) | — |
+| Suite framework: per-suite witness cap and signature mass, creation rule | 600–1,200 | — |
+| SLH-DSA wrapper: seed keygen, hedged signing, verify, context | 300–600 | — |
+| Vault suite: commitment over both keys, witness, AND verification, address version | 300–600 | — |
+| Groups, v2 SHAKE256 digest, per-group message, two-pass validation, signature cache, mempool | — | 700–1,300 |
+| Per-change floor, output limit, dust | — | 200–500 |
+| Wallet core: vault keys and derivation, Main/Vault, transfers, grouped signing, fees | 700–1,400 | 400–900 |
+| CLI | 100–250 | 50–150 |
+| Services: Go address parsing, indexer/explorer display | 150–400 | 0–100 |
+| Tests, vectors, fuzzing, E2E | 600–1,300 | 500–1,100 |
+| **Total** | **≈ 2,800–5,800** | **≈ 1,900–4,000** |
+
+Vault and groups together, with overlap removed: about 4,500–9,500 lines. This is about the size of the existing PQ payment foundation.
+
+**Options:**
+
+| Option | Reliability | Confidence | Lines |
+|---|---:|---:|---:|
+| **A. Groups and the v2 signing format in genesis; vault in the first upgrade (recommended).** The signing format is the integration contract for every wallet, exchange and hardware device, so it should be final at launch. Adding the vault later is additive: a new address type. Default suite ML-DSA-87. | 8 | 6 | ≈ 2,000–4,300 |
+| B. Vault and groups in genesis. Default ML-DSA-65; vault = ML-DSA-65 AND SLH-DSA-SHA2-192s, one ML-DSA parameter set. | 7 | 5 | ≈ 4,500–9,500 |
+| C. Neither: suite switch only, both in the first upgrade | 7 | 7 | ≈ 100–300 |
+
+**Note on option C.** Integrators would then have to support two signing formats.
+
+**Owner decision, 18 Dec 2026: option A.** It is recorded in [OPEN_DECISIONS.md](../OPEN_DECISIONS.md#owner-follow-up-18-december-2026--mainnet-authorization-scope-mvp-first).
+
+**Consequence for the default suite.** If the vault is not in genesis, the default suite alone protects every coin at launch. Coins created under it stay under it unless their owners move them. This strengthens the case for ML-DSA-87 at genesis (reliability 7, confidence 6). Launch wallets are software wallets, and Ledger's PQ SDK is experimental until its hardened release planned for 2027, so hardware-wallet support does not block the MVP.
+
 ## 1. Decision-facing summary
 
 | Question | Recommendation | Reliability | Confidence |
 |---|---|---:|---:|
 | Default suite | **Close call.** Settle it by measuring signing on 2–3 target hardware wallets. ML-DSA-87 if they sign it acceptably, otherwise ML-DSA-65 (§7). | 7 | 5 |
-| Security+ vault | Vault policy `all(ML-DSA, SLH-DSA-SHA2-192s)`. Needs a per-suite witness cap and signature groups. | 8 | 6 |
-| Authorization model | **Typed policy v1**, defined in §5 | 7 | 6 |
+| Security+ vault | Fixed vault template `AND(ML-DSA, SLH-DSA-SHA2-192s)`. Needs a per-suite witness cap and signature groups. | 8 | 6 |
+| Authorization model | **Superseded by §0:** a minimal fixed set at genesis. Typed policy v1 (§5) is only a later candidate. | 8 | 7 |
 | Creation sunset | Enforced at output creation, through a visible type mask in every output script. Never enforced at spend time. | 8 | 6 |
 | Application signatures | Applications sign inside the payload with any scheme. Coins move only under Qaspa suites. | 9 | 8 |
 | Kaspa-style script opcodes | Not at genesis. A later "script leaf" type remains possible by planned activation. | 7 | 6 |
