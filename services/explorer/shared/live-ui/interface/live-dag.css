@@ -94,7 +94,7 @@
 .qaspa-live-txs th { font-weight:500; color:var(--rr-home-muted); }
 .qaspa-live-txs td:first-child { font-family:var(--font-mono),monospace; }
 .qaspa-live-txs td a { text-decoration:underline; text-underline-offset:2px; }
-.qaspa-live-txs__amount { font-variant-numeric:tabular-nums; }
+.qaspa-live-txs td.qaspa-live-txs__amount { font-variant-numeric:tabular-nums; white-space:normal; overflow-wrap:anywhere; }
 .qaspa-live-txs > small { display:block; margin-top:.65rem; }
 
 @keyframes qaspa-tx-highlight { from { background:color-mix(in srgb, var(--rr-home-cyan) 28%, transparent); } to { background:transparent; } }
