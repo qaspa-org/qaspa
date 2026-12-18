@@ -48,6 +48,8 @@ jobs:
           version: '27.1'
           repo-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: dtolnay/rust-toolchain@1.93.0
+      # the indexer's nested workspace pins its own toolchain (services/indexer/rust/rust-toolchain.toml)
+      - run: rustup toolchain install 1.96.0 --profile minimal
       - uses: actions/setup-go@v5
         with:
           go-version-file: services/api/go.mod
@@ -169,6 +171,8 @@ jobs:
           version: '27.1'
           repo-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: dtolnay/rust-toolchain@1.93.0
+      # the indexer's nested workspace pins its own toolchain (services/indexer/rust/rust-toolchain.toml)
+      - run: rustup toolchain install 1.96.0 --profile minimal
       - uses: actions/setup-go@v5
         with:
           go-version-file: services/api/go.mod

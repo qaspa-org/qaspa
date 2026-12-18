@@ -14,6 +14,7 @@ import release
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = sorted(set(release.LOCKFILES) | set(release.PROTOCOL.values()) | set(release.PROFILE_SOURCES)
                  | {"crypto/muhash/src/lib.rs", "services/indexer/dbsession.py", "services/api/cmd/api/ready.go",
+                    "services/indexer/rust/database/src/client.rs",
                     "services/indexer/main.py", "services/socket/main.py", "services/explorer/package.json"}
                  | {p.relative_to(ROOT).as_posix() for p in (ROOT / "services/release-bundle").iterdir()
                     if p.is_file() and p.suffix in (".py", ".md", ".example")}
@@ -27,6 +28,7 @@ go version go1.24.4 linux/amd64
 v22.12.0
 10.9.0
 Python 3.11.9
+indexer: rustc 1.96.0 (ac68faa20 2026-05-25)
 """
 
 

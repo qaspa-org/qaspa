@@ -17,6 +17,8 @@
 #           DATABASE_URL (disposable, name ends in _test; it and <name>_restored_test are wiped), PYTHON (indexer
 #           requirements + pytest + grpcio-tools), EVIDENCE_DIR, Docker (CLI container and socket server), Go, npm deps
 #           and Playwright Chromium in services/explorer.
+# Writer:   INDEXER_BIN (built Rust indexer, services/indexer/rust) is the writer under test when set; unset, the
+#           Python writer (main.py) runs, kept until it is retired. Either way exactly one writer runs at a time.
 # Optional: PG_TOOLS (command prefix for pg_dump/pg_restore, e.g. "docker exec -i <postgres container>") with
 #           PG_TOOLS_URL (the same database as those tools see it); SOURCE_SHA, WALLET_SOURCE_SHA (provenance);
 #           INTEGRATED_PORT_BASE (default 27000).
@@ -213,11 +215,15 @@ advanced() { [ "$(lc dag "$NODE_GRPC" | cut -d' ' -f1)" -ge "$1" ]; }
 use_db() { # url: the database the indexer, checks and browser phase use from now on
     db_url=$1
     indexer_env=(env KASPAD_HOST_1="127.0.0.1:$A_RPC" KASPAD_HOST_2="127.0.0.1:$B_RPC" KASPAD_HOST_3="127.0.0.1:$C_RPC"
-        ENABLE_STEALTH_INDEXING=false EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$db_url")
+        ENABLE_STEALTH_INDEXING=false ADDRESS_PROFILE=pq-devnet-1 EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH
+        SQL_URI="$db_url")
 }
 use_db "$DATABASE_URL"
+# the writer under test (see Writer above); ADDRESS_PROFILE is required by the Rust writer, ignored by Python
+if [[ -n "${INDEXER_BIN:-}" ]]; then indexer_cmd=("$INDEXER_BIN" --log-no-color); else indexer_cmd=("$PYTHON" main.py); fi
+echo "== indexer writer: ${indexer_cmd[*]}"
 start_indexer() {
-    spawn in_dir "$services/indexer" "${indexer_env[@]}" "$PYTHON" main.py >>"$work/indexer.log" 2>&1
+    spawn in_dir "$services/indexer" "${indexer_env[@]}" "${indexer_cmd[@]}" >>"$work/indexer.log" 2>&1
     indexer=$!
     pids+=($indexer)
 }
@@ -314,6 +320,8 @@ json.dump({"source_sha": "${SOURCE_SHA:-$(git -C "$repo" rev-parse HEAD 2>/dev/n
            "binaries": {"kaspad": {"path": "$KASPAD_BIN", "sha256": "$(sha "$KASPAD_BIN")"},
                         "miner-agent": {"path": "$MINER_BIN", "sha256": "$(sha "$MINER_BIN")"},
                         "kaspa-cli (linux/amd64)": {"path": "$CLI_LINUX_BIN", "sha256": "$(sha "$CLI_LINUX_BIN")"}},
+           "indexer_writer": ({"rust": {"path": "${INDEXER_BIN:-}", "sha256": "$(if [ -n "${INDEXER_BIN:-}" ]; then sha "$INDEXER_BIN"; fi)"}}
+                              if "${INDEXER_BIN:-}" else "python services/indexer/main.py"),
            "profile": "pq-devnet-1 (--pq-devnet --utxoindex --enable-unsynced-mining --nodnsseed --disable-upnp)",
            "expected_genesis": "$EXPECTED_GENESIS_HASH", "coinbase_maturity_daa": $COINBASE_MATURITY,
            "deadlines_s": {"node_start": $NODE_START_DEADLINE, "sync": $SYNC_DEADLINE, "fund": $FUND_DEADLINE,
@@ -572,7 +580,8 @@ wrong_chain_refused() {
     local before after
     before=$(db_fingerprint "$RESTORED_URL")
     spawn in_dir "$services/indexer" env KASPAD_HOST_1="127.0.0.1:$WRONG_RPC" ENABLE_STEALTH_INDEXING=false \
-        EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$RESTORED_URL" "$PYTHON" main.py >"$work/indexer-wrong.log" 2>&1
+        ADDRESS_PROFILE=pq-devnet-1 EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$RESTORED_URL" "${indexer_cmd[@]}" \
+        >"$work/indexer-wrong.log" 2>&1
     local p=$!
     pids+=($p)
     wait_for "$REFUSAL_DEADLINE" "indexer refuses the wrong-chain endpoint" \
@@ -609,7 +618,8 @@ start_indexer_on() { # log endpoint...: an indexer on the current database with 
     local log=$1 i=1 e hosts=(); shift
     for e in "$@"; do hosts+=("KASPAD_HOST_$i=$e"); i=$((i + 1)); done
     spawn in_dir "$services/indexer" env "${hosts[@]}" ENABLE_STEALTH_INDEXING=false \
-        EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$db_url" "$PYTHON" main.py >>"$work/$log" 2>&1
+        ADDRESS_PROFILE=pq-devnet-1 EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$db_url" "${indexer_cmd[@]}" \
+        >>"$work/$log" 2>&1
     indexer=$!
     pids+=($indexer)
 }

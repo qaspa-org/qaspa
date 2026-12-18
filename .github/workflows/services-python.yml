@@ -123,3 +123,50 @@ jobs:
           grep -Eq '^Ran [1-9][0-9]* tests' socket-tests.log
           grep -Fq 'tests.test_verified_stream.' socket-tests.log   # the verified DevNet stream suite must run
           if grep -Eq 'skipped' socket-tests.log; then echo 'socket tests skipped a case' >&2; exit 1; fi
+  indexer-rust:
+    # The Rust indexer's own nested workspace (services/indexer/rust; not a root workspace member, so the root
+    # checks do not build it): its pinned toolchain, a locked release build and every test against a real PostgreSQL
+    name: Rust indexer (nested workspace, rustc 1.96.0, real PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: qaspa_rust_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U test -d qaspa_rust_test"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      QASPA_TEST_DATABASE_URL: postgresql://test:test@localhost:5432/qaspa_rust_test
+      CARGO_INCREMENTAL: '0'
+    defaults:
+      run:
+        working-directory: services/indexer/rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: '27.1'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      # services/indexer/rust/rust-toolchain.toml pins 1.96.0 (the root workspace keeps its own pin)
+      - uses: dtolnay/rust-toolchain@1.96.0
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: services/indexer/rust
+          shared-key: services-indexer-rust
+      - run: rustc --version | grep -F 'rustc 1.96.0'
+      - run: cargo build --locked --release -p simply-kaspa-indexer && ./target/release/simply-kaspa-indexer --version
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # every DB-backed test must run here: an ignored test fails the job
+      - shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --workspace -- --include-ignored 2>&1 | tee rust-tests.log
+          grep -E '^test result: ok\. [0-9]+ passed; 0 failed; 0 ignored' rust-tests.log >/dev/null
+          if grep -E '^test result:' rust-tests.log | grep -vE '; 0 failed; 0 ignored;'; then echo 'a Rust test failed or was ignored' >&2; exit 1; fi

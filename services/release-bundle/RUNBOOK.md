@@ -8,7 +8,8 @@ the first failing command then ends that shell and with it the procedure. If you
 that is a runbook defect: record it (section 15).
 
 **Acceptance status of this runbook: an end-to-end execution by a person who did not write it is NOT RUN.**
-Only the automated literal execution in CI exists.
+Only the automated literal execution in CI exists. The brief and result sheet for that pass are in
+[`RUNBOOK_PASS.md`](RUNBOOK_PASS.md).
 
 Responsibilities stay separate: the service operator backs up PostgreSQL and service configuration; each wallet
 owner backs up their own wallet. Service recovery never collects wallet backups, seeds or private keys.
@@ -29,7 +30,7 @@ Obtained out of band (for example from the build job summary of the qualifying C
 | `QASPA_EXPECT_COMMIT` | the qualified source commit |
 | `QASPA_EXPECT_SEAL` | SHA-256 of the bundle's `artifact-inputs.sha256` (the trust anchor of the closed file set) |
 | `QASPA_HOME` | an empty operator state directory, e.g. `/srv/qaspa` |
-| `QASPA_DATABASE_URL` | `postgresql://user:password@127.0.0.1:5432/qaspa`, an empty database owned by that role (secret); percent-encode `"`, `$`, `` ` `` and `\` (written literally into `services.env`) |
+| `QASPA_DATABASE_URL` | `postgresql://user:password@127.0.0.1:5432/qaspa`, an empty database owned by that role (secret); percent-encode `"`, `$`, `` ` `` and `\` (written literally into `services.env`). Connect to PostgreSQL directly or through a session-mode pooler, never a transaction-mode pooler (e.g. pgbouncer `pool_mode = transaction`): the indexer's single-writer lock is a session advisory lock. The indexer sets `lock_timeout=30s` and `idle_in_transaction_session_timeout=5min` on its own sessions, overriding any `options` in this URL; either timeout running out is logged and the unit retried, never an exit |
 | `QASPA_RESTORE_DATABASE_URL` | same server, a database name that does not exist yet; the role needs `CREATEDB` (secret) |
 | `MINER_PAYOUT_ADDRESS` | a `pq-devnet-1` address whose wallet you control (only for the demo mining step) |
 
@@ -157,8 +158,12 @@ python3.10 -m venv "$QASPA_HOME/venv-socket"
 cp -R "$B/services/explorer" "$QASPA_HOME/explorer"
 chmod -R u+w "$QASPA_HOME/explorer"
 (cd "$QASPA_HOME/explorer" && npm ci --omit=dev --no-audit --no-fund)
-for bin in kaspad kaspa-cli miner-agent stratum-bridge; do
-    ! ldd "$B/built-cli/$bin" | grep 'not found'   # every shared library resolves on this host
+# every shared library of every bundled executable resolves on this host (the Rust indexer links libssl.so.3)
+for bin in built-cli/kaspad built-cli/kaspa-cli built-cli/miner-agent built-cli/stratum-bridge services/bin/api \
+    services/bin/qaspa-indexer; do
+    [ -f "$B/$bin" ] || { echo "$bin: not in the bundle" >&2; exit 1; }
+    libs=$(ldd "$B/$bin" 2>&1) || true   # ldd fails on a static executable ("not a dynamic executable")
+    if grep 'not found' <<<"$libs"; then echo "$bin: a shared library is missing on this host" >&2; exit 1; fi
 done
 ```
 
@@ -233,7 +238,7 @@ psql "$DATABASE_URL" -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is
 ```bash
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
 load_services_env
-start_service indexer "$B/services/indexer" "$PY_INDEXER" main.py
+start_service indexer "$B/services/indexer" "$B/services/bin/qaspa-indexer" --log-no-color
 wait_until 60 "indexer genesis check" grep -q 'Node has the expected genesis' "$LOGS/indexer.log"
 ```
 
@@ -392,7 +397,7 @@ Supported paths only:
 ```bash
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
 set -a; . "$QASPA_HOME/services.restore.env"; set +a
-start_service indexer-restored "$B/services/indexer" "$PY_INDEXER" main.py
+start_service indexer-restored "$B/services/indexer" "$B/services/bin/qaspa-indexer" --log-no-color
 (cd "$B/services/indexer" && INDEXER_LIVE_RPC=$NODE_RPC "$PY_INDEXER" -c \
     'from tests import live_check; live_check.wait_caught_up(timeout=600)')
 stop_service indexer-restored

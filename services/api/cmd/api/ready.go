@@ -19,7 +19,7 @@ const requiredSchemaVersion = 3
 
 // knownSchemaVersion is the newest migration this binary ships (db/migrations). A newer schema was written by a newer
 // release: a binary that speaks the same protocol does not prove it can read it, so it is never served as ready.
-const knownSchemaVersion = 4
+const knownSchemaVersion = 5
 
 // coverageViews are the indexer's per-view coverage keys (coverage_<view>, services/indexer/helper/KeyValueStore.py).
 var coverageViews = []string{"acceptance", "backfill", "address_mapping"}

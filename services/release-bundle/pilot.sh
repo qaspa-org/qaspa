@@ -200,7 +200,7 @@ cmd_start() {
         echo "indexer already running (pid $(cat "$RUN/indexer.pid"))"
     else
         offset=$(stat -c %s "$LOGS/indexer.log" 2>/dev/null || echo 0)
-        start_service indexer "$B/services/indexer" "$PY_INDEXER" main.py
+        start_service indexer "$B/services/indexer" "$B/services/bin/qaspa-indexer" --log-no-color
         # The indexer uses only a synced node: its newest block (sink) must be recent (< ~10 min). On a pilot whose
         # miner has been stopped longer than that it waits ("lagging") until mining resumes.
         # "Indexer loop ready." follows the identity check: Genesis on a fresh index, the stored chain on resume.

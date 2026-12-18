@@ -31,7 +31,7 @@ def create_all(drop=False):
 
 
 # version of services/api/db/migrations the indexer writes against
-REQUIRED_SCHEMA_VERSION = 4  # migration 004 adds selected-chain acceptance to stealth_outputs
+REQUIRED_SCHEMA_VERSION = 5  # migration 005 lifts the 128-character limit of the address columns
 
 
 def require_schema(min_version=REQUIRED_SCHEMA_VERSION, max_version=REQUIRED_SCHEMA_VERSION):
@@ -58,6 +58,9 @@ def require_schema(min_version=REQUIRED_SCHEMA_VERSION, max_version=REQUIRED_SCH
 WRITER_LOCK_ID = 0x7161737061_00
 # every write transaction holds this lock shared until it ends; a new owner takes it exclusively once
 WRITE_FENCE_ID = 0x7161737061_02
+# held by an address-mapping pass for its whole transaction; a raw commit that lowers a stored block_time takes it
+# before correcting tx_id_address_mapping, so a pass that copied the old value commits first and is corrected
+BLOCK_TIME_LOCK_ID = 0x7161737061_03
 _writer_connection = None
 _writer_owner = None  # (pid, backend_start) of the server session holding WRITER_LOCK_ID for this process
 
