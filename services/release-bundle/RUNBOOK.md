@@ -7,7 +7,7 @@ procedure. Every block marked `<!-- step: NAME -->` is executable as written; th
 the first failing command then ends that shell and with it the procedure. If you need a command that is not here,
 that is a runbook defect: record it (section 15).
 
-**Acceptance status of this runbook:** on 18 December 2026 a person who did not write it (an operator session run at the owner's request, not the author) executed it end to end on a native Ubuntu 24.04 x86_64 host: **PASS with defects**. Steps not executed are NOT RUN in the sheet (the Explorer was checked over `curl`, not in a browser). The result sheet is in
+**Acceptance status of this runbook:** on 18 December 2026 a person who did not write it (an operator session run at the owner's request, not the author) executed it end to end on a native Ubuntu 24.04 x86_64 host: **PASS with defects**. Steps not executed are NOT RUN in the sheet. The result sheet is in
 [`RUNBOOK_PASS.md`](RUNBOOK_PASS.md). A repeat by a human who has never seen the project is still open.
 
 Responsibilities stay separate: the service operator backs up PostgreSQL and service configuration; each wallet

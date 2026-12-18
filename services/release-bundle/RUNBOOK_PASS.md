@@ -69,7 +69,7 @@ Use PASS, FAIL, NOT RUN (with a reason) or DEFECT (passed only after a deviation
 | 10 | §4.2 `start-indexer` | log has `Node has the expected genesis` | PASS |  |
 | 11 | §4.2 `wait-indexed` | prints `indexer cursor is the node sink` | PASS |  |
 | 12 | §4.3 `start-api`, `check` | `/ready` is `ready`, `history_from_genesis` true, cursor is the sink | PASS | `ready`, `history_from_genesis` true, cursor is the sink |
-| 13 | §4.3 `start-socket`, `start-explorer` | both answer; in a browser the Explorer's latest block matches `check` | PASS | Explorer title and HTML over `curl` (no browser); both servers answer |
+| 13 | §4.3 `start-socket`, `start-explorer` | both answer; in a browser the Explorer's latest block matches `check` | PASS | opened in a browser (Playwright, second run, port-forwarded): the home page showed `Index current`, node DAA 60 and the latest block `e48c634c…7644e530` at blue score 60, equal to the cursor and sink that `check` printed |
 | 14 | §4.4 wallet CLI | `get-block-dag-info` matches `node_dag`; Genesis block is returned | DEFECT | passed only under a pseudo-terminal, see defects |
 | 15 | §6 `backup` | dump, `identity-*.txt` (non-empty) and `latest.dump` exist | PASS |  |
 | 16 | §7 `restore` | identity `diff` is empty; preflight on the restored DB passes | PASS | identity diff empty; preflight passed |
@@ -100,7 +100,7 @@ Use PASS, FAIL, NOT RUN (with a reason) or DEFECT (passed only after a deviation
 | Commit and seal used | `9523acb22b8021a7c5ad03736f8c2b2843100b06`, seal `48faea13a9c02708fbab4e969c4983549483ecf14777a42f77343a9a717a8789` (CI run 50132482680) |
 | Host (OS, arch, vCPU, RAM) | Ubuntu 24.04 container on a native x86_64 Linux host (20 vCPU, 62 GB RAM), PostgreSQL 16.16. A first run under x86_64 emulation on arm64 stopped at §8: `pidfd_open` is not implemented there, so it is not a valid host |
 | Total time | about 1 h 10 min, of which 11 min is the §11 mining |
-| Overall | PASS with defects. Step 25 not assessed; the Explorer was not opened in a browser (checked over `curl`). §14: payment `75217fd0…c7c` accepted at blue score 301, API balance of the receiving address 100000000 |
+| Overall | PASS with defects. Step 25 not assessed; §14: payment `75217fd0…c7c` accepted at blue score 301, API balance of the receiving address 100000000 |
 
 Attach `$QASPA_HOME/logs/`, `$QASPA_HOME/backups/identity-*.txt` and `ready.json`. Do **not** attach
 `services.env` or any backup that holds credentials.
