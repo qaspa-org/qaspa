@@ -30,7 +30,7 @@ the final head supersedes both for that head.
 | 9 | Explorer shows the checkpoint | `start-explorer`: serves; its build targets the checked API | 48335210210 | **Partial**: no browser on the installed bundle (Playwright/Chromium are dev dependencies, not bundle contents); exact browser amounts only in live/integrated on source builds |
 | 10 | Wallet directly against its source | `wallet-cli-direct`: bundled `kaspa-cli` over wRPC with indexer/API/Socket/Explorer stopped; block count, pruning point, Genesis = node; `pq` present when `wallet_pq` | 48335210210 (`WALLET_CLI=OK pq=True block_count 100`) | — |
 | 11 | Every manual action recorded | only runbook blocks run; host prerequisites = RUNBOOK §0 | 48335210210 | — |
-| — | Second operator repeats it | — | — | **PASS with defects** (18 December 2026, native x86_64, executed by someone other than the author; optional steps and wallet payment NOT RUN): result sheet in [`RUNBOOK_PASS.md`](RUNBOOK_PASS.md). A repeat by a human is still open |
+| — | Second operator repeats it | — | — | **PASS with defects** (18 December 2026, native x86_64, executed by someone other than the author; wallet restore and payment PASS; the Explorer checked over curl only): result sheet in [`RUNBOOK_PASS.md`](RUNBOOK_PASS.md). A repeat by a human is still open |
 
 ## G9.6 Stage B demonstration on the installed bundle
 
@@ -107,4 +107,4 @@ capacity, latency or TPS statement. Run 48335210210 (`e17cb46f`, no demo) gave t
 
 ## G9.9
 
-The runbook covers all 15 items (index at the top of `RUNBOOK.md`). Execution by a non-author: **PASS with defects** on 18 December 2026 ([`RUNBOOK_PASS.md`](RUNBOOK_PASS.md)); §13–§14 (wallet restore and payment) **NOT RUN**.
+The runbook covers all 15 items (index at the top of `RUNBOOK.md`). Execution by a non-author: **PASS with defects** on 18 December 2026 ([`RUNBOOK_PASS.md`](RUNBOOK_PASS.md)); §13–§14 (wallet restore and a real post-recovery payment) also passed.

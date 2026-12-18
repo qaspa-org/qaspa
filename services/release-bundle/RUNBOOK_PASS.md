@@ -60,7 +60,7 @@ Use PASS, FAIL, NOT RUN (with a reason) or DEFECT (passed only after a deviation
 | 1 | §0 `prerequisites` | the block passes on the fresh host | PASS |  |
 | 2 | §1 `fetch` | ends without `BUNDLE REJECTED`; `$QASPA_HOME/bundle` exists | PASS |  |
 | 3 | §1 `verify` | `verify` passes; the profile line shows `pq-devnet-1`, its Genesis and the schema; the components list includes `qaspa-indexer` | PASS | schema 5; `qaspa-indexer` in the components list |
-| 4 | §1, negative (optional) | a copy of the tar with one byte changed is rejected by `fetch` and nothing is left behind | NOT RUN | optional |
+| 4 | §1, negative (optional) | a copy of the tar with one byte changed is rejected by `fetch` and nothing is left behind | PASS | one byte changed at offset 100000000: `fetch` printed `BUNDLE REJECTED`; no `bundle` directory left |
 | 5 | §2 `install` | venvs and `npm ci` succeed; no `not found` from `ldd` | PASS | no `not found` from `ldd` |
 | 6 | §3 `configure` | prints `PREFLIGHT=STATIC_OK`; `services.env` is mode 600 | PASS | `STATIC_OK`; `services.env` mode 600 |
 | 7 | §4.1 `start-node`, `preflight` | node DAG info prints; live preflight passes | PASS |  |
@@ -69,17 +69,17 @@ Use PASS, FAIL, NOT RUN (with a reason) or DEFECT (passed only after a deviation
 | 10 | §4.2 `start-indexer` | log has `Node has the expected genesis` | PASS |  |
 | 11 | §4.2 `wait-indexed` | prints `indexer cursor is the node sink` | PASS |  |
 | 12 | §4.3 `start-api`, `check` | `/ready` is `ready`, `history_from_genesis` true, cursor is the sink | PASS | `ready`, `history_from_genesis` true, cursor is the sink |
-| 13 | §4.3 `start-socket`, `start-explorer` | both answer; in a browser the Explorer's latest block matches `check` | PASS | Explorer and Socket.IO answered over `curl`; not opened in a browser |
+| 13 | §4.3 `start-socket`, `start-explorer` | both answer; in a browser the Explorer's latest block matches `check` | PASS | Explorer title and HTML over `curl` (no browser); both servers answer |
 | 14 | §4.4 wallet CLI | `get-block-dag-info` matches `node_dag`; Genesis block is returned | DEFECT | passed only under a pseudo-terminal, see defects |
 | 15 | §6 `backup` | dump, `identity-*.txt` (non-empty) and `latest.dump` exist | PASS |  |
 | 16 | §7 `restore` | identity `diff` is empty; preflight on the restored DB passes | PASS | identity diff empty; preflight passed |
 | 17 | §8 `resume-restored` | prints `restored index resumed to the node sink` | PASS |  |
-| 18 | §8 make restored DB live (optional) | the five listed steps pass on the restored DB | NOT RUN | optional |
+| 18 | §8 make restored DB live (optional) | the five listed steps pass on the restored DB | PASS | second run: stop api and indexer, `services.restore.env` as `services.env`, `preflight`, `start-indexer`, `wait-indexed`, `start-api`, `check` passed; the payment's balance was served from the restored DB |
 | 19 | §9 abrupt node kill | `kill -9` the node, `start-node`, then `wait-indexed` and `check` pass with no manual DB step | PASS | `kill -9`, `start-node`, `wait-indexed`, `check`; no manual DB step |
 | 20 | §10 wrong chain (optional) | e.g. a wrong `EXPECTED_GENESIS_HASH` in a copy of `services.env`: preflight refuses with the message in the table | PASS | wrong `EXPECTED_GENESIS_HASH`: preflight refuses with the Genesis message |
 | 21 | §11 stale view | `stop_service indexer`, then `mine` with `MINE_SECONDS=660` (`stale` needs a lag above `READY_MAX_DAA_LAG`, default 600, and `mine` runs at about 1 block/s). `/ready` shows `not_ready` with `freshness: stale`; `start-indexer`, `wait-indexed`, `check` then pass | PASS | `not_ready`, `freshness: stale`; recovered after `start-indexer` |
 | 22 | §12 incident preservation | the block creates `incident-*` with logs, run, ready and node-dag | PASS | logs, run, ready.json, node-dag.txt |
-| 23 | §13–§14 wallet restore and payment | needs a wallet owner with the `pq` CLI. If not available: NOT RUN | NOT RUN | needs a wallet owner with the `pq` CLI |
+| 23 | §13–§14 wallet restore and payment | needs a wallet owner with the `pq` CLI. If not available: NOT RUN | PASS | second run, `pq`: wallet created, batch exported, verified and covered; restored into a clean profile with `pq restore`; the balance of 238 outputs was seen; payment sent. A restored wallet needed a second covered batch before `pq send` (see defects) |
 | 24 | §4.5 `stop` | every service stops; no process is left (`pgrep -a kaspad`, `qaspa-indexer`, `api`, `gunicorn`, `node`) | PASS | all services stopped (the leftovers `pgrep` showed were zombies of the test container, whose PID 1 did not reap) |
 | 25 | reading | §15 tells you where to escalate and you could act on every error message you saw | NOT RUN | not assessed |
 
@@ -89,6 +89,7 @@ Use PASS, FAIL, NOT RUN (with a reason) or DEFECT (passed only after a deviation
 |---|---|---|---|---|---|
 | 18 Dec 2026 | §4.4 wallet CLI | `printf '...' \| $B/built-cli/kaspa-cli` | `Cli error No such device or address (os error 6)` | the runbook does not say that `kaspa-cli` needs a TTY | ran the same commands under `script -qec` (pseudo-terminal); fixed in `RUNBOOK.md` §4.4 |
 | 18 Dec 2026 | §4.3 `GET /info/blockdag` (observation) | `curl $API_URL/info/blockdag` | `networkName` is `qaspa-mainnet` while the node reports `kaspa-devnet`; `blockCount` 60 vs 59 on the node | not a runbook step; unexplained | none; to be checked by the Services owner |
+| 18 Dec 2026 | §13 wallet | `pq send ...` in the restored wallet | `send: No covered Change payment key is available: generate a new batch and verify its backup` | `RUNBOOK.md` §13 does not say that a restored wallet needs a new covered batch with enough change keys before sending | `pq keys generate 2 3 1`, `pq backup export`, `verify`, `custody` for batch 1, then `pq send` passed |
 
 ### Run record
 
@@ -99,7 +100,7 @@ Use PASS, FAIL, NOT RUN (with a reason) or DEFECT (passed only after a deviation
 | Commit and seal used | `9523acb22b8021a7c5ad03736f8c2b2843100b06`, seal `48faea13a9c02708fbab4e969c4983549483ecf14777a42f77343a9a717a8789` (CI run 50132482680) |
 | Host (OS, arch, vCPU, RAM) | Ubuntu 24.04 container on a native x86_64 Linux host (20 vCPU, 62 GB RAM), PostgreSQL 16.16. A first run under x86_64 emulation on arm64 stopped at §8: `pidfd_open` is not implemented there, so it is not a valid host |
 | Total time | about 1 h 10 min, of which 11 min is the §11 mining |
-| Overall | PASS with defects. Steps 4, 18, 23, 25 NOT RUN; the Explorer was not opened in a browser |
+| Overall | PASS with defects. Step 25 not assessed; the Explorer was not opened in a browser (checked over `curl`). §14: payment `75217fd0…c7c` accepted at blue score 301, API balance of the receiving address 100000000 |
 
 Attach `$QASPA_HOME/logs/`, `$QASPA_HOME/backups/identity-*.txt` and `ready.json`. Do **not** attach
 `services.env` or any backup that holds credentials.
