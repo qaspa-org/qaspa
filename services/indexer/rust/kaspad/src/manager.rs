@@ -107,9 +107,19 @@ impl NodeRpc for GrpcClient {
         self.is_connected()
     }
     async fn close(&self) {
-        if let Err(e) = self.disconnect().await {
-            warn!("Kaspad disconnect failed: {e}");
-        }
+        close_within(DISCONNECT_LIMIT, self.disconnect()).await;
+    }
+}
+
+/// How long a close may take before the connection is abandoned. A peer that never completes the close handshake must
+/// not hold shutdown or a recycle forever (upstream v2.4.0 bounds it the same way).
+const DISCONNECT_LIMIT: Duration = Duration::from_secs(5);
+
+async fn close_within<E: std::fmt::Display>(limit: Duration, disconnect: impl Future<Output = Result<(), E>>) {
+    match tokio::time::timeout(limit, disconnect).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => warn!("Kaspad disconnect failed: {e}"),
+        Err(_) => warn!("Kaspad disconnect did not finish within {limit:?}; abandoning the connection"),
     }
 }
 
@@ -559,6 +569,15 @@ mod tests {
 
     async fn state(node: Fake, index: Index) -> Result<(), SourceState> {
         classify(&node, &trust(), &index).await.map_err(|r| r.state)
+    }
+
+    #[tokio::test]
+    async fn a_close_that_never_finishes_is_abandoned_after_its_limit() {
+        let started = std::time::Instant::now();
+        close_within(Duration::from_millis(50), std::future::pending::<Result<(), String>>()).await;
+        assert!(started.elapsed() < Duration::from_secs(2));
+        close_within(Duration::from_secs(5), async { Err::<(), _>("refused".to_string()) }).await;
+        close_within(Duration::from_secs(5), async { Ok::<(), String>(()) }).await;
     }
 
     #[tokio::test]
