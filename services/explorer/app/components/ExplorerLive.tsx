@@ -52,13 +52,12 @@ export function useExplorerDag(genesis: string | undefined): DagState {
 
 export function ExplorerGraphPreview({state}:{state:DagState}) {
   return <section className="qaspa-explorer-live w-full" id="explorer-live-dag" aria-label="Live BlockDAG">
-    <h2 className="mb-3 text-xl">Live BlockDAG</h2>
-    <LiveDagPreview state={state} Graph={Graph} href="/dag/" showMetrics={false}/>
+    <LiveDagPreview heading={<h2 className="text-xl">Live BlockDAG</h2>} state={state} Graph={Graph} href="/dag/" showMetrics={false}/>
   </section>;
 }
 
 export function ExplorerLatestTransactions({state,identity}:{state:DagState;identity:string|undefined}) {
-  const rows = state.snapshot?.transactions;
+  const rows = state.transactions ?? state.snapshot?.transactions;
   // The graph requires a live, verified node; the indexed history does not.
   // Keep the shared view and the existing DB-backed endpoints. Only fetch
   // this fallback when the graph has not supplied any transaction window.
@@ -88,7 +87,7 @@ export function ExplorerLatestTransactions({state,identity}:{state:DagState;iden
   return <div className="qaspa-explorer-live min-w-0">
     <LatestTransactions rows={rows ?? fallback}
       status={rows !== undefined
-        ? state.status==="live"?"Recent indexed blocks":"Last observed · updating"
+        ? state.status==="live"?"Live observations · indexed when confirmed":"Last observed · updating"
         : fallback !== undefined?"Indexed history · graph unavailable":indexed.isFetching?"Loading indexed history":state.status==="loading"?"Connecting":"Unavailable"}
       renderLink={id=><KasLink linkType="transaction" link shorten mono to={id}/>}/>
   </div>;

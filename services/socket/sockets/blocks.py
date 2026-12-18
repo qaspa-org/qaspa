@@ -10,6 +10,7 @@ from collections import deque
 from server import kaspad_client, sio
 from kaspad.dag_observation import dag_observation
 from sockets.stealth import update_stealth_stats
+from sockets.activity import node_activity
 
 # Use deque for thread-safe append/pop operations with maxlen
 BLOCKS_CACHE = deque(maxlen=10)

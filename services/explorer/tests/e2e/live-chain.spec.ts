@@ -293,7 +293,36 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
   }).toPass({ timeout: 60_000 });
   const feed = page.getByTestId("latest-transactions").locator("tbody tr");
   await expect(feed.first()).toBeVisible({ timeout: 30_000 });
+  // Layout-only boundary fixture: never replace or reinterpret real chain amounts.
+  expect(await page.getByTestId("latest-transactions").evaluate(section => {
+    const fixture = section.cloneNode(true) as HTMLElement;
+    Object.assign(fixture.style, {position:"absolute", width:"38rem", maxWidth:"none", visibility:"hidden"});
+    section.parentElement!.appendChild(fixture);
+    try {
+      const amount = fixture.querySelector<HTMLTableCellElement>("td.qaspa-live-txs__amount")!;
+      amount.textContent = "184,467,440,737.09551615 QASPA";
+      const range = document.createRange();
+      range.selectNodeContents(amount);
+      const bounds = amount.getBoundingClientRect();
+      const rects = Array.from(range.getClientRects());
+      return rects.length > 0 && rects.every(rect =>
+        rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1);
+    } finally {
+      fixture.remove();
+    }
+  })).toBe(true);
   await expect(page.getByTestId("indexed-supply-state")).toHaveAttribute("data-state", "current");
+  // Live socket transactions may legitimately replace the first row while
+  // REST is delayed. Watch the whole feed for an empty flash instead.
+  await page.evaluate(() => {
+    const feed = document.querySelector('[data-testid="latest-transactions"]')!;
+    const state = window as unknown as { __emptyFeedChanges: number; __feedObserver: MutationObserver };
+    state.__emptyFeedChanges = 0;
+    state.__feedObserver = new MutationObserver(() => {
+      if (!feed.querySelector("tbody tr")) state.__emptyFeedChanges++;
+    });
+    state.__feedObserver.observe(feed, { childList: true, subtree: true });
+  });
   let first: string | null = null;
   // Hold replacement requests, not the first successful result. The old rows and amount must remain visible.
   let release!: () => void;
@@ -325,7 +354,8 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
       const visible=JSON.parse((await graph.getAttribute("data-visible-blocks"))??"[]") as Array<{hash:string}>;
       expect(visible.some(({hash})=>!heldBaseline.has(hash)&&socketHeaders.has(hash))).toBe(true);
     }).toPass({timeout:30_000}); // genuine node header renders while replacement REST is held
-    await expect(feed.first().getByRole("link")).toHaveAttribute("href", first!);
+    await expect(feed.first()).toBeVisible();
+    expect(await page.evaluate(() => (window as unknown as { __emptyFeedChanges: number }).__emptyFeedChanges)).toBe(0);
     await expect(page.getByTestId("indexed-supply")).toHaveText(before);
     await expect(page.getByTestId("indexed-supply-state")).toHaveAttribute("data-state", "retained", { timeout: 60_000 });
     await expect(page.getByTestId("indexed-supply")).toHaveText(before);
@@ -345,7 +375,8 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
     expect(now).not.toBe(before);
     expect(now).toBe(await apiSupply());
   }).toPass({ timeout: 150_000 });
-  await expect(page.getByTestId("index-tag")).toHaveText("Index current");
+  await expect(page.getByTestId("indexed-supply-state")).toHaveAttribute("data-state", "current");
+  await expect(page.getByTestId("index-status")).toHaveCount(0);
   expect(await page.evaluate(() => (window as unknown as { __noReload?: number }).__noReload)).toBe(1);
 });
 
@@ -370,8 +401,9 @@ test("index state while the only source is lagging: the page names it and does n
   await expect(page.getByTestId("network")).toHaveText("Devnet");
   await shoot(page, "address-lagging", "balance");
   await page.goto("/");
-  await expect(page.getByTestId("index-tag")).toHaveText("History incomplete");
-  await shoot(page, "dashboard-lagging", "index-tag");
+  await expect(page.getByTestId("index-status")).toHaveAttribute("data-state", expected!, { timeout: 30_000 });
+  await expect(page.getByTestId("index-status")).toContainText("does not have complete acceptance history");
+  await shoot(page, "dashboard-lagging", "index-status");
 });
 
 // run.sh outage phase: LIVE_OUTAGE_DIR is a control directory. The test writes `<step>.request`; the runner performs
@@ -548,10 +580,11 @@ test("visual tour: dashboard, block, PQ payment, mining rewards and addresses sh
   test.setTimeout(300_000);
   await page.goto("/");
   await expect(page.getByTestId("network")).toHaveText("Devnet");
-  await expect(page.getByTestId("network-identity")).toHaveText("Qaspa Devnet · pq-devnet-1");
-  await expect(page.getByTestId("index-tag")).toHaveText("Index current");
+  await expect(page.getByRole("link", { name: "Qaspa Explorer home" })).toBeVisible();
+  await expect(page.getByTestId("indexed-supply-state")).toHaveAttribute("data-state", "current", { timeout: 30_000 });
+  await expect(page.getByTestId("index-status")).toHaveCount(0);
   await expect(page.getByText(/Kaspa|\bKAS\b|\$\d/)).toHaveCount(0);
-  await shoot(page, "dashboard", "index-tag");
+  await shoot(page, "dashboard", "network");
 
   // mining rewards to the payout address: the newest and the oldest, with the maturity the node rule gives
   const utxos = (await (await request.get(`${apiBase}/addresses/${address}/utxos`)).json()).utxos as Array<{
