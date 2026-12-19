@@ -745,3 +745,25 @@ message GetBlockViewTagsResponseMessage {
   repeated RpcStealthOutputInfo stealthOutputs = 3;
   RPCError error = 1000;
 }
+
+// Copied from rpc/grpc/core/proto/rpc.proto (same field numbers). pqChainId, genesisHash and pqPaymentVersion are the
+// node's configured PQ identity; a legacy node omits them.
+message GetServerInfoRequestMessage {}
+
+message GetServerInfoResponseMessage {
+  uint32 rpcApiVersion = 1;
+  uint32 rpcApiRevision = 2;
+  string serverVersion = 3;
+  string networkId = 4;
+  bool hasUtxoIndex = 5;
+  bool isSynced = 6;
+  uint64 virtualDaaScore = 7;
+  bool hasStealthSupport = 8;
+  bool hasMldsaMaster = 9;
+  bool mldsaMasterEnabled = 10;
+  optional uint64 mldsaMasterActivationDaa = 11;
+  optional string pqChainId = 12;
+  optional string genesisHash = 13;
+  optional uint32 pqPaymentVersion = 14;
+  RPCError error = 1000;
+}
