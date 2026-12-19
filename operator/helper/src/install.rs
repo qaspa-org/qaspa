@@ -35,7 +35,7 @@ const NODE_BIN_FILES: [(&str, &str); 6] = [
     ("stratum-bridge", "built-cli/stratum-bridge"),
     ("verify-node-role.sh", "operator/release/verify-node-role.sh"),
 ];
-const NODE_PORTS: [u16; 3] = [16610, 16611, 17610];
+pub(crate) const NODE_PORTS: [u16; 3] = [16610, 16611, 17610];
 const MIN_DATA_BYTES: u64 = 2 << 30;
 
 #[derive(Debug)]
@@ -775,7 +775,17 @@ pub(crate) fn listening_ports() -> Result<Vec<u16>, String> {
     listening_ports_in(Path::new("/proc/net/tcp"), Path::new("/proc/net/tcp6"))
 }
 
+/// The same tables as `listening_ports`, with each listening socket's inode: `doctor` matches them against a process's
+/// descriptors. One reader for both.
+pub(crate) fn listening_sockets() -> Result<Vec<(u16, u64)>, String> {
+    listening_sockets_in(Path::new("/proc/net/tcp"), Path::new("/proc/net/tcp6"))
+}
+
 fn listening_ports_in(tcp: &Path, tcp6: &Path) -> Result<Vec<u16>, String> {
+    listening_sockets_in(tcp, tcp6).map(|sockets| sockets.into_iter().map(|(port, _)| port).collect())
+}
+
+fn listening_sockets_in(tcp: &Path, tcp6: &Path) -> Result<Vec<(u16, u64)>, String> {
     let unreadable = |path: &Path, e: std::io::Error| format!("the port table {} cannot be read: {e}", path.display());
     let mut text = fs::read_to_string(tcp).map_err(|e| unreadable(tcp, e))?;
     match fs::read_to_string(tcp6) {
@@ -787,16 +797,16 @@ fn listening_ports_in(tcp: &Path, tcp6: &Path) -> Result<Vec<u16>, String> {
     if !lines.next().is_some_and(|header| header.trim_start().starts_with("sl")) {
         return Err(format!("the port table {} has no header", tcp.display()));
     }
-    let mut ports = Vec::new();
+    let mut sockets = Vec::new();
     for line in lines {
         let cols: Vec<&str> = line.split_whitespace().collect();
         if cols.get(3) == Some(&"0A")
             && let Some(port) = cols.get(1).and_then(|a| a.rsplit(':').next()).and_then(|p| u16::from_str_radix(p, 16).ok())
         {
-            ports.push(port);
+            sockets.push((port, cols.get(9).and_then(|i| i.parse().ok()).unwrap_or(0)));
         }
     }
-    Ok(ports)
+    Ok(sockets)
 }
 
 fn available_bytes(mut path: &Path) -> Option<u64> {
@@ -1347,6 +1357,7 @@ mod tests {
         let tcp = port_table(&dir, "tcp", &[listen, established]);
         let tcp6 = port_table(&dir, "tcp6", &[listen6]);
         assert_eq!(listening_ports_in(&tcp, &tcp6), Ok(vec![0x40E2, 0x42D2]));
+        assert_eq!(listening_sockets_in(&tcp, &tcp6), Ok(vec![(0x40E2, 1), (0x42D2, 3)]), "with each socket's inode");
         // no IPv6 in the kernel: only the IPv4 table
         assert_eq!(listening_ports_in(&tcp, &dir.join("absent6")), Ok(vec![0x40E2]));
         // tables with no listener: empty, and that is a real answer

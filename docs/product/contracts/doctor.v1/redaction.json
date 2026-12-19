@@ -1,0 +1,10 @@
+{
+  "cases": [
+    { "in": "postgres://qaspa:s3cret@127.0.0.1:5432/qaspa", "out": "postgres://***@127.0.0.1:5432/qaspa" },
+    { "in": "postgres://onlyuser@db/qaspa", "out": "postgres://***@db/qaspa" },
+    { "in": "postgres://127.0.0.1/qaspa?user=a&password=s3cret&sslmode=require", "out": "postgres://127.0.0.1/qaspa?user=a&password=***&sslmode=require" },
+    { "in": "host=db sslpassword=k3y passfile=/home/q/.pgpass dbname=qaspa", "out": "host=db sslpassword=*** passfile=*** dbname=qaspa" },
+    { "in": "{\"url\":\"grpc://127.0.0.1:16610\"}", "out": "{\"url\":\"grpc://127.0.0.1:16610\"}" },
+    { "in": "no secrets here", "out": "no secrets here" }
+  ]
+}

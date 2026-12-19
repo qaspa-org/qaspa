@@ -1,0 +1,14 @@
+{
+  "schema": "qaspa.doctor.v1",
+  "tool": "qaspa-operator 1.1.0",
+  "observed_at": "2026-12-20T10:00:00.000Z",
+  "deadline_ms": 15000,
+  "elapsed_ms": 412,
+  "verdict": "incomplete",
+  "checks": [
+    { "id": "node.unit", "status": "ok", "cause": null, "reason": "running", "next_action": null, "doc": null },
+    { "id": "node.binary", "status": "unavailable", "cause": "permission", "reason": "/proc/1234/exe: Permission denied (os error 13) (observing the running executable needs administrative access)", "next_action": "Run sudo qaspa-operator doctor for the checks that need administrative access.", "doc": "operator/RUNBOOK.md §6" },
+    { "id": "host.clock", "status": "not_applicable", "cause": null, "reason": "container (docker): the host owns the clock", "next_action": null, "doc": null }
+  ],
+  "observation": { "schema": "qaspa.operator.status.v1" }
+}
