@@ -150,17 +150,22 @@ Witness sizes come from FIPS 204/205 plus ≈ 7–10 bytes of framing.
 - With groups, a non-lead input is 52 bytes, so 208 transient mass, and has no signature operations.
 - A full block could then remove about 9,600 UTXOs, roughly 96,000 per second.
 - For comparison:
-  - Kaspa's Schnorr input is about 118 bytes, which allows about 4,200 removals per block.
+  - Kaspa's Schnorr input is about 118 bytes. In a Qaspa-size block that would allow about 4,200 removals. Kaspa itself has a block mass limit of 500,000, a quarter of Qaspa's 2,000,000 (`params.rs:604`), so its real worst case is roughly 450–1,300 changes per block (reviewer's estimate).
   - #90 today (ML-DSA-44) allows about 131.
 - Every removal and every insertion is a T32 update: about 5·d hashes and 3·d database reads. By grinding, d can be pushed to about 48–56 (see [state commitment comparison](STATE_COMMITMENT_AND_HASH_WIDTH_COMPARISON_2026-12-18.md) §5).
 - Outputs already allow about 10,000 insertions per block once the 2-output limit is lifted. KIP-9 storage mass prices small outputs, but large outputs are almost free.
 
 **The rule.**
-- Count every input and output as at least F bytes, for both compute and transient mass.
+- Aggregate form: a transaction's mass-counted size is `max(actual size, F × (inputs + outputs))`, for both compute and transient mass. This gives the same per-block bound as a per-element floor (at most 500 KB / F changes per block), but leaves normal payments unaffected.
 - Choose F so that a worst-case block, at the maximum grindable depth, finishes its state update within the measured per-block budget on reference hardware.
-- Starting point: F ≈ 118, which matches Kaspa's input density. Replace it with the measured value.
+- **Calibration on 19 Dec 2026** ([state commitment](STATE_COMMITMENT_AND_HASH_WIDTH_COMPARISON_2026-12-18.md) §9.3, cold 10^8 measurements): provisional **F ≈ 1,000**, at most 500 changes per block. The final value is 1,000–2,000 after the gates in §9.11 there. Set it once at genesis, whichever commitment launches. The earlier starting point F ≈ 118 is superseded.
 
-**What the floor costs consolidation.** Per standard transaction, with F = 118 and 2 outputs:
+**What the floor costs consolidation.** Per standard transaction with 2 outputs, with the aggregate form and F ≈ 1,000:
+- an ML-DSA-87 group can take about 22 extra inputs;
+- a hybrid vault group can also take about 22, because its large witness already covers the floor;
+- a normal payment is unaffected.
+
+The earlier figures for a per-element floor of F = 118 were:
 - an ML-DSA-87 group can take about 148 extra inputs (337 without the floor);
 - a hybrid vault group can take about 10 extra inputs (23 without the floor).
 

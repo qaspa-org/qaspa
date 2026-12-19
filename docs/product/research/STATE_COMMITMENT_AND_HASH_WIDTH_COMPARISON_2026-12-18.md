@@ -10,7 +10,7 @@
 |---|---|---:|---:|
 | Logical structure | Canonical binary Patricia tree (the T family). Not MuHash, ECMH, LtHash, QuHash or an append-only (QMDB-style) log | 8 | 7 |
 | Width | **Keep 256 bits (T32)** and state the system level honestly. Widening only the root does not raise system security; the ASIC-compatible PoW binds every header through a 32-byte pre-PoW hash | 7 | 7 |
-| Performance | **Superseded by §8:** a prototype of a new physical design (flat UTXO store as authority, upper tree as an in-memory rebuildable cache) is 10–20× faster than the current store and matches the reference root | 8 | 7 |
+| Performance | **Superseded by §8 and §9:** a new physical design (flat UTXO store as authority, upper tree as an in-memory rebuildable cache) is ≥ 170× faster than the current store on a cold 10^7 disk and matches the reference root. On a cold 10^8 disk it needs parallel prefetch and an aggregate per-change floor of F ≈ 1,000–2,000 bytes. The current #90 store cannot serve Mainnet. Recommended path: MuHash at launch, T32 v2 behind gates (§9.10) | 8 | 7 |
 | IBD | Keep the tree at the pruning point so snapshot chunks can be verified with range proofs (protocol decision, not consensus) | 8 | 6 |
 | Fallback | QuHash at 384 bits only if the tree cannot meet the budget at 10^8 UTXOs after the engineering plan | 7 | 5 |
 
@@ -259,6 +259,333 @@ Notes on option C:
 - MuHash relies on discrete log.
 - It contradicts the PQ-native positioning at launch.
 
-**Hash personalization** (consensus, before genesis): reliability 8, confidence 7. 50–150 lines plus vectors.
+**Hash personalization:** superseded by §9.8. Keep keyed BLAKE2b-256; if a faster construction is wanted, use an unkeyed domain prefix instead of personalization.
 
 The Testnet decision (MuHash) is unchanged. Whether to use T32 on Mainnet stays an owner decision, after the measurements in §8.6.
+
+## 9. Follow-up on 19 Dec 2026: cold disk, attack bounds, hash choice and the revised design
+
+The owner asked for a deeper, critical pass on design v2. That covers cold-disk behaviour on Linux, whether the network can be attacked through the new layout, and whether to switch the hash construction.
+
+**Evidence base:**
+- measurements on the project's Hetzner workers host (not production);
+- an adversarial analysis with a simulation of in-memory node growth under txid grinding;
+- primary sources on BLAKE2 and on Kaspa node sizing.
+
+This section supersedes §8 where they differ, including the hash recommendation in §8.3 and §8.7.
+
+### 9.1 Setup and caveats
+
+- **Host:**
+  - Ubuntu 24.04, Intel i5-13500 (14 cores, 20 threads), 62 GB RAM.
+  - Intel D7-P5520 NVMe, ext4.
+  - The host is shared with other jobs; load average was 3–13 during the runs.
+- **Cold cache.** Runs used a transient systemd scope with `MemoryMax` (page cache is charged to the scope) and `MemorySwapMax=0`, with `fadvise(DONTNEED)` on the bench's own files.
+  - The limit was 1 GB for 10^7 and 4 GB for 10^8.
+  - The pessimistic variant used RocksDB direct reads with a 256 MB block cache.
+  - No global cache drop was used.
+- **RocksDB:** the node's `Default` preset without bloom filter; `max_open_files` 256.
+- **Baseline.** BASE models what a MuHash node does anyway:
+  - a point-get of every input;
+  - an update with the real `kaspa-muhash` crate;
+  - a write of the batch.
+- **T32.** T32 is BASE plus region reads and the tree update.
+- **Workload.** Transactions of 1–2 random inputs and 1–2 outputs under a fresh txid, plus a 50→1 consolidation. Two block sizes:
+  - 375 changes: today's #90 full-block shape, ≈ 3,750 changes/s at 10 BPS;
+  - 4,200 changes: Kaspa input density, ≈ 42,000/s.
+- **Prefetch.** "8 threads" means the block's input gets and region reads were prefetched in parallel at a queue depth of about 8.
+
+**Caveats:**
+- The database was loaded by SST ingestion, so it starts fully compacted. 3-minute runs see compaction, but not a steady-state LSM with long-lived tombstones.
+- T32 kept its own ≈ 1–1.5 GB inside the same memory limit. That leaves it less page cache than BASE, which slightly overstates its overhead.
+- There is one host and no client-NVMe or 16 GB machine yet.
+
+### 9.2 Results
+
+**E0. fio, 4K random read, direct I/O:**
+- QD1: 12.5k IOPS, p50 72 µs, p99 157 µs;
+- QD32: 306k IOPS, p50 91 µs, p99 262 µs.
+
+**E1. 10^8 UTXOs, cold (4 GB), leaf-hash cache on:**
+
+| Mode | BASE µs/change | T32 µs/change | T32 extra | T32 changes/s | T32 block p50 / p99 / max |
+|---|---:|---:|---:|---:|---|
+| 8 threads, 4,200 changes/block | 10.97 | 45.40 | +34.4 | 22,029 | 184 / 262 / 352 ms |
+| 8 threads, 375 changes/block | 18.0 | 52.8 | +34.8 | 18,945 | 19 / 29 / 51 ms |
+| 1 thread, 4,200 | 76.3 | 279.4 | +203 | 3,579 | 1,136 / 1,807 / 2,138 ms |
+| 1 thread, 375 | 92.9 | 284.4 | +192 | 3,516 | 100 / 210 / 333 ms |
+| 8 threads, 50→1 consolidation | 22.2 | 50.0 | +27.8 | 20,000 | 209 / 265 / 345 ms |
+| 8 threads, direct reads + 256 MB cache | 43.0 | 122.9 | +80 | 8,138 | 514 / 579 / 614 ms |
+| 8 threads, warm | 9.62 | 29.36 | +19.7 | 34,063 | 121 / 152 / 183 ms |
+
+- Disk read per change (8 threads, 4,200): BASE ≈ 3 KB, T32 ≈ 10 KB.
+- At 10^7 with a 1 GB limit, about 65% of the database fits in cache: BASE 10.0 vs T32 30.5 µs per change (8 threads, 4,200 changes per block).
+- After the 10^7 runs the incremental root was compared twice with `root_from_sorted_entries` and matched. No such comparison was run at 10^8.
+
+**E2. Full rebuild from the flat store, cold, S = 32, 10^8:**
+
+| Variant | 8 threads | 1 thread | Peak RSS |
+|---|---:|---:|---:|
+| Leaf cache on | 11.2 s | 75.5 s | ≈ 0.9 GB |
+| Leaf cache off | 14.4 s | 112.8 s | ≈ 0.9 GB |
+
+- Tree in memory at 10^8: 4.38M nodes (1.40·N/S), 701 MB; with S = 64, 340 MB.
+- Rebuild at 10^7: 1.3–1.8 s on 8 threads.
+
+**E3. Fairness control: the current #90 hash-keyed node store, bloom filter plus 1 GB cache, 10^7:**
+- warming cache: 888 µs per change (1,126 changes/s);
+- cold: did not finish in 1,581 s; lower bound > 5.3 ms per change (< 190 changes/s).
+
+v2 is about 29× faster in the warm-ish case and at least 170× faster cold. **The current #90 store cannot serve Mainnet:** at 10^7 UTXOs with a cold cache it falls 20× behind today's full-block load.
+
+**E4. Hash cost on x86 (ns per hash):**
+
+| Construction | Leaf 95 B | Branch 66 B |
+|---|---:|---:|
+| Keyed BLAKE2b-256 (current) | 200–209 | 202–204 |
+| Personalization | 108 | 103–107 |
+| Unkeyed + 16-byte ASCII prefix | 106–108 | 105–109 |
+| SHA-256 with SHA-NI | 70 | 71 |
+
+Estimated effect of switching, recomputed from hash counts:
+- 6–8% per change cold;
+- 9–13% warm;
+- 13–24% on a single-thread rebuild.
+
+### 9.3 What the numbers mean (reviewer's analysis, corrected after the critique in §9.12)
+
+1. **Parallel prefetch is mandatory.**
+   - Single-threaded, T32 misses even today's 3,750 changes/s at 10^8 cold.
+   - With 8-thread prefetch, today's full blocks take 19 / 29 / 51 ms (p50 / p99 / max) inside the 100 ms interval.
+2. **The right reference is Kaspa's real churn, not "Kaspa input size in a Qaspa block".**
+   - Qaspa raised `max_block_mass` from 500,000 to 2,000,000 (`params.rs:604`). The 4,200 changes per block used above is a Kaspa-sized input in a block four times larger.
+   - Kaspa's own worst case is roughly 450–1,300 changes per block. This is the reviewer's estimate from Kaspa's compute and transient mass, unverified.
+   - At 4,200 changes per block, T32 takes 184 ms per block at p50 cold: slower than real time.
+3. **Margin and catch-up.**
+   - At catch-up speed v (multiple of real time), a backlog T clears in T/(v − 1). At 2× a 30 h backlog therefore takes 30 h, not 15 h. The earlier figure was wrong.
+   - The target is at least 4× headroom for the UTXO layer at p99 on minimum hardware (8 cores, client NVMe, 16 GB), including the template factor of §9.5.
+   - Signature verification, GHOSTDAG, block-body writes and the second pruning-point UTXO copy also need CPU and I/O.
+4. **Floor F, aggregate form.**
+   - A transaction's mass-counted size is `max(actual size, F × (inputs + outputs))`, for compute and transient mass.
+   - This gives the same per-block bound as a per-element floor, but leaves normal payments unaffected.
+   - With ≈ 500 KB of transient-mass bytes per block (2,000,000 / 4), **provisional F ≈ 1,000 bytes**, so ≤ 500 changes per block (5,000/s).
+   - That is close to Kaspa's real worst case and about 4× headroom for non-mining nodes on the measured host (500 × ≈ 53 µs ≈ 26 ms).
+   - The final value is 1,000–2,000, depending on §9.11.
+5. **What F ≈ 1,000 costs users:**
+   - **Normal ML-DSA-87 payment:** unaffected; ≈ 7.47 KB is above 3 × 1,000.
+   - **ML-DSA-87 group consolidation with 2 outputs:** ≈ 22 extra inputs per standard transaction (3 today). Each consolidated input costs ≈ 7× less than an input with its own witness.
+   - **Hybrid vault group:** ≈ 22 extra inputs. Its large witness already covers the floor.
+   - **Batch outputs:** about 1,000 bytes of mass per output, about 7.5× cheaper per recipient than separate payments.
+6. **Changing F later needs coordinated activation either way.**
+   - Raising F invalidates blocks from non-upgraded miners, and descendants of invalid blocks are rejected (`pre_ghostdag_validation.rs:72-74`).
+   - So start conservative, and lower F at a planned upgrade once the node uses QD32 prefetch (`MultiGet`/io_uring) and a parallel tree update. The ≈ 50k changes/s estimate for that configuration is unverified.
+   - Set F once at genesis to the T32-calibrated value, whichever commitment launches. A later T32 activation then does not change fee economics.
+7. **Kaspa reference points [P]:**
+   - ≈ 65.9M UTXOs at the mainnet pruning point (sync measurement in rusty-kaspa PR 1148, merged 14 Oct 2026).
+   - Kaspa's 10 BPS guide gives a minimum of 8 cores, 16 GB and a 256 GB SSD; recommended 12–16 cores, 32 GB and 512 GB.
+   - 10^8 UTXOs is a realistic horizon. On minimum hardware the flat store (≈ 8–13 GB) does not fit in RAM, so cold is the normal case.
+
+### 9.4 Memory attack by txid grinding
+
+From the adversarial analysis and simulation, with S = 32. [Proven] marks proofs; the ρ values are simulated.
+- The prototype's in-memory set is a pure function of the key set: node iff more than S leaves, no hysteresis.
+- [Proven] One insertion adds at most one node. The ceiling is therefore 1 node (160 B) per attacker UTXO.
+- Practical attacks reach these extra nodes per attacker UTXO (ρ):
+  - ≈ 0.20 by clustering, with seconds of grinding;
+  - ≈ 0.45 with a comb on top, with hours of GPU time;
+  - ≈ 0.53 with about 2 days at 10^10 hashes/s;
+  - ρ ≥ 0.6 is infeasible.
+- Honest keys give ρ ≈ 0.044.
+- Extra RAM with 10^8 attacker UTXOs: 3.2 GB (clusters), 7.2 GB (comb), 8.5 GB.
+- The attacker cost is assumed from KIP-9 with 1 coin per output: ≈ 14 h of full blocks and 10^8 coins locked (not burned).
+- On 16 GB nodes this is a real lever.
+
+**Mitigation (non-consensus; the root is unchanged; ≈ 150–200 lines):**
+- Keep only frontier and binary nodes in memory.
+- A chain (one big and one small child) becomes a 40-byte gap slot in its parent and is recomputed with two range reads.
+- [Proven] The bound is ≤ 2M/(S+1) nodes, ≤ 9.7 B per UTXO, for any grinding budget. That is ≈ 1 GB worst case at 10^8 including honest nodes.
+- Simulated ρ under attack: 0.006–0.010.
+- Cost: on attacked paths an update reads 45–60 rows (max ≈ 110) instead of ≈ 32; honest paths average about 5 extra rows.
+- **This mitigation is mandatory.**
+
+Other CPU limits:
+- The in-memory path grows only as log2 of the grinding budget (46 at 1.7·10^13 hashes); the hard limit is 288.
+- Between blocks a region never holds more than S leaves.
+- Worst-case per-update CPU is ≈ 1.6× honest.
+
+### 9.5 Revised physical design (corrected after §9.12)
+
+1. **The base tree is the state of the sink, the last committed chain block.**
+   - Base = the flat store (virtual) plus an ordered overlay of the reversed virtual mergeset diff. The overlay is bounded by one mergeset.
+   - Base == committed state is a checked invariant:
+     - on start, the rebuilt root is compared with the stored root;
+     - while running, the self-check of item 2 in §9.6 compares them.
+   - Avoiding stale-branch bugs (Erigon 24711 and 26438, Reth 22118 and 26499) now depends on the correctness of the `UtxoDiff` algebra and of copy-on-write. Structure alone does not guarantee it.
+2. **Versions are chained.**
+   - For each new chain block, v_i = v_{i−1} + diff_i. The verified version is promoted into the base.
+   - At most 2–3 versions live at once: base, candidate, template holder.
+   - Reorgs discard versions back to the split point.
+   - Long resolves (IBD after the pruning point, deep reorgs) never rebuild from the base for each block. Such a resolve walks the whole chain in one pass with no chunking (`processor.rs:465-529`). The fix is either chunked commits or version chaining with an incremental ordered overlay.
+3. **The ordered overlay is maintained alongside `with_diff_in_place`.**
+   - `UtxoCollection` is a `HashMap` (`utxo_collection.rs:5`), so the region reads need an ordered key index.
+   - Do not re-sort it per version.
+4. **The virtual root is computed only for templates,** once per virtual change, and cached.
+   - The T32 leaf includes the DAA score (`UTXO_RECORD_CODEC_NAME`, `state_commitment.rs:20`).
+   - New outputs receive the point-of-view DAA score (`utxo_validation.rs:163`).
+   - Diff algebra cancels an add and a remove only when the DAA scores are equal (`utxo_diff.rs:87-115`).
+   - So every output of the virtual mergeset changes its leaf whenever the virtual changes. Mining nodes pay about one virtual mergeset of re-hashing per virtual change; non-mining nodes do not.
+   - The earlier claim that each change is hashed about once was wrong for outputs. The factor is ≥ 2 on mining nodes. Inputs do cancel.
+5. **Above a size threshold, use a reference rebuild of flat plus overlay** (11–14 s at 10^8 on 8 threads), asynchronously.
+6. **Parallel region prefetch** (see §9.3).
+7. **Gap slots** (see §9.4).
+8. **No leaf-hash cache at launch.** Add it only if profiling asks for it.
+9. **Scans with `fill_cache = false`.** Rebuilds, self-checks and pruning-point checks read 8–13 GB. They must not evict the node's working set, which competes with the second pruning-point UTXO copy for the same RAM.
+10. **Memory:**
+    - base ≈ 0.7–1.0 GB at 10^8;
+    - live versions are bounded by their path copies;
+    - measure RSS during IBD.
+
+### 9.6 Revised safety design (corrected after §9.12)
+
+1. **Two-implementation check before any disqualification.**
+   - On `BadUTXOCommitment`, recompute the candidate root with a second, deliberately simple code path. It uses the reference function over the touched regions merged with the overlay, combined up the touched paths, with untouched hashes taken from the verified base. Its cost is ∝ |diff|.
+   - If both paths agree, the mismatch is genuine.
+   - If they disagree, it is our bug:
+     - the block becomes **pending in memory**, together with every chain descendant;
+     - a full rebuild runs asynchronously on a snapshot, without holding the virtual lock;
+     - nothing is persisted until the rebuild resolves it.
+   - Today a skipped selected parent makes `processor.rs:466-472` persist `StatusDisqualifiedFromChain` on descendants, so this needs an explicit pending status. A time-based budget can be drained by one junk block per 10 minutes (≈ 1/6000 of hashrate). Re-check pending blocks only once per base generation, with a skip set pruned by finality.
+2. **Check the commitment last.**
+   - Today it is the first check (`utxo_validation.rs:212-216`).
+   - Moving it after the other UTXO-context rules makes cheap junk fail on deterministic rules first.
+3. **Background self-check on a deterministic schedule.**
+   - Schedule by DAA score, so all nodes check at the same logical point.
+   - Low priority, `fill_cache = false`.
+4. **Divergence policy: the reference algorithm is the specification.**
+   - On divergence:
+     - stop serving templates;
+     - log at critical level;
+     - rebuild in place;
+     - re-verify chain blocks since the last verified checkpoint.
+   - On start, trust the rebuilt root and log critical instead of refusing to start.
+   - A global incremental bug that already put wrong roots in headers is a consensus incident. It needs a coordinated release whichever policy is chosen. The deterministic schedule makes every node reach the same conclusion at the same point.
+5. **Unconditional pruning-point rebuild check** at every pruning-point move, with an error path.
+6. **Tests:**
+   - differential fuzzing against `root_from_sorted_entries` with adversarial structures;
+   - reorgs to finality depth;
+   - an IBD run with ≥ 10^5 chain blocks;
+   - a mergeset burst at `mergeset_size_limit`;
+   - crash injection at each commit step;
+   - the regression "no non-canonical data after a reorg".
+
+### 9.7 Attack surface of the new layout (reviewer's analysis, corrected after §9.12)
+
+| Attack | Attacker cost | Effect without mitigation | Mitigation | Residual |
+|---|---|---|---|---|
+| Memory amplification by txid grinding | 10^8 UTXOs (≈ 14 h of full blocks, coins locked) plus GPU hours | +3–8.5 GB RAM | Gap slots; proven bound | ≈ 1 GB per 10^8 UTXOs; growth priced by KIP-9 |
+| Flooding with scattered UTXO changes | Fees for full blocks | Cold blocks of 184 ms at 4,200 changes; nodes fall behind | Aggregate floor F ≈ 1,000–2,000 and parallel prefetch | ≈ 4× headroom on the measured host; minimum hardware to measure |
+| Mergeset burst at `mergeset_size_limit` = 248 blocks (`bps.rs:75-76`) | Withholding ≈ 25 s of network hashrate, plus fees | One chain block carrying up to 248 × 500 changes. ≈ 6 s on all nodes at once; Kaspa has the same shape with cheaper hashing | Asynchronous reference rebuild above the threshold; parallel update | Occasional multi-second stall; to test |
+| Junk blocks with a bad commitment to drain the confirmation budget | Valid PoW: one block per 10 min is ≈ 1/6000 of hashrate | With a time budget, descendants of a skipped honest block get persisted as disqualified (`processor.rs:466-472`) | Two-implementation check, pending status, commitment checked last (§9.6) | Cost ∝ diff per junk block |
+| Synchronous confirmation stalls | The same junk block reaches every node | 14 s stale templates everywhere if the rebuild runs under the virtual lock | Asynchronous on a snapshot | None material |
+| Exploiting an incremental bug to poison header roots | A real bug must exist | Roots that differ from the spec; new nodes cannot sync | Fuzzing, base invariant, deterministic self-check, divergence policy | Ordinary consensus-bug risk |
+| Deep reorgs or long IBD resolves | Hashpower bounded by finality; IBD is natural | Rebuilding versions from the base per block (quadratic) | Version chaining or chunked commits | To test with ≥ 10^5 chain blocks |
+| Page-cache eviction by scans | None (self-inflicted) | Rebuild or self-check evicts the working set | `fill_cache = false` | — |
+| Deep-path grinding (combs) | 2^L hashes for depth L | ≈ 1.6× honest CPU; path ≤ 288 | Bounded by structure | None material |
+| Hot-region stuffing | Cheap grinding | None: regions split by count | Built in | Measured as the easy case |
+| Disk corruption | — | Wrong hashes | RocksDB block checksums turn it into an error | Same as Kaspa |
+| Quantum forgery of a UTXO snapshot | Discrete-log break | MuHash forgeable | T32 relies on BLAKE2b collision resistance (2^128) | — |
+
+Opportunity: T32 also allows chunk-level Merkle proofs for the pruning-point UTXO import, so a bad peer can be rejected early. This is a later protocol feature, not consensus.
+
+### 9.8 Hash construction: correction of §8.3
+
+**Recommendation: keep keyed BLAKE2b-256.**
+- It is Kaspa's convention [P]: `blake2b_simd::Params::new().hash_length(32).key(domain)` in `crypto/hashes/src/hashers.rs`.
+- Every BLAKE2 implementation supports it, including Go `x/crypto/blake2b` and RFC 7693.
+- The vectors already exist.
+- A switch saves only 6–8% per change cold and 13–24% on a single-thread rebuild.
+
+| Option | Reliability | Confidence | Lines | Notes |
+|---|---:|---:|---:|---|
+| **Keep keyed (recommended)** | 9 | 8 | 0 | — |
+| Unkeyed + fixed ASCII domain prefix in the message | 9 | 7 | 50–150 + vectors | Precedents: RFC 9162 `0x00`/`0x01` [P], Sia BLAKE2b leaf/node prefixes [P]. The best alternative if the gain is wanted |
+| Personalization | 8 | 6 | 50–150 + vectors | Not recommended (see below) |
+| SHA-256 | — | — | — | Fastest with SHA-NI (70 ns), but a new hash family is not justified by this gain |
+
+Why personalization is not recommended:
+- Go `x/crypto/blake2b` has no salt or personalization [P].
+- RFC 7693 leaves the parameter-block options undefined [P].
+- The BLAKE2 paper notes theoretical IV-precomputation multicollisions for salt and personalization, while calling the effect "negligible" [P].
+- Zcash ZIP-244 uses it [P], so it is sound. It is just less portable.
+
+### 9.9 Revised code volume (corrected after §9.12; ±30%)
+
+| Component | New | Removed |
+|---|---:|---:|
+| v2 core as in §8.4 | +1,100 | −1,260 |
+| Base at sink, version chaining, ordered overlay index | +350–500 | — |
+| Parallel region prefetch | +200 | — |
+| Gap slots (attack bound) | +100 | — |
+| Two-implementation check, pending status, async rebuild, commitment-last | +250–450 | — |
+| Self-check schedule, divergence policy, start cross-check | +100–200 | — |
+| **Production** | **≈ +2,100–2,800** | **≈ −1,260** |
+| Tests (fuzzing, IBD ≥ 10^5 blocks, mergeset burst, crash injection, reorg residue) | ≈ +1,300–2,000 | ≈ −660 |
+| **Total** | **≈ +3,400–4,800** | **≈ −1,920 (net ≈ +1,500–2,900)** |
+
+Two further items:
+- Activating T32 after a MuHash launch adds ≈ 150–250 lines: an activation DAA score and a one-time rebuild.
+- The floor F lives in the groups package (300–800 lines with the other limits; [signature groups](SIGNATURE_GROUPS_AND_TRANSACTION_SHAPE_2026-12-18.md) §6).
+
+### 9.10 Options after the cold measurements and the critique
+
+| Option | Reliability | Confidence | Lines |
+|---|---:|---:|---:|
+| **C+. MuHash at launch. T32 v2 is built and soaked on the rehearsal Testnet. It goes live at genesis if it passes the §9.11 gates before the Mainnet freeze, otherwise at the first planned upgrade together with the vault. F is set once at genesis to the T32-calibrated value. (Recommended)** | 8 | 7 | ≈ 0 before launch plus the F constant; T32 ≈ +3,400–4,800 / −1,920 on its own schedule; +150–250 for activation |
+| A. T32 v2 at genesis unconditionally | 6 (7–8 after the gates) | 6 | ≈ +3,400–4,800 / −1,920 before genesis |
+| C. MuHash at Mainnet; T32 "later" with no gate or target | 6 | 7 | 0 |
+| D. #90's current store | 1 | 9 | 0; fewer than 190 changes/s cold at 10^7 |
+
+Why C+ is recommended:
+- It keeps new consensus-critical code off the launch path unless it is proven in time. That is the owner's MVP-first direction.
+- A switch after launch costs one coordinated activation. That activation is already planned for the vault.
+- The quantum risk to MuHash snapshots lasts only between launch and activation. No cryptographically relevant quantum computer is expected in that window, but none is ruled out either.
+- The header field stays 32 bytes in both cases.
+
+### 9.11 Gates before T32 goes live (Mainnet or planned upgrade)
+
+1. The P0 fixes of §9.12 are designed, implemented and reviewed:
+   - base at sink;
+   - pending status and two-implementation check;
+   - version chaining for long resolves.
+2. An adversarial-structure cold benchmark: gap slots, comb paths and floor-bound worst-case blocks.
+3. A long soak (hours) on a steady-state LSM built by normal writes, not SST ingestion.
+4. A client-NVMe machine with 8 cores and 16 GB, showing ≥ 4× UTXO-layer headroom at p99, including the template factor.
+5. The real per-change factor in the node, on mining and non-mining nodes.
+6. An IBD run with ≥ 10^5 chain blocks, and a mergeset-burst test.
+7. Then fix the final F, in the range 1,000–2,000.
+
+### 9.12 Independent critique (19 Dec) and what changed
+
+An adversarial review of the first draft of this section found three blocking problems. All three were confirmed against the code.
+
+1. **"Net diff ≈ empty, each change hashed once" was wrong for outputs.**
+   - The T32 leaf includes the DAA score, outputs take the point-of-view DAA score, and the diff algebra cancels only when the DAA scores are equal.
+   - Fixed in §9.5: base at sink, virtual root only for templates, template factor ≥ 2 on mining nodes. F was raised accordingly.
+2. **A non-persisted skip still persisted disqualification of descendants, and a time-based confirmation budget was cheap to drain.**
+   - Evidence: `processor.rs:466-472`; the commitment is checked first.
+   - Fixed in §9.6: pending status, two-implementation check, commitment last.
+3. **Long resolves would rebuild versions from the base for every chain block.**
+   - Fixed in §9.5: version chaining or chunked commits.
+
+Other corrections:
+- the wrong Kaspa-parity reference (Qaspa's block mass is 4× Kaspa's);
+- the catch-up arithmetic (T/(v − 1));
+- ambiguous per-element vs aggregate floor (now aggregate);
+- an overstated "by construction" claim;
+- missing attack rows (mergeset burst, synchronous stalls, cache eviction);
+- the code volume, now ≈ +3,400–4,800 instead of +2,480;
+- the reliability of unconditional genesis T32, now 6 instead of 8.
+
+The hash recommendation was confirmed.
+
+The Testnet decision (MuHash) is unchanged. The Mainnet commitment, the value of F and approval of the T32 v2 design remain owner decisions.
