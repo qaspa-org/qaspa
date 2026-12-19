@@ -1,9 +1,10 @@
 # Технический план: единая диагностика узла и сервисов (`doctor`)
 
-**Статус:** технический план к заданию `DOCTOR_COMMAND_PLAN.md` (раздел 7), редакция 3 после ревью владельца
-(раздел 11). Кода нет. Реализация начинается после повторного просмотра этой редакции; решения, помеченные «(В)»,
-принимает владелец, а до решения действует указанное значение по умолчанию. Ссылки `файл:строка` даны на master
-`05f09c97` и сверены заново для этой редакции.
+**Статус:** технический план к заданию `DOCTOR_COMMAND_PLAN.md` (раздел 7), редакция 4 после ревью владельца и
+уточнения с решениями в #123 (раздел 11). Кода нет. Все вопросы раздела 10 закрыты: решения, которые ревью помечало «В»,
+владелец поручил принять ревьюеру, и они приняты в уточнении к ревью. Реализация начинается после просмотра этой
+редакции. Ссылки `файл:строка` даны на master `05f09c97` (он же текущий `origin/master`) и сверены заново для этой
+редакции; ссылки, которые не удалось подтвердить, убраны.
 
 ## 0. Поправки к заданию
 
@@ -27,16 +28,16 @@
 |---|---|---|---|---|
 | Unit узла | `status.service`, `systemctl show` (`observe.rs:63-126`) | N | `{status:unavailable, reason}` | вердикта; `systemctl` без таймаута (`observe.rs:64-66`) |
 | Identity цепи | `status.chain.identity` (`observe.rs:196-238`); `/ready` `chain`, `node_chain` (`ready.go:174-196`); `preflight` 3 | N, S | `chain.state=unavailable` | вердикта |
-| Синхронизация | `chain.state` synced/syncing по флагу узла `is_synced` (`observe.rs:197-201`) | N | `unavailable` | — (порог времени в `syncing` не вводится, 10.4) |
+| Синхронизация | `chain.state` synced/syncing по флагу узла `is_synced` (`observe.rs:197-201`) | N | `unavailable` | вердикта (порог времени в `syncing` не вводится, 10.4) |
 | Пиры | `chain.peers` (`observe.rs:214-221`) | N | `unavailable` | минимума |
 | Порты узла | в status нет; занятость проверяют install (`install.rs:786`) и `bridge setup` (`bridge.rs:415`) | N | — | `listening_ports()` при ошибке чтения отдаёт пустой список (`install.rs:760-773`, `unwrap_or_default` на `:763`); исправляется в нём самом (2.4) |
 | Stratum Bridge | `bridge.stratum.listening` (`bridge.rs:539-543`) на том же `listening_ports()` | B | `null` | владельца сокета |
 | Часы | нет нигде; `chain.dag.past_median_time_ms` отдаётся, но ни с чем не сравнивается (`observe.rs:210`) | N, S | — | **нет источника** |
-| Место (appdir) | `status.disk`, `statvfs` (`observe.rs:130-154`) | N | `unavailable` | порога работы узла (2 GiB у install — предусловие установки, `install.rs:39, 790`) |
+| Место (appdir) | `status.disk`, `statvfs` (`observe.rs:130-154`) | N | `unavailable` | вердикта; порог работы узла задан решением 10.5 (2 GiB у install — предусловие установки, `install.rs:39, 790`) |
 | Место (`QASPA_HOME`, `backups`, `logs`) | нет | S | — | **нет источника** |
 | Версия узла/Bridge против записанной | `install.running.matches_record` (`install.rs:750-758`), `bridge.binary.state` (`bridge.rs:326-364`) | N, B | `unavailable` без root (`install.rs:735`) | — |
-| Версия сервисов против установленной | нет; есть `$B/release-manifest.json`, `/proc/<pid>/exe` | S | — | **нет проверки** |
-| Версия против «ожидаемой» | нет; `/health` отдаёт зашитое `1.0.0` (`services/api/cmd/api/main.go:210`) | все | — | **нет источника «ожидаемой»** |
+| Версия сервисов против установленной | нет; есть `$B/release-manifest.json`, `source.txt` (сверка при проверке бандла, `services/release-bundle/release.py:347`) и `/proc/<pid>/exe` | S | — | **нет проверки** |
+| Версия против «ожидаемой» | нет; `/health` отдаёт зашитое `1.0.0` (`services/api/cmd/api/main.go:210`) | все | — | **нет источника «ожидаемой»**; не проверяется (10.8) |
 | Отставание индексера | `/ready.freshness` с `READY_MAX_DAA_LAG`=600 (`ready.go:198-209`, `services/api/internal/platform/config/config.go:96`); блоки cursor→sink в `pilot.sh status`, только для информации (`pilot.sh:294-300`) | S | `freshness: unknown` | числа в `/ready` нет |
 | Узлы пилота | `pilot.sh status`: недоступный узел даёт DEGRADED (`pilot.sh:271-279`) | S (пилот) | DEGRADED | identity и синхронизации |
 | `/ready` API | `pilot.sh status` (`:280-293`) | S | нет ответа = DEGRADED | — |
@@ -57,8 +58,11 @@
   одноимённый шаг для одноузловой раскладки. Работает от имени владельца `QASPA_HOME`, без `operator.json`.
 - **Общий контракт** `qaspa.doctor.v1`: JSON Schema `docs/product/contracts/doctor.v1.schema.json` и общие фикстуры
   `docs/product/contracts/doctor.v1/`. Обе реализации проверяют свой вывод против схемы в тестах.
-- **Владелец контракта — W+S (Artem), единственный writer** этих файлов. Изменение схемы вносится отдельным PR с
-  ревью владельца C/N, потому что второй потребитель — хелпер. Новая несовместимая форма = `doctor.v2`, а не правка v1.
+- **Владелец контракта — Artem (`artemrootman`), единственный writer** схемы и фикстур. Он же исполнитель операторской
+  задачи (`operator/helper`, автор этого плана) и владелец S (`services/release-bundle`), то есть пишет обе реализации.
+  Каталог `docs/product/contracts/` новый, путь зафиксирован здесь и реализацией не уточняется. Остальные участники
+  предлагают изменения схемы владельцу, а не правят файлы параллельно (`OPERATOR_ONBOARDING_GOAL.md:62`). Новая
+  несовместимая форма = `doctor.v2`, а не правка v1.
 
 **Почему не одна команда.** Сервисную часть нельзя запускать из хелпера:
 - сервисы не роль хелпера (`main.rs:172-177`), а их хост не имеет `operator.json`;
@@ -106,10 +110,15 @@
 **Когда разрешён `not_applicable`.** Только по положительному факту, что проверка к этой раскладке не относится, и
 никогда из-за отсутствия данных:
 - `bridge.*` — Bridge не установлен (`ownership` = `not_set_up`, `bridge.rs:519-523`);
-- `host.clock` — `systemd-detect-virt --container` сообщает контейнер (часами владеет хост);
+- `host.clock` — хост определён как контейнер (часами владеет хост): `systemd-detect-virt --container` сообщает
+  контейнер, а если `systemd-detect-virt` в образе нет — есть маркер `/.dockerenv` или `/run/.containerenv`. Так же
+  проверка ведёт себя в контейнерных CI-заданиях. Нет ни признака контейнера, ни `timedatectl` — это `unavailable`;
 - `services.db_disk` — всегда: место под БД `doctor` не видит по построению (10.15);
-- `node.sync` — при `identity_mismatch`;
-- `bridge.workers` — при 0 внешних воркеров, если владелец выберет этот вариант (10.7).
+- `services.miners` — на хосте нет `testnet/pilot/pilot.py` (одноузловая раскладка);
+- `node.sync` — при `identity_mismatch`.
+
+0 внешних воркеров Bridge — это `info`, а не `not_applicable` (10.7): Bridge установлен, и сам факт «воркеров нет»
+показывается оператору.
 
 Каждое правило `not_applicable` перечислено в каталоге с фактом-основанием. Тест свойства (раздел 6) проверяет, что
 пропажа данных никогда не даёт `not_applicable`.
@@ -149,7 +158,7 @@
 
 **`unit_properties` с таймаутом и `.ok()` у вызывающих.** `observe::unit_properties` получает дедлайн и общий
 `SourceError`. Её вызывают ещё `install::inspect_host` (`install.rs:183`), `bridge::ownership` (`bridge.rs:274`),
-`install` (`install.rs:277`) и учёт резервации (`main.rs:476`). Первые два делают `.ok()` и тем самым превращают любую
+`install` (`install.rs:277`) и `worker_unit_alive` (`main.rs:474-477`). Первые два делают `.ok()` и тем самым превращают любую
 ошибку `systemctl` в «unit не загружен». Это существующий дефект: проверка чужого unit открывается при ошибке, а с
 таймаутом — и при зависании. Его исправляет отдельный issue (черновик в приложении А) **до** D0: оба места должны
 отказывать, а не считать unit отсутствующим. Копию функции для `doctor` план не заводит.
@@ -157,7 +166,8 @@
 **`listening_ports` исправляется сам.** Возвращает `Result<Vec<u16>, io::Error>` вместо пустого списка
 (`install.rs:760-773`). Вызывающие: проверка портов install (`install.rs:786`) и `bridge setup` (`bridge.rs:415`)
 отказывают с причиной «таблица портов не читается»; `bridge.stratum` в status даёт `null`, как сейчас без
-`listen`. Входит в тот же PR, что и issue из приложения А. Второго читателя не будет.
+`listen` (`bridge.rs:540-543`). Входит в тот же PR, что и issue из приложения А. Это единственный читатель портов:
+`doctor` (`node.other_ports`, `bridge.stratum`) пользуется им же, второго читателя не будет.
 
 ### 2.5 Конфигурация
 
@@ -207,7 +217,7 @@ heredoc на Python (`pilot.sh:256-311`). План:
 
 ## 3. Каталог проверок
 
-Пороги взяты из существующих констант или из ответов владельца (раздел 10, помечены «В»). Каждая проверка объявляет поля
+Пороги взяты из существующих констант или из принятых решений (раздел 10, ссылки вида «10.N»). Каждая проверка объявляет поля
 наблюдения, от которых зависит, — это нужно тесту из раздела 6.
 
 ### 3.1 Узел (хелпер)
@@ -215,17 +225,17 @@ heredoc на Python (`pilot.sh:256-311`). План:
 | id | ok | info / warn | fail | unavailable | not_applicable | Порог и откуда |
 |---|---|---|---|---|---|---|
 | `node.unit` | `running` | warn: `starting`, `stopping` | `stopped`, `fault`, `not_installed`, `unknown` | systemctl недоступен или не уложился в бюджет | — | `observe.rs:75-88` |
-| `node.restarts` | `NRestarts = 0` | info: `NRestarts > 0` «с момента запуска unit» | — | нет значения | — | info, а не warn: счётчик не сбрасывается до рестарта unit (10.3, В) |
-| `node.identity` | `match` | warn: `unavailable` в окне старта (unit `starting` или `active_since` моложе 120 с) | `identity_mismatch`; `unavailable` вне окна старта | RPC не ответил, unit подтверждён как `stopped` (причину даёт `node.unit`) | — | окно 120 с (10.4, В); профиль из конфига, `observe.rs:48-56` |
-| `node.sync` | `synced` | warn: `syncing` | — | `unavailable` | при `identity_mismatch` | порога времени в `syncing` нет (10.4, В) |
-| `node.peers` | `connected ≥ 1` | warn: `< 1` | — | `unavailable` | — | 1, уточнить после Testnet (10.14, В) |
+| `node.restarts` | `NRestarts = 0` | info: `NRestarts > 0` «с момента запуска unit» | — | нет значения | — | `warn` не вводится: счётчик не сбрасывается до ручного рестарта unit, warn висел бы как шум (10.3) |
+| `node.identity` | `match` | warn: `unavailable` в окне старта (unit `starting` или `active_since` моложе 120 с) | `identity_mismatch`; `unavailable` вне окна старта | RPC не ответил, unit подтверждён как `stopped` (причину даёт `node.unit`) | — | окно 120 с (10.4); профиль из конфига, `observe.rs:48-56` |
+| `node.sync` | `synced` | warn: `syncing` | — | `unavailable` | при `identity_mismatch` | порога времени в `syncing` нет (10.4) |
+| `node.peers` | `connected ≥ 1` | warn: `< 1` | — | `unavailable` | — | 1, уточнить после Testnet (10.14) |
 | `node.rpc_port` | 16610 подтверждён успешным RPC с совпавшей identity | — | — | RPC не ответил | — | `NODE_PORTS`, `install.rs:38` |
 | `node.other_ports` | под root: 16611 и 17610 в LISTEN у сокетов процесса узла (inode → `/proc/<MainPID>/fd`) | — | порт не слушается при `running` | таблица не читается; без root — `cause: permission` | — | `listening_ports()` после исправления (2.4) |
-| `node.disk` | ≥ 4 GiB | warn: < 4 GiB | < 2 GiB | `statvfs` не удался | — | оба порога — решение владельца (10.5, В): 2 GiB это предусловие install (`install.rs:39`), а не порог работы узла; по умолчанию warn = 2 × fail |
+| `node.disk` | ≥ 4 GiB | warn: < 4 GiB | < 2 GiB | `statvfs` не удался | — | fail 2 GiB, warn = 2 × fail = 4 GiB (10.5). Значение fail совпадает с `MIN_DATA_BYTES` (`install.rs:39`), но это решение о работе узла, а не ссылка на предусловие install |
 | `node.binary` | `matches_record` | — | бинарник не совпадает с записью | `cause: permission` без root | — | `install.rs:750-758` |
 | `node.install` | `stage = final`, обновления нет | warn: `install.update` идёт | `update.stage` = `restoring` или `failed`; `install.stage ≠ final` | запись не читается | — | `install.rs:144-155, 326`; `operator/README.md:227-236` |
 | `node.operation` | последняя операция `final` | warn: `pending` | `uncertain` | запись не читается | — | `main.rs:351-379, 1192` |
-| `host.clock` | `NTPSynchronized=yes` | warn: `no` | — | `timedatectl` недоступен вне контейнера | контейнер (`systemd-detect-virt --container`) | только `NTPSynchronized`; порог дрейфа из параметров консенсуса — решение C/N (10.6, В) |
+| `host.clock` | `NTPSynchronized=yes` | warn: `no` | — | `timedatectl` недоступен вне контейнера | контейнер (`systemd-detect-virt --container`) | только `NTPSynchronized`, числа дрейфа нет; порог дрейфа появится, только когда C/N задаст его из параметров консенсуса (10.6) |
 
 ### 3.2 Bridge (хелпер)
 
@@ -235,7 +245,7 @@ heredoc на Python (`pilot.sh:256-311`). План:
 | `bridge.unit` | `running` | warn: `starting` | `fault`, `stopped` | — | — | `bridge.rs:517-554` |
 | `bridge.binary` | `current` | warn: `restart_required`, `next_start_unverified` | `unverified` | `cause: permission` без root | — | `bridge.rs:326-364` |
 | `bridge.stratum` | под root: слушает процесс Bridge | — | не слушает при synced узле | таблица не читается; без root — `cause: permission` | — | до синхронизации узла это не ошибка (`bridge.rs:550-551`) |
-| `bridge.workers` | внешних воркеров ≥ 1 (`workers.len()`, без `internalCpu`) | info: 0 | — | `stats` недоступны | вариант владельца вместо info | 10.7 (В) |
+| `bridge.workers` | внешних воркеров ≥ 1 (`workers.len()`, без `internalCpu`, `bridge/src/prom.rs:1440-1442`) | info: 0 | — | `stats` недоступны | — | 10.7 |
 
 ### 3.3 Сервисы (бандл)
 
@@ -244,7 +254,7 @@ heredoc на Python (`pilot.sh:256-311`). План:
 | id | ok | info / warn | fail | unavailable | not_applicable | Порог и откуда |
 |---|---|---|---|---|---|---|
 | `services.processes` | все четыре `running` | — | `stopped`, `unverified` | pid-файлы не читаются | — | `service_state`, `ops.sh:176-191` |
-| `services.bundle` | каждый процесс сервиса запущен из `$B`; `source.txt` бандла = коммит `release-manifest.json` | — | процесс из другого каталога или с другим коммитом | `/proc` не читается | — | «запущено установленное»; «ожидаемая» версия — после решения по опубликованному манифесту (10.8, В) |
+| `services.bundle` | каждый процесс сервиса запущен из `$B`; `source.txt` бандла = коммит `release-manifest.json` (как в `release.py:347`) | — | процесс из другого каталога или с другим коммитом | `/proc` не читается | — | только «запущено установленное»; «ожидаемой» версии нет до решения по опубликованному манифесту (10.8) |
 | `services.bundle_resident` | нет посторонних процессов из бандла | warn: есть | — | `$B` не разрешается | — | `bundle_processes`, `ops.sh:262-277` |
 | `services.nodes` | каждый настроенный узел отвечает по RPC, identity совпадает с бандлом, `is_synced` | warn: `syncing` | недоступен; чужая identity | — | — | пилот: три узла из `pilot.env`; RUNBOOK: `NODE_RPC` |
 | `services.ready` | `/ready` ready | — | `not_ready`: в причину идёт конкретный `checks.*` | нет ответа | — | `ready.go:141-276` |
@@ -253,9 +263,9 @@ heredoc на Python (`pilot.sh:256-311`). План:
 | `services.schema` | `ok` | — | `outdated`, `newer_than_supported` | БД недоступна | — | `ready.go:154-161` |
 | `services.socket` | handshake и `/ready` 200 | — | иначе | нет ответа | — | `pilot.sh:301-307` |
 | `services.explorer` | `GET /` 200 | — | иначе | нет ответа | — | `pilot.sh:308-310` |
-| `services.disk` | выше порога | warn: < 5 % тома или < 1 GiB | — (fail не вводится до данных) | `statvfs` не удался | — | `QASPA_HOME`, `backups`, `logs`; пороги 10.5 (В) |
-| `services.db_disk` | — | — | — | — | всегда: место под БД `doctor` не видит, `services.env` не читает | место под БД — отдельной задачей в `/ready` (10.15, В) |
-| `services.miners` | (пилот) каждый программный майнер `running` с `accepted_submissions` | info: майнер не запущен | — | `pilot.py status --json` не ответил | `pilot.py` на хосте нет | 10.7 (В) |
+| `services.disk` | свободно ≥ 5 % тома и ≥ 1 GiB | warn: < 5 % тома или < 1 GiB | — (fail не вводится до данных) | `statvfs` не удался | — | `QASPA_HOME`, `backups`, `logs`; 10.5 |
+| `services.db_disk` | — | — | — | — | всегда: место под БД `doctor` не видит, `services.env` не читает | место под БД — отдельной задачей в `/ready` (10.15) |
+| `services.miners` | (пилот) каждый программный майнер `running` с `accepted_submissions` | info: майнер не запущен | — | `pilot.py status --json` не ответил | `pilot.py` на хосте нет | `testnet/pilot/pilot.py:489-498`; второго опроса `/stats` нет (10.7) |
 | `host.clock` | как в 3.1 | | | | | |
 
 **Инвариант с `pilot.sh status`.** Сервисный вердикт `doctor` не может быть лучше кода выхода `pilot.sh status`: при
@@ -338,18 +348,20 @@ Bridge, отдающий ответ по байту; дочерний проце
 | Узел не синхронизирован | `node.sync`: warn → `wait_for_sync`; `services.nodes`: warn → `wait_for_sync` | модульный (фикстура); fit |
 | Чужая цепь | `node.identity`: fail → `wrong_chain_check_profile`; `services.nodes`: fail → то же | fit: `contract_checks.sh` уже поднимает simnet-узел (`operator/fit/contract_checks.sh:186-208`); модульный для бандла |
 | Диск почти полон | `node.disk`: fail → `free_disk_appdir`; `services.disk`: warn → `free_disk_services` | модульный; fit через небольшой loop-раздел под appdir |
-| Индексер отстаёт | `services.lag`: fail → `indexer_behind` | `pilot_rehearse.sh`: `READY_MAX_DAA_LAG` в фикстуре понижен (переменная окружения API), индексер остановлен, намайнено больше порога |
+| Индексер отстаёт | `services.lag`: fail → `indexer_behind` | `services/release-bundle/pilot_rehearse.sh`: `READY_MAX_DAA_LAG` в фикстуре понижен (переменная окружения API), индексер остановлен, намайнено больше порога |
 | `kill -9` узла (systemd) | до рестарта: `node.unit` warn/fail → `wait_restart`; после рестарта: `node.restarts` info | fit с детерминированными точками: `kill -9`, проверка до истечения `RestartSec=5` (`qaspa-node.service:27-28`), затем после `active` |
-| `kill -9` узла пилота | `services.nodes`: fail → `pilot_node_down` | `pilot_rehearse.sh`: проверка между `kill-all` и рестартом, для этого в скрипте добавляется точка остановки (`pilot_rehearse.sh:208-215`) |
+| `kill -9` узла пилота | `services.nodes`: fail → `pilot_node_down` | `services/release-bundle/pilot_rehearse.sh`: проверка между `kill-all` и рестартом, для этого в скрипте добавляется точка остановки (`pilot_rehearse.sh:208-215`) |
 | Остановленный Bridge | `bridge.unit`: fail → `start_bridge` | fit `bridge_checks.sh` |
 | Нет root у хелпера | `node.binary`: unavailable (permission), вердикт `incomplete`, код 12 | модульный; fit без sudo |
-| Контейнер без `timedatectl` | `host.clock`: not_applicable, вердикт не `incomplete` | модульный |
+| Контейнер без `timedatectl` | `host.clock`: not_applicable, вердикт не `incomplete` | модульный (и `systemd-detect-virt`, и маркер файла) |
+| Хост без `timedatectl` и без признака контейнера | `host.clock`: unavailable (error), вердикт `incomplete` | модульный |
+| 0 внешних воркеров Bridge | `bridge.workers`: info, вердикт не меняется | модульный |
 | Секреты | маркеров нет | модульный + `pilot_rehearse.sh` |
 
 **CI:**
 - `operator-fit.yml` сейчас запускается только вручную и при push в `feat/operator-onboarding` (`operator-fit.yml:8-24`)
-  и PR не защищает. Предложение: запускать на PR с фильтром `paths: operator/**` (10.10, В: стоимость VM).
-- `pilot_rehearse.sh` не проверяет `STATUS=OK` (`pilot_rehearse.sh:62-69`). Добавляются вызовы `pilot.sh doctor` в
+  и PR не защищает. Решено: запускать и на PR с фильтром `paths: operator/**` (10.10); правка workflow входит в D0.
+- `services/release-bundle/pilot_rehearse.sh` не проверяет `STATUS=OK` (`pilot_rehearse.sh:62-69`). Добавляются вызовы `pilot.sh doctor` в
   точках с известным состоянием: после старта — `ok`; узел убит — `fail`; после рестарта — `ok`.
 - **Только на нативном x86_64:** fit (systemd, Cockpit, реальная VM) и бандл сервисов. Модульные тесты судей от
   платформы не зависят. Arm64-прогоны квалификацией не считаются (`OPERATOR_ONBOARDING_GOAL.md:168`).
@@ -367,15 +379,23 @@ Bridge, отдающий ответ по байту; дочерний проце
 | Этап | Содержание | Строк (оценка) |
 |---|---|---|
 | D0a | Исправление из приложения А: `.ok()` в `install.rs:183` и `bridge.rs:274` отказывают при ошибке `systemctl`; `listening_ports` → `Result`, вызывающие отказывают. Отдельный PR по своему issue. | 100-180 |
-| D0 | Контракт `doctor.v1` (схема, фикстуры, владелец). Хелпер: `observe::collect` с дедлайном для `status` и `doctor`, снимки `status.v1`; `doctor` для роли N: судья, каталог, коды выхода, текст на TTY и JSON для не-TTY или по `--json`, убийство групп процессов, `not_applicable` по фактам; тест `Config`. | 800-1050 |
+| D0 | Контракт `doctor.v1` (схема, фикстуры, владелец). Хелпер: `observe::collect` с дедлайном для `status` и `doctor`, снимки `status.v1`; `doctor` для роли N: судья, каталог, коды выхода, текст на TTY и JSON для не-TTY или по `--json`, убийство групп процессов, `not_applicable` по фактам; тест `Config`; `operator-fit.yml` на PR по `paths: operator/**`. | 750-1000 |
 | D1 | Роль B: `bridge.*`, сценарии в fit. | 200-300 |
-| D2 | Бандл: `services_report.py` и `ops.sh services_report`, `pilot.sh status` поверх отчёта с тестом неизменности текста, перенос `mkdir`, расширение `preflight.redact`, `doctor.py` и каталог, `pilot.sh doctor`, шаг RUNBOOK, инвариант, проверки в `pilot_rehearse.sh`. | 650-900 |
+| D2 | Бандл: `services_report.py` и `ops.sh services_report`, `pilot.sh status` поверх отчёта с тестом неизменности текста, перенос `mkdir`, расширение `preflight.redact`, `doctor.py` и каталог, `pilot.sh doctor`, шаг RUNBOOK, инвариант, проверки в `pilot_rehearse.sh`. | 650-800 |
 | D3 | Cockpit: кнопка «Diagnose», вывод проверок узла и `next_action` из JSON. RUNBOOK, README, PILOT.md, STATUS.md. | 200-300 |
 
-Итого 1950-2730 строк. Это выше оценки задания (1000-2000) и немного выше оценки ревью (около 1800-2400 с правками 1
-и 3). Расхождение с ревью — D0a (исправление существующих дефектов, которое ревью предлагает вынести в issue) и тест
-неизменности текста `pilot.sh status`; без D0a оценка 1850-2550. Каждый этап принимается отдельно. D0a и D0 полезны и без
-остальных.
+**Итого по `doctor` (D0-D3): ~1800-2400 строк**, сложность 6/10. Это совпадает с оценкой ревью для плана с правками 1 и
+3 и выше предварительной оценки задания (1000-2000). Почему именно так:
+- правки 1 и 3 убирают вторые реализации: у хелпера нет отдельных «ограниченных по времени» вариантов источников (один
+  `observe::collect`), у бандла нет Python-копии `service_state`, `bundle_processes` и heredoc (один `services_report`).
+  Без них план вырастал бы до 2500-3500 строк;
+- взамен добавляются перевод `status()` на общий сборщик со снимками `status.v1` (D0) и перенос heredoc с тестом
+  неизменности текста `pilot.sh status` (D2). Перенос в основном переставляет существующие строки, поэтому в D2 он
+  стоит меньше нового наблюдателя;
+- сюда не входит D0a (100-180 строк): это исправление существующих дефектов по своему issue (приложение А), которое
+  ревью просит оформить отдельно. Оно идёт до D0 и принимается само по себе. С D0a общий объём 1900-2580.
+
+Каждый этап принимается отдельно. D0a и D0 полезны и без остальных.
 
 ## 8. Совместимость и документация
 
@@ -401,29 +421,38 @@ Bridge, отдающий ответ по байту; дочерний проце
 - **Изменение поведения install и `bridge setup`** (D0a): отказ при ошибке `systemctl` или таблицы портов. Отдельный PR,
   отдельное ревью.
 - **Рост в мониторинг.** Нет демона, истории, алертов и записи состояния.
-- **Пороги, придуманные исполнителем.** Не вводятся: значения по умолчанию взяты из ответов владельца и помечены «В».
+- **Пороги, придуманные исполнителем.** Не вводятся: все пороги взяты из констант или из принятых решений (раздел 10);
+  где данных нет (время в `syncing`, дрейф часов, fail для `services.disk`), порога нет.
 
-## 10. Вопросы владельцу и решения
+## 10. Решения
 
-Ответы владельца (ревью редакции 2). «В» — решение остаётся за владельцем, до него действует указанное значение.
+Все 15 вопросов закрыты. Источник: ответы в ревью редакции 2 и уточнение к ним в #123. Вопросы, которые ревью помечало
+«В», владелец поручил решить ревьюеру; эти решения приняты и здесь больше не считаются открытыми. Отдельно остаются
+только пороги, для которых нет данных (они не вводятся, см. п. 4 и 6).
 
 1. Разделение на две реализации — подтверждено, с общим отчётом сервисов (2.7).
 2. Коды 0 / 10 / 11 / 12 и 2 — подтверждены; 1 — внутренняя ошибка `doctor`.
-3. `node.restarts` при `NRestarts > 0` — `info`, а не `warn` (В).
-4. Окно старта 120 с. Порог времени в `syncing` не вводится, пока нет данных (В).
-5. appdir: fail 2 GiB, warn = 2 × fail = 4 GiB. `QASPA_HOME`, `backups`, `logs`: warn при < 5 % тома или < 1 GiB, fail
-   не вводится (В).
-6. Часы: только `NTPSynchronized`. Порог дрейфа из параметров консенсуса — решение C/N (В).
-7. 0 внешних воркеров Bridge — `info` (или `not_applicable`). Программные майнеры — через существующий
-   `pilot.py status --json` (`pilot.py:489-498`), второго опроса `/stats` нет (В).
-8. Пока только «запущено установленное». «Ожидаемая» версия — после решения по опубликованному манифесту (В).
+3. `NRestarts > 0` — максимум `info`, `warn` не вводится: счётчик сбрасывается только рестартом unit. В ответах ревью
+   этот пункт записан как «после 4.5 лучше `info`», в уточнении — «порог 4.5 (старые версии и т.п.): `info`». Раздела
+   или проверки с номером 4.5 нет ни в задании, ни в редакциях 1-3 плана, поэтому план применяет решение к вопросу 3
+   (единственному, где стоял выбор `warn`/`info`). Других проверок «старая версия → warn» в каталоге нет: версия
+   сравнивается только с установленной (п. 8), а расхождение с ней — `fail` или, у Bridge до рестарта, `warn`
+   `restart_required` с действием «перезапустить».
+4. Окно старта 120 с. Порог времени в `syncing` не вводится, пока нет данных.
+5. appdir: fail 2 GiB, warn = 2 × fail = 4 GiB. `QASPA_HOME`, `backups`, `logs`: warn при остатке < 5 % тома или
+   < 1 GiB, fail не вводится.
+6. Часы: проверяется только `NTPSynchronized`. Числа дрейфа нет; порог появится, только когда C/N задаст его из
+   параметров консенсуса.
+7. 0 внешних воркеров Bridge — `info`. Программные майнеры — через существующий `pilot.py status --json`
+   (`pilot.py:489-498`), второго опроса `/stats` нет.
+8. Только «запущено установленное». «Ожидаемая» версия не добавляется до решения по опубликованному манифесту.
 9. Перенос текстов Cockpit — отдельной задачей после D3.
-10. `operator-fit.yml` на PR с фильтром `paths: operator/**` (В: стоимость VM).
+10. `operator-fit.yml` запускается и на PR с фильтром `paths: operator/**` (D0).
 11. Одноузловая раскладка — закрыт, поддерживается (2.6).
 12. Без root — `incomplete`, `sudo` не требуется.
 13. Общий дедлайн 15 с, внутренние HTTP-таймауты 10 с (как `pilot.sh:264`).
-14. Минимум пиров 1, уточнить после Testnet (В).
-15. `services.db_disk` — `not_applicable`, `services.env` не читается; место под БД — отдельной задачей в `/ready` (В).
+14. Минимум пиров 1, уточнить после Testnet.
+15. `services.db_disk` — `not_applicable`, `services.env` не читается; место под БД — отдельной задачей в `/ready`.
 
 ## 11. История ревью
 
@@ -457,11 +486,28 @@ Bridge, отдающий ответ по байту; дочерний проце
 | 6 | тегов прошлого node-bin нет | подтверждено: в репозитории только унаследованные теги upstream | тест «`Config` и образец `operator.json` не изменились» (2.5) |
 | 7 | пороги диска и `NRestarts` — решение владельца | подтверждено: 2 GiB — проверка install (`install.rs:790`) | `node.disk` и `node.restarts` помечены «В», restarts — `info` (3.1, 10.3, 10.5) |
 | 8 | у схемы нет владельца | — | владелец W+S, единственный writer, путь зафиксирован (2.1) |
-| 9 | оценка занижена | — | 1950-2730, без D0a 1850-2550 (7) |
+| 9 | оценка занижена | — | 1950-2730, без D0a 1850-2550 (7); в редакции 4 заменено (см. ниже, п. 9) |
 | 10 | расширить `preflight.redact`; `os._exit` по дедлайну | подтверждено: `preflight.py:45-51` уже маскирует `?password=` | одна функция в бандле (5); `os._exit` (5) |
 | 10.x | ответы на 15 вопросов | — | раздел 10 |
 
 Расхождений ревью с кодом не найдено, кроме уточнения про `reset` в п. 3.
+
+**Редакция 3 → 4.** Уточнение к ревью в #123 с принятыми решениями по пунктам «В» и повторная сверка редакции с
+замечаниями 1-10. Ссылки сверены с `origin/master` `05f09c97`.
+
+| # | Замечание | Что изменено |
+|---|---|---|
+| 1 | один сборщик с `Result` и дедлайном для `status` и `doctor`; `.ok()` — отдельный issue | без изменений по сути (2.4); `.ok()` и `listening_ports` — D0a вне оценки `doctor` (7, приложение А); ссылка на вызов из `main.rs` уточнена (`worker_unit_alive`, `:474-477`) |
+| 2 | сервисный `doctor` должен достигать `ok`; `host.clock` в контейнере и CI | `services.db_disk` — `not_applicable`; признак контейнера с запасным маркером файла для CI-образов без `systemd-detect-virt`; в список `not_applicable` добавлен `services.miners` без `pilot.py`, который был только в каталоге (2.3, 6) |
+| 3 | общий модуль отчёта вместо копии на Python; `mkdir` из пролога | без изменений по сути (2.7); пути к `pilot_rehearse.sh` исправлены на `services/release-bundle/` |
+| 4 | без root — `unavailable(permission)` | без изменений (2.3, 3.1, 3.2) |
+| 5 | один читатель портов | явно: `doctor` пользуется исправленным `listening_ports()` (2.4) |
+| 6 | тест «`Config` и образец не изменились» | без изменений (2.5) |
+| 7 | пороги диска и `NRestarts` | приняты решения: 2/4 GiB, 5 % или 1 GiB, `NRestarts` без `warn` (3.1, 3.3, 10) |
+| 8 | владелец схемы | Artem (`artemrootman`) — единственный writer, обоснование и путь (2.1) |
+| 9 | оценка | ~1800-2400 строк на D0-D3 с объяснением; D0a 100-180 отдельно (7) |
+| 10 | `preflight.redact`, `os._exit` | без изменений (5) |
+| 10.x | решения «В» | раздел 10 переписан как список решений; пометки «В» из каталога убраны; `bridge.workers` при 0 — `info`; дрейф часов без числа; версия только против установленной |
 
 ## Приложение А. Черновик issue: `.ok()` скрывает ошибку `systemctl`
 
