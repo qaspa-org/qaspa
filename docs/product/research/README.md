@@ -52,6 +52,18 @@
 
 - [Tokens, Kaspa ecosystem compatibility and PQ prelaunch timing (12 Dec 2026)](TOKEN_COMPATIBILITY_AND_PQ_PRELAUNCH_RESEARCH_2026-12-12.md) — pinned KRC20/KRC721/KCC20 source inventory and reuse licenses; current strict-PQ payload/script limits; existing V2 RPC surfaces; Testnet/Mainnet timing; first-A compatibility; optional existing-token migration and source/bridge PQ dependencies. **Recommendation: defer token runtime work unless it is a concrete launch requirement.** Payload fields already exist; later newly accepted payload/covenant semantics need a separately qualified consensus upgrade. No token-specific launch gate, copied native balances, new D/RQ item, implementation or bridge is approved.
 
+## Strategic research - TypeScript wallet platform (19 Dec 2026)
+
+Non-normative research evidence for the owner's TypeScript wallet direction. None of these reports creates a D-item, package, CI gate or implementation branch.
+
+- [TS wallet: recorded owner direction and findings summary (19 Dec 2026)](QASPA_TS_WALLET_DIRECTION_2026-12-19.md) - owner direction recorded as context, summary of the findings below and open questions for the owner.
+- [T3 Code architecture and code sharing (19 Dec 2026)](QASPA_TS_WALLET_T3_CODE_ARCHITECTURE_2026-12-19.md) - how T3 Code and create-t3-turbo share code across web, mobile and desktop.
+- [Cross-platform sharing for web, mobile and desktop (19 Dec 2026)](QASPA_TS_WALLET_CROSS_PLATFORM_SHARING_2026-12-19.md) - framework and real-team comparison; architecture options.
+- [Wallet native capabilities and ports (19 Dec 2026)](QASPA_TS_WALLET_WALLET_NATIVE_PORTS_2026-12-19.md) - secure storage, presence, QR, clipboard and screen-guard ports per runtime.
+- [Plugin slot order, typed registry and failure isolation (19 Dec 2026)](QASPA_TS_WALLET_PLUGIN_SLOT_ORDER_REGISTRY_ISOLATION_2026-12-19.md) - ordering, id and ref conventions and isolation options.
+- [Styling stack for web, Expo/RN and Electron (19 Dec 2026)](QASPA_TS_WALLET_STYLING_STACK_2026-12-19.md) - token-first candidates and maturity.
+- [Slot and extension-point DX at scale (19 Dec 2026)](QASPA_TS_WALLET_SLOT_DX_INDUSTRY_2026-12-19.md) - VS Code, Backstage, Grafana, Medusa and others.
+
 ## Current research register
 
 | Area | Research IDs | Current state | Primary read |
