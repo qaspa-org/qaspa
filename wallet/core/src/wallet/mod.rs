@@ -1057,9 +1057,9 @@ impl Wallet {
         }
     }
 
+    /// Stops the given accounts, or every active account when `ids` is `None`. The caller holds the wallet guard and
+    /// passes it as proof; it is not taken again here because the mutex is not reentrant (#113).
     pub async fn deactivate_accounts(self: &Arc<Wallet>, ids: Option<&[AccountId]>, _guard: &WalletGuard<'_>) -> Result<()> {
-        let _guard = self.inner.guard.lock().await;
-
         let (ids, futures) = if let Some(ids) = ids {
             let accounts =
                 ids.iter().map(|id| self.active_accounts().get(id).ok_or(Error::AccountNotFound(*id))).collect::<Result<Vec<_>>>()?;
