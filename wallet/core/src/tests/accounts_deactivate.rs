@@ -83,11 +83,12 @@ async fn deactivating_all_accounts_returns_and_releases_the_guard() {
         .expect("AccountsDeactivate returns")
         .expect("deactivate");
     assert!(wallet.active_accounts().get(&first).is_none() && wallet.active_accounts().get(&second).is_none(), "nothing is active");
-    let mut reported = deactivation_events(&events).concat();
-    reported.sort();
+    let mut reported = deactivation_events(&events);
+    assert_eq!(reported.len(), 1, "exactly one AccountDeactivation event: {reported:?}");
+    reported[0].sort();
     let mut expected = vec![first, second];
     expected.sort();
-    assert_eq!(reported, expected, "one event names both accounts");
+    assert_eq!(reported[0], expected, "the event names both accounts");
 
     guard_is_free(&wallet).await;
 }
