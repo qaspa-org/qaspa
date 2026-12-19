@@ -28,6 +28,24 @@ The owner reaffirmed the Testnet directions below and delegated the MuHash/T32 s
 
 Use 10/20/100-year horizons for custody, recovery and safe-transition scenarios, not promises of algorithm lifetime. D19 retains explicit activation/compatibility and owner-controlled migration before an authorization break, with no automatic expiry of dormant funds or generic upgrade framework. This note authorizes neither public deployment nor changing existing chain semantics. Independent useful fixes and T32 qualification in PR #90 continue; making T32 optional for the first operational launch is not cancellation of that work.
 
+## Owner follow-up: 18 December 2026 — Mainnet authorization scope (MVP first)
+
+The owner reviewed the [authorization model and default suite](research/AUTHORIZATION_MODEL_AND_DEFAULT_SUITE_2026-12-18.md) and the [signature groups and transaction shape](research/SIGNATURE_GROUPS_AND_TRANSACTION_SHAPE_2026-12-18.md) research. The owner selected **option A** and asked that the launch not be over-complicated: features beyond the minimum are added later through planned upgrades.
+
+| Topic | Owner direction | Remaining before freeze |
+|---|---|---|
+| Mainnet default signature suite | **ML-DSA-87** (single-key) | Exact suite bytes, witness size and mass. Hardware-wallet signing measurement is recommended evidence, not a blocker. |
+| Signing format | **Signature groups and the v2 signing format in genesis.** One witness per distinct spent script, ALL mode only. Once-per-transaction digest; per-group message carrying the full group script. Normative signer rule. | Normative encoding and vectors. Per-UTXO-change floor calibrated from tree measurements. Output limit, dust rule, two-pass validation and signature cache. |
+| Security+ vault | **First planned upgrade after launch**, as a fixed hybrid template `AND(ML-DSA, SLH-DSA)` | Per-suite witness cap (the consensus cap is 10,000 bytes today), SLH parameter set and signing UX |
+| Authorization scope at genesis | Minimal: a closed, versioned suite list with "unknown = invalid at creation". No general policy language and no script engine at genesis. Multisig and programmability are later, separate proposals. | — |
+
+**Other choices are unchanged:**
+- the nearest operational Testnet keeps ML-DSA-44 and MuHash under the 13 December direction;
+- a Mainnet-candidate rehearsal Testnet should exercise ML-DSA-87 and the v2 format before monetary genesis;
+- the Mainnet state commitment remains open.
+
+This note approves no public deployment and no change to PR #90. It also creates no CI gate.
+
 ## Owner follow-up: 14 December 2026 — millennium design horizon
 
 The owner sets the long-term objective of a monetary network designed to endure for millennia. Prioritize cryptographic assurance, preservation of ownership including dormant funds, independent historical verification and accessible decentralized validation over peak TPS or minimum signature bytes. Minimize foreseeable compulsory migration, while retaining explicit, owner-respecting evolution and recovery before a security break. This is a design priority, not a guarantee that any primitive is secure for thousands of years. See [the D19/R21 comparative research](research/MILLENNIUM_QUHASH_ASSURANCE_2026-12-14.md). The current Testnet selection, isolated T32 qualification, deferred Stage A, and open Mainnet scheme decisions remain unchanged; no new production algorithm, activation, or release gate is approved by this note.

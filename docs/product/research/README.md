@@ -1,8 +1,26 @@
 # Qaspa Research Library
 
-**Updated:** 14 December 2026 (owner follow-up and research index; implementation evidence remains pinned below). **Retained combined-qualification baseline:** master `fc4da52ad2c1c1f696de4edec970ddd76a36c84c`, including merged Wallet #58 and the identified Mining/Core/Services baselines. Earlier source audits retain their exact cited revisions. **Status:** non-normative research and evidence archive. This library does not approve consensus bytes, activate features, add release gates or replace the MVP/Decision Register.
+**Updated:** 18 December 2026 (decision review, vault UX and ecosystem watch added; 14 December owner follow-up and implementation evidence remain pinned below). **Retained combined-qualification baseline:** master `fc4da52ad2c1c1f696de4edec970ddd76a36c84c`, including merged Wallet #58 and the identified Mining/Core/Services baselines. Earlier source audits retain their exact cited revisions. **Status:** non-normative research and evidence archive. This library does not approve consensus bytes, activate features, add release gates or replace the MVP/Decision Register.
 
 **Combined qualification:** the retained master baseline `fc4da52a` has a same-SHA H3→H4→H5 PASS: Mining run [48602394072](https://github.com/qaspa-org/qaspa/actions/runs/48602394072), Wallet H4 run [48602393953](https://github.com/qaspa-org/qaspa/actions/runs/48602393953), Services H5 run [48602393764](https://github.com/qaspa-org/qaspa/actions/runs/48602393764). H4 supplement passed; H5 verified the exact node/SQL/REST/browser money checkpoint and restart, with 7 browser tests passed and no skips/failures/flakes. All three retained artifacts identify the same source SHA. The separate full-depth pruning job was skipped by its path gate, so this is not a new full-depth qualification. The [critical synthesis §2](CRITICAL_RESEARCH_SYNTHESIS_2026-12-08.md) retains historical results; this baseline receipt supersedes its dated combined-mode status, not its source-specific findings.
+
+## Decision review — 18 December 2026
+
+Owner-requested decision support; non-normative. Existing Testnet decisions (MuHash, ML-DSA-44) are unchanged and no Mainnet algorithm is selected.
+
+- [PQ authorization suites, state commitment and network scale — decision review (18 Dec 2026)](PQ_SUITES_STATE_SCALE_DECISION_REVIEW_2026-12-18.md) — audit of the #90 payment/state formats, fresh lattice/standards/Kaspa evidence, adversarial critique, Standard and vault suite options, hash-width irreversibility, reward-consolidation and payout scale model, signature sharing per lock, T32 cost, rehearsal Testnet and open owner questions.
+- [Security+ vault — user experience and integration scenarios (18 Dec 2026)](SECURITY_PLUS_VAULT_UX_AND_INTEGRATION_2026-12-18.md) — precedents (bech32/taproot rollout, account types, vault products, PQ accounts elsewhere), Main/Vault wallet model, 18 user/exchange/pool/hardware scenarios, minimums, integrator checklist and honest limits.
+- [PoW and post-quantum ecosystem watch — baseline (18 Dec 2026)](POW_AND_PQ_ECOSYSTEM_WATCH_2026-12-18.md) — dated status of Kaspa's PQ fork and other PoW/reference networks, standards and cryptanalysis signals, monitoring sources, cadence and re-evaluation triggers.
+- [UTXO state commitment and hash width — comparison (18 Dec 2026)](STATE_COMMITMENT_AND_HASH_WIDTH_COMPARISON_2026-12-18.md) — how a dozen networks commit to state, measured T32 vs MuHash cost, quantum collision/preimage widths with standards guidance, why a 48-byte root alone does not raise system security, depth-grinding bound, storage engineering plan and required measurements. Follow-ups on 18 and 19 Dec (§8, §9):
+  - a flat-store design v2 with a measured prototype;
+  - cold-disk Linux measurements at 10^8 UTXOs;
+  - a proven memory bound against txid grinding;
+  - an attack-surface table;
+  - the hash-construction decision (keep keyed BLAKE2b);
+  - an independent critique;
+  - the recommended gated path: MuHash at launch, T32 v2 behind gates, an aggregate floor F of about 1,000 to 2,000 bytes.
+- [Signature groups and transaction shape (18 Dec 2026)](SIGNATURE_GROUPS_AND_TRANSACTION_SHAPE_2026-12-18.md) — one witness per spent script, once-per-transaction 64-byte digest, cryptographic analysis, per-UTXO-change mass floor, output limit, coinbase merging; shows the hybrid vault fits only one input per standard transaction without groups.
+- [Authorization model and default signature suite (18 Dec 2026)](AUTHORIZATION_MODEL_AND_DEFAULT_SUITE_2026-12-18.md) — critical comparison with Kaspa's script opcodes, typed policy v1 (AND, k-of-n, timelocks, revealed path only), creation sunset at spend time, payload application signatures, ML-DSA-65 vs ML-DSA-87 adoption, hardware and capacity evidence. Later same-day reports supersede the decision review where they differ.
 
 ## Millennium assurance — 14 December 2026
 
