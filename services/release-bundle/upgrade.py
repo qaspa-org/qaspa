@@ -1,7 +1,7 @@
 #!/usr/bin/env python3.11
 """Services upgrade across a schema change (docs/product/execution/SERVICES_UPGRADE_TECH_PLAN.md).
 
-This release carries S0 (plan 4.1) and nothing after it:
+Subcommands:
 - `check`: every S0 condition that can be judged without writing anything, one line per check. Nothing is stopped,
   created or changed; the only file it writes is a probe pair for RENAME_EXCHANGE (plan 4.7), which it removes.
   Exit 0: every check passed; 1: a check failed; 2: invalid use.
@@ -12,6 +12,11 @@ This release carries S0 (plan 4.1) and nothing after it:
   release.
 - `recover <op>`: an operation that ended in S0 becomes ABORTED (the dump and the journal kept); any later one returns
   to the previous release: RESTORED, RESTORED_STOPPED or RESTORE_INCOMPLETE (plan 4.2, 4.6).
+- `rollback <op>`: a DONE operation back to the previous release while the window of plan 4.3 is open; the same
+  steps and end states as recover (plan 4.6). Outside the window it refuses before changing anything.
+- `cleanup <op>`: what a finished operation keeps: after DONE the __prev_ copy and the previous release's files (only
+  once the window is closed, or with --no-rollback); after a return the __failed_ database and the candidate's files;
+  the wheels; the dump after 30 days (plan 4.11).
 
     python3.11 -I -B <candidate>/services/release-bundle/upgrade.py check --home "$QASPA_HOME" --candidate <candidate>
 """
@@ -129,8 +134,10 @@ def names_check(database, prev_left):
         return check("names", "fail", f"database name {database!r} is too long: {database}__failed_<op> would exceed "
                                       f"{IDENTIFIER_BYTES} bytes (the name may have at most {limit})")
     if prev_left:
-        return check("names", "fail", f"{', '.join(prev_left)} of a previous operation still exist; remove it with "
-                                      "upgrade --cleanup <op> first")
+        ops = sorted({n.rpartition("__prev_")[2] for n in prev_left})
+        return check("names", "fail", f"{', '.join(prev_left)} of a previous operation still exist; remove it first: "
+                     + "; ".join(f"python3.11 -I -B $QASPA_HOME/upgrades/{o}/tool/upgrade.py cleanup --home $QASPA_HOME {o}"
+                                 for o in ops))
     return check("names", "ok", f"{database}__prev_<op> and __failed_<op> fit; no previous copy left")
 
 
@@ -680,6 +687,14 @@ def main(argv=None):
     r = sub.add_parser("recover", help="return an unfinished operation to the previous release (S0: ABORTED)")
     r.add_argument("--home", required=True, type=Path)
     r.add_argument("op")
+    b = sub.add_parser("rollback", help="return a DONE operation to the previous release inside its window (plan 4.3)")
+    b.add_argument("--home", required=True, type=Path)
+    b.add_argument("--catchup-seconds", type=int, help="the previous indexer's catch-up limit, when the estimate exceeds it")
+    b.add_argument("op")
+    k = sub.add_parser("cleanup", help="remove what a finished operation keeps (copies, previous files, wheels, old dump)")
+    k.add_argument("--home", required=True, type=Path)
+    k.add_argument("--no-rollback", action="store_true", help="after DONE, end the rollback window now")
+    k.add_argument("op")
     args = parser.parse_args(argv)
     if os.geteuid() == 0:
         print("upgrade.py: run as the services user, not root", file=sys.stderr)
@@ -688,11 +703,18 @@ def main(argv=None):
         return prepare(args.home.resolve(), args.candidate.resolve())
     if args.command == "recover":
         return recover(args.home.resolve(), args.op)
-    if args.command == "apply":
+    if args.command in ("apply", "rollback", "cleanup"):
         if not re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f]{8}", args.op):
             print(f"upgrade.py: {args.op!r} is not an operation id", file=sys.stderr)
             return 2
+        if not (args.home / "upgrades" / args.op / "state.json").exists():
+            print(f"upgrade.py: no operation {args.op} in {args.home}/upgrades", file=sys.stderr)
+            return 2
         import upgrade_run
+        if args.command == "rollback":
+            return upgrade_run.rollback(args.home.resolve(), args.op, args.catchup_seconds)
+        if args.command == "cleanup":
+            return upgrade_run.cleanup(args.home.resolve(), args.op, args.no_rollback)
         return upgrade_run.apply(args.home.resolve(), args.op)
     results = run_check(args.home.resolve(), args.candidate.resolve())
     failed = [r for r in results if r["status"] == "fail"]

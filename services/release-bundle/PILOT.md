@@ -423,6 +423,42 @@ python3.11 -I -B "$QASPA_HOME/upgrades/$UPGRADE_OP/tool/upgrade.py" apply --home
 python3.11 -I -B "$QASPA_HOME/upgrades/$UPGRADE_OP/tool/upgrade.py" recover --home "$QASPA_HOME" "$UPGRADE_OP"
 ```
 
+**Upgrade: rollback after DONE and cleanup.** `DONE` prints until when the rollback is possible (plan §4.3): the
+earliest of 24 hours, the nodes pruning the history after the copy's cursor, and the previous indexer's catch-up
+passing `PILOT_CATCHUP_SECONDS`. Inside that window `upgrade.py rollback <op>` takes the operation back. Stop the
+external readers first; they must return to binaries for the previous schema.
+- Before changing anything, it checks the window: `__prev_<op>` closed and marked, `bundle.prev-<op>`,
+  `explorer.prev-<op>` and `venv-*.prev-<op>` in place, the nodes' pruning point and the catch-up time.
+- The catch-up time is estimated from the candidate's own catch-up in S6. If the estimate exceeds the limit (or was not
+  measured), it refuses and asks for `--catchup-seconds <s>`, which the previous `pilot.sh start` then uses. The API
+  starts only after the catch-up, so the downtime grows with it. With `PILOT_CATCHUP_SECONDS` set in `pilot.env`,
+  change it there instead.
+- Then the same steps as `recover`, with the same results (`RESTORED`, `RESTORED_STOPPED`, `RESTORE_INCOMPLETE`). The
+  migrated database stays as `__failed_<op>`, with everything the candidate's indexer wrote since S6. The previous
+  indexer derives those blocks again from the nodes; until it catches up, the API and the Explorer show the S2 state.
+- If it is cut short, `recover <op>` finishes it, or leaves the operation `DONE` if the window closed before anything
+  stopped.
+- Outside the window it refuses: only the forward path remains (a fixed candidate through `upgrade` again).
+
+`upgrade.py cleanup <op>` removes what a finished operation keeps.
+- After `DONE`: `__prev_<op>` and the previous release's `*.prev-<op>` files. This happens only once the window has
+  ended, or earlier with `--no-rollback`, which ends the rollback for good.
+- After a return: `__failed_<op>` and the candidate's `*.failed-<op>` files.
+- Always the wheels; the pre-upgrade dump only after 30 days.
+- A database is dropped only under its exact name, with this operation's mark and the expected oid (plan §4.11), never
+  with `FORCE`.
+- The next `upgrade.py check` refuses while a `__prev_` copy is left.
+
+<!-- step: upgrade-rollback -->
+```bash
+python3.11 -I -B "$QASPA_HOME/upgrades/$UPGRADE_OP/tool/upgrade.py" rollback --home "$QASPA_HOME" "$UPGRADE_OP"
+```
+
+<!-- step: upgrade-cleanup -->
+```bash
+python3.11 -I -B "$QASPA_HOME/upgrades/$UPGRADE_OP/tool/upgrade.py" cleanup --home "$QASPA_HOME" "$UPGRADE_OP"
+```
+
 ## 4. Reset
 
 `configure`, `start`, `stop` and `reset` of one instance hold one lifecycle lock (`$QASPA_HOME/pilot.lock`, `flock`).

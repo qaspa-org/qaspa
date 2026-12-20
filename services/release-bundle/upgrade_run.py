@@ -1,5 +1,6 @@
-"""The services upgrade from PREPARED to DONE (S1-S7), and the recovery of any operation that stopped between them
-(docs/product/execution/SERVICES_UPGRADE_TECH_PLAN.md 4.1, 4.2, 4.3, 4.6).
+"""The services upgrade from PREPARED to DONE (S1-S7), the recovery of any operation that stopped between them, the
+rollback of a DONE operation inside its window and the cleanup of a finished one
+(docs/product/execution/SERVICES_UPGRADE_TECH_PLAN.md 4.1, 4.2, 4.3, 4.6, 4.11).
 
 Every failure before DONE leads back to the previous release: there is no resume (plan 4.1). Recovery decides from
 facts: which databases exist with which oid and comment, which bundle is installed (its seal), which processes live.
@@ -24,6 +25,7 @@ SERVICES = ("indexer", "api", "socket", "explorer", "indexer-restored")
 MIGRATION_FLOOR_S = 600          # plan 3.2, decision 12.1 (6): statement_timeout = max(10 min, 5 x measured)
 LOCK_TIMEOUT = "10s"
 WINDOW_HOURS = 24                # plan 4.3 (5), decision 12.1 (5)
+DUMP_DAYS = 30                   # plan 4.11, decision 12.1 (5)
 NOMINAL_BPS = 10                 # pq-devnet-1 (plan fact 7); the pruning point moves this fast while the indexer catches up
 IDENTITY_KEYS = ("network_name", "history_start_hash", "history_from_genesis")
 
@@ -56,12 +58,13 @@ class Host:
         r = self._bash('for s in "$@"; do echo "$s $(service_state "$s")"; done', *SERVICES)
         return dict(line.split(" ", 1) for line in r.stdout.splitlines() if " " in line)
 
-    def pilot(self, command, op=None, log=None):
+    def pilot(self, command, op=None, log=None, env=None):
         """pilot.sh <command> of the installed bundle; QASPA_UPGRADE_OP lets the operation's own start/stop through."""
         with open(log or os.devnull, "a") as out:
             r = subprocess.run(["bash", str(self.home / "bundle/services/release-bundle/pilot.sh"), command],
                                stdout=out, stderr=subprocess.STDOUT, timeout=3600,
-                               env={**os.environ, "QASPA_HOME": str(self.home), **({"QASPA_UPGRADE_OP": op} if op else {})})
+                               env={**os.environ, "QASPA_HOME": str(self.home), **({"QASPA_UPGRADE_OP": op} if op else {}),
+                                    **(env or {})})
         return r.returncode
 
     def node(self, command, params=None):
@@ -287,6 +290,7 @@ def apply(home, op):
         lock.close()
         lock = None
         journal.mark("S6", "intent")
+        s6_at = time.time()
         if host.pilot("start", op=op, log=directory / "start.log") != 0:
             raise Failed(f"pilot.sh start of the candidate failed (log {directory / 'start.log'})")
         journal.mark("S6", "done")
@@ -300,8 +304,17 @@ def apply(home, op):
             raise Failed("the indexed chain identity changed")
         if record["cursor_daa"] is not None and host.block_daa(now_cursor) < record["cursor_daa"]:
             raise Failed("the index cursor is behind the S2 cursor")
+        if record["cursor_daa"] is not None:
+            # the candidate caught up from the S2 cursor during S6: a lower bound of the previous indexer's speed (4.3 (2))
+            try:
+                virtual = host.dag()[0]
+            except Failed:
+                virtual = record["cursor_daa"]
+            if virtual > record["cursor_daa"] and time.time() > s6_at:
+                record["catchup_rate"] = (virtual - record["cursor_daa"]) / (time.time() - s6_at)
         st.release_holder(record["holder"])
         record["done_at"] = time.time()
+        record["window_end"], record["window_reason"] = window_end(record, host, catchup_limit(home))
         journal.state("DONE")
     except (Failed, st.Refused, pgconn.Refused, OSError, subprocess.SubprocessError) as e:
         if watch is not None:
@@ -312,17 +325,62 @@ def apply(home, op):
         journal.write()
         print(f"UPGRADE_APPLY=FAILED {op} in {record['state']}: {record['failure']}; returning to the previous release")
         return 10 + recover(home, op)
-    print(f"UPGRADE_APPLY=DONE {op}: schema {schema} -> {manifest['db_schema']['version']}; "
-          f"{st.copy_name(database, op, 'prev')} is kept until the rollback window ends (about {WINDOW_HOURS} h)")
+    print(f"UPGRADE_APPLY=DONE {op}: schema {schema} -> {manifest['db_schema']['version']}; rollback possible until "
+          f"{utc(record['window_end'])} ({record['window_reason']}), then only forward. "
+          f"{st.copy_name(database, op, 'prev')} is kept until then; remove it with cleanup")
     return 0
 
 
 # --- back (4.2, 4.3, 4.6) -----------------------------------------------------------------------------------------
 
-def window(home, journal, host, service):
-    """Plan 4.3 conditions 1, 3 and 4 before anything is renamed; condition 2 (catch-up time) is reported, not
-    enforced: a previous indexer that does not catch up ends in RESTORED_STOPPED."""
+def utc(epoch):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+
+
+def catchup_limit(home, given=None):
+    """The previous pilot.sh's catch-up limit: --catchup-seconds, else pilot.env's PILOT_CATCHUP_SECONDS, else its
+    default (pilot.sh: ${PILOT_CATCHUP_SECONDS:-1800})."""
+    import upgrade
+    return given or int(upgrade.read_env_file(Path(home) / "pilot.env").get("PILOT_CATCHUP_SECONDS") or 1800)
+
+
+def window_end(record, host, limit):
+    """The earliest end of the rollback window after DONE (plan 4.3): the retention (5), the node's pruning point
+    reaching the S2 cursor less the catch-up margin (1), the previous indexer's catch-up exceeding the limit (2)."""
+    ends = [(record["done_at"] + WINDOW_HOURS * 3600, f"{WINDOW_HOURS} h retention")]
+    if record.get("cursor_daa") is not None:
+        try:
+            virtual, pruning = host.dag()
+            pruning_daa = host.block_daa(pruning)
+        except Failed as e:
+            return ends[0][0], f"at most {WINDOW_HOURS} h; the node could not be asked ({e}), rollback checks it again"
+        margin = record["cursor_daa"] - NOMINAL_BPS * limit - pruning_daa
+        ends.append((time.time() + max(margin, 0) / NOMINAL_BPS, "the nodes prune the history after the S2 cursor"))
+        if record.get("catchup_rate"):
+            spare = limit * record["catchup_rate"] - (virtual - record["cursor_daa"])
+            ends.append((time.time() + max(spare, 0) / NOMINAL_BPS,
+                         f"the previous indexer's catch-up would pass {limit} s"))
+    return min(ends)
+
+
+def window(home, journal, host, service, given=None):
+    """Plan 4.3 before anything is renamed. Conditions 1, 3 and 4 always; after DONE also 2 (catch-up time against the
+    limit, from the candidate's measured catch-up, or an explicit --catchup-seconds) and 5 (retention). Before DONE
+    condition 2 is reported, not enforced: a previous indexer that does not catch up ends in RESTORED_STOPPED."""
     record = journal.record
+    after_done = record.get("done_at") is not None
+    if after_done and time.time() > record["done_at"] + WINDOW_HOURS * 3600:
+        raise Failed(f"DONE at {utc(record['done_at'])} is more than {WINDOW_HOURS} h ago; the rollback window is "
+                     "closed: only the forward path remains (plan 4.3)")
+    if after_done:
+        h, op = Path(home), record["op"]
+        missing = [str(p) for p in [h / f"explorer.prev-{op}", *(h / f"{v}.prev-{op}" for v, *_ in st.VENVS)]
+                   if not p.is_dir()]
+        if st.seal_of(h / "bundle") != record["to"]["seal"] or st.seal_of(h / f"bundle.prev-{op}") != record["from"]["seal"]:
+            missing.append(f"bundle = the candidate and bundle.prev-{op} = the previous release")
+        if missing:
+            raise Failed(f"the previous release's files are not in place ({', '.join(missing)}); only the forward path "
+                         "remains (plan 4.3)")
     database, op = record["database"]["name"], record["op"]
     prev = st.copy_name(database, op, "prev")
     rows = service.query("SELECT oid::text, datallowconn::text, shobj_description(oid, 'pg_database') FROM pg_database "
@@ -340,7 +398,19 @@ def window(home, journal, host, service):
     if record.get("cursor_daa") is not None:
         virtual, pruning = host.dag()
         pruning_daa = host.block_daa(pruning)
-        catchup = int(os.environ.get("PILOT_CATCHUP_SECONDS", "1800"))
+        catchup = catchup_limit(home, given)
+        if after_done:
+            rate = record.get("catchup_rate")
+            if rate:
+                estimate = (virtual - record["cursor_daa"]) / rate
+                print(f"   window: the previous indexer catches up {virtual - record['cursor_daa']} DAA in about "
+                      f"{estimate:.0f} s (limit {catchup} s); the API starts after that")
+                if estimate > catchup:
+                    raise Failed(f"the previous indexer would need about {estimate:.0f} s to catch up, more than {catchup} "
+                                 "s: give --catchup-seconds <s> (the downtime grows with it) or take the forward path")
+            elif not given:
+                raise Failed("the catch-up speed was not measured: give --catchup-seconds <s> for the previous "
+                             "indexer (the downtime grows with it)")
         if pruning_daa > record["cursor_daa"] - NOMINAL_BPS * catchup:
             raise Failed(f"the node's pruning point (DAA {pruning_daa}) is too close to the S2 cursor (DAA "
                          f"{record['cursor_daa']}) for the previous indexer to catch up; only the forward path remains")
@@ -369,9 +439,15 @@ def recover(home, op):
         migrated = started(journal, "S4")
         try:
             with session(url, op, "recover", dbname="postgres") as service:
-                if migrated:
-                    window(home, journal, host, service)
+                if migrated and not started(journal, "return"):
+                    window(home, journal, host, service, record.get("catchup_seconds"))
         except Failed as e:
+            if record["state"] == "ROLLBACK":   # nothing was stopped yet: the candidate stays DONE
+                st.release_holder(record.get("holder"))
+                record["rollback_refused"] = str(e)
+                journal.state("DONE")
+                print(f"UPGRADE_ROLLBACK=REFUSED {op}: {e}; the operation stays DONE", file=sys.stderr)
+                return 2
             print(f"UPGRADE_RECOVER=REFUSED {op}: {e}", file=sys.stderr)
             return 2
         journal.mark("return", "intent")
@@ -383,8 +459,8 @@ def recover(home, op):
             st.end_operation_sessions(service, op)
             foreign = st.wait_no_sessions(service, database)
             if foreign and migrated:
-                print(f"UPGRADE_RECOVER=REFUSED {op}: sessions on {database}: {foreign}; stop those readers",
-                      file=sys.stderr)
+                print(f"UPGRADE_RECOVER=REFUSED {op}: sessions on {database}: {foreign}; stop those readers, then "
+                      f"run recover {op}", file=sys.stderr)
                 return 2
             if migrated:
                 print(f"   database: {st.swap_back(service, database, op, record['prev_oid'], record['properties'])}")
@@ -402,7 +478,8 @@ def recover(home, op):
         journal.state("RETURNED")
         st.release_holder(record.get("holder"))
     # 4.6 step 7: the previous release starts by itself (its pilot.sh takes pilot.lock); only a verified start is RESTORED
-    started_ok = host.pilot("start", op=op, log=directory / "restore-start.log") == 0
+    catchup = {"PILOT_CATCHUP_SECONDS": str(record["catchup_seconds"])} if record.get("catchup_seconds") else None
+    started_ok = host.pilot("start", op=op, log=directory / "restore-start.log", env=catchup) == 0
     with session(url, op, "verify") as conn:
         same = identity_rows(conn) == record.get("identity", identity_rows(conn))
     if started_ok and same and host.pilot("status", log=directory / "restore-status.log") == 0:
@@ -418,6 +495,105 @@ def recover(home, op):
         "RESTORED_STOPPED: database and files are the previous release's; its start did not become ready. "
         "Inspect logs, then pilot.sh start.\n")
     print(f"UPGRADE_RECOVER=RESTORED_STOPPED {op}: the previous release is in place but stopped; see RECOVERY.txt")
+    return 0
+
+
+def rollback(home, op, catchup_seconds=None):
+    """Plan 4.6 after DONE: the window checked before anything changes, then the lock holder, state ROLLBACK and the
+    same return as recover (which also finishes a rollback cut short)."""
+    import upgrade
+    home = Path(home)
+    directory = home / "upgrades" / op
+    journal = upgrade.Journal.load(directory)
+    record = journal.record
+    if record.get("state") != "DONE":
+        print(f"upgrade.py: operation {op} is {record.get('state')}; rollback is for DONE only (before DONE: recover)",
+              file=sys.stderr)
+        return 2
+    if record.get("cleaned"):
+        print(f"UPGRADE_ROLLBACK=REFUSED {op}: cleaned up at {utc(record['cleaned'])}; only the forward path remains",
+              file=sys.stderr)
+        return 2
+    configured = upgrade.read_env_file(home / "pilot.env").get("PILOT_CATCHUP_SECONDS")
+    if catchup_seconds and configured and int(configured) != catchup_seconds:
+        print(f"UPGRADE_ROLLBACK=REFUSED {op}: pilot.env sets PILOT_CATCHUP_SECONDS={configured}, which the previous "
+              f"pilot.sh would use instead of {catchup_seconds}; change it there", file=sys.stderr)
+        return 2
+    host = host_for(home, directory)
+    try:
+        with session(env_url(home), op, "rollback", dbname="postgres") as service:
+            window(home, journal, host, service, catchup_seconds)
+    except Failed as e:
+        print(f"UPGRADE_ROLLBACK=REFUSED {op}: {e}", file=sys.stderr)
+        return 2
+    try:
+        record["holder"] = st.start_holder(home, directory / "tool")
+    except st.Refused as e:
+        print(f"UPGRADE_ROLLBACK=REFUSED {op}: {e}", file=sys.stderr)
+        return 2
+    record.update(rollback_at=time.time(), **({"catchup_seconds": catchup_seconds} if catchup_seconds else {}))
+    record.pop("rollback_refused", None)
+    journal.state("ROLLBACK")
+    journal.mark("rollback", "intent")
+    print(f"UPGRADE_ROLLBACK {op}: the candidate stops; the S2 copy becomes the live database; the migrated one is kept "
+          f"as {st.copy_name(record['database']['name'], op, 'failed')}")
+    return recover(home, op)
+
+
+def cleanup(home, op, no_rollback=False):
+    """Plan 4.11: what a finished operation leaves. DONE: __prev_<op> and the previous release's files, only after the
+    window or with --no-rollback. RESTORED(_STOPPED): __failed_<op> and the candidate's files. Any: the wheels; the
+    dump only after 30 days. The journal and the tool copy stay."""
+    import upgrade
+    home = Path(home)
+    directory = home / "upgrades" / op
+    journal = upgrade.Journal.load(directory)
+    record = journal.record
+    state = record.get("state")
+    if state not in upgrade.FINAL:
+        print(f"UPGRADE_CLEANUP=REFUSED {op}: {state} is not finished; run recover {op} first", file=sys.stderr)
+        return 2
+    database = record.get("database", {}).get("name")
+    removed = []
+    if state == "DONE" and not record.get("cleaned"):
+        end = record.get("window_end", record["done_at"] + WINDOW_HOURS * 3600)
+        if time.time() < end and not no_rollback:
+            print(f"UPGRADE_CLEANUP=REFUSED {op}: the rollback window is open until {utc(end)}; after cleanup only the "
+                  "forward path remains. Wait, or confirm with --no-rollback", file=sys.stderr)
+            return 2
+        kind, files = "prev", ("bundle.prev-{op}", "bundle.prev-{op}.installed", "explorer.prev-{op}",
+                               *(f"{v}.prev-{{op}}" for v, *_ in st.VENVS))
+    elif state in ("RESTORED", "RESTORED_STOPPED"):
+        kind, files = "failed", ("bundle.failed-{op}", "bundle.failed-{op}.installed", "explorer.failed-{op}",
+                                 *(f"{v}.failed-{{op}}" for v, *_ in st.VENVS))
+    else:
+        kind, files = None, ()
+    journal.mark("cleanup", "intent")
+    if kind and database:
+        try:
+            with session(env_url(home), op, "cleanup", dbname="postgres") as service:
+                removed.append(f"{st.copy_name(database, op, kind)}: "
+                               f"{st.drop_copy(service, database, op, kind, record['database']['oid'])}")
+        except st.Refused as e:
+            print(f"UPGRADE_CLEANUP=REFUSED {op}: {e}", file=sys.stderr)
+            return 2
+    for name in (*files, f"upgrades/{op}/wheels"):
+        path = home / name.format(op=op)
+        if path.exists() or path.is_symlink():
+            upgrade.remove_tree(path) if path.is_dir() else path.unlink()
+            removed.append(name.format(op=op))
+    dump = Path(record.get("dump", {}).get("path") or "/nonexistent")
+    if dump.exists():
+        if time.time() - dump.stat().st_mtime > DUMP_DAYS * 86400:
+            dump.unlink()
+            removed.append(str(dump))
+        else:
+            print(f"   {dump} is kept until {utc(dump.stat().st_mtime + DUMP_DAYS * 86400)} ({DUMP_DAYS} days)")
+    st.fsync_dir(home)
+    record["cleaned"] = time.time()
+    journal.mark("cleanup", "done")
+    print(f"UPGRADE_CLEANUP=DONE {op}: removed {', '.join(removed) or 'nothing'}"
+          + ("; the rollback is no longer possible" if kind == "prev" else ""))
     return 0
 
 

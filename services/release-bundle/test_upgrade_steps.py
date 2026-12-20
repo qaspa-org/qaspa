@@ -255,6 +255,13 @@ class Database(unittest.TestCase):
             self.assertEqual(conn.query("SHOW search_path"), [('"$user", public',)])
         with self.assertRaisesRegex(pgconn.Refused, "not currently accepting connections"):
             pgconn.Connection(self.url, dbname=steps.copy_name(self.DB, OP, "failed"))
+        failed = steps.copy_name(self.DB, OP, "failed")
+        self.assertTrue(self.service.query("SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = $1",
+                                           (failed,))[0][0].startswith(f"qaspa-upgrade {OP} migrated "))
+        with self.assertRaisesRegex(steps.Refused, "not the database that was live"):
+            steps.drop_copy(self.service, self.DB, OP, "failed", prev_oid)
+        self.assertEqual(steps.drop_copy(self.service, self.DB, OP, "failed", recorded["oid"]), "dropped")
+        self.assertIsNone(steps.database_oid(self.service, failed))
 
     def test_drop_refuses_anything_but_this_operations_copy(self):
         live_oid = steps.database_oid(self.service, self.DB)
