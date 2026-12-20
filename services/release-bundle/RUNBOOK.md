@@ -203,8 +203,10 @@ wait_until 120 "node gRPC on $NODE_RPC" node_dag
 node_dag
 ```
 
-Live preflight: node identity and Genesis, PostgreSQL reachability and schema, stored index identity and cursor,
-and that the node still has history from Genesis. It is read-only and must pass before the first migration.
+Live preflight: node identity (the chain id, Genesis and payment contract the node reports in `getServerInfo`, which
+still holds after the node prunes the Genesis block), PostgreSQL reachability and schema, stored index identity and
+cursor, and, for an empty database, that the node still has history from Genesis. It is read-only and must pass
+before the first migration.
 
 <!-- step: preflight -->
 ```bash
@@ -430,6 +432,7 @@ themselves. Run `wait-indexed` and `check` afterwards.
 | Message | Meaning | Action |
 |---|---|---|
 | preflight `2:`/`3:` Genesis, indexer `not on the expected chain` | the node serves another chain | stop; fix `KASPAD_HOST_n`/node flags; never change `EXPECTED_GENESIS_HASH` to match a node |
+| preflight `3: node reports no PQ chain identity`, `/ready` `node_chain: unverified` | the node binary predates the PQ identity in `getServerInfo` | run the node binary of this bundle |
 | indexer `not on the indexed chain`, preflight `5: index belongs to network` | the database was built for another network | use the right database, or rebuild into an empty one |
 | preflight `10: source history starts at ...` / `/ready` `incomplete_history` | the node is pruned past Genesis; a full-history view is impossible from it | use an archive node that retains Genesis, or accept that this view is not served |
 | preflight `5: source does not know the index cursor` | the node lacks the block the index stopped at | let it sync further, or use another same-chain node, or rebuild |

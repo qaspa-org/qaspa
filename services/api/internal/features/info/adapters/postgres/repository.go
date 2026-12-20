@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	sqlcdb "github.com/qaspa-org/qaspa/services/api/internal/db/sqlc"
 	"github.com/qaspa-org/qaspa/services/api/internal/features/info/app"
 	"github.com/qaspa-org/qaspa/services/api/internal/features/info/domain"
@@ -14,19 +15,40 @@ import (
 
 // Repository implements InfoRepository using sqlc.
 type Repository struct {
-	q *sqlcdb.Queries
+	db sqlcdb.DBTX
+	q  *sqlcdb.Queries
 }
 
 // NewRepository creates a new info repository.
-func NewRepository(q *sqlcdb.Queries) *Repository {
-	return &Repository{q: q}
+func NewRepository(db sqlcdb.DBTX) *Repository {
+	return &Repository{db: db, q: sqlcdb.New(db)}
+}
+
+// networkName is the node network the index is bound to: vars.network_name, written by the indexer after it checked
+// the node against its trusted profile, and the name GET /ready reports. Empty while the indexer has not bound the
+// index yet (no row, or no vars table before the first migration); the API never substitutes a fixed name.
+func (r *Repository) networkName(ctx context.Context) (string, error) {
+	var name string
+	err := r.db.QueryRow(ctx, `SELECT value FROM vars WHERE key = 'network_name'`).Scan(&name)
+	var pgErr *pgconn.PgError
+	if errors.Is(err, pgx.ErrNoRows) || errors.As(err, &pgErr) && pgErr.Code == "42P01" {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("network name: %w", err)
+	}
+	return name, nil
 }
 
 var _ app.InfoRepository = (*Repository)(nil)
 
 // GetBlockDAGInfo retrieves indexed block observations. Readiness belongs to /ready.
 func (r *Repository) GetBlockDAGInfo(ctx context.Context) (*domain.BlockDAGInfo, error) {
-	info := &domain.BlockDAGInfo{}
+	network, err := r.networkName(ctx)
+	if err != nil {
+		return nil, err
+	}
+	info := &domain.BlockDAGInfo{NetworkName: network}
 
 	// Get block count
 	count, err := r.q.GetBlockCount(ctx)
@@ -81,8 +103,12 @@ func (r *Repository) GetCoinSupply(ctx context.Context) (*domain.CoinSupply, err
 	return supply, nil
 }
 
-// The index alone cannot attest node identity, version or live synchronization.
-// /ready owns the configured genesis, indexed coverage and verified node DAA checks.
-func (r *Repository) GetNetworkInfo(_ context.Context) (*domain.NetworkInfo, error) {
-	return nil, domain.ErrNetworkInfoNotFound
+// GetNetworkInfo reports only the network bound by the indexer. The index alone cannot attest
+// node version, synchronization or virtual state; /ready owns live identity and freshness checks.
+func (r *Repository) GetNetworkInfo(ctx context.Context) (*domain.NetworkInfo, error) {
+	network, err := r.networkName(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &domain.NetworkInfo{NetworkName: network}, nil
 }

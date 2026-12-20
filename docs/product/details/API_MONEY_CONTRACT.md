@@ -69,8 +69,8 @@ and [selected network parameters](../../../consensus/core/src/config/params.rs).
 | `/info/blockreward` | HTTP 200, `available:false`, reason `selected-network-block-reward-unavailable`; no circulating-supply heuristic |
 | `/info/coinsupply/total` | HTTP 200 **JSON** unavailable envelope with reason `selected-network-total-emission-unavailable`; replaces the old numeric text |
 | `/info/coinsupply` maximum fields | `maxSupplyAvailable:false`; old `maxSompi` and `maxSupply` are absent |
-| `/info/network` | HTTP 200 unavailable envelope with reason `node-network-info-unavailable` and `readinessEndpoint:"/ready"`; no fabricated mainnet/version/synced boolean |
-| `/info/blockdag` | `source:"index"`, actual indexed `blockCount`, optional latest indexed chain hash/DAA, optional indexed pruning-point hash/difficulty, `/ready` link; no virtual DAA, full DAG tip list, header count or median-time claim |
+| `/info/network` | HTTP 200 unavailable envelope with reason `node-network-info-unavailable` and `readinessEndpoint:"/ready"`; optional `networkName` from bound `vars.network_name`, with availability still false for live node facts; no fabricated mainnet/version/synced boolean |
+| `/info/blockdag` | `source:"index"`, optional `networkName` from bound `vars.network_name`, actual indexed `blockCount`, optional latest indexed chain hash/DAA, optional indexed pruning-point hash/difficulty, `/ready` link; no virtual DAA, full DAG tip list, header count or median-time claim |
 
 `available:false` is the existing information-endpoint convention (also used by market data
 and hashrate). Clients must check availability before reading optional facts. Unavailable does

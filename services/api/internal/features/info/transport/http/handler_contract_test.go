@@ -32,6 +32,38 @@ func (r *contractRepository) GetBlockDAGInfo(context.Context) (*domain.BlockDAGI
 	return &r.block, nil
 }
 
+func (r *contractRepository) GetNetworkInfo(context.Context) (*domain.NetworkInfo, error) {
+	return &domain.NetworkInfo{NetworkName: r.block.NetworkName}, nil
+}
+
+func TestInfoPreservesBoundNetworkWithoutInventingLiveFacts(t *testing.T) {
+	for _, network := range []string{"", "kaspa-devnet", "kaspa-testnet-2"} {
+		repo := &contractRepository{block: domain.BlockDAGInfo{NetworkName: network}}
+		handler := infoHTTP.NewHandler(app.NewGetBlockDAGUseCase(repo), nil, app.NewGetNetworkUseCase(repo), nil, nil, zap.NewNop())
+		router := chi.NewRouter()
+		handler.RegisterRoutes(router)
+		for _, path := range []string{"/info/blockdag", "/info/network"} {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			require.Equal(t, http.StatusOK, rec.Code)
+			var body map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			if network == "" {
+				require.NotContains(t, body, "networkName")
+			} else {
+				require.JSONEq(t, strconv.Quote(network), string(body["networkName"]))
+			}
+			for _, field := range []string{"isSynced", "isUtxoIndexed", "serverVersion", "virtualDaaScore"} {
+				require.NotContains(t, body, field)
+			}
+			if path == "/info/network" {
+				require.JSONEq(t, "false", string(body["available"]))
+				require.JSONEq(t, `"/ready"`, string(body["readinessEndpoint"]))
+			}
+		}
+	}
+}
+
 func TestUnsupportedInfoNeverInventsValues(t *testing.T) {
 	// No repository or RPC is required to report that a capability is unavailable.
 	handler := infoHTTP.NewHandler(nil, nil, nil, nil, nil, zap.NewNop())
@@ -90,7 +122,7 @@ func TestBlockDAGSeparatesIndexedFromVirtualFacts(t *testing.T) {
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 		require.JSONEq(t, `"index"`, string(body["source"]))
 		require.JSONEq(t, `"9007199254740993"`, string(body["blockCount"]))
-		for _, field := range []string{"networkName", "isSynced", "virtualDaaScore", "tipHashes", "headerCount", "pastMedianTime"} {
+		for _, field := range []string{"isSynced", "virtualDaaScore", "tipHashes", "headerCount", "pastMedianTime"} {
 			require.NotContains(t, body, field)
 		}
 		if daa == nil {

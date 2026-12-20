@@ -31,6 +31,9 @@ async def test_blockdag_info(api: QaspaAPIClient, wait_for_blocks: int):
     """GET /info/blockdag identifies indexed observations, not virtual state."""
     info = await api.get_blockdag_info()
 
+    ready = (await api.client.get("/ready")).json()
+    assert info["networkName"] == ready["coverage"]["network_name"]
+    assert info["networkName"]
     assert info["source"] == "index"
     assert info["readinessEndpoint"] == "/ready"
     assert isinstance(info["blockCount"], str)
@@ -39,7 +42,7 @@ async def test_blockdag_info(api: QaspaAPIClient, wait_for_blocks: int):
     assert re.fullmatch(r"[0-9a-f]{64}", info["indexedChainBlockHash"])
     assert isinstance(info["indexedChainDaaScore"], str)
     assert re.fullmatch(r"0|[1-9][0-9]*", info["indexedChainDaaScore"])
-    for absent in ("networkName", "headerCount", "virtualDaaScore", "tipHashes", "pastMedianTime"):
+    for absent in ("headerCount", "virtualDaaScore", "tipHashes", "pastMedianTime"):
         assert absent not in info
 
 

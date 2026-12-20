@@ -110,6 +110,7 @@ func (h *Handler) GetBlockDAG(w http.ResponseWriter, r *http.Request) {
 	}
 
 	dto := BlockDAGDTO{
+		NetworkName:             info.NetworkName,
 		Source:                  "index",
 		BlockCount:              fmt.Sprintf("%d", info.BlockCount),
 		IndexedChainBlockHash:   info.IndexedChainBlockHash,
@@ -165,10 +166,19 @@ func (h *Handler) GetTotalSupply(w http.ResponseWriter, _ *http.Request) {
 
 // GetNetwork handles GET /info/network. The existing /ready contract owns
 // configured chain identity, coverage and live node/index freshness.
-func (h *Handler) GetNetwork(w http.ResponseWriter, _ *http.Request) {
-	httpserver.JSON(w, http.StatusOK, UnavailableDTO{
+func (h *Handler) GetNetwork(w http.ResponseWriter, r *http.Request) {
+	dto := NetworkInfoDTO{UnavailableDTO: UnavailableDTO{
 		Reason: "node-network-info-unavailable", ReadinessEndpoint: "/ready",
-	})
+	}}
+	if h.getNetwork != nil {
+		info, err := h.getNetwork.Execute(r.Context())
+		if err != nil {
+			httpserver.InternalError(w, err)
+			return
+		}
+		dto.NetworkName = info.NetworkName
+	}
+	httpserver.JSON(w, http.StatusOK, dto)
 }
 
 // GetHalving handles GET /info/halving. No duplicate Go emission calendar is maintained.

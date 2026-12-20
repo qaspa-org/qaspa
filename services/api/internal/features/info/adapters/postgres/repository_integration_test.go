@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
-	sqlcdb "github.com/qaspa-org/qaspa/services/api/internal/db/sqlc"
 	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 	"github.com/qaspa-org/qaspa/services/api/internal/testutil"
 )
@@ -22,7 +21,7 @@ func TestCoinSupplySQLRange_Integration(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	defer db.Close(t)
 	ctx := context.Background()
-	repo := NewRepository(sqlcdb.New(db.Pool))
+	repo := NewRepository(db.Pool)
 	cases := []struct {
 		name      string
 		amounts   []int64
@@ -30,7 +29,7 @@ func TestCoinSupplySQLRange_Integration(t *testing.T) {
 		errorKind string
 	}{
 		{"empty", nil, 0, ""},
-		{"above-js-safe-integer", []int64{1<<53, 1}, 1<<53 + 1, ""},
+		{"above-js-safe-integer", []int64{1 << 53, 1}, 1<<53 + 1, ""},
 		{"sql-upper-bound", []int64{math.MaxInt64 - 1, 1}, math.MaxInt64, ""},
 		{"sql-sum-overflow", []int64{math.MaxInt64, 1}, 0, "overflow"},
 		{"negative-total", []int64{-1}, 0, "negative"},

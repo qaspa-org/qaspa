@@ -112,6 +112,9 @@ async def test_blockdag_info(
     """DAG information identifies the index and does not impersonate node RPC."""
     result = await api.get_blockdag_info()
 
+    ready = (await api.client.get("/ready")).json()
+    assert result["networkName"] == ready["coverage"]["network_name"]
+    assert result["networkName"]
     assert result["source"] == "index"
     assert result["readinessEndpoint"] == "/ready"
     assert isinstance(result["blockCount"], str)
@@ -120,7 +123,7 @@ async def test_blockdag_info(
     assert re.fullmatch(r"[0-9a-f]{64}", result["indexedChainBlockHash"])
     assert isinstance(result["indexedChainDaaScore"], str)
     assert re.fullmatch(r"0|[1-9][0-9]*", result["indexedChainDaaScore"])
-    for absent in ("networkName", "headerCount", "virtualDaaScore", "tipHashes", "pastMedianTime", "pruningPointHash"):
+    for absent in ("headerCount", "virtualDaaScore", "tipHashes", "pastMedianTime", "pruningPointHash"):
         assert absent not in result
 
 
@@ -237,7 +240,10 @@ async def test_network_info(
     wait_for_blocks: int,
 ):
     """The unavailable response directs identity/freshness consumers to /ready."""
+    ready = (await api.client.get("/ready")).json()
+    assert ready["coverage"]["network_name"]
     assert await api.get_network_info() == {
+        "networkName": ready["coverage"]["network_name"],
         "available": False,
         "reason": "node-network-info-unavailable",
         "readinessEndpoint": "/ready",

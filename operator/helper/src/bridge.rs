@@ -269,22 +269,49 @@ pub fn unit_file() -> PathBuf {
     Path::new("/etc/systemd/system").join(UNIT)
 }
 
-/// `Ok(true)`: our owned Bridge unit; `Ok(false)`: no Bridge unit; `Err`: a foreign or unmarked one.
-pub fn ownership(instance_id: Option<&str>) -> Result<bool, String> {
-    let props = observe::unit_properties(UNIT).ok();
-    if let Some(p) = props.as_ref().filter(|p| p.get("LoadState").is_some_and(|s| s == "loaded"))
-        && p.get("FragmentPath").is_some_and(|f| Path::new(f) != unit_file())
-    {
-        return Err(format!("{UNIT} is loaded from {}", p["FragmentPath"]));
+/// Why the Bridge unit is not ours: it belongs to something else, or it cannot be observed at all (#127).
+#[derive(Debug, PartialEq)]
+pub enum NotOwned {
+    Foreign(String),
+    Unavailable(String),
+}
+
+impl NotOwned {
+    /// The refusal of an action on the Bridge.
+    pub fn refusal(&self) -> String {
+        match self {
+            NotOwned::Foreign(e) => format!("foreign Bridge unit: {e}; it is not adopted or changed"),
+            NotOwned::Unavailable(e) => format!("the Bridge unit cannot be observed: {e}; nothing changed"),
+        }
     }
-    match fs::read_to_string(unit_file()) {
+}
+
+/// `Ok(true)`: our owned Bridge unit; `Ok(false)`: no Bridge unit; `Err`: a foreign or unmarked one, or one that cannot
+/// be observed.
+pub fn ownership(instance_id: Option<&str>) -> Result<bool, NotOwned> {
+    ownership_with(observe::unit_properties(UNIT), fs::read_to_string(unit_file()), instance_id)
+}
+
+fn ownership_with(
+    props: Result<BTreeMap<String, String>, String>,
+    unit_text: std::io::Result<String>,
+    instance_id: Option<&str>,
+) -> Result<bool, NotOwned> {
+    let props = props.map_err(NotOwned::Unavailable)?;
+    if props.get("LoadState").is_some_and(|s| s == "loaded") && props.get("FragmentPath").is_some_and(|f| Path::new(f) != unit_file())
+    {
+        return Err(NotOwned::Foreign(format!("{UNIT} is loaded from {}", props["FragmentPath"])));
+    }
+    match unit_text {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(format!("{}: {e}", unit_file().display())),
+        Err(e) => Err(NotOwned::Unavailable(format!("{}: {e}", unit_file().display()))),
         Ok(text) => {
             let marker = text.lines().find_map(|l| l.strip_prefix(UNIT_MARKER)).map(str::trim);
             match (marker, instance_id) {
                 (Some(m), Some(id)) if m == id => Ok(true),
-                _ => Err(format!("{} exists without this installation's marker ({marker:?})", unit_file().display())),
+                _ => {
+                    Err(NotOwned::Foreign(format!("{} exists without this installation's marker ({marker:?})", unit_file().display())))
+                }
             }
         }
     }
@@ -299,7 +326,7 @@ pub fn owned(config: &Config) -> Result<(), String> {
     match ownership(instance_id(config).as_deref()) {
         Ok(true) => Ok(()),
         Ok(false) => Err("the Bridge is not set up (run `bridge setup`)".into()),
-        Err(e) => Err(format!("foreign Bridge unit: {e}; it is not adopted or changed")),
+        Err(e) => Err(e.refusal()),
     }
 }
 
@@ -385,7 +412,7 @@ pub async fn setup(config: &Config, op: &OpArgs) -> (Value, u8) {
     }
     let id = record["id"].as_str().unwrap_or_default().to_owned();
     if let Err(e) = ownership(Some(&id)) {
-        return run.finish("final", Some("refused"), format!("foreign Bridge unit: {e}; it is not adopted or changed"));
+        return run.finish("final", Some("refused"), e.refusal());
     }
     let fixed = match fixed(config) {
         Ok(fixed) => fixed,
@@ -412,7 +439,16 @@ pub async fn setup(config: &Config, op: &OpArgs) -> (Value, u8) {
     let saved = existing.clone().unwrap_or_else(defaults);
     if run.op.before["state"] != "running" {
         let wanted = [listen_port(&saved["stratum_listen"]).unwrap_or(0), 3030];
-        let busy: Vec<u16> = listening_ports().into_iter().filter(|p| wanted.contains(p)).collect();
+        let busy: Vec<u16> = match listening_ports() {
+            Ok(ports) => ports.into_iter().filter(|p| wanted.contains(p)).collect(),
+            Err(e) => {
+                return run.finish(
+                    "final",
+                    Some("refused"),
+                    format!("{e}; whether the Bridge ports are free is not known; nothing changed"),
+                );
+            }
+        };
         if !busy.is_empty() {
             return run.finish(
                 "final",
@@ -519,7 +555,8 @@ pub fn status_view(config: &Config) -> Value {
     let ownership = match ownership(id.as_deref()) {
         Ok(true) => json!("owned"),
         Ok(false) => json!("not_set_up"),
-        Err(e) => json!({ "foreign": e }),
+        Err(NotOwned::Foreign(e)) => json!({ "foreign": e }),
+        Err(NotOwned::Unavailable(e)) => json!({ "unavailable": e }),
     };
     let service = observe::service_view(UNIT);
     let config_view = view(config, &service);
@@ -538,7 +575,10 @@ pub fn status_view(config: &Config) -> Value {
         .and_then(|f| f["effective"].as_str().or(f["saved"].as_str()).map(str::to_owned));
     let running = service["state"] == "running";
     let listening = match (&listen, running) {
-        (Some(l), true) => listen_port(l).map(|p| Value::from(listening_ports().contains(&p))).unwrap_or(Value::Null),
+        (Some(l), true) => match (listen_port(l), listening_ports()) {
+            (Some(p), Ok(ports)) => Value::from(ports.contains(&p)),
+            _ => Value::Null,
+        },
         _ => Value::Null,
     };
     json!({
@@ -556,6 +596,30 @@ pub fn status_view(config: &Config) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn loaded_here() -> BTreeMap<String, String> {
+        BTreeMap::from([("LoadState".into(), "loaded".into()), ("FragmentPath".into(), unit_file().display().to_string())])
+    }
+
+    /// #127: a Bridge unit that systemd cannot report, or whose file cannot be read, is unavailable, never "not set up";
+    /// a foreign one stays foreign.
+    #[test]
+    fn ownership_separates_absent_foreign_and_unobservable() {
+        let absent = || Ok(BTreeMap::from([("LoadState".to_owned(), "not-found".to_owned())]));
+        let missing = || Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        let ours = || Ok(format!("{UNIT_MARKER} id-1\n"));
+        assert_eq!(ownership_with(absent(), missing(), Some("id-1")), Ok(false));
+        assert_eq!(ownership_with(Ok(loaded_here()), ours(), Some("id-1")), Ok(true));
+        assert!(matches!(ownership_with(Ok(loaded_here()), ours(), Some("id-2")), Err(NotOwned::Foreign(_))));
+        let elsewhere = BTreeMap::from([("LoadState".into(), "loaded".into()), ("FragmentPath".into(), "/lib/systemd/x".into())]);
+        assert!(matches!(ownership_with(Ok(elsewhere), missing(), Some("id-1")), Err(NotOwned::Foreign(_))));
+        // systemctl failed or timed out: unknown, even though no unit file is visible
+        let stuck = ownership_with(Err("systemctl show: timed out after 5000 ms".into()), missing(), Some("id-1"));
+        assert_eq!(stuck, Err(NotOwned::Unavailable("systemctl show: timed out after 5000 ms".into())));
+        assert!(stuck.unwrap_err().refusal().contains("cannot be observed"));
+        let unreadable = ownership_with(absent(), Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)), Some("id-1"));
+        assert!(matches!(unreadable, Err(NotOwned::Unavailable(_))));
+    }
 
     fn fixed_for_test() -> Fixed {
         let config: Config = serde_json::from_str(include_str!("../../config/operator.json")).unwrap();

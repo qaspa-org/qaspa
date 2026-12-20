@@ -312,7 +312,7 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 
 	// Wire up Info feature
 	// Pass fee estimator for real mempool-based fee estimation (nil if kaspad not connected)
-	infoRepository := infoRepo.NewRepository(queries)
+	infoRepository := infoRepo.NewRepository(database.Pool)
 	getBlockDAGUC := infoApp.NewGetBlockDAGUseCase(infoRepository)
 	getCoinSupplyUC := infoApp.NewGetCoinSupplyUseCase(infoRepository)
 	getNetworkUC := infoApp.NewGetNetworkUseCase(infoRepository)

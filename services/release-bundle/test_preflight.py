@@ -143,16 +143,27 @@ class LiveTest(PreflightFixture):
         self.assertNotIn("PREFLIGHT=PASS", result.stdout)
 
     def test_node_identity(self):
-        block = {"block": {"header": {"parents": []}, "verboseData": {"hash": GENESIS}}}
-        self.assertEqual(preflight.check_node_identity(self.manifest, {"networkName": "kaspa-devnet"}, block),
+        """The node's reported PQ identity proves the chain, so a node that pruned the Genesis block passes (#131); no
+        Genesis block is fetched. Another chain id, Genesis or contract, or no identity at all, is refused."""
+        profile = self.manifest["profile"]
+        server = {"pqChainId": profile["chain_id"], "genesisHash": GENESIS, "pqPaymentVersion": 1}
+        dag = {"networkName": "kaspa-devnet"}
+        self.assertEqual(preflight.check_node_identity(self.manifest, dag, server), "kaspa-devnet")
+        self.assertEqual(preflight.check_node_identity(self.manifest, dag, {**server, "genesisHash": GENESIS.upper()}),
                          "kaspa-devnet")
-        for dag, genesis in (({"networkName": "kaspa-devnet"}, {"error": {"message": "not found"}}),
-                             ({"networkName": "kaspa-devnet"},
-                              {"block": {"header": {"parents": [{"parentHashes": ["00"]}]},
-                                         "verboseData": {"hash": GENESIS}}}),
-                             ({"error": {"message": "x"}}, block)):
-            with self.assertRaisesRegex(preflight.Failed, "^3:"):
-                preflight.check_node_identity(self.manifest, dag, genesis)
+        refused = [
+            (dag, {**server, "pqChainId": "ab" * 32}),
+            (dag, {**server, "genesisHash": "cd" * 32}),
+            (dag, {**server, "pqPaymentVersion": 2}),
+            (dag, {k: v for k, v in server.items() if k != "pqChainId"}),
+            (dag, {"genesisHash": GENESIS}),  # a legacy node: no PQ identity
+            (dag, {"error": {"message": "x"}}),
+            ({"error": {"message": "x"}}, server),
+            ({}, server),
+        ]
+        for dag_, server_ in refused:
+            with self.subTest(dag=dag_, server=server_), self.assertRaisesRegex(preflight.Failed, "^3:"):
+                preflight.check_node_identity(self.manifest, dag_, server_)
 
     def test_schema_version(self):
         expected = self.manifest["db_schema"]["version"]

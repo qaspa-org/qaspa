@@ -2,6 +2,7 @@ package http
 
 // BlockDAGDTO contains indexed observations; it is not a virtual-state RPC response.
 type BlockDAGDTO struct {
+	NetworkName             string  `json:"networkName,omitempty"`
 	Source                  string  `json:"source"`
 	BlockCount              string  `json:"blockCount"`
 	IndexedChainBlockHash   string  `json:"indexedChainBlockHash,omitempty"`
@@ -26,6 +27,12 @@ type UnavailableDTO struct {
 	Available         bool   `json:"available"`
 	Reason            string `json:"reason"`
 	ReadinessEndpoint string `json:"readinessEndpoint,omitempty"`
+}
+
+// NetworkInfoDTO names the indexed binding without inventing live node status.
+type NetworkInfoDTO struct {
+	UnavailableDTO
+	NetworkName string `json:"networkName,omitempty"`
 }
 
 // MarketDataPriceDTO represents price in different currencies.
