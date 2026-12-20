@@ -39,6 +39,24 @@ with_database_url() {
         { print }' "$1"
 }
 
+# upgrade_open: "<op> <state>" of the first upgrade operation of $QASPA_HOME that is not in a final state (upgrade plan
+# 4.8 marker); exit 1 when there is none. An unreadable state file counts as open.
+upgrade_open() {
+    python3.11 -I - "$QASPA_HOME" <<'PY'
+import json, sys
+from pathlib import Path
+for path in sorted(Path(sys.argv[1], "upgrades").glob("*/state.json")):
+    try:
+        state = json.loads(path.read_text()).get("state")
+    except (OSError, ValueError):
+        state = "unreadable"
+    if state not in ("DONE", "ABORTED", "RESTORED", "RESTORED_STOPPED"):
+        print(path.parent.name, state)
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+
 # pg <program> [args]: a PostgreSQL client (psql, pg_dump, pg_restore) with the connection from DATABASE_URL (or the
 # variable QASPA_PG_URL_ENV names) in libpq's environment variables, never in argv, where the password would show in
 # /proc/<pid>/cmdline. pgconn.py parses the URL with libpq and refuses one that a client cannot take from the

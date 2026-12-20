@@ -13,6 +13,7 @@ import upgrade
 
 LIBPQ = ctypes.util.find_library("pq") is not None or Path("/usr/lib/x86_64-linux-gnu/libpq.so.5").exists()
 DB_URL = os.getenv("PREFLIGHT_TEST_DATABASE_URL")
+HERE = Path(__file__).resolve().parent
 GB = upgrade.GB
 
 
@@ -29,7 +30,7 @@ class Rules(unittest.TestCase):
         self.assertEqual(upgrade.marker_check({"a": "DONE", "b": "RESTORED_STOPPED"})["status"], "ok")
         failed = upgrade.marker_check({"a": "DONE", "b": "S3"})
         self.assertEqual(failed["status"], "fail")
-        self.assertIn("--recover b", failed["message"])
+        self.assertIn("tool/upgrade.py recover b", failed["message"])
 
     def test_schema_rule(self):
         installed = bundle(4, {1: b"1", 2: b"2", 3: b"3", 4: b"4"})
@@ -234,6 +235,196 @@ class DatabaseFacts(unittest.TestCase):
         applied("false")
         self.addCleanup(applied, "true")
         self.assertIn("hybrid", self.results()["schema"]["message"])
+
+
+def fake_candidate(root):
+    """A candidate tree with the files prepare reads: the tool files listed in artifact-inputs.sha256, both
+    requirements files and an Explorer package."""
+    import hashlib
+    for name in upgrade.TOOL_FILES:
+        (root / "services/release-bundle").mkdir(parents=True, exist_ok=True)
+        shutil.copy(Path(upgrade.__file__).parent / name, root / "services/release-bundle" / name)
+    for path, text in (("services/indexer/requirements.txt", "x==1\n"), ("services/socket/requirements.txt", "y==1\n"),
+                       ("services/explorer/package.json", "{}\n")):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)
+    lines = [f"{hashlib.sha256((root / f).read_bytes()).hexdigest()}  {f}"
+             for f in sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())]
+    (root / "artifact-inputs.sha256").write_text("\n".join(lines) + "\n")
+    return root
+
+
+def stub(path, body):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n" + body)
+    path.chmod(0o755)
+
+
+class JournalAndRecovery(unittest.TestCase):
+    OP = "20261220T120000Z-0123abcd"
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home)
+        self.dir = self.home / "upgrades" / self.OP
+        self.dir.mkdir(parents=True)
+
+    def test_the_journal_is_replaced_atomically_with_intent_and_done(self):
+        journal = upgrade.Journal(self.dir, {"op": self.OP, "state": "S0"})
+        journal.write()
+        journal.mark("dump", "intent")
+        journal.mark("dump", "done", bytes=3)
+        record = json.loads((self.dir / "state.json").read_text())
+        self.assertEqual([(s["step"], s["status"]) for s in record["steps"]], [("dump", "intent"), ("dump", "done")])
+        self.assertEqual(record["steps"][1]["bytes"], 3)
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["state.json"])
+
+    def test_the_tool_copy_refuses_a_file_that_differs_from_the_seal_list(self):
+        candidate = fake_candidate(self.home / "candidate")
+        upgrade.copy_tool(candidate, self.dir / "tool")
+        self.assertEqual(sorted(p.name for p in (self.dir / "tool").iterdir()), sorted(upgrade.TOOL_FILES))
+        (candidate / "services/release-bundle/pgconn.py").write_text("# changed\n")
+        with self.assertRaisesRegex(upgrade.StepFailed, "pgconn.py does not match"):
+            upgrade.copy_tool(candidate, self.dir / "tool2")
+
+    def test_recover_aborts_an_s0_operation_and_keeps_the_dump(self):
+        for path in ("bundle.next/x", "explorer.next/y", f"upgrades/{self.OP}/wheels/z", "backups/d.dump"):
+            (self.home / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.home / path).write_text("1")
+        (self.home / "bundle.next").chmod(0o555)
+        upgrade.Journal(self.dir, {"op": self.OP, "state": "PREPARED",
+                                   "dump": {"path": str(self.home / "backups/d.dump")}}).write()
+        self.assertEqual(upgrade.recover(self.home, self.OP), 0)
+        self.assertEqual(json.loads((self.dir / "state.json").read_text())["state"], "ABORTED")
+        for gone in ("bundle.next", "explorer.next", f"upgrades/{self.OP}/wheels"):
+            self.assertFalse((self.home / gone).exists(), gone)
+        self.assertTrue((self.home / "backups/d.dump").exists())
+        self.assertEqual(upgrade.recover(self.home, self.OP), 0)   # final: nothing changes
+        self.assertEqual(upgrade.marker_check(upgrade.operation_states(self.home))["status"], "ok")
+
+    def test_recover_refuses_what_this_release_cannot_recover(self):
+        upgrade.Journal(self.dir, {"op": self.OP, "state": "S4"}).write()
+        self.assertEqual(upgrade.recover(self.home, self.OP), 2)
+        self.assertEqual(upgrade.recover(self.home, "../x"), 2)
+
+    def test_pilot_sh_and_preflight_refuse_while_an_operation_is_open(self):
+        import preflight
+        upgrade.Journal(self.dir, {"op": self.OP, "state": "PREPARED"}).write()
+        errors = preflight.upgrade_marker_errors(self.home)
+        self.assertEqual(len(errors), 1)
+        self.assertIn(f"tool/upgrade.py recover --home {self.home} {self.OP}", errors[0])
+        import subprocess
+        open_op = subprocess.run(["bash", "-c", '. "$1"; upgrade_open', "x", str(HERE / "ops.sh")],
+                                 capture_output=True, text=True, env={**os.environ, "QASPA_HOME": str(self.home)})
+        self.assertEqual((open_op.returncode, open_op.stdout.strip()), (0, f"{self.OP} PREPARED"))
+        self.assertIn("open=$(upgrade_open)", (HERE / "pilot.sh").read_text().split("lifecycle_lock() {")[1].split("\n}")[0])
+        upgrade.Journal(self.dir, {"op": self.OP, "state": "ABORTED"}).write()
+        self.assertEqual(preflight.upgrade_marker_errors(self.home), [])
+        closed = subprocess.run(["bash", "-c", '. "$1"; upgrade_open', "x", str(HERE / "ops.sh")],
+                                capture_output=True, text=True, env={**os.environ, "QASPA_HOME": str(self.home)})
+        self.assertEqual(closed.returncode, 1)
+
+
+@unittest.skipUnless(LIBPQ and DB_URL and shutil.which("pg_dump"), "libpq, pg_dump and PREFLIGHT_TEST_DATABASE_URL required")
+class Prepare(unittest.TestCase):
+    """prepare on a real database: journal, tool, a hot dump whose identity matches, wheels, explorer.next; then
+    recover. The checks have their own tests; here they are replaced by a passing result."""
+
+    DB = "qaspa_upgrade_prepare"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.admin = pgconn.Connection(DB_URL)
+        cls.admin.query(f"DROP DATABASE IF EXISTS {cls.DB}")
+        cls.admin.query(f"CREATE DATABASE {cls.DB}")
+        parsed = pgconn.fields(DB_URL)
+        cls.url = DB_URL.rsplit("/", 1)[0] + "/" + cls.DB
+        with pgconn.Connection(cls.url) as conn:
+            conn.query("CREATE TABLE vars (key text PRIMARY KEY, value text)")
+            conn.query("INSERT INTO vars VALUES ('network_name', 'pq-devnet-1'), ('history_start_hash', 'ab'), "
+                       "('history_from_genesis', 'true'), ('vspc_last_start_hash', NULL), ('cursor', 'cd')")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.admin.query(f"DROP DATABASE IF EXISTS {cls.DB}")
+        cls.admin.close()
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home)
+        (self.home / "backups").mkdir()
+        (self.home / "bundle").mkdir()
+        (self.home / "services.env").write_text(f'DATABASE_URL="{self.url}"\n')
+        (self.home / "pilot.env").write_text("PILOT_INSTANCE=ci\n")
+        self.candidate = fake_candidate(self.home / "bundle.next")
+        for venv in ("venv-indexer", "venv-socket"):   # pip download: one file into --dest
+            stub(self.home / venv / "bin/pip", 'while [ "$1" != --dest ]; do shift; done; mkdir -p "$2"; touch "$2/w.whl"\n')
+        self.bin = self.home / "stub-bin"
+        stub(self.bin / "npm", "mkdir -p node_modules\n")
+        self.env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}"}
+
+    DRIVER = (
+        "import sys, upgrade\n"
+        "upgrade.run_check = lambda home, cand, strict=False, facts=None: "
+        "(facts.update(database='qaspa_upgrade_prepare', oid='1', schema=4), [])[1]\n"
+        "upgrade.manifest = lambda b: {'manifest': {'source': {'commit': 'c' * 40}}, 'version': 5}\n"
+        "sys.exit(upgrade.prepare(*map(upgrade.Path, sys.argv[1:])))\n")
+
+    def run_prepare(self, **env):
+        import subprocess
+        return subprocess.run([sys.executable, "-B", "-c", self.DRIVER, str(self.home), str(self.candidate)],
+                              cwd=HERE, capture_output=True, text=True, env={**self.env, **env})
+
+    def operation(self):
+        (directory,) = [p for p in (self.home / "upgrades").iterdir() if p.is_dir()]
+        return directory, json.loads((directory / "state.json").read_text())
+
+    def test_prepare_writes_s0_and_recover_aborts_it(self):
+        r = self.run_prepare()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("UPGRADE_PREPARE=DONE", r.stdout)
+        directory, record = self.operation()
+        self.assertRegex(directory.name, r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
+        self.assertEqual(record["state"], "PREPARED")
+        self.assertEqual([s["step"] for s in record["steps"] if s["status"] == "done"], ["tool", "dump", "wheels", "explorer"])
+        dump = Path(record["dump"]["path"])
+        self.assertEqual(dump.name, f"qaspa-ci-pre-upgrade-{directory.name}.dump")
+        self.assertEqual(dump.stat().st_mode & 0o077, 0)
+        self.assertEqual(upgrade.dump_identity(dump), {"network_name": "pq-devnet-1", "history_start_hash": "ab",
+                                                       "history_from_genesis": "true"})
+        self.assertEqual(record["dump"]["sha256"], upgrade.sha256_file(dump))
+        self.assertTrue((directory / "wheels/indexer/w.whl").exists() and (directory / "wheels/socket/w.whl").exists())
+        self.assertTrue((self.home / "explorer.next/node_modules").is_dir())
+        self.assertNotIn(self.url.split("@")[0], (directory / "state.json").read_text())
+        # the marker is open now: another prepare is refused before writing
+        again = self.run_prepare()
+        self.assertEqual(again.returncode, upgrade.EXIT_REFUSED)
+        self.assertEqual(len([p for p in (self.home / "upgrades").iterdir() if p.is_dir()]), 1)
+        self.assertEqual(upgrade.recover(self.home, directory.name), 0)
+        self.assertEqual(self.operation()[1]["state"], "ABORTED")
+        self.assertFalse((self.home / "bundle.next").exists() or (self.home / "explorer.next").exists())
+        self.assertTrue(dump.exists())
+
+    def test_a_kill_after_the_dump_leaves_an_open_operation_that_recover_closes(self):
+        r = self.run_prepare(QASPA_UPGRADE_KILL_AT="dump:done")
+        self.assertEqual(r.returncode, -9, r.stdout + r.stderr)
+        directory, record = self.operation()
+        self.assertEqual((record["state"], record["steps"][-1]["step"], record["steps"][-1]["status"]), ("S0", "dump", "done"))
+        self.assertTrue((directory / "tool/upgrade.py").exists())
+        import subprocess
+        closed = subprocess.run([sys.executable, "-I", "-B", str(directory / "tool/upgrade.py"), "recover",
+                                 "--home", str(self.home), directory.name], capture_output=True, text=True)
+        self.assertEqual(closed.returncode, 0, closed.stdout + closed.stderr)
+        self.assertIn("UPGRADE_RECOVER=ABORTED", closed.stdout)
+        self.assertFalse((self.home / "bundle.next").exists())
+
+    def test_a_dump_whose_identity_differs_fails_with_an_open_operation(self):
+        stub(self.bin / "pg_dump", 'for a; do case $a in --file=*) f=${a#--file=};; esac; done\n'
+                                   f'exec "{shutil.which("pg_dump")}" --format=custom --file="$f" --exclude-table-data=vars\n')
+        r = self.run_prepare()
+        self.assertEqual(r.returncode, upgrade.EXIT_OPEN, r.stdout + r.stderr)
+        self.assertIn("identity rows of the dump differ", r.stdout)
+        self.assertEqual(self.operation()[1]["state"], "S0")
 
 
 if __name__ == "__main__":
