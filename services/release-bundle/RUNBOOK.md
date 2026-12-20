@@ -7,9 +7,10 @@ procedure. Every block marked `<!-- step: NAME -->` is executable as written; th
 the first failing command then ends that shell and with it the procedure. If you need a command that is not here,
 that is a runbook defect: record it (section 15).
 
-**Acceptance status of this runbook: an end-to-end execution by a person who did not write it is NOT RUN.**
-Only the automated literal execution in CI exists. The brief and result sheet for that pass are in
-[`RUNBOOK_PASS.md`](RUNBOOK_PASS.md).
+**Historical acceptance:** a non-author operator session at the owner's request recorded **PASS with defects**
+on 18 December 2026 for bundle `9523acb22b8021a7c5ad03736f8c2b2843100b06`, on native Ubuntu 24.04 x86_64.
+The result and deviations are in [`RUNBOOK_PASS.md`](RUNBOOK_PASS.md). This does not qualify the current candidate
+or its revised runbook. A repeat by an independent human who has never seen the project is still open.
 
 Responsibilities stay separate: the service operator backs up PostgreSQL and service configuration; each wallet
 owner backs up their own wallet. Service recovery never collects wallet backups, seeds or private keys.
@@ -308,7 +309,7 @@ The wallet CLI connects to the node's wRPC Borsh endpoint; the indexer, API and 
 interactively with your own wallet home (not under `$QASPA_HOME`):
 
 ```text
-$B/built-cli/kaspa-cli
+$B/built-cli/kaspa-cli          # needs a terminal (TTY); with piped input it exits with "No such device or address"
 $ network devnet
 $ connect ws://127.0.0.1:17610
 $ rpc get-block-dag-info          # block_count / sink / pruning_point_hash match node_dag
@@ -465,6 +466,11 @@ node_dag >"$incident/node-dag.txt" 2>&1 || true
 The wallet owner, not the service operator, restores into a clean wallet profile from their own backup using the
 wallet's documented restore procedure (Wallet `pq` CLI), connected directly to a node of this profile
 (section 4.4). The operator never receives the backup file, the password or the seed.
+
+Before the post-recovery payment, the owner checks for an available covered Change key. If none remains,
+use `pq keys generate` to create enough change keys, then `pq backup export`, `pq backup verify` and
+`pq backup custody` for that batch before sending. Preserve the restored profile and its original keys/backups.
+An observed balance alone does not establish that another payment can be created.
 
 ## 14. Verify a real post-recovery transaction before declaring service restored
 

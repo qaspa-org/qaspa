@@ -495,8 +495,11 @@ pre_kill=$out
 sudo -n systemctl kill --signal=SIGKILL "qaspa-operator-op-$x_id.service" || fail "5) could not kill the worker unit (already gone?)"
 obs interrupted step kill pre_kill "$(tail -n 1 <<<"$pre_kill")" instance "$(sudo -n cat "$INSTANCE")"
 deadline=$((SECONDS + 60))
+# Root sees the root-only host lock. The unprivileged view of a killed worker is covered by the helper's unit test
+# an_unprivileged_view_judges_a_taken_operation_by_its_worker_unit; here A's helper answers, and an A from before that
+# fix keeps a killed worker's operation pending for an account that cannot see the lock (run 50551623479).
 while :; do
-    run "$H" op --id "$x_id"
+    run sudo -n "$H" op --id "$x_id"
     [ "$code" = 5 ] && [ "$(field operation.state <<<"$out")" = uncertain ] && break
     [ "$(field operation.state <<<"$out")" != final ] || fail "5) killed update recorded as final: $out"
     [ "$SECONDS" -lt "$deadline" ] || fail "5) killed update not uncertain within 60s: $code $out"
