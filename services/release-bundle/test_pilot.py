@@ -577,9 +577,50 @@ class ResetDatabaseOwnership(unittest.TestCase):
             r = self.reset("a")
         self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("pre-reset dump failed or unreadable", r.stderr)
+        self.assertIn("reset failed before commit; the service database is unchanged", r.stderr)
         self.assertEqual(receipt.read_text().strip(), "writer lock held during dump")
         self.assert_unchanged()
         self.assertEqual(psql(self.url, f"SELECT pg_try_advisory_lock({WRITER_LOCK_ID})"), "t")
+
+    def test_lost_commit_response_leaves_stopped_services_and_reports_an_unconfirmed_reset(self):
+        home = self.homes["a"]
+        bin_dir = home / "bin"
+        bin_dir.mkdir()
+        wrapper = bin_dir / "psql"
+        wrapper.write_text(
+            '#!/bin/sh\n'
+            'case " $* " in *" -f - "*)\n'
+            '    input=$(mktemp) || exit 1\n'
+            "    trap 'rm -f \"$input\"' EXIT\n"
+            '    cat >"$input"\n'
+            '    "$REAL_PSQL" "$@" <"$input" || exit $?\n'
+            '    if grep -q "DROP SCHEMA public CASCADE" "$input"; then\n'
+            '        printf "committed\\n" >>"$COMMIT_RECEIPT"\n'
+            '        echo "unit fixture: connection lost after COMMIT" >&2\n'
+            '        exit 2\n'
+            '    fi ;;\n'
+            '*) exec "$REAL_PSQL" "$@" ;;\n'
+            'esac\n')
+        wrapper.chmod(0o755)
+        receipt = home / "commit-receipt"
+        with patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}",
+                                     "REAL_PSQL": shutil.which("psql"), "COMMIT_RECEIPT": str(receipt)}):
+            r = self.reset("a")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("reset outcome is unconfirmed; Services remain stopped", r.stderr)
+        self.assertIn("Do not retry reset, restore, or start Services", r.stderr)
+        self.assertNotIn("unchanged", r.stderr)
+        self.assertNotIn("RESET=DONE", r.stdout)
+        self.assertEqual(receipt.read_text().splitlines(), ["committed"], "reset was automatically retried")
+        self.assertEqual(psql(self.url, "SELECT to_regclass('public.vars') IS NULL"), "t")
+        self.assertFalse(list((home / "run").glob("*.pid")), "a service was started after the reset failure")
+        diagnostics = list(home.glob("reset-a-*"))
+        self.assertEqual(len(diagnostics), 1)
+        self.assertTrue((diagnostics[0] / "RESET_UNCONFIRMED.txt").is_file())
+        self.assertFalse((diagnostics[0] / "RESET.txt").exists())
+        dumps = list((home / "backups").glob("qaspa-a-pre-reset-*.dump"))
+        self.assertEqual(len(dumps), 1)
+        subprocess.run(["pg_restore", "--list", str(dumps[0])], check=True, capture_output=True, timeout=60)
 
     def test_writer_started_during_the_confirmation_is_refused_inside_the_ddl_transaction(self):
         out = Path(self.homes["a"], "reset.out")

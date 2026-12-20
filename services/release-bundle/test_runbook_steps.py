@@ -277,6 +277,8 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
             stub.parent.mkdir(parents=True, exist_ok=True)
             stub.write_text("#!/bin/sh\nexit 0\n")
             stub.chmod(0o755)
+        # The installed layout is created by RUNBOOK.md install, before its backup/update steps.
+        (self.home / "backups").mkdir()
         (self.home / "live-schema").write_text(f"{self.SCHEMA}\n")
         (self.home / "services.env").write_text("DATABASE_URL=postgresql://unit-test/disposable\n")
         # Native PostgreSQL snapshot semantics are covered separately below/CI. These process-boundary tests
@@ -961,13 +963,6 @@ class HotBackupReceipt(unittest.TestCase):
             f.chmod(0o755)
         self.env = {**os.environ, "QASPA_HOME": str(self.home), "PATH": f"{bin_dir}:{os.environ['PATH']}",
                     "QASPA_RESTORE_DATABASE_URL": self.restored}
-
-    def tearDown(self):
-        for name in (self.NAME, self.NAME + "_restored"):
-            psql(DB_URL, f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
-        for name in psql(DB_URL, f"SELECT datname FROM pg_database WHERE datname LIKE '{self.NAME}%?%'").splitlines():
-            psql(DB_URL, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')  # left by a step that kept the ?options
-        shutil.rmtree(self.home, ignore_errors=True)
 
     def run_step(self, name):
         restored_name = self.NAME + "_restored"

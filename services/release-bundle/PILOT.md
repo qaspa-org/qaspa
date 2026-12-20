@@ -320,12 +320,17 @@ A second such command on the same instance is refused while one runs, and change
 - After checking again that every service is stopped, one database transaction verifies the confirmed target
   and exclusivity, holds both the indexer writer and Goose migration locks, writes a `pg_dump` into `backups/`
   and checks that the dump is readable. It rechecks exclusivity before dropping and recreating `public`.
-  The locks remain held through commit or rollback. If any check or the DDL fails, nothing is dropped and any
-  dump is retained. A successful reset removes every index row and the cursor. The per-home lifecycle lock
+  The locks remain held through commit or rollback. A confirmed SQL failure rolls back the transaction; any
+  dump is retained. A connection/client failure can lose the COMMIT response after the reset completed: the
+  launcher reports an unconfirmed outcome, preserves diagnostics in `RESET_UNCONFIRMED.txt`, and leaves Services
+  stopped. Do not retry reset, restore, or start Services until you have verified the confirmed database target,
+  schema and data; preserve the dump and diagnostics. A successful reset removes every index row and the cursor.
+  The per-home lifecycle lock
   is held from before confirmation to the end. (PostgreSQL 15 or newer, database owned by the service role, RUNBOOK §0.)
 - Before reset, the operator must stop other installations and exclude legacy migration binaries, direct SQL
   writers and third-party maintenance for the entire window; they need not honor these advisory locks.
-- Run `$P start` afterwards. It migrates and re-indexes from Genesis.
+- After `RESET=DONE`, run `$P start`. It migrates and re-indexes from Genesis. An unconfirmed outcome requires
+  operator inspection first; a retained dump alone does not prove the reset rolled back.
 
 Use it for a corrupt or abandoned index. It is not needed after an ordinary stop or crash.
 

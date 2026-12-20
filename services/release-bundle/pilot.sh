@@ -331,7 +331,7 @@ cmd_logs() {
 }
 
 cmd_reset() {
-    local name=${1:-} typed s keep server client dump target err
+    local name=${1:-} typed s keep server client dump target err reset_rc=0
     [ "$name" = "$PILOT_INSTANCE" ] || die "usage: pilot.sh reset $PILOT_INSTANCE (the instance in $PILOT_ENV)"
     # held through the confirmation, the dump and the DDL: no start/configure/stop of this instance can interleave
     lifecycle_lock
@@ -374,7 +374,7 @@ EOF
     # Keep the same database's writer and migration locks from before the backup through the destructive DDL.
     # psql's backquoted \set captures only the explicit success token; stderr stays diagnostic.
     # Any failed dump/list or failed exclusivity check aborts the entire transaction.
-    if ! err=$({
+    err=$({
         db_exclusive_sql
         cat <<'PSQL'
 \set dump_ok false
@@ -391,11 +391,20 @@ PSQL
         db_exclusive_sql
         printf 'DROP SCHEMA public CASCADE;\nCREATE SCHEMA public;\n'
     } | QASPA_RESET_DUMP="$dump" DATABASE_URL="$DATABASE_URL" \
-        psql "$DATABASE_URL" --single-transaction -v ON_ERROR_STOP=1 -q -v target="$target" -f - 2>&1 >/dev/null); then
+        psql "$DATABASE_URL" --single-transaction -v ON_ERROR_STOP=1 -q -v target="$target" -f - 2>&1 >/dev/null) || reset_rc=$?
+    if [ "$reset_rc" != 0 ]; then
         echo "$err" >&2
         [ ! -e "$dump" ] || echo "pre-reset dump retained at $dump (may be incomplete)" >&2
-        grep -q 'reset refused' <<<"$err" && die "database $target is not exclusively this instance's; nothing changed"
-        die "reset failed; the service database is unchanged"
+        # psql 3 is ON_ERROR_STOP's script failure: this single transaction did not commit.
+        # A connection/client failure can instead lose the response after COMMIT; never infer rollback from it.
+        if [ "$reset_rc" = 3 ]; then
+            grep -q 'reset refused' <<<"$err" && die "database $target is not exclusively this instance's; nothing changed"
+            die "reset failed before commit; the service database is unchanged"
+        fi
+        printf 'reset outcome unconfirmed for database %s; pre-reset dump %s; psql exit %s\n' \
+            "$target" "$dump" "$reset_rc" >"$keep/RESET_UNCONFIRMED.txt"
+        die "reset outcome is unconfirmed; Services remain stopped. Do not retry reset, restore, or start Services" \
+            "until the confirmed database target, schema and data have been inspected; preserve $dump and $keep"
     fi
     echo "pre-reset dump $dump ($(stat -c %s "$dump") bytes); diagnostics in $keep"
     printf 'reset of %s services (database %s) at %s; pre-reset dump %s\n' "$PILOT_INSTANCE" "$target" "$(stamp)" "$dump" \
