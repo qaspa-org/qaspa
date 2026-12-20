@@ -226,6 +226,7 @@ These lanes can collect sources in parallel. Publish source-backed observations 
 
 ### Mining, launch and economics
 
+- [Node and miner hosting price/policy snapshot (20 Dec 2026)](NODE_AND_MINER_HOSTING_2026-12-20.md) — VPS and dedicated candidates, ASIC purchase/rental, provider restrictions, example test budget and explicit compatibility/launch limits. Vendor prices and policies require rechecking; no deployment decision.
 - [RQ-18 mining launch distribution and pool source collection v10](MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) — fair launch, ASIC supply, rented hash, pool architecture, production/prototype case studies, Qaspa blue/red/non-DAA reward semantics, DAA maturity, miner incentives, security budget, attack literature and conditional solo-variance model.
 - [Cross-component impact and handoffs](MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) — D07/D17/D18 timing and C/W/N/S ownership.
 - [Phase 2 mining/network implementation](../phases/PHASE_2_MINING_NETWORK.md) — existing accepted solo/ASIC/reward scope.
