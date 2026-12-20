@@ -64,12 +64,31 @@ pg_tools_match() {
     done
 }
 
+# verify_tree <directory> <expected seal> <expected commit>: the checks of an extracted bundle tree, shared by
+# verify_bundle and verify_installed (one text with RUNBOOK.md `fetch` and the CI jobs, test_runbook_steps.py): the
+# seal against the out-of-band value, every file against the seal, no file the seal does not list (before any bundle
+# Python runs), then the bundled verifier in isolated mode.
+verify_tree() (
+    set -euo pipefail
+    tree=$1 seal=$2 commit=$3
+    [ "$(sha256sum <"$tree/artifact-inputs.sha256" | cut -d' ' -f1)" = "$seal" ] \
+        || { echo "bundle trust-anchor mismatch" >&2; exit 1; }
+    (cd "$tree" && sha256sum --strict --quiet -c artifact-inputs.sha256) || exit 1
+    # closed set before any bundle Python runs: only directories and regular files, each listed in the seal
+    other=$(find "$tree" ! -type d ! -type f -print) || exit 1
+    [ -z "$other" ] || { echo "not a regular file or directory: $other" >&2; exit 1; }
+    unlisted=$(cd "$tree" && { find . -type f ! -path ./artifact-inputs.sha256 -printf '%P\0'
+        sed -E 's/^[0-9a-f]{64}  //' artifact-inputs.sha256 artifact-inputs.sha256 | tr '\n' '\0'
+    } | LC_ALL=C sort -z | LC_ALL=C uniq -zu | tr '\0' '\n') || exit 1
+    [ -z "$unlisted" ] || { echo "unlisted bundle file(s): $unlisted" >&2; exit 1; }
+    python3.11 -I -B "$tree/services/release-bundle/release.py" verify --bundle "$tree" --expect-commit "$commit"
+)
+
 # verify_bundle <tar> <new directory> <expected seal> <expected commit>: the one verified extraction of a release
 # bundle (RUNBOOK.md §1 `fetch` and the CI jobs carry the same text, checked by test_runbook_steps.py). Only regular
-# files and directories inside the new directory are written; then the seal against the out-of-band value, every file
-# against the seal, no file the seal does not list (before any bundle Python runs), and the bundled verifier in
-# isolated mode. On any failure the new directory is removed, so nothing unverified can
-# be used by a later command even in a shell without `set -e`. Used here for a compatible update (PILOT.md).
+# files and directories inside the new directory are written; then verify_tree checks them. On any failure the new
+# directory is removed, so nothing unverified can be used by a later command even in a shell without `set -e`. Used
+# here for a compatible update (PILOT.md).
 verify_bundle() (
     set -euo pipefail
     archive=$1 destination=$2 seal=$3 commit=$4
@@ -115,17 +134,65 @@ with tarfile.open(archive, "r:*") as bundle:
             shutil.copyfileobj(source, output)
         os.chmod(target, 0o755 if member.mode & 0o111 else 0o644)
 PY
-    [ "$(sha256sum <"$destination/artifact-inputs.sha256" | cut -d' ' -f1)" = "$seal" ] \
-        || { echo "bundle trust-anchor mismatch" >&2; exit 1; }
-    (cd "$destination" && sha256sum --strict --quiet -c artifact-inputs.sha256) || exit 1
-    # closed set before any bundle Python runs: only directories and regular files, each listed in the seal
-    other=$(find "$destination" ! -type d ! -type f -print) || exit 1
-    [ -z "$other" ] || { echo "not a regular file or directory: $other" >&2; exit 1; }
-    unlisted=$(cd "$destination" && { find . -type f ! -path ./artifact-inputs.sha256 -printf '%P\0'
-        sed -E 's/^[0-9a-f]{64}  //' artifact-inputs.sha256 artifact-inputs.sha256 | tr '\n' '\0'
-    } | LC_ALL=C sort -z | LC_ALL=C uniq -zu | tr '\0' '\n') || exit 1
-    [ -z "$unlisted" ] || { echo "unlisted bundle file(s): $unlisted" >&2; exit 1; }
-    python3.11 -I -B "$destination/services/release-bundle/release.py" verify --bundle "$destination" --expect-commit "$commit"
+    verify_tree "$destination" "$seal" "$commit"
+)
+
+# record_installed <seal> <commit>: $QASPA_HOME/bundle.installed names the installed bundle (seal, commit, time;
+# upgrade plan 3.1), written right after a verified installation or update. It is written only when the installed
+# bundle's own seal and commit are those values, atomically (temporary file, fsync, rename, fsync of the directory).
+record_installed() {
+    python3.11 -I - "$QASPA_HOME" "$1" "$2" <<'PY'
+import hashlib, json, os, sys, time
+home, seal, commit = sys.argv[1:]
+bundle = os.path.join(home, "bundle")
+with open(os.path.join(bundle, "artifact-inputs.sha256"), "rb") as f:
+    actual = hashlib.sha256(f.read()).hexdigest()
+if actual != seal:
+    raise SystemExit(f"bundle.installed not written: the installed bundle's seal is {actual}, not {seal}")
+with open(os.path.join(bundle, "release-manifest.json")) as f:
+    built = json.load(f).get("source", {}).get("commit")
+if built != commit:
+    raise SystemExit(f"bundle.installed not written: the installed bundle is commit {built}, not {commit}")
+stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+tmp = os.path.join(home, ".bundle.installed.tmp")
+with open(tmp, "w") as f:
+    f.write(f"seal={seal}\ncommit={commit}\ninstalled_at={stamp}\n")
+    f.flush()
+    os.fsync(f.fileno())
+os.replace(tmp, os.path.join(home, "bundle.installed"))
+directory = os.open(home, os.O_RDONLY)
+os.fsync(directory)
+os.close(directory)
+print(f"bundle.installed: seal {seal} commit {commit}")
+PY
+}
+
+# verify_installed: the installed bundle is still exactly the release that bundle.installed names, checked in place
+# with verify_tree (upgrade plan 3.1). An installation from before that record names its release with INSTALLED_SEAL
+# and INSTALLED_COMMIT; both given with a record, they must agree with it. Fails closed and changes nothing.
+verify_installed() (
+    set -euo pipefail
+    seal=${INSTALLED_SEAL:-} commit=${INSTALLED_COMMIT:-}
+    record=$QASPA_HOME/bundle.installed
+    if [ -f "$record" ]; then
+        recorded_seal=$(sed -n 's/^seal=\([0-9a-f]\{64\}\)$/\1/p' "$record")
+        recorded_commit=$(sed -n 's/^commit=\([0-9a-f]\{40\}\)$/\1/p' "$record")
+        [ -n "$recorded_seal" ] && [ -n "$recorded_commit" ] || { echo "$record is malformed; nothing verified" >&2; exit 1; }
+        if [ -n "$seal$commit" ] && [ "$seal $commit" != "$recorded_seal $recorded_commit" ]; then
+            echo "INSTALLED_SEAL/INSTALLED_COMMIT differ from $record; nothing verified" >&2
+            exit 1
+        fi
+        seal=$recorded_seal commit=$recorded_commit
+    fi
+    [ -n "$seal" ] && [ -n "$commit" ] || {
+        echo "no $record: set INSTALLED_SEAL and INSTALLED_COMMIT to the installed release's seal and commit" >&2
+        exit 1
+    }
+    verify_tree "$B" "$seal" "$commit" || {
+        echo "INSTALLED BUNDLE REJECTED: $B is not release $commit with seal $seal" >&2
+        exit 1
+    }
+    echo "INSTALLED BUNDLE VERIFIED: $B is release $commit with seal $seal"
 )
 
 # proc_identity <pid>: "<boot id> <start time in clock ticks>" of that live process (Linux /proc), else fails.

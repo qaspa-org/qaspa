@@ -60,11 +60,11 @@ def step(document, name):
     return "\n".join(lines) + "\n"
 
 
-def functions(text, indent=""):
-    """Every `verify_bundle() (` ... `)` definition in text, without the given indentation."""
+def functions(text, indent="", name="verify_bundle"):
+    """Every `NAME() (` ... `)` definition in text, without the given indentation."""
     found, current = [], None
     for line in text.splitlines():
-        if current is None and line == indent + "verify_bundle() (":
+        if current is None and line == indent + f"{name}() (":
             current = []
         if current is not None:
             current.append(line[len(indent):] if line.startswith(indent) else line.lstrip(" "))
@@ -100,9 +100,17 @@ class VerifiedExtractionIsShared(unittest.TestCase):
         self.assertEqual(len(workflow), 2, "the clean-install and the pilot-rehearsal jobs")
         for other in ops + workflow:
             self.assertEqual(other, runbook[0])
+        # verify_tree: the checks of an extracted tree, shared by verify_bundle and ops.sh verify_installed
+        trees = [functions(text, indent, "verify_tree") for text, indent in
+                 ((step(HERE / "RUNBOOK.md", "fetch"), ""), ((HERE / "ops.sh").read_text(), ""),
+                  (WORKFLOW.read_text(), " " * 10))]
+        self.assertEqual([len(t) for t in trees], [1, 1, 2])
+        for other in trees[1] + trees[2]:
+            self.assertEqual(other, trees[0][0])
+        self.assertIn('\n    verify_tree "$destination" "$seal" "$commit"\n)', runbook[0])
         self.assertIn('verify_bundle "$NEW_BUNDLE_TAR"', step(HERE / "PILOT.md", "update"))
         # defense in depth: the bundled verifier never has its own directory on the import path
-        self.assertIn('\n    python3.11 -I -B "$destination/services/release-bundle/release.py" verify', runbook[0])
+        self.assertIn('\n    python3.11 -I -B "$tree/services/release-bundle/release.py" verify', trees[0][0])
         self.assertTrue(step(HERE / "RUNBOOK.md", "verify").startswith(
             'python3.11 -I -B "$QASPA_HOME/bundle/services/release-bundle/release.py" verify'))
 
@@ -113,6 +121,97 @@ class VerifiedExtractionIsShared(unittest.TestCase):
         lines = [line for line in WORKFLOW.read_text().splitlines() if "tar -x" in line]
         self.assertEqual(len(lines), 1)
         self.assertIn("a-full", lines[0])
+
+
+@unittest.skipUnless(LINUX and shutil.which("python3.11") and shutil.which("sha256sum"),
+                     "Linux with python3.11 and sha256sum required (the bundle's platform)")
+class InstalledBundleRecord(unittest.TestCase):
+    """bundle.installed and verify_installed (upgrade plan 3.1): the record names the release only when the installed
+    bundle is that release, and verify_installed checks the installed tree in place with the shared verify_tree."""
+    COMMIT = "e" * 40
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.home = self.tmp / "home"
+        files = {"services/release-bundle/release.py": b"pass\n",  # the verifier stand-in
+                 "services/release-bundle/ops.sh": (HERE / "ops.sh").read_bytes(),
+                 "release-manifest.json": f'{{"source": {{"commit": "{self.COMMIT}"}}}}\n'.encode(),
+                 "payload.txt": b"payload\n"}
+        sums = "".join(f"{hashlib.sha256(d).hexdigest()}  {n}\n" for n, d in sorted(files.items())).encode()
+        files["artifact-inputs.sha256"] = sums
+        self.seal = hashlib.sha256(sums).hexdigest()
+        archive = self.tmp / "bundle.tar"
+        make_tar(archive, files)
+        r = subprocess.run(["bash", "-euo", "pipefail", "-c", step(HERE / "RUNBOOK.md", "fetch")],
+                           env={**os.environ, "QASPA_HOME": str(self.home), "QASPA_BUNDLE_TAR": str(archive),
+                                "QASPA_EXPECT_SEAL": self.seal, "QASPA_EXPECT_COMMIT": self.COMMIT},
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def tearDown(self):
+        subprocess.run(["chmod", "-R", "u+w", str(self.tmp)])
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def ops(self, script, **env):
+        return subprocess.run(["bash", "-c", '. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"\n' + script],
+                              env={**os.environ, "QASPA_HOME": str(self.home), **env},
+                              capture_output=True, text=True, timeout=60)
+
+    def test_the_install_step_records_the_verified_release(self):
+        self.assertIn('\nrecord_installed "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"',
+                      "\n" + step(HERE / "RUNBOOK.md", "install"))
+        r = self.ops(f"record_installed {self.seal} {self.COMMIT}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        record = (self.home / "bundle.installed").read_text().splitlines()
+        self.assertEqual(record[:2], [f"seal={self.seal}", f"commit={self.COMMIT}"])
+        self.assertRegex(record[2], r"^installed_at=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertFalse((self.home / ".bundle.installed.tmp").exists())
+        r = self.ops("verify_installed")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"INSTALLED BUNDLE VERIFIED: {self.home}/bundle is release {self.COMMIT}", r.stdout)
+
+    def test_a_record_is_never_written_for_another_release(self):
+        for seal, commit, reason in (("0" * 64, self.COMMIT, "seal is"), (self.seal, "f" * 40, "is commit")):
+            r = self.ops(f"record_installed {seal} {commit}")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn(reason, r.stderr)
+            self.assertFalse((self.home / "bundle.installed").exists())
+
+    def test_verify_installed_rejects_a_changed_or_grown_tree(self):
+        self.assertEqual(self.ops(f"record_installed {self.seal} {self.COMMIT}").returncode, 0)
+        bundle = self.home / "bundle"
+        cache = bundle / "services/release-bundle/__pycache__/release.cpython-311.pyc"
+        cache.parent.mkdir()
+        cache.write_bytes(b"x")
+        r = self.ops("verify_installed")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("unlisted bundle file(s): services/release-bundle/__pycache__/release.cpython-311.pyc", r.stderr)
+        self.assertIn("INSTALLED BUNDLE REJECTED", r.stderr)
+        shutil.rmtree(cache.parent)
+        (bundle / "payload.txt").write_bytes(b"patched\n")
+        r = self.ops("verify_installed")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("INSTALLED BUNDLE REJECTED", r.stderr)
+        self.assertTrue(bundle.exists(), "verify_installed never removes the installed bundle")
+
+    def test_an_installation_without_a_record_names_its_release(self):
+        r = self.ops("verify_installed")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("set INSTALLED_SEAL and INSTALLED_COMMIT", r.stderr)
+        r = self.ops("verify_installed", INSTALLED_SEAL=self.seal, INSTALLED_COMMIT=self.COMMIT)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.ops("verify_installed", INSTALLED_SEAL="0" * 64, INSTALLED_COMMIT=self.COMMIT)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("trust-anchor mismatch", r.stderr)
+        # with a record, other values are refused rather than preferred
+        self.assertEqual(self.ops(f"record_installed {self.seal} {self.COMMIT}").returncode, 0)
+        r = self.ops("verify_installed", INSTALLED_SEAL="0" * 64, INSTALLED_COMMIT=self.COMMIT)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("differ from", r.stderr)
+        (self.home / "bundle.installed").write_text("seal=nonsense\n")
+        r = self.ops("verify_installed")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("malformed", r.stderr)
 
 
 @unittest.skipUnless(LINUX and shutil.which("python3.11") and shutil.which("sha256sum"),
@@ -246,7 +345,8 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
 
     @staticmethod
     def manifest(schema):
-        return f'{{"db_schema": {{"version": {schema}}}, "profile": {{"genesis_hash": "g", "chain_id": "c"}}}}\n'.encode()
+        return (f'{{"db_schema": {{"version": {schema}}}, "profile": {{"genesis_hash": "g", "chain_id": "c"}}, '
+                f'"source": {{"commit": "{"d" * 40}"}}}}\n').encode()
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -409,6 +509,9 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         self.assertEqual(self.ops("service_state api").stdout.strip(), "stopped")
         self.assertIsNone(node.poll(), "the update stopped the node")
         self.assertEqual(os.path.realpath(f"/proc/{node.pid}/exe"), str(binary.resolve()))
+        # bundle.installed names B, written by B's own helpers after the swap
+        record = (self.home / "bundle.installed").read_text()
+        self.assertIn(f"seal={self.env['NEW_SEAL']}\ncommit={self.COMMIT}\n", record)
 
     def assert_refused_before_stop(self, r, message):
         self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -481,10 +584,14 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         self.assertEqual((self.home / "pilot-stop").read_text(), "A\nB\n")
         self.assertEqual((self.home / "pilot-start").read_text(), "B\nA\n")
         self.assertEqual((self.home / "bundle/marker").read_text(), "A\n")
-        failed = list(self.home.glob("bundle.failed-*"))
+        failed = [p for p in self.home.glob("bundle.failed-*") if p.is_dir()]
         self.assertEqual(len(failed), 1)
         self.assertEqual((failed[0] / "marker").read_text(), "B\n")
         self.assertFalse(list(self.home.glob("bundle.prev-*")))
+        # bundle.installed went with its bundle: B's record beside the failed candidate; A (installed before such
+        # records) has none, so verify_installed asks for INSTALLED_SEAL rather than trusting B's
+        self.assertIn(f"commit={self.COMMIT}", Path(f"{failed[0]}.installed").read_text())
+        self.assertFalse((self.home / "bundle.installed").exists())
 
     def test_rollback_refuses_to_rename_back_until_every_candidate_service_is_verifiably_stopped(self):
         pid = self.failed_start_after_the_indexer()

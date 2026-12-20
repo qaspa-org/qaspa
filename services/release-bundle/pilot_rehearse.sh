@@ -198,6 +198,8 @@ P stop
 (env_of "$QASPA_HOME"; for s in indexer api socket explorer; do
      if [ -f "$RUN/$s.pid" ] && kill -0 "$(cat "$RUN/$s.pid")" 2>/dev/null; then echo "$s still runs" >&2; exit 1; fi
  done)
+# a full start/stop cycle leaves the installed bundle exactly its release: no file appeared in it (upgrade plan 3.1)
+(env_of "$QASPA_HOME"; verify_installed) | sed 's/^/   /'
 P start
 fingerprint "$MAIN_URL" | diff "$ev/fingerprint-before.txt" -
 wallet snapshot "$ev/balances-after-stop-start.json"
@@ -240,7 +242,11 @@ node_ids >"$ev/nodes-before-update.txt"
 test "$(wc -l <"$ev/nodes-before-update.txt")" = 3
 # A' = a fresh verified extraction of this job's own build (same commit and seal): a compatible update by definition
 NEW_BUNDLE_TAR=${QASPA_BUNDLE_TAR:?} NEW_SEAL=$QASPA_EXPECT_SEAL NEW_COMMIT=$QASPA_EXPECT_COMMIT step update "$here/PILOT.md"
-test "$(ls -d "$QASPA_HOME"/bundle.prev-* | wc -l)" = 1 && test ! -e "$QASPA_HOME/bundle.next"
+test "$(ls -d "$QASPA_HOME"/bundle.prev-*/ | wc -l)" = 1 && test ! -e "$QASPA_HOME/bundle.next"
+# bundle.installed names the new release; the previous one's record went with its bundle
+grep -qx "seal=$QASPA_EXPECT_SEAL" "$QASPA_HOME/bundle.installed"
+test "$(ls "$QASPA_HOME"/bundle.prev-*.installed | wc -l)" = 1
+(env_of "$QASPA_HOME"; verify_installed) | sed 's/^/   /'
 node_ids | diff "$ev/nodes-before-update.txt" -
 on_node_bin node1 node2 node3
 wait_sink "$QASPA_HOME"

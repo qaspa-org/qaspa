@@ -213,8 +213,13 @@ if ! require_bundle_unused; then
     echo "late update refusal: Services stop already ran; installed bundle unchanged; inspect status and bundle.next" >&2
     exit 1
 fi
-mv "$QASPA_HOME/bundle" "$QASPA_HOME/bundle.prev-$(date -u +%Y%m%dT%H%M%SZ)"
+prev=$QASPA_HOME/bundle.prev-$(date -u +%Y%m%dT%H%M%SZ)
+mv "$QASPA_HOME/bundle" "$prev"
 mv "$QASPA_HOME/bundle.next" "$QASPA_HOME/bundle"
+# bundle.installed goes with its bundle; the new bundle's helpers record the new release
+[ ! -e "$QASPA_HOME/bundle.installed" ] || mv "$QASPA_HOME/bundle.installed" "$prev.installed"
+. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+record_installed "$NEW_SEAL" "$NEW_COMMIT"
 "$QASPA_HOME/venv-indexer/bin/pip" install --quiet --no-cache-dir -r "$B/services/indexer/requirements.txt"
 "$QASPA_HOME/venv-socket/bin/pip" install --quiet --no-cache-dir --require-hashes -r "$B/services/socket/requirements.txt"
 rm -rf "$QASPA_HOME/explorer" && cp -R "$B/services/explorer" "$QASPA_HOME/explorer" && chmod -R u+w "$QASPA_HOME/explorer"
@@ -275,8 +280,12 @@ live=$(PGCONNECT_TIMEOUT=5 pg psql -X -tAc 'SELECT max(version_id) FROM goose_db
     exit 1
 }
 require_bundle_unused
-mv "$QASPA_HOME/bundle" "$QASPA_HOME/bundle.failed-$(date -u +%Y%m%dT%H%M%SZ)"
+failed=$QASPA_HOME/bundle.failed-$(date -u +%Y%m%dT%H%M%SZ)
+mv "$QASPA_HOME/bundle" "$failed"
 mv "$prev" "$QASPA_HOME/bundle"
+# bundle.installed goes with its bundle: the failed candidate's aside, the previous one's back (if it had one)
+[ ! -e "$QASPA_HOME/bundle.installed" ] || mv "$QASPA_HOME/bundle.installed" "$failed.installed"
+[ ! -e "$prev.installed" ] || mv "$prev.installed" "$QASPA_HOME/bundle.installed"
 "$QASPA_HOME/venv-indexer/bin/pip" install --quiet --no-cache-dir -r "$B/services/indexer/requirements.txt"
 "$QASPA_HOME/venv-socket/bin/pip" install --quiet --no-cache-dir --require-hashes -r "$B/services/socket/requirements.txt"
 rm -rf "$QASPA_HOME/explorer" && cp -R "$B/services/explorer" "$QASPA_HOME/explorer" && chmod -R u+w "$QASPA_HOME/explorer"

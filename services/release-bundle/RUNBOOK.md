@@ -59,6 +59,21 @@ the source components. A bundle that fails here is not installed.
 
 <!-- step: fetch -->
 ```bash
+verify_tree() (
+    set -euo pipefail
+    tree=$1 seal=$2 commit=$3
+    [ "$(sha256sum <"$tree/artifact-inputs.sha256" | cut -d' ' -f1)" = "$seal" ] \
+        || { echo "bundle trust-anchor mismatch" >&2; exit 1; }
+    (cd "$tree" && sha256sum --strict --quiet -c artifact-inputs.sha256) || exit 1
+    # closed set before any bundle Python runs: only directories and regular files, each listed in the seal
+    other=$(find "$tree" ! -type d ! -type f -print) || exit 1
+    [ -z "$other" ] || { echo "not a regular file or directory: $other" >&2; exit 1; }
+    unlisted=$(cd "$tree" && { find . -type f ! -path ./artifact-inputs.sha256 -printf '%P\0'
+        sed -E 's/^[0-9a-f]{64}  //' artifact-inputs.sha256 artifact-inputs.sha256 | tr '\n' '\0'
+    } | LC_ALL=C sort -z | LC_ALL=C uniq -zu | tr '\0' '\n') || exit 1
+    [ -z "$unlisted" ] || { echo "unlisted bundle file(s): $unlisted" >&2; exit 1; }
+    python3.11 -I -B "$tree/services/release-bundle/release.py" verify --bundle "$tree" --expect-commit "$commit"
+)
 verify_bundle() (
     set -euo pipefail
     archive=$1 destination=$2 seal=$3 commit=$4
@@ -104,17 +119,7 @@ with tarfile.open(archive, "r:*") as bundle:
             shutil.copyfileobj(source, output)
         os.chmod(target, 0o755 if member.mode & 0o111 else 0o644)
 PY
-    [ "$(sha256sum <"$destination/artifact-inputs.sha256" | cut -d' ' -f1)" = "$seal" ] \
-        || { echo "bundle trust-anchor mismatch" >&2; exit 1; }
-    (cd "$destination" && sha256sum --strict --quiet -c artifact-inputs.sha256) || exit 1
-    # closed set before any bundle Python runs: only directories and regular files, each listed in the seal
-    other=$(find "$destination" ! -type d ! -type f -print) || exit 1
-    [ -z "$other" ] || { echo "not a regular file or directory: $other" >&2; exit 1; }
-    unlisted=$(cd "$destination" && { find . -type f ! -path ./artifact-inputs.sha256 -printf '%P\0'
-        sed -E 's/^[0-9a-f]{64}  //' artifact-inputs.sha256 artifact-inputs.sha256 | tr '\n' '\0'
-    } | LC_ALL=C sort -z | LC_ALL=C uniq -zu | tr '\0' '\n') || exit 1
-    [ -z "$unlisted" ] || { echo "unlisted bundle file(s): $unlisted" >&2; exit 1; }
-    python3.11 -I -B "$destination/services/release-bundle/release.py" verify --bundle "$destination" --expect-commit "$commit"
+    verify_tree "$destination" "$seal" "$commit"
 )
 mkdir -p "$QASPA_HOME"
 verify_bundle "$QASPA_BUNDLE_TAR" "$QASPA_HOME/bundle" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"
@@ -149,6 +154,7 @@ dependencies.
 <!-- step: install -->
 ```bash
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+record_installed "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"   # bundle.installed: which release this bundle is
 mkdir -p "$RUN" "$LOGS" "$BACKUPS"
 python3.11 -m venv "$QASPA_HOME/venv-indexer"
 "$QASPA_HOME/venv-indexer/bin/pip" install --quiet --no-cache-dir -r "$B/services/indexer/requirements.txt"
