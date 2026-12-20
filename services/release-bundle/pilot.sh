@@ -10,6 +10,8 @@
 #   pilot.sh status              processes, nodes, /ready checks and coverage, cursor vs sink, socket, Explorer
 #                                (exit 0 only when every service runs and /ready is ready)
 #   pilot.sh logs [NAME] [LINES] the tail of one service log, or of every log
+#   pilot.sh doctor [--json]     one verdict with the next action of every check, on the report status prints
+#                                (read-only; exit 0 ok, 10 warn, 11 fail, 12 incomplete)
 #   pilot.sh reset INSTANCE      services only: typed confirmation, pg_dump + diagnostics, then an empty service
 #                                database (schema and cursor gone), only while no indexer of any installation holds
 #                                its writer lock and no other session is connected when checked (a sample, not an
@@ -246,6 +248,13 @@ cmd_status() {
     return $rc
 }
 
+cmd_doctor() {
+    # read-only, as the owner of QASPA_HOME (doctor.py refuses root); judges the report `status` prints
+    python3.11 -I -B "$B/services/release-bundle/doctor.py" --home "$QASPA_HOME" --layout pilot --logs "$LOGS" \
+        ${PILOT_LAUNCHER:+--launcher "$PILOT_LAUNCHER" --launcher-home "${PILOT_LAUNCHER_HOME:-}"} "$@" \
+        -- "$PILOT_NODE1_RPC" "$PILOT_NODE2_RPC" "$PILOT_NODE3_RPC"
+}
+
 cmd_logs() {
     local name=${1:-} lines=${2:-100} f
     if [ -n "$name" ]; then
@@ -324,6 +333,7 @@ case "${1:-}" in
     stop) cmd_stop ;;
     status) cmd_status ;;
     logs) shift; cmd_logs "$@" ;;
+    doctor) shift; cmd_doctor "$@" ;;
     reset) shift; cmd_reset "$@" ;;
-    *) sed -n '2,17p' "$0" >&2; exit 2 ;;
+    *) sed -n '2,19p' "$0" >&2; exit 2 ;;
 esac

@@ -46,6 +46,19 @@ phase() { printf '%s\t%s\n' "$1" "$(($(date +%s) - t_start))" | tee -a "$ev/step
 env_of() { QASPA_HOME=$1; . "$1/bundle/services/release-bundle/ops.sh"; . "$1/pilot.env"; }  # call in a subshell
 P() { QASPA_HOME=${HOME_OF:-$QASPA_HOME} bash "$QASPA_HOME/bundle/services/release-bundle/pilot.sh" "$@" 2>&1 | sed 's/^/   /'; }
 H() { bash "$QASPA_HOME/bundle/services/release-bundle/pilot_harness.sh" "$@" 2>&1 | sed 's/^/   /'; }
+D() { # EXPECTED LABEL: `pilot.sh doctor --json` at a known state must give that verdict (doctor plan §6)
+    local out code verdict
+    set +e; out=$(bash "$QASPA_HOME/bundle/services/release-bundle/pilot.sh" doctor --json); code=$?; set -e
+    printf '%s\n' "$out" >"$ev/doctor-$2.json"
+    verdict=$(python3 -c 'import json, sys; print(json.loads(sys.stdin.read())["verdict"])' <<<"$out")
+    echo "   doctor $2: $verdict (exit $code)"
+    [ "$verdict" = "$1" ] && return 0
+    python3 -c 'import json, sys
+for c in json.loads(sys.stdin.read())["checks"]:
+    if c["status"] != "ok": print("   ", c["id"], c["status"], c["reason"])' <<<"$out" >&2
+    echo "doctor $2: expected $1, got $verdict" >&2
+    return 1
+}
 blocks() { (env_of "$QASPA_HOME"; NODE_RPC=$PILOT_NODE1_RPC; node_dag | awk '{print $2}'); }
 wallet() {
     (env_of "$QASPA_HOME"; load_services_env
@@ -201,6 +214,7 @@ P stop
 # a full start/stop cycle leaves the installed bundle exactly its release: no file appeared in it (upgrade plan 3.1)
 (env_of "$QASPA_HOME"; verify_installed) | sed 's/^/   /'
 P start
+D ok after-start   # every check of a started pilot passes (services.db_disk and services.miners not_applicable)
 fingerprint "$MAIN_URL" | diff "$ev/fingerprint-before.txt" -
 wallet snapshot "$ev/balances-after-stop-start.json"
 diff "$ev/balances-before.json" "$ev/balances-after-stop-start.json"
@@ -209,6 +223,7 @@ phase stop-start-preserved
 
 echo "== simulated host restart: SIGKILL every node and service, restart PostgreSQL, start again"
 H kill-all
+D fail everything-killed   # nodes and Services gone: services.processes and services.nodes fail
 if [ -n "${PG_CONTAINER:-}" ]; then
     docker restart "$PG_CONTAINER" >/dev/null
     echo "   PostgreSQL container restarted"
@@ -219,6 +234,7 @@ H wait-synced 300
 on_node_bin node1 node2 node3
 P start
 status_clean
+D ok after-host-restart
 fingerprint "$MAIN_URL" | diff "$ev/fingerprint-before.txt" -
 wallet snapshot "$ev/balances-after-host-restart.json"
 diff "$ev/balances-before.json" "$ev/balances-after-host-restart.json"

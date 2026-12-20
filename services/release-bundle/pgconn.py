@@ -8,7 +8,7 @@
   to each field, never through argv: `pgconn.py exec -- psql ...` reads the URL from an environment variable and
   executes the client. A field that has no environment variable (for example `sslpassword`) cannot reach a client,
   so `exec` refuses instead of dropping it.
-- `redact` is the one redaction of printed text: URL userinfo passwords, the values of `password`, `sslpassword`,
+- `redact` is the one redaction of printed text: URL userinfo (user name included), the values of `password`, `sslpassword`,
   `passfile`, `sslkey` and `sslcert` (libpq's single-quoted values included), and every secret value of the
   connection strings given to it.
 
@@ -156,7 +156,8 @@ def _secrets(conninfos):
 
 
 _KEY_VALUE = re.compile(r"(?i)(?<![\w])(" + "|".join(SECRET_KEYS + PATH_KEYS) + r")(\s*=\s*)")
-_USERINFO = re.compile(r"(://[^:/?#@\s\"']*:)([^@/?#\s\"']*)(@)")
+# the whole userinfo, the user name too (doctor plan §5; the shared doctor.v1 redaction vectors)
+_USERINFO = re.compile(r"(://)[^/?#@\s\"']+(@)")
 
 
 def _mask_values(text):
@@ -189,7 +190,7 @@ def redact(text, *conninfos):
         return text
     for value in _secrets(conninfos):
         text = text.replace(value, MASK)
-    text = _USERINFO.sub(lambda m: m[1] + (MASK if m[2] else "") + m[3], text)
+    text = _USERINFO.sub(lambda m: m[1] + MASK + m[2], text)
     return _mask_values(text)
 
 

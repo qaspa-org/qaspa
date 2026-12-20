@@ -2,6 +2,7 @@
 redaction (upgrade plan §6). Redaction is pure Python and runs everywhere; the libpq cases need libpq (on the bundle's
 Linux host and in CI, where no case may skip) and the session cases PREFLIGHT_TEST_DATABASE_URL."""
 import ctypes.util
+import json
 import os
 import subprocess
 import sys
@@ -18,10 +19,10 @@ SECRET = "s3cr et'p@ss"
 
 class Redaction(unittest.TestCase):
     CASES = [
-        ("postgresql://qaspa:s3cret@127.0.0.1:5432/qaspa", "postgresql://qaspa:***@127.0.0.1:5432/qaspa"),
-        ("postgresql://onlyuser@db/qaspa", "postgresql://onlyuser@db/qaspa"),
-        ("postgresql://u@h/q?user=a&password=s3cret&sslmode=require", "postgresql://u@h/q?user=a&password=***&sslmode=require"),
-        ("postgresql://u@h/q?PASSWORD=s3cret#f", "postgresql://u@h/q?PASSWORD=***#f"),
+        ("postgresql://qaspa:s3cret@127.0.0.1:5432/qaspa", "postgresql://***@127.0.0.1:5432/qaspa"),
+        ("postgresql://onlyuser@db/qaspa", "postgresql://***@db/qaspa"),
+        ("postgresql://u@h/q?user=a&password=s3cret&sslmode=require", "postgresql://***@h/q?user=a&password=***&sslmode=require"),
+        ("postgresql://u@h/q?PASSWORD=s3cret#f", "postgresql://***@h/q?PASSWORD=***#f"),
         ("host=db sslpassword=k3y passfile=/home/q/.pgpass dbname=qaspa", "host=db sslpassword=*** passfile=*** dbname=qaspa"),
         ("host=db password='s3 cr\\'et' dbname=qaspa", "host=db password=*** dbname=qaspa"),
         ("host=db password = 'a b' user=q", "host=db password = *** user=q"),
@@ -38,6 +39,12 @@ class Redaction(unittest.TestCase):
     def test_idempotent(self):
         for text, expected in self.CASES:
             self.assertEqual(pgconn.redact(expected), expected)
+
+    def test_the_shared_doctor_vectors(self):
+        """docs/product/contracts/doctor.v1/redaction.json: the same rules as the helper's doctor."""
+        vectors = json.loads((HERE.parents[1] / "docs/product/contracts/doctor.v1/redaction.json").read_text())
+        for case in vectors["cases"]:
+            self.assertEqual(pgconn.redact(case["in"]), case["out"], case["in"])
 
     def test_preflight_uses_the_one_redaction(self):
         import preflight
