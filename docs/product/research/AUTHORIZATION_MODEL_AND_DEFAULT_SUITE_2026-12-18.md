@@ -1,5 +1,13 @@
 # Authorization model and default signature suite (18 Dec 2026)
 
+## Owner decision — 20 December 2026 — signature groups deferred
+
+Signature groups are deferred until after MVP. They are not required for the operational Testnet or the first monetary Mainnet. Keep one signature per input, ML-DSA-44 for Testnet and ML-DSA-87 as the Mainnet default, subject to the existing suite and release qualification.
+
+This closes the MVP group choice. It supersedes the 18 December option A below and the group-timing question left open in the [20 December launch decisions, PR #137](https://github.com/qaspa-org/qaspa/pull/137). Keep the existing versioning discipline. This decision introduces no new signing protocol, construction, runtime switch or activation framework. It approves no deployment.
+
+Historical group proposals, estimates and results below remain research. New evidence may justify a separate later owner decision. There is no commitment to implement groups in a future upgrade. The full **1,900–4,000 changed-line estimate** in [the 18 December component table below](#0-revision-later-on-18-dec-2026-minimal-genesis-set-no-policy-language-yet) covers consensus/accounting, wallet, interoperability and tests. It is a planning estimate, not an approved work package or a measured delivery cost.
+
 **Status: research requested by the owner on 2026-12-18. This is not a protocol activation.**
 
 Owner questions behind this document:
@@ -102,7 +110,7 @@ Vault and groups together, with overlap removed: about 4,500–9,500 lines. This
 
 **Note on option C.** Integrators would then have to support two signing formats.
 
-**Owner decision, 18 Dec 2026: option A.** It is recorded in [OPEN_DECISIONS.md](../OPEN_DECISIONS.md#owner-follow-up-18-december-2026--mainnet-authorization-scope-mvp-first).
+**Historical owner decision, 18 Dec 2026: option A, superseded for group timing by the 20 December decision above.** It is recorded in [OPEN_DECISIONS.md](../OPEN_DECISIONS.md#owner-follow-up-18-december-2026--mainnet-authorization-scope-mvp-first).
 
 **Consequence for the default suite.** If the vault is not in genesis, the default suite alone protects every coin at launch. Coins created under it stay under it unless their owners move them. This strengthens the case for ML-DSA-87 at genesis (reliability 7, confidence 6). Launch wallets are software wallets, and Ledger's PQ SDK is experimental until its hardened release planned for 2027, so hardware-wallet support does not block the MVP.
 

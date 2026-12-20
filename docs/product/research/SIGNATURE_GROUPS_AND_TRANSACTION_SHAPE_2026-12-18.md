@@ -1,5 +1,7 @@
 # Signature groups and transaction shape (18 Dec 2026)
 
+**Current owner decision, 20 December 2026.** Signature groups are deferred after MVP and are not required for Testnet or the first Mainnet. Keep one signature per input, ML-DSA-44 for Testnet and ML-DSA-87 as the Mainnet default. The [20 December owner decision](AUTHORIZATION_MODEL_AND_DEFAULT_SUITE_2026-12-18.md#owner-decision--20-december-2026--signature-groups-deferred) closes the MVP choice and preserves versioning without adding a new protocol or switch. The recommendations and measurements below remain historical research. Reconsideration requires a separate later owner decision and creates no future implementation obligation.
+
 **2026-12-18 — owner-requested research, not a protocol activation.**
 
 The owner asked for a deeper look at two ideas from the same-day [decision review](PQ_SUITES_STATE_SCALE_DECISION_REVIEW_2026-12-18.md) §6, including the cryptographic side:
