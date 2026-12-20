@@ -446,7 +446,7 @@ themselves. Run `wait-indexed` and `check` afterwards.
 | indexer `not on the indexed chain`, preflight `5: index belongs to network` | the database was built for another network | use the right database, or rebuild into an empty one |
 | preflight `10: source history starts at ...` / `/ready` `incomplete_history` | the node is pruned past Genesis; a full-history view is impossible from it | use an archive node that retains Genesis, or accept that this view is not served |
 | preflight `5: source does not know the index cursor` | the node lacks the block the index stopped at | let it sync further, or use another same-chain node, or rebuild |
-| preflight `4: PostgreSQL schema N is not M` | the database is older/newer than this bundle | older: back up, then `migrate`; newer: use the matching bundle |
+| preflight `4: PostgreSQL schema N is not M` | the database is older/newer than this bundle | older: the upgrade (PILOT.md: check, prepare, apply; while an operation is open, its `recover`); newer: use the matching bundle |
 
 ## 11. Diagnose stale API/Socket/Explorer views
 

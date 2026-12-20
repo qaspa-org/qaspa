@@ -40,10 +40,20 @@ running() { [ "$(service_state "$1")" = running ]; }
 # command is refused, never queued. The lock is held on fd 9 until this command exits; services never inherit it.
 lifecycle_lock() {
     command -v flock >/dev/null || die "flock (util-linux) is required"
+    local open
+    # Only start and stop run for the upgrade operation itself, under its lock holder (upgrade plan 4.8): the holder
+    # keeps pilot.lock, so they skip flock; configure and reset never do.
+    if [ -n "${QASPA_UPGRADE_OP:-}" ] && { [ "${1:-}" = start ] || [ "${1:-}" = stop ]; }; then
+        if ! open=$(upgrade_open) && [ -f "$QASPA_HOME/upgrades/$QASPA_UPGRADE_OP/state.json" ]; then
+            if [ -z "$(python3.11 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("state") == "RETURNED" or "")' \
+                "$QASPA_HOME/upgrades/$QASPA_UPGRADE_OP/state.json")" ]; then
+                return 0   # the holder of this operation is alive and holds pilot.lock
+            fi
+        fi
+    fi
     exec 9>>"$QASPA_HOME/pilot.lock"
     flock -n 9 || die "another pilot.sh configure/start/stop/reset of $PILOT_INSTANCE is running; nothing changed"
     # an unfinished upgrade operation owns the instance until it is recovered (upgrade plan 4.8)
-    local open
     if open=$(upgrade_open); then
         die "upgrade operation ${open% *} is ${open#* }, not finished; nothing changed. Close it first:" \
             "python3.11 -I -B $QASPA_HOME/upgrades/${open% *}/tool/upgrade.py recover --home $QASPA_HOME ${open% *}"
@@ -115,7 +125,7 @@ configured() { diff <(grep -E '^(KASPAD_HOST_[0-9]+|KASPAD_RPC_ADDRESS)=' "$QASP
 
 cmd_configure() {
     local tmp
-    lifecycle_lock
+    lifecycle_lock configure
     umask 077
     tmp=$(mktemp "$QASPA_HOME/.services.env.XXXXXX")
     { grep -vE '^(KASPAD_HOST_[0-9]+|KASPAD_RPC_ADDRESS)=' "$QASPA_HOME/services.env"; node_lines; } >"$tmp"
@@ -193,7 +203,7 @@ indexer_ready() {
 
 cmd_start() {
     local offset
-    lifecycle_lock
+    lifecycle_lock start
     load_services_env
     configured || die "services.env does not use the pilot node endpoints: run \`pilot.sh configure\`"
     echo "== PostgreSQL"
@@ -236,7 +246,7 @@ cmd_start() {
 }
 
 cmd_stop() {
-    lifecycle_lock
+    lifecycle_lock stop
     stop_service explorer 15 kill   # stateless; see RUNBOOK.md 4.5
     local s
     for s in socket api indexer; do stop_service "$s" 120; done
@@ -340,7 +350,7 @@ cmd_reset() {
     local name=${1:-} typed s keep server client dump target err reset_rc=0
     [ "$name" = "$PILOT_INSTANCE" ] || die "usage: pilot.sh reset $PILOT_INSTANCE (the instance in $PILOT_ENV)"
     # held through the confirmation, the dump and the DDL: no start/configure/stop of this instance can interleave
-    lifecycle_lock
+    lifecycle_lock reset
     require_stopped
     load_services_env
     # The per-home lock and pid checks cover this installation only: the database itself must be unused by anyone else

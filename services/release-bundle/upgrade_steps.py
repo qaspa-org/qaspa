@@ -44,8 +44,10 @@ def boot_id():
 
 
 def proc_start(pid):
+    """Start time of a live process; None when it is gone or a zombie (exited, not yet reaped)."""
     try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return None if fields[0] == "Z" else fields[19]
     except (OSError, IndexError):
         return None
 
@@ -90,6 +92,10 @@ def release_holder(ident):
     if alive(ident):
         os.kill(ident["pid"], signal.SIGTERM)
         for _ in range(50):
+            try:
+                os.waitpid(ident["pid"], os.WNOHANG)   # reaps it when this process started it
+            except ChildProcessError:
+                pass
             if not alive(ident):
                 return
             time.sleep(0.1)

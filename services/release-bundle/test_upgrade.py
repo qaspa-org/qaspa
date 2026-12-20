@@ -302,9 +302,7 @@ class JournalAndRecovery(unittest.TestCase):
         self.assertEqual(upgrade.recover(self.home, self.OP), 0)   # final: nothing changes
         self.assertEqual(upgrade.marker_check(upgrade.operation_states(self.home))["status"], "ok")
 
-    def test_recover_refuses_what_this_release_cannot_recover(self):
-        upgrade.Journal(self.dir, {"op": self.OP, "state": "S4"}).write()
-        self.assertEqual(upgrade.recover(self.home, self.OP), 2)
+    def test_recover_refuses_an_invalid_operation_id(self):
         self.assertEqual(upgrade.recover(self.home, "../x"), 2)
 
     def test_pilot_sh_and_preflight_refuse_while_an_operation_is_open(self):

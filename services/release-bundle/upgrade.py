@@ -7,9 +7,11 @@ This release carries S0 (plan 4.1) and nothing after it:
   Exit 0: every check passed; 1: a check failed; 2: invalid use.
 - `prepare`: the same checks (a foreign session now refuses), then the operation's journal upgrades/<op>/state.json,
   the tool copy, a hot dump, the wheels of both venvs and explorer.next. The services keep running. It ends in
-  PREPARED; S1-S7 (stop, copy, migrate, switch) come with a later release. Exit 1: refused, nothing written; 3: failed
-  with an open operation.
-- `recover <op>`: closes an operation that ended in S0 (plan 4.2): ABORTED, the dump and the journal kept.
+  PREPARED. Exit 1: refused, nothing written; 3: failed with an open operation.
+- `apply <op>`: S1-S7 of a PREPARED operation (upgrade_run.py); any failure before DONE returns to the previous
+  release.
+- `recover <op>`: an operation that ended in S0 becomes ABORTED (the dump and the journal kept); any later one returns
+  to the previous release: RESTORED, RESTORED_STOPPED or RESTORE_INCOMPLETE (plan 4.2, 4.6).
 
     python3.11 -I -B <candidate>/services/release-bundle/upgrade.py check --home "$QASPA_HOME" --candidate <candidate>
 """
@@ -397,8 +399,8 @@ def run_check(home, candidate, strict=False, facts=None):
 
 # --- S0 with writes: prepare, and recovery of an operation that ended in S0 (plan 4.1, 4.2, 4.9, 4.10, 5, 6) -------
 
-S0_STATES = {"S0", "PREPARED"}   # PREPARED: S0 done; S1-S7 (stop, copy, migrate, switch) are not in this release
-TOOL_FILES = ("upgrade.py", "upgrade_steps.py", "holder.py", "pgconn.py", "ops.sh")
+S0_STATES = {"S0", "PREPARED"}   # PREPARED: S0 done, nothing stopped; apply goes on from here
+TOOL_FILES = ("upgrade.py", "upgrade_run.py", "upgrade_steps.py", "holder.py", "pgconn.py", "ops.sh")
 IDENTITY_KEYS = ("network_name", "history_start_hash", "history_from_genesis", "vspc_last_start_hash")
 EXIT_REFUSED, EXIT_OPEN = 1, 3   # refused before anything was written; failed with an open operation (run recover)
 
@@ -609,9 +611,8 @@ def prepare(home, candidate):
               f"{tool if tool.exists() else Path(__file__).resolve()} recover --home {home} {op}")
         return EXIT_OPEN
     journal.state("PREPARED")
-    print(f"UPGRADE_PREPARE=DONE {op}: dump {journal.record['dump']['path']}; wheels and explorer.next ready. Stopping, "
-          "the database copy and the migration (S1-S7) are not in this release: close the operation with "
-          f"python3.11 -I -B {directory}/tool/upgrade.py recover --home {home} {op}")
+    print(f"UPGRADE_PREPARE=DONE {op}: dump {journal.record['dump']['path']}; wheels and explorer.next ready. "
+          f"Next: python3.11 -I -B {directory}/tool/upgrade.py apply --home {home} {op} (or recover to abandon it)")
     return 0
 
 
@@ -648,8 +649,8 @@ def recover(home, op):
         print(f"UPGRADE_RECOVER={state} {op}: already final; nothing changed")
         return 0
     if state not in S0_STATES:
-        print(f"upgrade.py: operation {op} is {state}; recovery after S0 is not in this release", file=sys.stderr)
-        return 2
+        import upgrade_run
+        return upgrade_run.recover(home, op)
     kill_children(journal)
     journal.mark("recover", "intent")
     for path in (home / "bundle.next", home / "explorer.next", directory / "wheels"):
@@ -673,7 +674,10 @@ def main(argv=None):
     p = sub.add_parser("prepare", help="S0: the checks (foreign sessions refuse), then journal, dump, wheels, explorer.next")
     p.add_argument("--home", required=True, type=Path)
     p.add_argument("--candidate", required=True, type=Path, help="$QASPA_HOME/bundle.next, verified")
-    r = sub.add_parser("recover", help="close an operation that ended in S0 (ABORTED)")
+    a = sub.add_parser("apply", help="S1-S7 of a PREPARED operation; any failure returns to the previous release")
+    a.add_argument("--home", required=True, type=Path)
+    a.add_argument("op")
+    r = sub.add_parser("recover", help="return an unfinished operation to the previous release (S0: ABORTED)")
     r.add_argument("--home", required=True, type=Path)
     r.add_argument("op")
     args = parser.parse_args(argv)
@@ -684,6 +688,12 @@ def main(argv=None):
         return prepare(args.home.resolve(), args.candidate.resolve())
     if args.command == "recover":
         return recover(args.home.resolve(), args.op)
+    if args.command == "apply":
+        if not re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f]{8}", args.op):
+            print(f"upgrade.py: {args.op!r} is not an operation id", file=sys.stderr)
+            return 2
+        import upgrade_run
+        return upgrade_run.apply(args.home.resolve(), args.op)
     results = run_check(args.home.resolve(), args.candidate.resolve())
     failed = [r for r in results if r["status"] == "fail"]
     if args.json:

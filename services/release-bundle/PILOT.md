@@ -325,8 +325,9 @@ isolated database (RUNBOOK.md §7) and make it the live one (RUNBOOK.md §8). Ne
 never run an older bundle against a newer schema: a schema downgrade is unsupported (RUNBOOK.md §15).
 
 **Upgrade across a schema change: the check.** A candidate with a newer `db_schema.version` cannot use the update
-above. The upgrade command (docs/product/execution/SERVICES_UPGRADE_TECH_PLAN.md) is not complete yet. Its first step
-is available: `upgrade.py check` judges every condition the upgrade checks before it stops anything (plan §4.1 S0),
+above. It needs the upgrade (docs/product/execution/SERVICES_UPGRADE_TECH_PLAN.md) in three steps: `check`, `prepare`,
+`apply`. Rollback after DONE (`--rollback`) and removal of the kept copies (`--cleanup`) are not available yet. The
+first step, `upgrade.py check`, judges every condition the upgrade checks before it stops anything (plan §4.1 S0),
 and it changes nothing. Run it ahead of a maintenance window, as the services user. It verifies the candidate with the
 installed bundle's `verify_bundle` and runs the candidate's own `upgrade.py` from that verified extraction, then
 removes the extraction. Each line is `OK`, `WARN` or `FAIL`, followed by `UPGRADE_CHECK=OK` or `UPGRADE_CHECK=FAIL`.
@@ -374,10 +375,9 @@ database now refuses too. It then writes the operation; the Services keep runnin
 - the wheels of both venvs, the only network step;
 - `explorer.next`, prepared with `npm ci`.
 
-It ends in `PREPARED`. This release does not stop, copy, migrate or switch anything (plan S1-S7). Until the operation
-is closed, `pilot.sh configure/start/stop/reset` and preflight refuse and print the command that closes it. Closing it
-with `recover` gives `ABORTED`: it removes `bundle.next`, `explorer.next` and the wheels and keeps the dump and the
-journal. Exit codes of `prepare`:
+It ends in `PREPARED`. Until the operation is finished or recovered, `pilot.sh configure/start/stop/reset` and
+preflight refuse and print the command that closes it. `recover` of a `PREPARED` operation gives `ABORTED`: it removes
+`bundle.next`, `explorer.next` and the wheels and keeps the dump and the journal. Exit codes of `prepare`:
 - `1`: refused before anything was written; the step then removes `bundle.next`;
 - `3`: failed with an open operation; run the printed `recover`.
 
@@ -391,6 +391,31 @@ python3.11 -I -B "$QASPA_HOME/bundle.next/services/release-bundle/upgrade.py" pr
     --candidate "$QASPA_HOME/bundle.next" || rc=$?
 if [ "$rc" = 1 ]; then chmod -R u+w "$QASPA_HOME/bundle.next"; rm -rf "$QASPA_HOME/bundle.next"; fi
 exit "$rc" )
+```
+
+**Upgrade: apply.** Stop the external readers declared in `upgrade.readers` first. `upgrade.py apply <op>` then runs
+S1 to S7 of plan §4.1, journaling each step. Nodes and miners keep running.
+- S1: a lock holder takes `pilot.lock`, so no `pilot.sh` of any version can start, stop or reset the instance; the
+  Services stop; no other session may remain on the database.
+- S2: fingerprint, properties, identity and cursor of the database.
+- S3: a closed, marked copy `<database>__prev_<op>`.
+- S4: the candidate's `api migrate` on the live database, holding the writer lock, with `lock_timeout` 10 s and
+  `statement_timeout` from the migration's measurement. Then the applied migrations and the fingerprint are checked.
+- S5: bundle, Explorer and venvs exchanged (`*.prev-<op>` kept), and `bundle.installed`.
+- S6, S7: the candidate's `pilot.sh start`, its status, the same identity and a cursor at or past S2's. Then `DONE`.
+
+Any failure before `DONE` returns by itself to the previous release (`recover`), and so does running `recover` after a
+crash or a reboot. `recover` restores the copy as the live database with its recorded properties, keeping the
+migrated one as `__failed_<op>`, switches the files back and starts the previous release. The result is `RESTORED`,
+`RESTORED_STOPPED` (database and files restored, start not ready; see `upgrades/<op>/RECOVERY.txt`) or
+`RESTORE_INCOMPLETE` (something would not stop; the lock stays; run `recover` again). Once the migration has begun,
+`recover` first checks that the nodes still hold the history after the copy's cursor. If they do not, it refuses
+before renaming anything: only the forward path remains (plan §4.3). After `DONE`, start the external readers with
+binaries that support the new schema.
+
+<!-- step: upgrade-apply -->
+```bash
+python3.11 -I -B "$QASPA_HOME/upgrades/$UPGRADE_OP/tool/upgrade.py" apply --home "$QASPA_HOME" "$UPGRADE_OP"
 ```
 
 <!-- step: upgrade-recover -->
