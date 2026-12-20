@@ -3,6 +3,7 @@ package kaspad
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -431,15 +432,13 @@ func (c *Client) GetVerifiedNetworkHashRate(ctx context.Context, network, genesi
 		if err := stream.Send(msg); err != nil { return nil, err }
 		return stream.Recv()
 	}
-	gen, err := request(&protowire.KaspadMessage{Payload: &protowire.KaspadMessage_GetBlockRequest{
-		GetBlockRequest: &protowire.GetBlockRequestMessage{Hash: genesis, IncludeTransactions: false},
-	}})
+	server, err := request(serverInfoRequest())
 	if err != nil { return 0, err }
 	dag, err := request(&protowire.KaspadMessage{Payload: &protowire.KaspadMessage_GetBlockDagInfoRequest{
 		GetBlockDagInfoRequest: &protowire.GetBlockDagInfoRequestMessage{},
 	}})
 	if err != nil { return 0, err }
-	if _, err := verifiedNodeDAA(dag.GetGetBlockDagInfoResponse(), gen.GetGetBlockResponse(), network, genesis); err != nil { return 0, err }
+	if _, err := verifiedNodeDAA(dag.GetGetBlockDagInfoResponse(), server.GetGetServerInfoResponse(), network, genesis); err != nil { return 0, err }
 	resp, err := request(networkHashRateRequest(windowSize))
 	if err != nil { return 0, err }
 	return parseNetworkHashRate(resp)
@@ -489,11 +488,7 @@ func (c *Client) GetVerifiedVirtualDAAScore(ctx context.Context, network, genesi
 	if network == "" || genesis == "" || epoch == 0 || c.ConnectionEpoch() != epoch {
 		return 0, fmt.Errorf("node identity unavailable")
 	}
-	resp, err := c.send(ctx, &protowire.KaspadMessage{
-		Payload: &protowire.KaspadMessage_GetBlockRequest{
-			GetBlockRequest: &protowire.GetBlockRequestMessage{Hash: genesis, IncludeTransactions: false},
-		},
-	})
+	resp, err := c.send(ctx, serverInfoRequest())
 	if err != nil {
 		return 0, err
 	}
@@ -504,18 +499,29 @@ func (c *Client) GetVerifiedVirtualDAAScore(ctx context.Context, network, genesi
 	if c.ConnectionEpoch() != epoch {
 		return 0, fmt.Errorf("node connection changed during verification")
 	}
-	return verifiedNodeDAA(info, resp.GetGetBlockResponse(), network, genesis)
+	return verifiedNodeDAA(info, resp.GetGetServerInfoResponse(), network, genesis)
 }
 
-func verifiedNodeDAA(info *protowire.GetBlockDagInfoResponseMessage, genesisResponse *protowire.GetBlockResponseMessage, network, genesis string) (uint64, error) {
+func serverInfoRequest() *protowire.KaspadMessage {
+	return &protowire.KaspadMessage{Payload: &protowire.KaspadMessage_GetServerInfoRequest{
+		GetServerInfoRequest: &protowire.GetServerInfoRequestMessage{},
+	}}
+}
+
+// verifiedNodeDAA accepts the node's virtual DAA score only when the node reports the configured network and, in
+// getServerInfo, a PQ identity whose Genesis is the configured one under the payment contract this API serves. That
+// identity is the node's configuration and survives pruning; the Genesis block itself does not on a non-archival node
+// (#131). The chain id must be present but is not compared: the API is configured with the Genesis only, and the
+// indexer and preflight compare the chain id against the bundle profile.
+func verifiedNodeDAA(info *protowire.GetBlockDagInfoResponseMessage, server *protowire.GetServerInfoResponseMessage, network, genesis string) (uint64, error) {
 	if network == "" || genesis == "" || info == nil || info.Error != nil || info.NetworkName != network {
 		return 0, fmt.Errorf("node network identity mismatch")
 	}
-	if genesisResponse == nil || genesisResponse.Error != nil || genesisResponse.Block == nil {
-		return 0, fmt.Errorf("expected genesis unavailable")
+	if server == nil || server.Error != nil || server.PqChainId == nil || *server.PqChainId == "" || server.GenesisHash == nil ||
+		server.PqPaymentVersion == nil {
+		return 0, fmt.Errorf("node reports no PQ chain identity")
 	}
-	block := genesisResponse.Block
-	if block.Header == nil || len(block.Header.Parents) != 0 || block.VerboseData == nil || block.VerboseData.Hash != genesis {
+	if !strings.EqualFold(*server.GenesisHash, genesis) || *server.PqPaymentVersion != 1 {
 		return 0, fmt.Errorf("node genesis identity mismatch")
 	}
 	return info.VirtualDaaScore, nil

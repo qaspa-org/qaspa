@@ -503,7 +503,8 @@ fn reservation_alive(p: &BTreeMap<String, String>) -> bool {
 /// and also while the host lock is held: between persisting the reservation and `systemd-run` returning, the
 /// dispatcher holds the lock and the worker unit does not exist yet (review 4900754865). Only a free lock with no
 /// live worker unit means the reservation was lost; a genuine dispatch failure is closed by the dispatcher itself. A
-/// lock state that cannot be observed (`None`, an unprivileged view of the root-only lock) is no evidence of loss.
+/// lock state that cannot be observed (`None`, an unprivileged view of the root-only lock) is no evidence of loss for a
+/// reservation; an operation its dispatched worker has taken is then judged by that worker unit.
 fn reconcile(store: &mut Store, worker_active: Option<bool>, boot: &str, unit_alive: impl Fn(&str) -> bool) -> bool {
     let mut changed = false;
     for op in store.recent.iter_mut().filter(|op| op.state == "pending") {
@@ -512,7 +513,12 @@ fn reconcile(store: &mut Store, worker_active: Option<bool>, boot: &str, unit_al
         } else if op.submitted {
             worker_active == Some(false) && !op.worker_unit.as_deref().is_some_and(&unit_alive)
         } else {
-            worker_active == Some(false)
+            match worker_active {
+                Some(active) => !active,
+                // An unprivileged view cannot see the root-only lock. A dispatched operation its worker has taken runs
+                // inside that worker unit, which anyone can observe: the unit observed ended is the same evidence.
+                None => op.worker_unit.as_deref().is_some_and(|unit| !unit_alive(unit)),
+            }
         };
         if gone {
             op.state = "uncertain".into();
@@ -1588,6 +1594,35 @@ mod tests {
         let mut store = Store { schema: String::new(), recent: vec![reserved] };
         assert!(reconcile(&mut store, Some(false), "boot-a", |_| false));
         assert_eq!(store.recent[0].state, "uncertain");
+    }
+
+    /// Run 50551623479 (step 5): since the host lock is root-only, an unprivileged `op --id` cannot see it. A taken
+    /// operation whose worker unit was killed must still become uncertain for that view, as it does for root; one whose
+    /// worker unit lives, or cannot be observed, stays pending, and an operation without a worker unit (run in the
+    /// caller's own process) gives no evidence without the lock.
+    #[test]
+    fn an_unprivileged_view_judges_a_taken_operation_by_its_worker_unit() {
+        let taken = |unit: Option<&str>| {
+            let mut op = op("op-00000008", "boot-a");
+            op.worker_unit = unit.map(String::from);
+            Store { schema: String::new(), recent: vec![op] }
+        };
+        let unit = Some("qaspa-operator-op-op-00000008.service");
+        let mut killed = taken(unit);
+        assert!(reconcile(&mut killed, None, "boot-a", |_| false));
+        assert_eq!(killed.recent[0].state, "uncertain");
+        assert_eq!(exit_for(&killed.recent[0]), 5);
+        let mut running = taken(unit);
+        assert!(!reconcile(&mut running, None, "boot-a", |_| true));
+        let mut unobservable = taken(unit);
+        let failed_show = |_: &str| observed_alive(Err("systemctl show: timed out".into()));
+        assert!(!reconcile(&mut unobservable, None, "boot-a", failed_show));
+        let mut in_process = taken(None);
+        assert!(!reconcile(&mut in_process, None, "boot-a", |_| false));
+        assert_eq!(in_process.recent[0].state, "pending");
+        // The privileged view still decides by the lock alone.
+        let mut held = taken(unit);
+        assert!(!reconcile(&mut held, Some(true), "boot-a", |_| false));
     }
 
     /// Review of the readable host lock (CWE-732): the lock is created root-only, an existing readable one is narrowed
