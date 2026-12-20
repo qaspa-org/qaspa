@@ -1059,6 +1059,10 @@ impl Wallet {
 
     /// Stops the given accounts, or every active account when `ids` is `None`. The caller holds the wallet guard and
     /// passes it as proof; it is not taken again here because the mutex is not reentrant (#113).
+    ///
+    /// The accounts are stopped concurrently, so when one `stop()` fails the others have already stopped. The
+    /// `AccountDeactivation` event then names exactly the accounts that are no longer active, and the first error is
+    /// returned (#128).
     pub async fn deactivate_accounts(self: &Arc<Wallet>, ids: Option<&[AccountId]>, _guard: &WalletGuard<'_>) -> Result<()> {
         let (ids, futures) = if let Some(ids) = ids {
             let accounts =
@@ -1068,10 +1072,18 @@ impl Wallet {
             self.active_accounts().collect().iter().map(|account| (account.id(), account.clone().stop())).unzip()
         };
 
-        join_all(futures).await.into_iter().collect::<Result<Vec<_>>>()?;
-        self.notify(Events::AccountDeactivation { ids }).await?;
+        let Some(err) = join_all(futures).await.into_iter().find_map(Result::err) else {
+            self.notify(Events::AccountDeactivation { ids }).await?;
+            return Ok(());
+        };
 
-        Ok(())
+        let stopped = ids.into_iter().filter(|id| self.active_accounts().get(id).is_none()).collect::<Vec<_>>();
+        if !stopped.is_empty()
+            && let Err(notify_err) = self.notify(Events::AccountDeactivation { ids: stopped }).await
+        {
+            log_error!("deactivate_accounts: the AccountDeactivation event for the stopped accounts was not sent: {notify_err}");
+        }
+        Err(err)
     }
 
     pub async fn account_descriptors(self: Arc<Self>, _guard: &WalletGuard<'_>) -> Result<Vec<AccountDescriptor>> {

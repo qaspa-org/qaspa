@@ -76,12 +76,19 @@ async fn deactivating_listed_accounts_returns_and_releases_the_guard() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deactivating_all_accounts_returns_and_releases_the_guard() {
     let (wallet, first, second) = wallet_with_two_active_accounts().await;
+    let events = wallet.multiplexer().channel();
 
     tokio::time::timeout(LIMIT, wallet.clone().accounts_deactivate(None))
         .await
         .expect("AccountsDeactivate returns")
         .expect("deactivate");
     assert!(wallet.active_accounts().get(&first).is_none() && wallet.active_accounts().get(&second).is_none(), "nothing is active");
+    let mut reported = deactivation_events(&events);
+    assert_eq!(reported.len(), 1, "exactly one AccountDeactivation event: {reported:?}");
+    reported[0].sort();
+    let mut expected = vec![first, second];
+    expected.sort();
+    assert_eq!(reported[0], expected, "the event names both accounts");
 
     guard_is_free(&wallet).await;
 }
@@ -99,4 +106,112 @@ async fn a_refused_deactivation_releases_the_guard() {
     assert!(matches!(err, Error::AccountNotFound(id) if id == first), "{err}");
 
     guard_is_free(&wallet).await;
+}
+
+/// Stands in for an active account whose `stop()` fails before it disconnects, so it stays in the active map.
+struct FailsToStop {
+    inner: Arc<crate::account::Inner>,
+}
+
+impl FailsToStop {
+    /// Replaces the active account `id` with a double that shares its id.
+    fn replace(wallet: &Arc<Wallet>, id: &AccountId) {
+        let real = wallet.active_accounts().get(id).expect("active");
+        let inner = Arc::new(crate::account::Inner::new(wallet, *id, *real.storage_key(), Default::default()));
+        wallet.active_accounts().insert(Arc::new(FailsToStop { inner }));
+    }
+}
+
+#[async_trait]
+impl Account for FailsToStop {
+    fn inner(&self) -> &Arc<crate::account::Inner> {
+        &self.inner
+    }
+
+    fn account_kind(&self) -> AccountKind {
+        "test-fails-to-stop".into()
+    }
+
+    fn as_dyn_arc(self: Arc<Self>) -> Arc<dyn Account> {
+        self
+    }
+
+    fn sig_op_count(&self) -> u8 {
+        unreachable!()
+    }
+
+    fn minimum_signatures(&self) -> u16 {
+        unreachable!()
+    }
+
+    fn receive_address(&self) -> Result<Address> {
+        Err(Error::NotImplemented)
+    }
+
+    fn change_address(&self) -> Result<Address> {
+        Err(Error::NotImplemented)
+    }
+
+    fn to_storage(&self) -> Result<AccountStorage> {
+        Err(Error::NotImplemented)
+    }
+
+    fn metadata(&self) -> Result<Option<AccountMetadata>> {
+        Err(Error::NotImplemented)
+    }
+
+    fn descriptor(&self) -> Result<AccountDescriptor> {
+        Err(Error::NotImplemented)
+    }
+
+    async fn stop(self: Arc<Self>) -> Result<()> {
+        Err(Error::Custom("stop failed (test)".into()))
+    }
+}
+
+/// The ids of every `AccountDeactivation` event already delivered to `events`.
+fn deactivation_events(events: &workflow_core::channel::MultiplexerChannel<Box<Events>>) -> Vec<Vec<AccountId>> {
+    let mut seen = Vec::new();
+    while let Ok(event) = events.receiver.try_recv() {
+        if let Events::AccountDeactivation { ids } = *event {
+            seen.push(ids);
+        }
+    }
+    seen
+}
+
+/// #128: one of two accounts fails to stop. The caller gets that error, the other account is stopped, and the
+/// `AccountDeactivation` event names exactly the stopped one, both for an explicit list and for "every active account".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_stop_still_reports_the_accounts_that_stopped() {
+    for explicit in [true, false] {
+        let (wallet, first, second) = wallet_with_two_active_accounts().await;
+        FailsToStop::replace(&wallet, &second);
+        let events = wallet.multiplexer().channel();
+
+        let ids = explicit.then(|| vec![first, second]);
+        let err = tokio::time::timeout(LIMIT, wallet.clone().accounts_deactivate(ids))
+            .await
+            .expect("returns")
+            .expect_err("the failed stop reaches the caller");
+        assert!(err.to_string().contains("stop failed (test)"), "explicit={explicit}: {err}");
+        assert!(wallet.active_accounts().get(&first).is_none(), "explicit={explicit}: the other account is stopped");
+        assert!(wallet.active_accounts().get(&second).is_some(), "explicit={explicit}: the failed account is still active");
+        assert_eq!(deactivation_events(&events), vec![vec![first]], "explicit={explicit}: one event naming the stopped account");
+
+        guard_is_free(&wallet).await;
+    }
+}
+
+/// When every stop fails nothing changed state, so no `AccountDeactivation` event is sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_event_when_no_account_stopped() {
+    let (wallet, first, second) = wallet_with_two_active_accounts().await;
+    FailsToStop::replace(&wallet, &first);
+    FailsToStop::replace(&wallet, &second);
+    let events = wallet.multiplexer().channel();
+
+    tokio::time::timeout(LIMIT, wallet.clone().accounts_deactivate(None)).await.expect("returns").expect_err("both stops fail");
+    assert!(wallet.active_accounts().get(&first).is_some() && wallet.active_accounts().get(&second).is_some(), "both stay active");
+    assert!(deactivation_events(&events).is_empty(), "no account stopped, so no event");
 }
