@@ -72,6 +72,8 @@ The target intentionally fits an MVP proof instead of chasing a maximum TPS head
 
 **Working Mainnet baseline, 20 December 2026.** Use [D07](DECISION_REGISTER.md#d07--monetary-parameters-and-all-reward-paths) for the selected formula, nominal periods and remaining review.
 
+The [issuance and launch review](research/MAINNET_ISSUANCE_AND_SLOW_START_2026-12-20.md) explains the trade-offs, compares four networks and shows when a one-month ramp can increase concentration. It recommends starting at the regular rate, subject to the open D07 decision.
+
 **Earlier comparison retained for provenance, not the selected baseline.** Normalize each candidate to its eventual issuance. The table measures cumulative subsidy, excluding fees. Changing denominations alone changes none of these percentages.
 
 | Illustrative schedule | Year 1 | Year 4 | Year 10 | Year 20 | Year 40 | Year 80 |
