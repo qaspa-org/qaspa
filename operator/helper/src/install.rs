@@ -176,11 +176,23 @@ fn dir_has_entries(path: &Path) -> bool {
 /// What already exists on the host: `Ok(Some(record))` for our instance, `Ok(None)` for a clean host,
 /// `Err(list)` for anything foreign. Same owner or same path does not make an installation ours.
 pub fn inspect_host(config: &Config) -> Result<Option<Value>, Vec<String>> {
+    inspect_host_with(config, observe::unit_properties(&config.unit))
+}
+
+/// `inspect_host` on given unit properties. A unit that cannot be observed is no evidence that it is absent (#127): the
+/// host is reported as unrecognised, so install, update and Bridge setup refuse instead of going ahead.
+fn inspect_host_with(config: &Config, unit: Result<BTreeMap<String, String>, String>) -> Result<Option<Value>, Vec<String>> {
     let mut foreign = Vec::new();
     let record = read_record(&config.state_dir).ok();
     let id = record.as_ref().and_then(|r| r["id"].as_str().map(str::to_owned));
     let marker = fs::read_to_string(config.appdir.join(MARKER)).ok().map(|s| s.trim().to_owned());
-    let loaded = observe::unit_properties(&config.unit).ok().filter(|p| p.get("LoadState").is_some_and(|s| s == "loaded"));
+    let loaded = match unit {
+        Ok(props) => Some(props).filter(|p| p.get("LoadState").is_some_and(|s| s == "loaded")),
+        Err(e) => {
+            foreign.push(format!("unit {} cannot be observed ({e}), so its owner is not known", config.unit));
+            None
+        }
+    };
     if let Some(props) = &loaded
         && props.get("FragmentPath").is_some_and(|p| Path::new(p) != unit_path(config))
     {
@@ -757,19 +769,34 @@ pub fn running_view(service: &Value, recorded: &Value) -> Value {
     run
 }
 
-pub(crate) fn listening_ports() -> Vec<u16> {
+/// TCP ports in LISTEN on this host. A table that cannot be read is an error, never "no ports in use" (#127). Only a
+/// missing `/proc/net/tcp6` is empty: the kernel has no IPv6.
+pub(crate) fn listening_ports() -> Result<Vec<u16>, String> {
+    listening_ports_in(Path::new("/proc/net/tcp"), Path::new("/proc/net/tcp6"))
+}
+
+fn listening_ports_in(tcp: &Path, tcp6: &Path) -> Result<Vec<u16>, String> {
+    let unreadable = |path: &Path, e: std::io::Error| format!("the port table {} cannot be read: {e}", path.display());
+    let mut text = fs::read_to_string(tcp).map_err(|e| unreadable(tcp, e))?;
+    match fs::read_to_string(tcp6) {
+        Ok(more) => text.extend(more.lines().skip(1).map(|l| format!("\n{l}"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(unreadable(tcp6, e)),
+    }
+    let mut lines = text.lines();
+    if !lines.next().is_some_and(|header| header.trim_start().starts_with("sl")) {
+        return Err(format!("the port table {} has no header", tcp.display()));
+    }
     let mut ports = Vec::new();
-    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        for line in fs::read_to_string(table).unwrap_or_default().lines().skip(1) {
-            let cols: Vec<&str> = line.split_whitespace().collect();
-            if cols.get(3) == Some(&"0A")
-                && let Some(port) = cols.get(1).and_then(|a| a.rsplit(':').next()).and_then(|p| u16::from_str_radix(p, 16).ok())
-            {
-                ports.push(port);
-            }
+    for line in lines {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.get(3) == Some(&"0A")
+            && let Some(port) = cols.get(1).and_then(|a| a.rsplit(':').next()).and_then(|p| u16::from_str_radix(p, 16).ok())
+        {
+            ports.push(port);
         }
     }
-    ports
+    Ok(ports)
 }
 
 fn available_bytes(mut path: &Path) -> Option<u64> {
@@ -783,8 +810,13 @@ fn available_bytes(mut path: &Path) -> Option<u64> {
 fn preflight(config: &Config, art: &Artifact, unit_running: bool) -> Vec<String> {
     let mut problems = Vec::new();
     if !unit_running {
-        for port in listening_ports().into_iter().filter(|p| NODE_PORTS.contains(p)) {
-            problems.push(format!("port {port} is already in use by another process"));
+        match listening_ports() {
+            Ok(ports) => {
+                for port in ports.into_iter().filter(|p| NODE_PORTS.contains(p)) {
+                    problems.push(format!("port {port} is already in use by another process"));
+                }
+            }
+            Err(e) => problems.push(format!("{e}; whether the node ports are free is not known")),
         }
     }
     if available_bytes(&config.appdir).is_none_or(|b| b < MIN_DATA_BYTES) {
@@ -1263,6 +1295,72 @@ mod tests {
     const NOW: &str = "boot-now";
     use super::*;
 
+    /// What `systemctl show` reports for a unit that does not exist.
+    fn absent_unit() -> BTreeMap<String, String> {
+        BTreeMap::from([("LoadState".to_owned(), "not-found".to_owned())])
+    }
+
+    /// #127: an unobservable unit is not an absent one. On an otherwise clean host the inspection refuses.
+    #[test]
+    fn an_unobservable_unit_is_not_a_clean_host() {
+        let dir = std::env::temp_dir().join(format!("qaspa-op-unobservable-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("state")).unwrap();
+        let mut config = test_config(&dir.join("state"));
+        config.appdir = dir.join("node");
+        config.unit = "qaspa-operator-test-absent.service".into();
+        if [OPERATOR_CONFIG, settings::NODE_ENV, HELPER_LINK, COCKPIT_DIR].iter().any(|p| fs::symlink_metadata(p).is_ok())
+            || unit_path(&config).exists()
+        {
+            eprintln!("skipped: this host has an installation");
+            return;
+        }
+        assert!(matches!(inspect_host_with(&config, Ok(absent_unit())), Ok(None)), "an absent unit on a clean host");
+        let foreign = inspect_host_with(&config, Err("systemctl show: timed out after 5000 ms".into())).unwrap_err();
+        assert_eq!(foreign.len(), 1, "{foreign:?}");
+        assert!(foreign[0].contains("cannot be observed") && foreign[0].contains("timed out"), "{foreign:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn port_table(dir: &Path, name: &str, rows: &[&str]) -> PathBuf {
+        let path = dir.join(name);
+        let mut text = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n".to_owned();
+        for row in rows {
+            text.push_str(row);
+            text.push('\n');
+        }
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// #127: the port reader returns what is listening, an empty list only for a table with no listener, and an error for
+    /// a table it cannot read.
+    #[test]
+    fn the_port_reader_reports_errors_and_empty_tables() {
+        let dir = std::env::temp_dir().join(format!("qaspa-op-ports-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let listen = "   0: 00000000:40E2 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1 0 100 0 0 10 0";
+        let established =
+            "   1: 0100007F:40E2 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1000        0 2 1 0 20 4 30 10 -1";
+        let listen6 = "   0: 00000000000000000000000000000000:42D2 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 3 1 0 100 0 0 10 0";
+        let tcp = port_table(&dir, "tcp", &[listen, established]);
+        let tcp6 = port_table(&dir, "tcp6", &[listen6]);
+        assert_eq!(listening_ports_in(&tcp, &tcp6), Ok(vec![0x40E2, 0x42D2]));
+        // no IPv6 in the kernel: only the IPv4 table
+        assert_eq!(listening_ports_in(&tcp, &dir.join("absent6")), Ok(vec![0x40E2]));
+        // tables with no listener: empty, and that is a real answer
+        let quiet = port_table(&dir, "quiet", &[established]);
+        let quiet6 = port_table(&dir, "quiet6", &[]);
+        assert_eq!(listening_ports_in(&quiet, &quiet6), Ok(vec![]));
+        // the IPv4 table missing, a table that is a directory, an empty file: errors, never "no ports in use"
+        assert!(listening_ports_in(&dir.join("absent"), &tcp6).unwrap_err().contains("cannot be read"));
+        assert!(listening_ports_in(&tcp, &dir).unwrap_err().contains("cannot be read"));
+        fs::write(dir.join("empty"), "").unwrap();
+        assert!(listening_ports_in(&dir.join("empty"), &tcp6).unwrap_err().contains("no header"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn node_bin_sums_use_the_pilot_format() {
         let sums = NODE_BIN_FILES.iter().map(|(_, p)| (p.to_string(), "a".repeat(64))).collect();
@@ -1589,12 +1687,12 @@ mod tests {
         let mut record = new_record(&config, &art('a', '1', 6));
         save_record(&config, &mut record, "placed").unwrap();
         // The empty mountpoint passes inspect_host (recovery admission) at every stage ...
-        assert!(matches!(inspect_host(&config), Ok(Some(_))));
+        assert!(matches!(inspect_host_with(&config, Ok(absent_unit())), Ok(Some(_))));
         // ... and an interrupted first install may still resume onto it.
         assert!(completed_data(&config, Some(&record)).is_ok());
         assert!(completed_data(&config, None).is_ok());
         save_record(&config, &mut record, "final").unwrap();
-        assert!(matches!(inspect_host(&config), Ok(Some(_))));
+        assert!(matches!(inspect_host_with(&config, Ok(absent_unit())), Ok(Some(_))));
         let refused = completed_data(&config, Some(&record)).unwrap_err();
         assert!(refused.contains("no marker") && refused.contains("complete"), "{refused}");
         assert!(dir_has_entries(&dir.join("state")) && !dir_has_entries(&config.appdir), "nothing written");
@@ -1639,7 +1737,7 @@ mod tests {
         save_record(&config, &mut record, "final").unwrap();
         fs::write(config.appdir.join(MARKER), format!("{id}\n")).unwrap();
         // Install's recovery admission accepts this host (record and data marker, no unit file yet) ...
-        assert!(matches!(inspect_host(&config), Ok(Some(_))), "inspect_host keeps its recovery semantics");
+        assert!(matches!(inspect_host_with(&config, Ok(absent_unit())), Ok(Some(_))), "inspect_host keeps its recovery semantics");
         // ... but a node mutation needs the unit too: it is missing here, so it is refused and points to install.
         let missing = node_owned(&config).unwrap_err();
         assert!(missing.contains("not verifiably") && missing.contains("missing or unreadable"), "{missing}");

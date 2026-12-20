@@ -331,7 +331,9 @@ function renderBridge(b) {
     }
     const own = b.ownership;
     const foreign = own && typeof own === "object" ? own.foreign : null;
-    setText("bridge-ownership", own === "owned" ? "owned by this installation" : own === "not_set_up" ? "not set up" : `FOREIGN: ${foreign}`);
+    const unknown = own && typeof own === "object" ? own.unavailable : null;
+    setText("bridge-ownership", own === "owned" ? "owned by this installation" : own === "not_set_up" ? "not set up"
+        : unknown ? `UNKNOWN: ${unknown}` : `FOREIGN: ${foreign}`);
     const svc = b.service || {};
     if (own === "not_set_up")
         setBadge("bridge-state", "not set up", "warn");

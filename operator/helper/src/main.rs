@@ -1552,6 +1552,7 @@ mod tests {
     /// before it is taken, and a lock file that cannot be opened is an unknown, not a free, lock.
     #[test]
     fn the_host_lock_is_root_only_and_an_unobservable_lock_is_unknown() {
+        let _serial = observe::PROCESS_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("qaspa-operator-lock-mode-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
