@@ -1876,9 +1876,9 @@ fn format_hashrate(ghs: f64) -> String {
 // Trait for kaspa API operations
 #[async_trait::async_trait]
 pub trait KaspaApiTrait: Send + Sync {
-    /// Whether this instance is bound to the explicitly configured PQ profile.
-    fn requires_pq_payout(&self) -> bool {
-        false
+    /// The locally trusted profile controls payout interpretation, independently of node advertisement.
+    fn pq_payout_profile(&self) -> Option<kaspa_consensus_core::config::params::PqProfile> {
+        None
     }
 
     async fn get_block_template(

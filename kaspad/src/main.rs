@@ -24,6 +24,17 @@ pub fn main() {
 
     let args = parse_args();
 
+    if args.print_pq_profile {
+        match kaspad_lib::profile_report::executable_profile(&args) {
+            Ok(report) => println!("{}", serde_json::to_string_pretty(&report).expect("profile report is JSON")),
+            Err(error) => {
+                eprintln!("Profile report refused: {error}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
+
     match fd_budget::try_set_fd_limit(DESIRED_DAEMON_SOFT_FD_LIMIT) {
         Ok(limit) => {
             if limit < MINIMUM_DAEMON_SOFT_FD_LIMIT {

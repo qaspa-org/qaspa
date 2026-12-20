@@ -86,11 +86,11 @@ class VerifiedStreamTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("notifyBlockAddedRequest", node.streams[0])
 
     async def test_the_configured_network_is_required(self):
-        """Another profile's node (pq-testnet-1 reports kaspa-testnet-1) streams only when that network is expected;
+        """Another profile's node (pq-testnet-2 reports kaspa-testnet-2) streams only when that network is expected;
         the pilot default still refuses it."""
-        events = await self.run_node(FakeNode(network="kaspa-testnet-1"), network="kaspa-testnet-1")
+        events = await self.run_node(FakeNode(network="kaspa-testnet-2"), network="kaspa-testnet-2")
         self.assertIn("notifyBlockAddedResponse", events[0])
-        node = FakeNode(network="kaspa-testnet-1")
+        node = FakeNode(network="kaspa-testnet-2")
         with self.assertRaises(KaspadCommunicationError):
             await self.run_node(node)
         self.assertNotIn("notifyBlockAddedRequest", node.streams[0])
@@ -116,10 +116,10 @@ class VerifiedStreamTest(unittest.IsolatedAsyncioTestCase):
         good = SimpleNamespace(is_utxo_indexed=True, is_synced=True, notify_verified_devnet=AsyncMock(side_effect=correct))
         client.kaspads = [bad, good]
         callback = AsyncMock()
-        await client.notify_verified_devnet(GENESIS, callback, network="kaspa-testnet-1")
+        await client.notify_verified_devnet(GENESIS, callback, network="kaspa-testnet-2")
         bad.notify_verified_devnet.assert_awaited_once()
         good.notify_verified_devnet.assert_awaited_once()
-        self.assertEqual(good.notify_verified_devnet.await_args.kwargs, {"network": "kaspa-testnet-1"})
+        self.assertEqual(good.notify_verified_devnet.await_args.kwargs, {"network": "kaspa-testnet-2"})
         callback.assert_awaited_once_with({"notifyBlockAddedResponse": {}})
 
     async def test_next_attempt_starts_after_an_endpoint_whose_established_stream_ended(self):

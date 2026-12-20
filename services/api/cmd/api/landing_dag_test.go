@@ -67,9 +67,9 @@ func TestLandingDAGProjection_Integration(t *testing.T) {
 	if _,err:=readLandingSnapshot(ctx,db.Pool,a,"kaspa-devnet",nil,time.Now().UTC());err==nil{t.Fatal("wrong genesis allowed")}
 	// The projection follows the network the index is bound to, never a pinned profile: a binding readiness did
 	// not report is refused, and an index bound to another profile's network is served under that network.
-	if _,err:=readLandingSnapshot(ctx,db.Pool,genesis,"kaspa-testnet-1",nil,time.Now().UTC());err==nil{t.Fatal("other network allowed")}
-	if _,err:=db.Pool.Exec(ctx,"UPDATE vars SET value='kaspa-testnet-1' WHERE key='network_name'");err!=nil{t.Fatal(err)}
-	if got,err:=readLandingSnapshot(ctx,db.Pool,genesis,"kaspa-testnet-1",nil,time.Now().UTC());err!=nil||got.IndexedBlocks!="4"{t.Fatalf("bound network refused: %v %+v",err,got)}
+	if _,err:=readLandingSnapshot(ctx,db.Pool,genesis,"kaspa-testnet-2",nil,time.Now().UTC());err==nil{t.Fatal("other network allowed")}
+	if _,err:=db.Pool.Exec(ctx,"UPDATE vars SET value='kaspa-testnet-2' WHERE key='network_name'");err!=nil{t.Fatal(err)}
+	if got,err:=readLandingSnapshot(ctx,db.Pool,genesis,"kaspa-testnet-2",nil,time.Now().UTC());err!=nil||got.IndexedBlocks!="4"{t.Fatalf("bound network refused: %v %+v",err,got)}
 	if _,err:=readLandingSnapshot(ctx,db.Pool,genesis,"kaspa-devnet",nil,time.Now().UTC());err==nil{t.Fatal("stale network allowed")}
 	if _,err:=db.Pool.Exec(ctx,"UPDATE vars SET value='kaspa-devnet' WHERE key='network_name'");err!=nil{t.Fatal(err)}
 	if _,err:=db.Pool.Exec(ctx,"DELETE FROM block_parents WHERE block_hash=$1 AND parent_level=0",c);err!=nil{t.Fatal(err)}
@@ -90,7 +90,7 @@ func TestLandingDAGRequiresTheBoundNetwork(t *testing.T) {
 		handler(w, httptest.NewRequest(http.MethodGet, "/api/landing-dag", nil))
 		if w.Code != http.StatusServiceUnavailable { t.Fatalf("network %v: status %d", network, w.Code) }
 	}
-	if got := boundNetwork(readiness{Coverage: map[string]any{"network_name": "kaspa-testnet-1"}}); got != "kaspa-testnet-1" {
+	if got := boundNetwork(readiness{Coverage: map[string]any{"network_name": "kaspa-testnet-2"}}); got != "kaspa-testnet-2" {
 		t.Fatalf("bound network %q", got)
 	}
 }
@@ -168,7 +168,7 @@ func TestLandingSupplyMatchesVerifiedCheckpoint_Integration(t *testing.T) {
     observation:=readiness{Checks:map[string]string{"capabilities":"ok"},Coverage:map[string]any{"cursor":genesis,"network_name":"kaspa-devnet","history_capabilities":map[string]any{"current_funds":"indexed","history_from_genesis":true}}}
     amount,err:=readVerifiedLandingSupply(ctx,db.Pool,genesis,observation)
     if err!=nil||amount!=9007199254740993 {t.Fatalf("amount %d, err %v",amount,err)}
-    for _,network:=range []string{"","kaspa-testnet-1"} {
+    for _,network:=range []string{"","kaspa-testnet-2"} {
         observation.Coverage["network_name"]=network
         if _,err:=readVerifiedLandingSupply(ctx,db.Pool,genesis,observation);err==nil{t.Fatalf("network %q accepted",network)}
     }

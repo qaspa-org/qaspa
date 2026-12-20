@@ -25,7 +25,7 @@ import subprocess
 import sys
 import tarfile
 
-SCHEMA = "qaspa.services.release-bundle.v1"
+SCHEMA = "qaspa.services.release-bundle.v2"
 MANIFEST, SEAL = "release-manifest.json", "artifact-inputs.sha256"
 TARGET, PLATFORM = "x86_64-unknown-linux-gnu", {"os": "linux", "arch": "x86_64"}
 SUPPORTED_FEATURES = frozenset()  # default features only; kaspad refuses devnet-prealloc on the PQ profile
@@ -39,9 +39,15 @@ LOCKFILES = ("Cargo.lock", "services/api/go.sum", "services/explorer/package-loc
 PROTOCOL = {"spec": "docs/protocol/PQ_PAYMENT_V1.md", "corpus": "testing/fixtures/pq_payment_v1.json",
             "corpus_schema": "testing/fixtures/pq_payment_v1.schema.json"}
 PROFILE_SOURCES = ("testing/fixtures/pq_genesis_reference.py", "consensus/core/src/config/genesis.rs",
-                   "consensus/core/src/config/params.rs", "kaspad/src/daemon.rs", "kaspad/src/args.rs")
+                   "consensus/core/src/config/params.rs", "kaspad/src/daemon.rs", "kaspad/src/args.rs",
+                   "kaspad/src/profile_report.rs", "kaspad/src/profile_report/effective.rs",
+                   "crypto/muhash/src/lib.rs")
+FORMAT_SOURCES = ("wallet/core/src/storage/local/wallet.rs", "wallet/core/src/storage/local/payload.rs",
+                  "wallet/core/src/storage/payment_keys.rs", "crypto/mldsa/src/payment.rs",
+                  "consensus/src/consensus/factory.rs", "cli/src/main.rs")
+COMPILED_REPORTS = {"node_profile": "compiled-node-profile.json", "wallet_format": "compiled-wallet-format.json"}
 METADATA = ("source.txt", "source-tree.txt", "toolchain.txt", "source-inputs.sha256", "genesis.json",
-            "artifact-scope.txt", MANIFEST)
+            "artifact-scope.txt", MANIFEST, *COMPILED_REPORTS.values())
 # name, bundle path, kind, existing locked build command (from the Mining/Wallet/Services workflows), output
 CARGO = "cargo build --release --locked -p kaspad -p kaspa-cli -p miner-agent -p kaspa-stratum-bridge " \
         "--bin kaspad --bin kaspa-cli --bin miner-agent --bin stratum-bridge"
@@ -94,6 +100,10 @@ LIMITATIONS = (
     "Unsupported: other OS/architectures, non-default Cargo features, UTXO preallocation, public RPC exposure,"
     " multi-host deployment, automatic node failover, pruned-history sources for a full-history index",
     "DB schema compatibility is local storage compatibility, separate from consensus/relay compatibility",
+    "Compiled reports describe these normal release executables; they do not attest running node state,"
+    " prove binary reproducibility, or authorize an upgrade of a different profile",
+    "Wallet capacity is finite; retaining and reading old data does not guarantee that an older writer can"
+    " create another payment. Only the separately recorded installed A-to-B exercise qualifies continuation",
 )
 _LINE = re.compile(r"([0-9a-f]{64})  (\S.*)")
 
@@ -287,6 +297,83 @@ def profile_digest(genesis, inputs):
     return hashlib.sha256(json.dumps(material, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def storage_from_source(root):
+    """Cross-check the compiled report against its existing numeric owners, without executing a verifier's input.
+
+    These are compatibility observations, not another configuration registry. If an owner stops using a literal
+    constant, require an explicit update to this narrow check rather than silently guessing a supported range.
+    """
+    def constant(path, name):
+        matches = re.findall(rf"\bpub const {name}: [^=;]+ = ([0-9_]+);", (root / path).read_text())
+        require(len(matches) == 1, f"literal format owner not found: {path}::{name}")
+        return int(matches[0].replace("_", ""))
+
+    wallet, payload, keys, payment, node, _ = FORMAT_SOURCES
+    container = constant(wallet, "STORAGE_VERSION")
+    payload_version = constant(payload, "STORAGE_VERSION")
+    return {
+        "wallet_formats": {
+            "container_read_max": container, "container_write": container,
+            "payload_read_max": payload_version, "payload_write": payload_version,
+            "pq_payload_read_min": constant(payload, "FIRST_PAYMENT_KEYS_VERSION"),
+            "payment_material_kind": constant(keys, "MATERIAL_ML_DSA_SEED"),
+            "payment_material_version": constant(payment, "PAYMENT_SEED_VERSION"),
+            "payment_suite": constant(payment, "PAYMENT_SUITE"),
+            "payment_seed_bytes": constant(payment, "PAYMENT_SEED_LEN"),
+        },
+        "wallet_capacity": {
+            "max_batch_keys": constant(keys, "MAX_BATCH_KEYS"),
+            "max_inventory_keys": constant(keys, "MAX_INVENTORY_KEYS"),
+            "max_payment_records": constant(keys, "MAX_OPERATIONS"),
+        },
+        "node_write_version": constant(node, "LATEST_DB_VERSION"),
+    }
+
+
+def capture_compiled_reports(bundle):
+    """Run only the builder's newly built, normal executables. Offline `verify` never executes bundled code."""
+    commands = {
+        "node_profile": [str(bundle / "built-cli/kaspad"), "--pq-devnet", "--print-pq-profile"],
+        "wallet_format": [str(bundle / "built-cli/kaspa-cli"), "--print-pq-wallet-format"],
+    }
+    reports = {}
+    for key, command in commands.items():
+        require(Path(command[0]).is_file(), f"missing build output for {Path(command[0]).name}")
+        result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=30)
+        reports[key] = json.loads(result.stdout)
+    return reports
+
+
+def check_compiled_reports(reports, genesis, source_storage=None):
+    node, wallet = reports["node_profile"], reports["wallet_format"]
+    require(node.get("schema") == "qaspa.pq-effective-profile.v1"
+            and wallet.get("schema") == "qaspa.pq-wallet-format.v1", "unsupported compiled report schema")
+    identity = node["identity"]
+    require((identity["profile_name"], identity["chain_id"], identity["genesis"]["hash"])
+            == (genesis["profile"], genesis["chain_id"], genesis["genesis_hash"]),
+            "compiled node profile differs from Genesis/Chain ID")
+    require(identity["genesis"]["spendable_outputs"] == 0, "funded genesis is outside this bundle")
+    require(node["build_features"] == {"devnet_prealloc": False, "heap": False,
+                                        "semaphore_trace": False, "debug_assertions": False},
+            "compiled executable has unsupported build features")
+    formats, capacity = wallet["format"], wallet["capacity"]
+    require(all(type(v) is int and v >= 0 for v in formats.values()), "invalid compiled wallet format number")
+    require(all(type(v) is int and v > 0 for v in capacity.values()), "invalid compiled wallet capacity")
+    require(formats["container_write"] <= formats["container_read_max"]
+            and formats["pq_payload_read_min"] <= formats["payload_write"] <= formats["payload_read_max"],
+            "compiled wallet reader cannot read its PQ writer")
+    require(capacity["max_batch_keys"] <= capacity["max_inventory_keys"], "compiled wallet batch exceeds capacity")
+    storage = node["node_storage"]
+    require(type(storage["write_version"]) is int and storage["write_version"] >= 0
+            and storage["data_directory_name"] == "qaspa-" + identity["profile_name"],
+            "invalid compiled node storage contract")
+    if source_storage is not None:
+        require(formats == source_storage["wallet_formats"] and capacity == source_storage["wallet_capacity"]
+                and storage["write_version"] == source_storage["node_write_version"],
+                "compiled storage report differs from source owners")
+    return formats, capacity, storage
+
+
 def parse_toolchain(text):
     tools = {}
     for key, pattern in (("rustc", r"^rustc (\S+)"), ("rust_host", r"^host: (\S+)"), ("cargo", r"^cargo (\S+)"),
@@ -344,14 +431,19 @@ def generate(repo, bundle):
     for path in EXPLORER_RUNTIME:
         (bundle / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(repo / path, bundle / path)
-    tracked = list(LOCKFILES) + list(PROTOCOL.values()) + list(PROFILE_SOURCES) + \
+    tracked = list(LOCKFILES) + list(PROTOCOL.values()) + list(PROFILE_SOURCES) + list(FORMAT_SOURCES) + \
         [f"{MIGRATIONS}/{p.name}" for p in (repo / MIGRATIONS).glob("*.sql")] + \
         [p for p in EXPLORER_RUNTIME if p not in LOCKFILES]
     write_sums(bundle / "source-inputs.sha256", repo, tracked)
     inputs = read_sums(bundle / "source-inputs.sha256")
     genesis = genesis_from_source(repo)
     (bundle / "genesis.json").write_text(json.dumps(genesis, indent=2, sort_keys=True) + "\n")
-    data_dir = data_dir_from_source(repo, genesis["profile"])
+    reports = capture_compiled_reports(bundle)
+    formats, capacity, node_storage = check_compiled_reports(reports, genesis, storage_from_source(repo))
+    require(node_storage["data_directory_name"] == data_dir_from_source(repo, genesis["profile"]),
+            "compiled node data directory differs from source")
+    for key, path in COMPILED_REPORTS.items():
+        (bundle / path).write_text(json.dumps(reports[key], indent=2, sort_keys=True) + "\n")
     # The PQ wallet commands exist only when the commit contains the Wallet module (master after #37).
     wallet_pq = (repo / "cli/src/modules/pq.rs").is_file()
     limitations = list(LIMITATIONS) + [
@@ -383,8 +475,12 @@ def generate(repo, bundle):
         "lockfiles": {p: inputs[p] for p in LOCKFILES},
         "protocol": {k: {"path": p, "sha256": inputs[p]} for k, p in PROTOCOL.items()},
         "profile": {"name": genesis["profile"], "chain_id": genesis["chain_id"], "genesis_hash": genesis["genesis_hash"],
-                    "node_flag": "--pq-devnet", "data_dir": data_dir, "digest": profile_digest(genesis, inputs)},
+                    "node_flag": "--pq-devnet", "data_dir": node_storage["data_directory_name"],
+                    "digest": profile_digest(genesis, inputs)},
         "db_schema": schema_from_source(repo, repo / MIGRATIONS),
+        "compiled_contracts": {key: {"path": path, "sha256": sha256(bundle / path)}
+                               for key, path in COMPILED_REPORTS.items()},
+        "wallet_formats": formats, "wallet_capacity": capacity, "node_storage": node_storage,
         "platform": PLATFORM,
         "components": components,
         "config_inputs": [{"name": n, "components": c, "secret": s} for n, c, s in CONFIG_INPUTS],
@@ -402,8 +498,10 @@ def generate(repo, bundle):
 def require_explorer_build(files):
     """The package files alone are not a runnable Explorer: the server entry point and client assets are required."""
     entry, client = EXPLORER_BUILD
-    require(entry in files and any(f.startswith(client) for f in files),
-            f"missing Explorer build: {entry} and files under {client} are required")
+    require(entry in files and files[entry].stat().st_size > 0,
+            "missing Explorer build: missing Explorer server build entry point")
+    require(any(f.startswith(client) and f.endswith(".js") and files[f].stat().st_size > 0 for f in files),
+            "missing Explorer build: missing Explorer client JavaScript build output")
     # Vite inlines VITE_* as string literals; assets built without them use other endpoints (app/config.ts)
     assets = [files[f].read_bytes() for f in files if f.startswith(client)]
     for name, url in EXPLORER_ENV.items():
@@ -439,6 +537,17 @@ def verify(bundle, repo=None, expect_commit=None):
     require((genesis["profile"], genesis["chain_id"], genesis["genesis_hash"])
             == (profile["name"], profile["chain_id"], profile["genesis_hash"]), "Genesis/Chain ID disagrees with manifest")
     require(profile_digest(genesis, inputs) == profile["digest"], "profile digest mismatch")
+    require(set(manifest["compiled_contracts"]) == set(COMPILED_REPORTS), "compiled contract set differs")
+    reports = {}
+    for key, path in COMPILED_REPORTS.items():
+        require(manifest["compiled_contracts"][key] == {"path": path, "sha256": sha256(files[path])},
+                f"compiled report binding differs: {key}")
+        reports[key] = json.loads(files[path].read_text())
+    formats, capacity, node_storage = check_compiled_reports(reports, genesis)
+    require(formats == manifest["wallet_formats"] and capacity == manifest["wallet_capacity"]
+            and node_storage == manifest["node_storage"], "compiled storage differs from manifest")
+    require(profile["data_dir"] == node_storage["data_directory_name"], "profile data directory differs from executable")
+    require(all(p in inputs for p in FORMAT_SOURCES), "format source owners incomplete")
     schema = manifest["db_schema"]
     bundled = {f: f"{MIGRATIONS}/{Path(f).name}" for f in files if f.startswith("services/migrations/")}
     require(bundled == {f"services/migrations/{Path(p).name}": p for p in inputs if p.startswith(MIGRATIONS + "/")}
@@ -448,6 +557,7 @@ def verify(bundle, repo=None, expect_commit=None):
     texts = {int(re.match(r"(\d+)_", Path(f).name)[1]): files[f].read_text() for f in bundled}
     require({k: schema.get(k) for k in ("supported_from", "migration_metadata")} == migrations_metadata(texts),
             "db_schema supported_from or migration metadata disagrees with the bundled migrations")
+    require(len(versions) == len(set(versions)) == schema["migrations"], "bundled migration count disagrees with schema")
     for side in ("indexer_writer", "api_reader"):
         require(schema[f"{side}_min"] <= schema["version"] <= schema[f"{side}_max"],
                 f"incompatible PostgreSQL schema {schema['version']} for {side} "
@@ -459,9 +569,12 @@ def verify(bundle, repo=None, expect_commit=None):
     listed = set()
     for c in manifest["components"]:
         require(c["files"] and all(f in files for f in c["files"]), f"component {c['name']} incomplete")
-        if c["kind"] == "source":
+        if c["kind"] == "elf":
+            require(c["files"] == [c["path"]], f"binary component {c['name']} file set differs")
+        if c["kind"] in ("source", "tree"):
             require(set(c["files"]) == {f for f in files if f.startswith(c["path"] + "/")},
-                    f"source component {c['name']} file set differs")
+                    f"{c['kind']} component {c['name']} file set differs")
+        if c["kind"] == "source":
             require(tree_hex(bundle / c["path"]) == c["git_tree"], f"{c['name']} source does not match its git tree")
         listed.update(c["files"])
     require(set(files) - listed - set(METADATA) == set(), "artifact not owned by any component")
@@ -474,7 +587,12 @@ def verify(bundle, repo=None, expect_commit=None):
             require(sha256(repo / path) == digest, f"source input differs from bundle: {path}")
         require(git(repo, "rev-parse", "HEAD^{tree}") == source["tree"], "source tree mismatch")
         require(genesis_from_source(repo) == genesis, "Genesis/Chain ID differs from the canonical source")
+        check_compiled_reports(reports, genesis, storage_from_source(repo))
+        require(profile["data_dir"] == data_dir_from_source(repo, genesis["profile"]),
+                "node data directory differs from source")
         require(schema_from_source(repo, repo / MIGRATIONS) == schema, "PostgreSQL schema differs from source")
+        require(set(bundled.values()) == {p.relative_to(repo).as_posix() for p in (repo / MIGRATIONS).glob("*.sql")},
+                "bundled migration filenames differ from source")
         for c in manifest["components"]:
             if c["kind"] == "source":
                 require(git(repo, "rev-parse", f"HEAD:{c['path']}") == c["git_tree"], f"{c['name']} tree mismatch")
@@ -484,7 +602,8 @@ def verify(bundle, repo=None, expect_commit=None):
 
 # Manifest fields that identify what was built; an independent rebuild must reproduce them exactly.
 IDENTITY_FIELDS = ("schema", "release_class", "repository", "source", "build", "lockfiles", "protocol", "profile",
-                   "db_schema", "platform", "components", "config_inputs", "wallet_pq", "limitations")
+                   "db_schema", "compiled_contracts", "wallet_formats", "wallet_capacity", "node_storage",
+                   "platform", "components", "config_inputs", "wallet_pq", "limitations")
 
 
 def compare(bundle, other, explained=()):
@@ -585,7 +704,7 @@ def main():
             require(args.repo, "--repo is required")
             m = (build if args.command == "build" else generate)(args.repo, args.bundle)
             print(f"RELEASE_BUNDLE=GENERATED {m['source']['commit']} ({len(m['components'])} components)")
-    except (Rejected, OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError) as exc:
+    except (Rejected, OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         parser.exit(1, f"RELEASE_BUNDLE=REJECTED {exc}\n")
 
 

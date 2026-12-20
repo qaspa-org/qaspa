@@ -1,10 +1,9 @@
-from sockets.activity import node_activity
 # encoding: utf-8
 import asyncio
 import os
 import re
-import uuid
 import time
+import uuid
 from collections import deque
 
 from server import kaspad_client, sio
@@ -13,7 +12,7 @@ from kaspad.KaspadThread import DEFAULT_NETWORK
 from sockets.stealth import update_stealth_stats
 from sockets.activity import node_activity
 
-# A node network name as getBlockDagInfo reports it (kaspa-devnet, kaspa-testnet-1, kaspa-devnet-32).
+# A node network name as getBlockDagInfo reports it (kaspa-devnet, kaspa-testnet-2).
 NETWORK_NAME = re.compile(r"kaspa-(mainnet|testnet|devnet|simnet)(-[0-9]+)?")
 
 # Use deque for thread-safe append/pop operations with maxlen

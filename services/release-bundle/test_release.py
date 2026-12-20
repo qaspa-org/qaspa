@@ -8,11 +8,13 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import release
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = sorted(set(release.LOCKFILES) | set(release.PROTOCOL.values()) | set(release.PROFILE_SOURCES)
+                 | set(release.FORMAT_SOURCES)
                  | {"crypto/muhash/src/lib.rs", "services/indexer/dbsession.py", "services/api/cmd/api/ready.go",
                     "services/indexer/rust/database/src/client.rs",
                     "services/indexer/tests/live_check.py", "services/socket/main.py", "services/explorer/package.json"}
@@ -60,9 +62,31 @@ class Fixture(unittest.TestCase):
         for name, path, kind, _, _ in release.COMPONENTS:
             if kind == "elf":
                 self.put(path, elf(payload=name.encode()))
+                (self.bundle / path).chmod(0o755)
         self.put("services/explorer/build/client/index.html", EXPLORER_CLIENT)
+        self.put("services/explorer/build/client/assets/entry.js", b"export {};")
         self.put("services/explorer/build/server/index.js", b"export {};")
         self.put("toolchain.txt", TOOLCHAIN.encode())
+        # File/manifest contract tests use explicit synthetic reports with fake ELF headers. Native report
+        # execution is qualified by Wallet Stage B and the installed release jobs, never by these fixtures.
+        genesis, storage = release.genesis_from_source(self.repo), release.storage_from_source(self.repo)
+        self.compiled_reports = {
+            "node_profile": {
+                "schema": "qaspa.pq-effective-profile.v1", "scope": "synthetic verifier fixture",
+                "identity": {"profile_name": genesis["profile"], "chain_id": genesis["chain_id"],
+                             "genesis": {"hash": genesis["genesis_hash"], "spendable_outputs": 0}},
+                "build_features": {"devnet_prealloc": False, "heap": False,
+                                   "semaphore_trace": False, "debug_assertions": False},
+                "node_storage": {"write_version": storage["node_write_version"],
+                                 "data_directory_name": "qaspa-" + genesis["profile"],
+                                 "policy": "synthetic fixture, no native migration exercised"},
+            },
+            "wallet_format": {"schema": "qaspa.pq-wallet-format.v1", "scope": "synthetic verifier fixture",
+                              "format": storage["wallet_formats"], "capacity": storage["wallet_capacity"]},
+        }
+        capture = patch.object(release, "capture_compiled_reports", return_value=self.compiled_reports)
+        capture.start()
+        self.addCleanup(capture.stop)
         self.manifest = release.generate(self.repo, self.bundle)
 
     def put(self, name, data):
@@ -81,6 +105,13 @@ class Fixture(unittest.TestCase):
         change(manifest)
         (self.bundle / release.MANIFEST).write_text(json.dumps(manifest, indent=2, sort_keys=True))
         self.reseal()
+
+    def edit_report(self, key, change):
+        path = self.bundle / release.COMPILED_REPORTS[key]
+        report = json.loads(path.read_text())
+        change(report)
+        path.write_text(json.dumps(report, indent=2, sort_keys=True))
+        self.edit_manifest(lambda m: m["compiled_contracts"][key].update(sha256=release.sha256(path)))
 
     def rejects(self, message, **kwargs):
         with self.assertRaises(release.Rejected) as caught:
@@ -107,7 +138,7 @@ class DataDirTest(unittest.TestCase):
         root = self.tree('fn data_network_name(&self) -> String {\n    self.pq_profile().map(|profile| '
                          'format!("qaspa-{}", profile.name())).unwrap_or_else(|| self.network().to_prefixed())\n}\n')
         self.assertEqual(release.data_dir_from_source(root, "pq-devnet-1"), "qaspa-pq-devnet-1")
-        self.assertEqual(release.data_dir_from_source(root, "pq-testnet-1"), "qaspa-pq-testnet-1")
+        self.assertEqual(release.data_dir_from_source(root, "pq-testnet-2"), "qaspa-pq-testnet-2")
 
     def test_an_unknown_form_is_refused(self):
         root = self.tree('fn data_network_name(&self) -> String { self.network().to_prefixed() }\n')
@@ -132,6 +163,9 @@ class GenerateTest(Fixture):
         tree = {c["name"]: c for c in m["components"]}
         self.assertEqual(tree["indexer"]["git_tree"], git(self.repo, "rev-parse", "HEAD:services/indexer"))
         self.assertIn("services/explorer/build/server/index.js", tree["explorer"]["files"])
+        self.assertEqual(m["wallet_formats"], release.storage_from_source(self.repo)["wallet_formats"])
+        self.assertEqual(m["wallet_capacity"], release.storage_from_source(self.repo)["wallet_capacity"])
+        self.assertEqual(m["node_storage"]["write_version"], release.storage_from_source(self.repo)["node_write_version"])
 
     def test_dirty_checkout_is_refused(self):
         (self.repo / "Cargo.lock").write_text("changed\n")
@@ -139,7 +173,7 @@ class GenerateTest(Fixture):
             release.generate(self.repo, self.bundle)
 
     def test_explorer_package_files_without_the_build_are_refused(self):
-        for missing in ("services/explorer/build/server/index.js", "services/explorer/build/client/index.html"):
+        for missing in ("services/explorer/build/server/index.js", "services/explorer/build/client/assets/entry.js"):
             with self.subTest(missing=missing):
                 (self.bundle / missing).unlink()
                 with self.assertRaisesRegex(release.Rejected, "missing Explorer build"):
@@ -159,6 +193,14 @@ class GenerateTest(Fixture):
     def test_missing_build_output_is_refused(self):
         (self.bundle / "built-cli/kaspa-cli").unlink()
         with self.assertRaisesRegex(release.Rejected, "missing build output for kaspa-cli"):
+            release.generate(self.repo, self.bundle)
+
+
+    def test_missing_explorer_build_with_runtime_inputs_is_refused(self):
+        shutil.rmtree(self.bundle / "services/explorer/build")
+        for path in release.EXPLORER_RUNTIME:
+            self.assertTrue((self.bundle / path).is_file())
+        with self.assertRaisesRegex(release.Rejected, "missing Explorer server build entry point"):
             release.generate(self.repo, self.bundle)
 
 
@@ -184,6 +226,52 @@ class VerifyTest(Fixture):
         self.rejects("unlisted artifact(s): ['built-cli/extra-tool']")
         self.reseal()  # listed but owned by no component: the closed set is still violated
         self.rejects("not owned by any component")
+
+    def test_required_binary_without_execute_permission(self):
+        binary = self.bundle / "services/bin/api"
+        before = release.sha256(binary)
+        binary.chmod(0o644)
+        self.assertEqual(release.sha256(binary), before)
+        self.rejects("is not executable")
+
+    def test_consistently_omitted_required_component(self):
+        component = "services/indexer"
+        shutil.rmtree(self.bundle / component)
+        self.edit_manifest(lambda m: m.update(components=[c for c in m["components"] if c["path"] != component]))
+        self.rejects("component inventory differs")
+
+    def test_consistently_omitted_explorer_build(self):
+        prefix = "services/explorer/build/"
+        shutil.rmtree(self.bundle / prefix)
+
+        def omit_build(manifest):
+            component = next(c for c in manifest["components"] if c["name"] == "explorer")
+            component["files"] = [name for name in component["files"] if not name.startswith(prefix)]
+
+        self.edit_manifest(omit_build)
+        for path in release.EXPLORER_RUNTIME:
+            self.assertTrue((self.bundle / path).is_file())
+        self.rejects("missing Explorer server build entry point")
+        self.rejects("missing Explorer server build entry point", repo=self.repo)
+
+    def test_consistently_omitted_explorer_client_js(self):
+        entry = "services/explorer/build/client/assets/entry.js"
+        (self.bundle / entry).unlink()
+        self.edit_manifest(lambda m: next(c for c in m["components"] if c["name"] == "explorer")["files"].remove(entry))
+        self.rejects("missing Explorer client JavaScript build output")
+        with self.assertRaisesRegex(release.Rejected, "missing Explorer client JavaScript build output"):
+            release.generate(self.repo, self.bundle)
+
+    def test_consistently_omitted_migration(self):
+        name = "003_indexer_compat.sql"
+        artifact = f"services/migrations/{name}"
+        (self.bundle / artifact).unlink()
+        sums = self.bundle / "source-inputs.sha256"
+        sums.write_text("".join(line for line in sums.read_text().splitlines(keepends=True)
+                                if not line.rstrip().endswith("/" + name)))
+        self.edit_manifest(lambda m: next(c for c in m["components"] if c["name"] == "migrations")["files"].remove(artifact))
+        self.rejects("bundled migration count disagrees with schema")
+        self.rejects("bundled migration count disagrees with schema", repo=self.repo)
 
     def test_incorrect_sha256_entry(self):
         seal = self.bundle / release.SEAL
@@ -215,8 +303,33 @@ class VerifyTest(Fixture):
         inputs = release.read_sums(self.bundle / "source-inputs.sha256")
         self.edit_manifest(lambda m: m["profile"].update(chain_id=genesis["chain_id"],
                                                          digest=release.profile_digest(genesis, inputs)))
+        self.rejects("compiled node profile differs from Genesis/Chain ID")
+        self.edit_report("node_profile", lambda r: r["identity"].update(chain_id=genesis["chain_id"]))
         release.verify(self.bundle)
         self.rejects("Genesis/Chain ID differs from the canonical source", repo=self.repo)
+
+    def test_compiled_profile_and_manifest_must_agree(self):
+        self.edit_report("node_profile", lambda r: r["identity"].update(profile_name="invalid-other-profile"))
+        self.rejects("compiled node profile differs from Genesis/Chain ID")
+
+    def test_normal_release_features_are_checked(self):
+        self.edit_report("node_profile", lambda r: r["build_features"].update(devnet_prealloc=True))
+        self.rejects("compiled executable has unsupported build features")
+
+    def test_wallet_report_binding_and_numeric_owners(self):
+        self.edit_report("wallet_format", lambda r: r["capacity"].update(max_inventory_keys=4096))
+        self.rejects("compiled storage differs from manifest")
+        self.edit_manifest(lambda m: m["wallet_capacity"].update(max_inventory_keys=4096))
+        release.verify(self.bundle)  # Offline verification checks consistency, not source authenticity.
+        self.rejects("compiled storage report differs from source owners", repo=self.repo)
+
+    def test_wallet_reader_covers_writer_and_pq_range(self):
+        self.edit_report("wallet_format", lambda r: r["format"].update(pq_payload_read_min=4))
+        self.rejects("compiled wallet reader cannot read its PQ writer")
+
+    def test_node_db_and_directory_reports_are_not_interchangeable(self):
+        self.edit_report("node_profile", lambda r: r["node_storage"].update(data_directory_name="qaspa-invalid-other-profile"))
+        self.rejects("invalid compiled node storage contract")
 
     def test_incompatible_postgresql_schema(self):
         self.edit_manifest(lambda m: m["db_schema"].update(version=m["db_schema"]["indexer_writer_min"] - 1))

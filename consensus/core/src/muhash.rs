@@ -46,7 +46,7 @@ impl MuHashExtensions for MuHash {
     }
 }
 
-fn write_utxo(writer: &mut impl HasherBase, entry: &UtxoEntry, outpoint: &TransactionOutpoint) {
+pub(crate) fn write_utxo(writer: &mut impl HasherBase, entry: &UtxoEntry, outpoint: &TransactionOutpoint) {
     writer
         // Outpoint
         .update(outpoint.transaction_id)

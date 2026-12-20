@@ -101,8 +101,12 @@ class QaspaAPIClient:
         return await self._get("/info/hashrate", params=params)
 
     async def get_circulating_supply(self) -> str:
-        """GET /info/circulatingsupply"""
-        return await self._get("/info/circulatingsupply")
+        """GET /info/coinsupply/circulating (exact atomic decimal text)."""
+        return await self._get("/info/coinsupply/circulating")
+
+    async def get_total_supply(self) -> dict[str, Any]:
+        """GET /info/coinsupply/total"""
+        return await self._get("/info/coinsupply/total")
 
     # Blocks endpoints
     async def get_blocks(

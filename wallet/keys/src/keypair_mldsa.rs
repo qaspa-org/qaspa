@@ -158,7 +158,7 @@ impl MlDsaKeypair {
             )));
         }
 
-        Ok(Address::new(prefix, Version::PubKeyMLDSA, bytes))
+        Ok(Address::try_new(prefix, Version::PubKeyMLDSA, bytes)?)
     }
 
     /// Get the public key as bytes.

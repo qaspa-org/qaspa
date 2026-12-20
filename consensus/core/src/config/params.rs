@@ -438,7 +438,10 @@ impl Params {
     }
 
     pub fn prefix(&self) -> Prefix {
-        if self.pq_chain_id.is_some() { Prefix::PqDevnet } else { self.net.into() }
+        match self.pq_chain_id {
+            Some(chain) => PqProfile::from_chain_id(&chain).expect("unknown PQ profile has no supported address prefix").prefix(),
+            None => self.net.into(),
+        }
     }
 
     pub fn default_p2p_port(&self) -> u16 {
@@ -536,8 +539,9 @@ impl From<NetworkId> for Params {
         match value.network_type {
             NetworkType::Mainnet => MAINNET_PARAMS,
             NetworkType::Testnet => match value.suffix {
+                Some(2) => pq_testnet_params(),
                 Some(10) => TESTNET_PARAMS,
-                // Default testnet params are defined for testnet-10; other suffixes are treated as testnet-10.
+                // Legacy fallback remains testnet-10; the exact independent testnet-2 mapping is above.
                 Some(_) | None => TESTNET_PARAMS,
             },
             NetworkType::Devnet => DEVNET_PARAMS,
@@ -783,6 +787,92 @@ pub fn pq_devnet_params() -> Params {
     params
 }
 
+/// Fixed PQ identities. Public Testnet selection is separate from the local pilot.
+/// This is not a runtime-configurable network registry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PqProfile {
+    Devnet1,
+    Testnet2,
+}
+
+impl PqProfile {
+    /// Distinguishes a public software candidate from disposable local qualification instances.
+    /// It is not evidence that a deployment or release has been qualified.
+    pub const fn is_public(self) -> bool {
+        matches!(self, Self::Testnet2)
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Devnet1 => "pq-devnet-1",
+            Self::Testnet2 => "pq-testnet-2",
+        }
+    }
+
+    pub const fn prefix(self) -> Prefix {
+        match self {
+            Self::Devnet1 => Prefix::PqDevnet,
+            Self::Testnet2 => Prefix::PqTestnet,
+        }
+    }
+
+    pub const fn from_prefix(prefix: Prefix) -> Option<Self> {
+        match prefix {
+            Prefix::PqDevnet => Some(Self::Devnet1),
+            Prefix::PqTestnet => Some(Self::Testnet2),
+            _ => None,
+        }
+    }
+
+    pub const fn network_id(self) -> NetworkId {
+        match self {
+            Self::Devnet1 => NetworkId::new(NetworkType::Devnet),
+            Self::Testnet2 => NetworkId::with_suffix(NetworkType::Testnet, 2),
+        }
+    }
+
+    /// Resolve an exact identifier inside a PQ workflow; no legacy-category fallback.
+    pub const fn from_network_id(network: NetworkId) -> Option<Self> {
+        match network {
+            NetworkId { network_type: NetworkType::Devnet, suffix: None } => Some(Self::Devnet1),
+            NetworkId { network_type: NetworkType::Testnet, suffix: Some(2) } => Some(Self::Testnet2),
+            _ => None,
+        }
+    }
+
+    /// Unknown domains cannot be adopted as a known signing/storage profile.
+    pub fn from_chain_id(chain: &[u8; 32]) -> Option<Self> {
+        match *chain {
+            super::genesis::PQ_DEVNET_CHAIN_ID => Some(Self::Devnet1),
+            super::genesis::PQ_TESTNET_CHAIN_ID => Some(Self::Testnet2),
+            _ => None,
+        }
+    }
+
+    pub fn params(self) -> Params {
+        match self {
+            Self::Devnet1 => pq_devnet_params(),
+            Self::Testnet2 => pq_testnet_params(),
+        }
+    }
+}
+
+/// Owner-selected Testnet rules: 10 BPS from genesis, ordinary 1000-DAA maturity,
+/// the existing test emission, MuHash state and no inherited DNS seeds or premine.
+pub fn pq_testnet_params() -> Params {
+    let mut params = DEVNET_PARAMS;
+    params.net = PqProfile::Testnet2.network_id();
+    params.genesis = super::genesis::pq_testnet_genesis();
+    params.pq_chain_id = Some(super::genesis::PQ_TESTNET_CHAIN_ID);
+    params.blockrate = BlockrateParams::new::<10>();
+    params.pre_crescendo_target_time_per_block = TenBps::target_time_per_block();
+    params.crescendo_activation = ForkActivation::always();
+    params.mldsa_master_activation = ForkActivation::never();
+    params.skip_proof_of_work = false;
+    params.dns_seeders = &[];
+    params
+}
+
 #[cfg(test)]
 mod tests {
     /// Override files reject unknown keys so a misspelled or obsolete field fails startup instead
@@ -803,6 +893,46 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn known_pq_profiles_resolve_exactly_without_legacy_category_fallback() {
+        for profile in [PqProfile::Devnet1, PqProfile::Testnet2] {
+            let params = profile.params();
+            assert_eq!(PqProfile::from_chain_id(&params.pq_chain_id.unwrap()), Some(profile));
+            assert_eq!(PqProfile::from_network_id(params.net), Some(profile));
+            assert_eq!(PqProfile::from_prefix(params.prefix()), Some(profile));
+            assert_eq!(params.net, profile.network_id());
+            assert_eq!(params.prefix(), profile.prefix());
+            assert_eq!(params.target_time_per_block(), 100);
+            assert_eq!(params.coinbase_maturity(), if profile.is_public() { 1000 } else { 10 });
+            assert!(!params.skip_proof_of_work && params.dns_seeders.is_empty());
+            assert!(!params.mldsa_master_enabled(u64::MAX));
+        }
+        assert_eq!(Params::from(NetworkType::Devnet).pq_chain_id, None);
+        assert_eq!(PqProfile::from_chain_id(&[0x42; 32]), None);
+        for retired in [
+            "22a8d0aeffa5030e8120b13e0acfd9eeed8b9496c91d6451eedf4085e66c5b21",
+            "72be3bf4d64e0f902b93f8d5e42dbf2583147b0e2e2a82fa0a1a02d5d2b99166",
+        ] {
+            let chain = retired.parse::<kaspa_hashes::Hash>().unwrap().as_bytes();
+            assert_eq!(PqProfile::from_chain_id(&chain), None);
+        }
+        assert_eq!(PqProfile::from_network_id(NetworkId::with_suffix(NetworkType::Devnet, 32)), None);
+        assert_eq!(Params::from(NetworkId::with_suffix(NetworkType::Testnet, 1)).pq_chain_id, None);
+        assert_eq!(Params::from(NetworkId::with_suffix(NetworkType::Devnet, 32)).pq_chain_id, None);
+        assert_eq!(PqProfile::from_network_id(NetworkId::with_suffix(NetworkType::Devnet, 33)), None);
+        assert_eq!(PqProfile::from_network_id(NetworkId::with_suffix(NetworkType::Testnet, 1)), None);
+        assert_eq!(PqProfile::from_prefix(Prefix::Testnet), None);
+        let public = pq_testnet_params();
+        assert!(!PqProfile::Devnet1.is_public());
+        assert!(PqProfile::Testnet2.is_public());
+        assert_eq!(Params::from(public.net).genesis.hash, public.genesis.hash);
+        assert_eq!(Prefix::from(public.net), Prefix::PqTestnet);
+        assert_eq!(public.deflationary_phase_daa_score, DEVNET_PARAMS.deflationary_phase_daa_score);
+        assert_eq!(public.pre_deflationary_phase_base_subsidy, DEVNET_PARAMS.pre_deflationary_phase_base_subsidy);
+        assert_eq!(Params::from(NetworkType::Testnet).pq_chain_id, None);
+        assert_eq!(serde_json::from_str::<NetworkId>("\"testnet-2\"").unwrap(), public.net);
+    }
 
     #[test]
     fn pq_network_name_binds_chain_id_and_genesis() {
