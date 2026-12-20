@@ -563,7 +563,7 @@ jobs:
             --ignored --exact --nocapture --test-threads=1 2>&1 | tee full-depth-logs/recovery.log
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' full-depth-logs/recovery.log
           grep -F "$RECOVERY_SUCCESS" full-depth-logs/recovery.log
-          grep -F 'PQ_JOINED_WALLET_RECOVERY PASS:' full-depth-logs/recovery.log
+          grep -F 'PQ_MuHash_JOINED_WALLET_RECOVERY PASS:' full-depth-logs/recovery.log
           test -s full-depth-logs/joined-wallet.json
           python3 - <<'PY'
           import hashlib, json, os
