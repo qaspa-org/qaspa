@@ -529,7 +529,9 @@ cat >"$WS/reset-tools/pg_dump" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 if [ "${1:-}" = --version ]; then exec "$REAL_PG_DUMP" "$@"; fi
-if "$RESET_MIGRATION_API" migrate >"$RESET_MIGRATION_LOG" 2>&1; then
+# pilot.sh runs this dump through pg (pgconn.py): the connection is in libpq's variables and the URL itself is not
+# in the environment; "postgresql://" makes pgx take every field from those same variables
+if DATABASE_URL=${DATABASE_URL:-postgresql://} "$RESET_MIGRATION_API" migrate >"$RESET_MIGRATION_LOG" 2>&1; then
     echo "migration unexpectedly ran during reset backup" >&2
     exit 1
 fi
