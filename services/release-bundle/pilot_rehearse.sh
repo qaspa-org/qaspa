@@ -561,7 +561,7 @@ with open(out, "w") as f:
             except OSError:
                 continue
             args = argv.split(b"\0")
-            script = next((os.path.basename(a.decode(errors="replace")) for a in args[1:3] if a.endswith(b".py")), "")
+            script = next((os.path.basename(a.decode(errors="replace")) for a in args[1:] if a.endswith(b".py")), "")
             marked.add((pid, f"{comm} {script}".strip()))
             hit = [i for i, n in enumerate(needles) if n in argv]
             if hit and (pid, comm) not in seen:
