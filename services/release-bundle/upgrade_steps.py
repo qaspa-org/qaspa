@@ -339,7 +339,7 @@ class SpaceWatch(threading.Thread):
         super().__init__(daemon=True)
         self.url, self.op, self.paths, self.live_oid, self.interval = url, op, paths, live_oid, interval
         self.floor = floor
-        self.tripped, self._stop, self._cancelled_at = None, threading.Event(), None
+        self.tripped, self._halt, self._cancelled_at = None, threading.Event(), None
 
     def limit(self, total):
         return self.floor if self.floor is not None else max(WATCH_FLOOR_BYTES, total * WATCH_FLOOR_SHARE)
@@ -348,7 +348,7 @@ class SpaceWatch(threading.Thread):
         with pgconn.Connection(self.url, dbname="postgres") as conn:
             conn.query("SELECT set_config('application_name', 'qaspa-watch', false)")
             pattern = f"qaspa-upgrade-{self.op}-%"
-            while not self._stop.wait(self.interval):
+            while not self._halt.wait(self.interval):
                 if self.tripped is None:
                     for path in self.paths:
                         free, total = free_bytes(path)
@@ -368,7 +368,7 @@ class SpaceWatch(threading.Thread):
                                    (pattern,))
 
     def stop(self):
-        self._stop.set()
+        self._halt.set()
         self.join()
 
 
