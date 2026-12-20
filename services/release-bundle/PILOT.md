@@ -324,6 +324,46 @@ If the service database itself is in doubt, restore the dump this update wrote (
 isolated database (RUNBOOK.md §7) and make it the live one (RUNBOOK.md §8). Never restore over the live database and
 never run an older bundle against a newer schema: a schema downgrade is unsupported (RUNBOOK.md §15).
 
+**Upgrade across a schema change: the check.** A candidate with a newer `db_schema.version` cannot use the update
+above. The upgrade command (docs/product/execution/SERVICES_UPGRADE_TECH_PLAN.md) is not complete yet. Its first step
+is available: `upgrade.py check` judges every condition the upgrade checks before it stops anything (plan §4.1 S0),
+and it changes nothing. Run it ahead of a maintenance window, as the services user. It verifies the candidate with the
+installed bundle's `verify_bundle` and runs the candidate's own `upgrade.py` from that verified extraction, then
+removes the extraction. Each line is `OK`, `WARN` or `FAIL`, followed by `UPGRADE_CHECK=OK` or `UPGRADE_CHECK=FAIL`.
+
+- `installed`: the installed bundle is exactly its release, by `bundle.installed`. For an installation from before
+  that record, set `INSTALLED_SEAL` and `INSTALLED_COMMIT` of the installed release.
+- `identity`, `schema`: the same chain, and plan rule 3.1. The installed bundle's schema is the live one, the applied
+  migrations are the bundle's, the live schema is within the candidate's `supported_from`, and no applied migration
+  differs.
+- `connection`: `DATABASE_URL` names a server on this host and sets no `sslpassword`, `options` or `application_name`.
+- `role`, `service_db`, `db_properties`: the services role has `CREATEDB` and owns the database, it can connect to the
+  `postgres` database of the same cluster (`pg_hba.conf`), and the owner can restore every database setting. A
+  failure names the command a superuser runs. The rights are granted on the host by its owner.
+- `names`, `wal`, `space`: `<database>__failed_<op>` fits in 63 bytes and no `__prev_` copy of an earlier operation
+  is left. WAL is neither archived nor held by an inactive slot. Every file system keeps `max(5 GB, 15 %)` free after
+  the copy, the rebuilt relations, their WAL and the dump. The check needs `UPGRADE_PG_DATA_FS` and
+  `UPGRADE_PG_WAL_FS` in `pilot.env`.
+- `readers`: every external reader of the database is declared in `$QASPA_HOME/upgrade.readers` with the schema range
+  of the binary that will run after the upgrade, for example
+  `{"readers": [{"name": "production api", "stop": "systemctl stop api", "schema": [3, 6]}]}`. Use `{"readers": []}`
+  if there is none. `"unknown"` fails.
+- `sessions` (`WARN` only here): the foreign sessions now open on the database. The upgrade itself will refuse while
+  any remains, so stop those readers first.
+- `marker`, `pg_tools`, `rename_exchange`: no unfinished upgrade operation, `pg_dump`/`pg_restore` of the server's
+  major version, and a `$QASPA_HOME` file system that exchanges two directories in one `renameat2` call.
+
+<!-- step: upgrade-check -->
+```bash
+( set -euo pipefail
+. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+mkdir -p "$QASPA_HOME/upgrades"
+check=$QASPA_HOME/upgrades/check-$(date -u +%Y%m%dT%H%M%SZ)
+trap 'chmod -R u+w "$check" 2>/dev/null; rm -rf "$check"' EXIT
+verify_bundle "$NEW_BUNDLE_TAR" "$check" "$NEW_SEAL" "$NEW_COMMIT"
+python3.11 -I -B "$check/services/release-bundle/upgrade.py" check --home "$QASPA_HOME" --candidate "$check" )
+```
+
 ## 4. Reset
 
 `configure`, `start`, `stop` and `reset` of one instance hold one lifecycle lock (`$QASPA_HOME/pilot.lock`, `flock`).
