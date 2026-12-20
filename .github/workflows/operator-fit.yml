@@ -298,6 +298,8 @@ jobs:
             | tee -a "$EVIDENCE/environment.txt"
       - name: Bridge settings refusals and the sealed running Bridge (after the browser journey)
         run: bash operator/fit/bridge_checks.sh post "$EVIDENCE"
+      - name: doctor scenarios (running role with and without sudo, stopped Bridge, node killed and restarted)
+        run: bash operator/fit/doctor_checks.sh "$EVIDENCE"
       - name: Collect host logs
         if: always()
         shell: bash

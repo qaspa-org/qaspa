@@ -1,4 +1,4 @@
-//! `qaspa-operator doctor` for the node role (doctor plan, stage D0): one verdict with the reason and the next action of
+//! `qaspa-operator doctor` for the node and node + Bridge roles (doctor plan, stages D0 and D1): one verdict with the reason and the next action of
 //! every check, over the same bounded collection as `status`. Read-only: it creates and changes nothing.
 //!
 //! The judges are pure functions over `facts`, a JSON document built from the observation. A fact that is missing,
@@ -96,6 +96,23 @@ pub const CHECKS: &[(&str, Judge, &[&str])] = &[
     ("node.install", node_install, &["/install/status", "/install/stage"]),
     ("node.operation", node_operation, &["/operation/status", "/operation/latest/state"]),
     ("host.clock", host_clock, &["/clock/status", "/clock/ntp_synchronized"]),
+    ("bridge.ownership", bridge_ownership, &["/bridge/status", "/bridge/ownership"]),
+    ("bridge.unit", bridge_unit, &["/bridge/status", "/bridge/ownership", "/bridge/service/status", "/bridge/service/state"]),
+    ("bridge.binary", bridge_binary, &["/bridge/status", "/bridge/ownership", "/bridge/binary/state"]),
+    (
+        "bridge.stratum",
+        bridge_stratum,
+        &[
+            "/bridge/status",
+            "/bridge/ownership",
+            "/bridge/service/status",
+            "/bridge/service/state",
+            "/bridge/stratum/listen",
+            "/bridge_ports/status",
+            "/bridge_ports/listening",
+        ],
+    ),
+    ("bridge.workers", bridge_workers, &["/bridge/status", "/bridge/ownership", "/bridge/stats/status", "/bridge/stats/dto/workers"]),
 ];
 
 fn ok_section(v: &Value) -> bool {
@@ -333,6 +350,182 @@ fn host_clock(f: &Value) -> Check {
     }
 }
 
+/// The Bridge checks apply only to an owned Bridge. `None`: go on and judge it. Not set up is the one positive fact for
+/// `not_applicable` (plan 2.3); a Bridge that cannot be observed or is not ours leaves the check unavailable.
+fn bridge_gate(f: &Value, id: &'static str) -> Option<Check> {
+    let bridge = &f["bridge"];
+    if !ok_section(bridge) {
+        return Some(Check::unavailable(id, bridge, "check_bridge_unit"));
+    }
+    match &bridge["ownership"] {
+        Value::String(o) if o == "owned" => None,
+        Value::String(o) if o == "not_set_up" => {
+            Some(Check::new(id, Status::NotApplicable, "the Bridge is not set up on this host (node role only)", None))
+        }
+        _ if id == "bridge.ownership" => None,
+        o if o.get("foreign").is_some() => Some(Check::unavailable(
+            id,
+            &json!({ "reason": "the Bridge unit is not this installation's (bridge.ownership)" }),
+            "see_bridge_ownership",
+        )),
+        _ => Some(Check::unavailable(
+            id,
+            &json!({ "reason": "whether the Bridge unit is this installation's could not be observed (bridge.ownership)" }),
+            "check_bridge_unit",
+        )),
+    }
+}
+
+fn bridge_ownership(f: &Value) -> Check {
+    const ID: &str = "bridge.ownership";
+    if let Some(c) = bridge_gate(f, ID) {
+        return c;
+    }
+    let ownership = &f["bridge"]["ownership"];
+    if ownership == "owned" {
+        return Check::ok(ID, "qaspa-bridge.service is this installation's unit");
+    }
+    if let Some(foreign) = ownership["foreign"].as_str() {
+        return Check::new(
+            ID,
+            Status::Fail,
+            format!("qaspa-bridge.service is not this installation's: {foreign}"),
+            Some("bridge_foreign"),
+        );
+    }
+    let reason = ownership["unavailable"].as_str().unwrap_or("no ownership answer");
+    Check::unavailable(ID, &json!({ "reason": reason }), "check_bridge_unit")
+}
+
+/// The Bridge unit's state when systemd answered, `None` when it is not known.
+fn bridge_state(f: &Value) -> Option<&str> {
+    ok_section(&f["bridge"]["service"]).then(|| f["bridge"]["service"]["state"].as_str()).flatten()
+}
+
+/// Why a check that needs a running Bridge cannot be judged; `None` when it runs.
+fn bridge_not_running(f: &Value, id: &'static str) -> Option<Check> {
+    match bridge_state(f) {
+        Some("running") => None,
+        Some(_) => Some(Check::unavailable(id, &json!({ "reason": "the Bridge is not running (bridge.unit)" }), "see_bridge_unit")),
+        None => Some(Check::unavailable(id, &f["bridge"]["service"], "check_bridge_unit")),
+    }
+}
+
+fn bridge_unit(f: &Value) -> Check {
+    const ID: &str = "bridge.unit";
+    if let Some(c) = bridge_gate(f, ID) {
+        return c;
+    }
+    let svc = &f["bridge"]["service"];
+    if !ok_section(svc) {
+        return Check::unavailable(ID, svc, "check_bridge_unit");
+    }
+    match svc["state"].as_str() {
+        Some("running") => Check::ok(ID, "running"),
+        Some(s @ ("starting" | "stopping")) => Check::new(ID, Status::Warn, s, Some("wait_bridge")),
+        Some("stopped") => Check::new(ID, Status::Fail, "stopped", Some("start_bridge")),
+        Some("not_installed") => Check::new(ID, Status::Fail, "the Bridge unit is missing", Some("setup_bridge")),
+        Some(s @ ("fault" | "unknown")) => Check::new(ID, Status::Fail, s, Some("inspect_bridge_journal")),
+        _ => Check::unavailable(ID, &json!({ "reason": "no Bridge unit state" }), "check_bridge_unit"),
+    }
+}
+
+fn bridge_binary(f: &Value) -> Check {
+    const ID: &str = "bridge.binary";
+    if let Some(c) = bridge_gate(f, ID) {
+        return c;
+    }
+    let binary = &f["bridge"]["binary"];
+    match binary["state"].as_str() {
+        Some("current") => Check::ok(ID, "the Bridge runs the verified stratum-bridge it will start next"),
+        Some("restart_required") => Check::new(
+            ID,
+            Status::Warn,
+            "the Bridge runs a verified binary other than the one it will start next",
+            Some("restart_bridge"),
+        ),
+        Some("next_start_unverified") => Check::new(
+            ID,
+            Status::Warn,
+            binary["next_start"]["reason"].as_str().unwrap_or("the binary the Bridge will start next is not verified"),
+            Some("recover_bridge_binary"),
+        ),
+        Some("unverified") => Check::new(
+            ID,
+            Status::Fail,
+            "the running Bridge is not the sealed stratum-bridge of a node-bin",
+            Some("recover_bridge_binary"),
+        ),
+        Some("not_running") => bridge_not_running(f, ID).unwrap_or_else(|| {
+            Check::unavailable(ID, &json!({ "reason": "the Bridge is not running (bridge.unit)" }), "see_bridge_unit")
+        }),
+        Some("unavailable") => {
+            let running = &binary["running"];
+            let action = if running["cause"] == "permission" { "rerun_with_sudo" } else { "recover_bridge_binary" };
+            Check::unavailable(ID, running, action)
+        }
+        _ => Check::unavailable(ID, &json!({ "reason": "no Bridge binary state" }), "check_bridge_unit"),
+    }
+}
+
+fn bridge_stratum(f: &Value) -> Check {
+    const ID: &str = "bridge.stratum";
+    if let Some(c) = bridge_gate(f, ID).or_else(|| bridge_not_running(f, ID)) {
+        return c;
+    }
+    let listen = f["bridge"]["stratum"]["listen"].as_str();
+    let Some(port) = listen.and_then(|l| l.rsplit_once(':')).and_then(|(_, p)| p.parse::<u16>().ok()) else {
+        return Check::unavailable(
+            ID,
+            &json!({ "reason": "no Stratum listen address in the Bridge settings" }),
+            "check_bridge_config",
+        );
+    };
+    let ports = &f["bridge_ports"];
+    if !ok_section(ports) {
+        let action = if ports["cause"] == "permission" { "rerun_with_sudo" } else { "check_ports" };
+        return Check::unavailable(ID, ports, action);
+    }
+    let Some(listening) = ports["listening"].as_array() else {
+        return Check::unavailable(ID, &json!({ "reason": "no socket list" }), "check_ports");
+    };
+    if listening.iter().any(|l| l.as_u64() == Some(port as u64)) {
+        return Check::ok(ID, format!("the Bridge process listens on {}", listen.unwrap_or_default()));
+    }
+    // The Bridge opens Stratum only once the node reports synced (`bridge.rs`): before that it is no fault.
+    match (chain_answered(f), f["chain"]["state"].as_str()) {
+        (true, Some("synced")) => Check::new(
+            ID,
+            Status::Fail,
+            format!("the node is synced but the Bridge does not listen on {}", listen.unwrap_or_default()),
+            Some("stratum_closed"),
+        ),
+        (true, Some("syncing")) => Check::new(ID, Status::Info, "the Bridge opens Stratum once the node is synced (node.sync)", None),
+        _ => Check::unavailable(
+            ID,
+            &json!({ "reason": "the Bridge does not listen and the node's sync state is not known (node.sync)" }),
+            "check_rpc",
+        ),
+    }
+}
+
+fn bridge_workers(f: &Value) -> Check {
+    const ID: &str = "bridge.workers";
+    if let Some(c) = bridge_gate(f, ID) {
+        return c;
+    }
+    let stats = &f["bridge"]["stats"];
+    if !ok_section(stats) {
+        return bridge_not_running(f, ID).unwrap_or_else(|| Check::unavailable(ID, stats, "check_bridge_stats"));
+    }
+    // `workers` are the Stratum workers; the internal CPU miner is reported apart (`internalCpu`).
+    match stats["dto"]["workers"].as_array().map(Vec::len) {
+        Some(0) => Check::new(ID, Status::Info, "no external Stratum worker is connected", None),
+        Some(n) => Check::ok(ID, format!("{n} external Stratum worker(s)")),
+        None => Check::unavailable(ID, &json!({ "reason": "no worker list in the Bridge stats" }), "check_bridge_stats"),
+    }
+}
+
 pub fn judge(facts: &Value) -> Vec<Check> {
     CHECKS.iter().map(|(_, check, _)| check(facts)).collect()
 }
@@ -364,7 +557,7 @@ fn section(source: &Source) -> Value {
 }
 
 /// The facts the judges read, from the observation and the doctor-only probes.
-pub fn facts(obs: &Observation, root: bool, ports: Value, clock: Value) -> Value {
+pub fn facts(obs: &Observation, root: bool, ports: Value, bridge_ports: Value, clock: Value) -> Value {
     let mut service = section(&obs.service);
     if let Err(e) = &obs.unit {
         service = error_section(e);
@@ -378,6 +571,17 @@ pub fn facts(obs: &Observation, root: bool, ports: Value, clock: Value) -> Value
         v if v["status"] == "unavailable" => v,
         v => json!({ "status": "ok", "latest": v }),
     };
+    let mut bridge = section(&obs.bridge);
+    if bridge.is_object() && bridge.get("status").is_none() {
+        bridge["status"] = "ok".into();
+    }
+    if !root
+        && bridge["service"]["state"] == "running"
+        && let Some(running) = bridge.pointer_mut("/binary/running").and_then(Value::as_object_mut)
+        && running.get("status").and_then(Value::as_str) != Some("ok")
+    {
+        running.insert("cause".into(), "permission".into());
+    }
     let active_age_s = obs.unit.as_ref().ok().and_then(|u| u.get("ActiveEnterTimestampMonotonic")).and_then(|v| active_age(v));
     json!({
         "service": service,
@@ -388,6 +592,8 @@ pub fn facts(obs: &Observation, root: bool, ports: Value, clock: Value) -> Value
         "running": running,
         "operation": operation,
         "ports": ports,
+        "bridge": bridge,
+        "bridge_ports": bridge_ports,
         "clock": clock,
     })
 }
@@ -404,18 +610,33 @@ fn active_age(monotonic_us: &str) -> Option<u64> {
     Some(now_us.saturating_sub(since) / 1_000_000)
 }
 
-/// The node process's listening sockets. Needs root: the process's descriptors are not readable otherwise.
-fn ports_probe(root: bool, main_pid: Option<u64>) -> Value {
+/// The listening ports of the node's and the Bridge's main process, from one read of the port table. Needs root: a
+/// process's descriptors are not readable otherwise.
+fn ports_probe(root: bool, node_pid: Option<u64>, bridge_pid: Option<u64>) -> (Value, Value) {
     if !root {
-        return json!({ "status": "unavailable", "cause": "permission",
-                       "reason": "which process owns a socket is visible only with administrative access" });
+        let denied = json!({ "status": "unavailable", "cause": "permission",
+                             "reason": "which process owns a socket is visible only with administrative access" });
+        return (denied.clone(), denied);
     }
     let sockets = match install::listening_sockets() {
         Ok(sockets) => sockets,
-        Err(e) => return json!({ "status": "unavailable", "cause": "error", "reason": e }),
+        Err(e) => {
+            let unreadable = json!({ "status": "unavailable", "cause": "error", "reason": e });
+            return (unreadable.clone(), unreadable);
+        }
     };
+    let node = process_ports(&sockets, node_pid);
+    let node = match node.get("listening") {
+        Some(l) => json!({ "status": "ok", "node_listening": l }),
+        None => node,
+    };
+    (node, process_ports(&sockets, bridge_pid))
+}
+
+/// The ports among `sockets` that the process holds; none without a process.
+fn process_ports(sockets: &[(u16, u64)], main_pid: Option<u64>) -> Value {
     let Some(pid) = main_pid else {
-        return json!({ "status": "ok", "node_listening": [] });
+        return json!({ "status": "ok", "listening": [] });
     };
     let fd_dir = format!("/proc/{pid}/fd");
     let inodes: Vec<u64> = match std::fs::read_dir(&fd_dir) {
@@ -425,10 +646,10 @@ fn ports_probe(root: bool, main_pid: Option<u64>) -> Value {
             .collect(),
         Err(e) => return json!({ "status": "unavailable", "cause": "error", "reason": format!("{fd_dir}: {e}") }),
     };
-    let mut listening: Vec<u16> = sockets.into_iter().filter(|(_, inode)| inodes.contains(inode)).map(|(p, _)| p).collect();
+    let mut listening: Vec<u16> = sockets.iter().filter(|(_, inode)| inodes.contains(inode)).map(|(p, _)| *p).collect();
     listening.sort_unstable();
     listening.dedup();
-    json!({ "status": "ok", "node_listening": listening })
+    json!({ "status": "ok", "listening": listening })
 }
 
 /// `host.clock`: not applicable in a container, otherwise NTPSynchronized from timedatectl (plan 2.3).
@@ -582,9 +803,14 @@ pub async fn doctor(config: &Config, as_json: bool) -> (String, u8) {
     let clock = bounded(deadline, "host clock", clock_probe);
     let (obs, clock) = tokio::join!(collect::collect(config, deadline), clock);
     let main_pid = obs.service.as_ref().ok().and_then(|s| s["main_pid"].as_u64());
-    let ports = bounded(deadline, "port table", move || ports_probe(root, main_pid)).await;
+    let bridge_pid = obs.bridge.as_ref().ok().and_then(|b| b["service"]["main_pid"].as_u64());
+    let ports = bounded(deadline, "port table", move || ports_probe(root, main_pid, bridge_pid)).await;
+    let (ports, bridge_ports) = match ports {
+        Ok(both) => both,
+        Err(e) => (error_section(&e), error_section(&e)),
+    };
     let section = |r: Result<Value, SourceError>| r.unwrap_or_else(|e| error_section(&e));
-    let facts = facts(&obs, root, section(ports), section(clock));
+    let facts = facts(&obs, root, ports, bridge_ports, section(clock));
     let report = report(config, &obs, &facts, started);
     let report = Report { json: redact_json(&report.json), ..report };
     let printed = if as_json { report.json.to_string() } else { redact(&text(&report)) };
