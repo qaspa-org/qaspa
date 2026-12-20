@@ -18,7 +18,7 @@ On 5 December 2026 the owner accepted transparent PQ payments first (Stage B), r
 
 The first A release is planned to reuse the released B transaction, verification and relay contract. A feature requiring changed consensus is separate future scope. Product acceptance does not establish that this compatibility is already implemented.
 
-**13 December owner follow-up:** [the accepted direction update](OPEN_DECISIONS.md#owner-follow-up-13-december-2026) retains MuHash for the nearest standalone operational Testnet with limited state-assurance claims, ML-DSA-44, backup-covered key batches with measured finite growth, and solo-first mining. The owner delegated the state sequencing choice; bounded T32 implementation/qualification continues independently and does not become a prerequisite for that first operational launch. This does not approve public deployment or change an existing chain. Mainnet state commitment, 44-versus-65 parameters and pool disposition remain open under the existing D-items. The [source review](research/TESTNET_CHOICES_AND_MAINNET_REVIEW_2026-12-13.md) records why, what would change the choice, and the difference between published MuHash evidence and unpublished T32 work.
+**20 December owner update.** The [current directions](OPEN_DECISIONS.md#launch-decisions-of-20-december-2026) retain MuHash with limited state-assurance claims, ML-DSA-44 per input, covered key batches and solo-first mining for the first Testnet. The [13 December review](research/TESTNET_CHOICES_AND_MAINNET_REVIEW_2026-12-13.md) remains historical evidence. T32 stays isolated. For Mainnet, qualify ML-DSA-87 and decide group timing under D05/D06/D18. Assess QuHash under D19 before selecting the commitment. Pool policy remains open.
 
 Do not send the same alternatives back to the owner as unresolved. Engineers resolve ordinary implementation choices through source inspection, measurements and review. Escalate a concrete tradeoff only when evidence would change an accepted product/security property, such as a different security target, address format, monetary policy or public-launch commitment.
 
@@ -165,7 +165,7 @@ Invoice identifiers, expiry, customer identity and issuance status remain outsid
 
 ### D05 — Signing, suite, randomness and dependency lifecycle
 
-**Direction:** The accepted ML-DSA-44 candidate, chain-bound versioned signing preimage, fixed non-empty context, hedged signing and an explicitly qualified randomness profile.
+**Direction.** Use ML-DSA-44 for the first operational Testnet and ML-DSA-87 as the Mainnet default. Qualify a chain-bound versioned signing preimage, fixed non-empty context, hedged signing and the randomness profile for each. Test the 87 per-input path before deciding whether to include signature groups at monetary genesis.
 
 Freeze exact serialization/domain/context and sighash behavior, including every mode exposed by a supported signer. Keep secret-key generation/signing policy separate from deterministic consensus verification. Confirm the chosen library API on every supported target; a version bump or a seed-buffer length is not assurance evidence.
 
