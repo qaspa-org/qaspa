@@ -676,7 +676,8 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         self.assertIn('step update "$here/PILOT.md"', rehearsal)
         self.assertIn("node_ids | diff", rehearsal)
         self.assertIn("'from inside the Services bundle'", rehearsal)
-        self.assertIn("from inside the Services bundle", (HERE / "pilot.sh").read_text())
+        # pilot.sh status prints the warning from the one services report (doctor plan 2.7)
+        self.assertIn("from inside the Services bundle", (HERE / "services_report.py").read_text())
 
     def test_node_bin_places_verified_read_only_binaries_outside_the_bundle(self):
         files, seal = sealed({f"built-cli/{n}": n.encode() * 3 for n in ("kaspad", "miner-agent", "kaspa-cli")}

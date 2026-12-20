@@ -31,7 +31,6 @@ SERVICES=(indexer api socket explorer)
 # command line is the C/N launcher's; preflight checks every configured node's identity live.
 PREFLIGHT_NODE=(--pq-devnet --appdir="$PILOT_NODE1_APPDIR" --rpclisten="$PILOT_NODE1_RPC"
     --rpclisten-borsh="$PILOT_NODE1_BORSH")
-mkdir -p "$RUN" "$LOGS" "$BACKUPS"
 
 die() { echo "pilot: $*" >&2; exit 1; }
 # a service runs only when its pid file names the very process start_service started (ops.sh service_state)
@@ -107,6 +106,7 @@ configured() { diff <(grep -E '^(KASPAD_HOST_[0-9]+|KASPAD_RPC_ADDRESS)=' "$QASP
 cmd_configure() {
     local tmp
     lifecycle_lock
+    mkdir -p "$RUN" "$LOGS" "$BACKUPS"   # only the commands that write create the directories (doctor plan 2.7)
     umask 077
     tmp=$(mktemp "$QASPA_HOME/.services.env.XXXXXX")
     { grep -vE '^(KASPAD_HOST_[0-9]+|KASPAD_RPC_ADDRESS)=' "$QASPA_HOME/services.env"; node_lines; } >"$tmp"
@@ -185,6 +185,7 @@ indexer_ready() {
 cmd_start() {
     local offset
     lifecycle_lock
+    mkdir -p "$RUN" "$LOGS" "$BACKUPS"   # only the commands that write create the directories (doctor plan 2.7)
     load_services_env
     configured || die "services.env does not use the pilot node endpoints: run \`pilot.sh configure\`"
     echo "== PostgreSQL"
@@ -235,81 +236,12 @@ cmd_stop() {
 }
 
 cmd_status() {
-    local s pid state rc=0
+    local report rc=0
     echo "instance $PILOT_INSTANCE (QASPA_HOME $QASPA_HOME)"
-    printf '  %-16s %-8s %-8s %s\n' process pid state rss_mib
-    for s in "${SERVICES[@]}" $(cd "$RUN" && ls -- *.pid 2>/dev/null | sed 's/\.pid$//' | grep -vxE 'indexer|api|socket|explorer'); do
-        pid=$(cat "$RUN/$s.pid" 2>/dev/null || echo -)
-        state=$(service_state "$s")
-        if [ "$state" = running ]; then
-            printf '  %-16s %-8s %-8s %s\n' "$s" "$pid" running "$(ps -o rss= -p "$pid" | awk '{printf "%.0f", $1 / 1024}')"
-        else
-            printf '  %-16s %-8s %-8s\n' "$s" "$pid" "$state"
-            case " ${SERVICES[*]} " in *" $s "*) rc=1 ;; esac
-        fi
-    done
-    # a warning only: nodes and miners must run from outside the bundle, or a bundle update is refused (PILOT.md §3)
-    bundle_processes | while read -r pid s; do
-        echo "  WARNING: pid $pid runs $s from inside the Services bundle; move the pilot's binary_dir outside $B"
-    done || true
-    load_services_env
-    indexer_py - "$API_URL" "http://$SOCKET_HOST:$SOCKET_PORT" "http://$EXPLORER_HOST:$EXPLORER_PORT" \
-        "$PILOT_NODE1_RPC" "$PILOT_NODE2_RPC" "$PILOT_NODE3_RPC" <<'PY' || rc=1
-import json, sys, urllib.error, urllib.request
-from tests.live_check import dag_at, rpc_at
-api, socket_url, explorer, *nodes = sys.argv[1:]
-ok = True
-def get(url):
-    try:
-        with urllib.request.urlopen(url, timeout=10) as r:
-            return r.status, r.read().decode(errors="replace")
-    except urllib.error.HTTPError as e:
-        return e.code, e.read().decode(errors="replace")
-    except Exception as e:
-        return None, f"{type(e).__name__}: {e}"
-virtual = {}
-for i, node in enumerate(nodes, 1):
-    try:
-        d = dag_at(node)
-        virtual[i] = int(d["virtualDaaScore"])
-        print(f"  node {i} {node}: {d['networkName']} blocks {d['blockCount']} virtual_daa {d['virtualDaaScore']} "
-              f"pruning_point {d['pruningPointHash'][:16]}")
-    except Exception as e:
-        ok = False
-        print(f"  node {i} {node}: UNREACHABLE ({type(e).__name__})")
-code, body = get(f"{api}/ready")
-try:
-    ready = json.loads(body)
-except ValueError:
-    ready = None
-if not ready:
-    ok = False
-    print(f"  /ready: no answer ({code} {body[:120]})")
-else:
-    c = ready.get("coverage", {})
-    ok &= ready.get("status") == "ready"
-    print(f"  /ready: {ready.get('status')} checks {json.dumps(ready.get('checks'), sort_keys=True)}")
-    print(f"  coverage: history_from_genesis {c.get('history_from_genesis')} start {c.get('history_start_hash')} "
-          f"network {c.get('network_name')} views {json.dumps(c.get('views'), sort_keys=True)}")
-    cursor = c.get("cursor")
-    if cursor and 1 in virtual:
-        r = rpc_at(nodes[0], "getVirtualSelectedParentChainFromBlockRequest",
-                   {"startHash": cursor, "includeAcceptedTransactionIds": False})["getVirtualSelectedParentChainFromBlockResponse"]
-        behind = "error " + str(r["error"]) if r.get("error") else len(r.get("addedChainBlockHashes") or [])
-        print(f"  cursor {cursor} daa {c.get('cursor_daa_score')}; node 1 virtual daa {virtual[1]}; "
-              f"chain blocks between cursor and node 1 sink: {behind}" + (" (cursor is the sink)" if behind == 0 else ""))
-code, body = get(f"{socket_url}/ws/socket.io/?EIO=4&transport=polling")
-alive = code == 200 and '"sid"' in body
-ok &= alive
-print(f"  socket.io: {'handshake ok' if alive else f'NO HANDSHAKE ({code})'}")
-code, body = get(f"{socket_url}/ready")  # the node's block subscription behind the "blocks" room
-ok &= code == 200
-print(f"  socket.io node subscription: {'ready' if code == 200 else f'NOT READY ({code} {body[:160]})'}")
-code, _ = get(f"{explorer}/")
-ok &= code == 200
-print(f"  explorer: HTTP {code}")
-sys.exit(0 if ok else 1)
-PY
+    # one observer (ops.sh services_report), printed as before; doctor judges the same report
+    report=$(services_report "$PILOT_NODE1_RPC" "$PILOT_NODE2_RPC" "$PILOT_NODE3_RPC") \
+        || { echo "  the services report failed"; echo "STATUS=DEGRADED $PILOT_INSTANCE"; return 1; }
+    "$PY_INDEXER" -B "$B/services/release-bundle/services_report.py" text <<<"$report" || rc=1
     [ $rc = 0 ] && echo "STATUS=OK $PILOT_INSTANCE" || echo "STATUS=DEGRADED $PILOT_INSTANCE"
     return $rc
 }
@@ -332,6 +264,7 @@ cmd_reset() {
     [ "$name" = "$PILOT_INSTANCE" ] || die "usage: pilot.sh reset $PILOT_INSTANCE (the instance in $PILOT_ENV)"
     # held through the confirmation, the dump and the DDL: no start/configure/stop of this instance can interleave
     lifecycle_lock
+    mkdir -p "$RUN" "$LOGS" "$BACKUPS"   # only the commands that write create the directories (doctor plan 2.7)
     require_stopped
     load_services_env
     # The per-home lock and pid checks cover this installation only: the database itself must be unused by anyone else

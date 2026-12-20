@@ -351,6 +351,21 @@ bundle_processes() {
     done
 }
 
+# services_report <node rpc>...: the JSON report of this installation's Services (doctor plan 2.7), the one observer
+# that `pilot.sh status` prints and `doctor.py` judges: processes (service_state), processes running from the bundle
+# (bundle_processes), the given nodes, /ready, Socket.IO and the Explorer. Read-only; it reads no credentials.
+services_report() {
+    local s extra=
+    [ -d "$RUN" ] && extra=$(cd "$RUN" && ls -- *.pid 2>/dev/null | sed 's/\.pid$//' | grep -vxE 'indexer|api|socket|explorer')
+    {
+        for s in indexer api socket explorer $extra; do
+            printf 'process %s %s %s\n' "$s" "$(cat "$RUN/$s.pid" 2>/dev/null || echo -)" "$(service_state "$s")"
+        done
+        bundle_processes | sed 's/^/resident /' || echo resident-error
+    } | "$PY_INDEXER" -B "$B/services/release-bundle/services_report.py" collect --bundle "$B" --home "$QASPA_HOME" \
+        --api "$API_URL" --socket "http://$SOCKET_HOST:$SOCKET_PORT" --explorer "http://$EXPLORER_HOST:$EXPLORER_PORT" -- "$@"
+}
+
 # require_bundle_unused: fails, naming each pid and binary, while any process other than the Services runs from $B
 require_bundle_unused() {
     local found pid exe
