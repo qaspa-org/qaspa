@@ -162,7 +162,10 @@ import json, sys
 old, new = (json.load(open(path)) for path in sys.argv[1:])
 assert old["source"]["commit"] != new["source"]["commit"]
 assert (old["profile"]["genesis_hash"], old["profile"]["chain_id"]) == (new["profile"]["genesis_hash"], new["profile"]["chain_id"])
-assert old["db_schema"] == new["db_schema"], "this rehearsal deliberately exercises same-schema compatible update"
+# same schema: every db_schema field A declares is B's too; B may add fields A predates (supported_from, migration
+# metadata of upgrade plan 3.2) without changing the schema
+assert {k: new["db_schema"].get(k) for k in old["db_schema"]} == old["db_schema"], \
+    "this rehearsal deliberately exercises same-schema compatible update"
 PY_IDENTITY
 step install
 step configure
