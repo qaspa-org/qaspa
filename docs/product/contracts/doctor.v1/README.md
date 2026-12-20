@@ -5,7 +5,8 @@ Shared by the two implementations of `doctor` (doctor plan §2.1): `qaspa-operat
 
 - `host_clock.json`: the texts of `host.clock`, the one check both run.
 - `redaction.json`: input and expected output of the one redaction rule set (URL userinfo, `password`, `sslpassword`,
-  `passfile`).
+  `passfile`, with libpq quoted values, spaces around `=` and escaped quotes). JSON output is masked string by string,
+  never as serialized text, so it stays valid JSON.
 - `example-*.json`: results valid against `../doctor.v1.schema.json`; each implementation's tests also validate their
   own output.
 

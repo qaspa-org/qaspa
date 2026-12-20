@@ -221,6 +221,29 @@ fn redaction_follows_the_shared_vectors() {
     }
 }
 
+/// Review 4991712784: a quoted libpq value (spaces, escaped and double quotes) is masked in both outputs, and the JSON
+/// output stays valid JSON.
+#[test]
+fn quoted_secrets_are_masked_and_json_stays_valid() {
+    let secret = r#"host=db password='s3 "cr" \'et' sslpassword = 'k y' dbname=qaspa"#;
+    let mut obs = observation(json!({ "status": "ok", "state": "running", "restarts": 0 }));
+    obs.chain = Err(SourceError::error(secret));
+    let facts = with(healthy(), "/chain", json!({ "status": "unavailable", "cause": "error", "reason": secret }));
+    let report = report(&test_config(), &obs, &facts, std::time::Instant::now());
+    assert!(report.json.to_string().contains("k y"), "the secret reaches the report before masking");
+    let masked = redact_json(&report.json);
+    let printed = masked.to_string();
+    let parsed: Value = serde_json::from_str(&printed).expect("valid JSON");
+    assert_eq!(parsed, masked);
+    let text = redact(&text(&Report { json: masked, ..report }));
+    for out in [&printed, &text] {
+        for leaked in ["s3", "cr", "et'", "k y"] {
+            assert!(!out.contains(leaked), "{leaked} in {out}");
+        }
+    }
+    assert!(printed.contains("password=*** sslpassword = *** dbname=qaspa"), "{printed}");
+}
+
 /// The subset of JSON Schema the contract uses: const, enum, type, required, additionalProperties false, properties,
 /// items, minItems, minLength, minimum, pattern (only its prefix alternatives).
 fn validate(schema: &Value, value: &Value, at: &str) -> Vec<String> {

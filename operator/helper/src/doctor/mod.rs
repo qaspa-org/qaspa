@@ -450,8 +450,9 @@ fn clock_probe() -> Value {
     }
 }
 
-/// Masks secrets in printed text: URL userinfo, and the values of password, sslpassword and passfile parameters (plan
-/// §5). The same rules and test vectors as the services bundle (contract fixture `redaction.json`).
+/// Masks secrets in text: URL userinfo, and the values of the password, sslpassword and passfile parameters, quoted
+/// libpq values included (plan §5). The same rules and test vectors as the services bundle (contract fixture
+/// `redaction.json`). JSON output is masked value by value (`redact_json`), so it stays valid JSON.
 pub fn redact(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -468,28 +469,57 @@ pub fn redact(text: &str) -> String {
         }
     }
     out.push_str(rest);
-    for key in ["sslpassword=", "password=", "passfile="] {
+    for key in ["sslpassword", "password", "passfile"] {
         out = mask_values(&out, key);
     }
     out
 }
 
+/// Every string in the value, masked by `redact`; keys and structure are kept.
+pub fn redact_json(value: &Value) -> Value {
+    match value {
+        Value::String(s) => Value::String(redact(s)),
+        Value::Array(items) => Value::Array(items.iter().map(redact_json).collect()),
+        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), redact_json(v))).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Masks the value of each `key = value` (libpq allows spaces around `=`, and a value in single quotes with `\'` and
+/// `\\` escapes) and of each `key=value` URL parameter. An unterminated quoted value is masked to the end.
 fn mask_values(text: &str, key: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find(key) {
-        let before = &rest[..at];
-        // `password=` inside `sslpassword=` is the same parameter, masked by its own key.
-        let part_of_longer = before.chars().last().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
-        out.push_str(&rest[..at + key.len()]);
-        let tail = &rest[at + key.len()..];
-        let end = tail.find(|c: char| c == '&' || c == '"' || c == '\'' || c.is_whitespace()).unwrap_or(tail.len());
-        if part_of_longer || tail[..end] == *"***" || end == 0 {
-            rest = tail;
-        } else {
+        // `password` inside `sslpassword` is the same parameter, masked by its own key.
+        let part_of_longer = rest[..at].chars().last().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        let after_key = &rest[at + key.len()..];
+        let spaced = after_key.trim_start_matches([' ', '\t']);
+        let Some(value) = spaced.strip_prefix('=').filter(|_| !part_of_longer) else {
+            out.push_str(&rest[..at + key.len()]);
+            rest = after_key;
+            continue;
+        };
+        let value = value.trim_start_matches([' ', '\t']);
+        out.push_str(&rest[..rest.len() - value.len()]);
+        let end = match value.strip_prefix('\'') {
+            Some(quoted) => {
+                let mut escaped = false;
+                quoted
+                    .char_indices()
+                    .find(|&(_, c)| {
+                        let closes = c == '\'' && !escaped;
+                        escaped = c == '\\' && !escaped;
+                        closes
+                    })
+                    .map_or(value.len(), |(i, _)| i + 2)
+            }
+            None => value.find(|c: char| c == '&' || c == '"' || c == '\'' || c.is_whitespace()).unwrap_or(value.len()),
+        };
+        if end > 0 {
             out.push_str("***");
-            rest = &tail[end..];
         }
+        rest = &value[end..];
     }
     out.push_str(rest);
     out
@@ -556,8 +586,9 @@ pub async fn doctor(config: &Config, as_json: bool) -> (String, u8) {
     let section = |r: Result<Value, SourceError>| r.unwrap_or_else(|e| error_section(&e));
     let facts = facts(&obs, root, section(ports), section(clock));
     let report = report(config, &obs, &facts, started);
-    let printed = if as_json { report.json.to_string() } else { text(&report) };
-    (redact(&printed), report.code)
+    let report = Report { json: redact_json(&report.json), ..report };
+    let printed = if as_json { report.json.to_string() } else { redact(&text(&report)) };
+    (printed, report.code)
 }
 
 #[cfg(test)]
