@@ -30,12 +30,12 @@ This owner update takes precedence over the 13 December alternatives below and t
 
 **Future algorithms.** Keep one active payment suite at launch, versioned signing rules and explicit rejection of unknown or reserved authorizations at output creation. Apply [D19](DECISION_REGISTER.md#d19--pq-suite-versioning-and-future-migration-path) to any addition. After network activation, wallets may change the default for new addresses. Existing funds retain their original spend conditions. Preserve old keys, backup recovery and historical verification. Owners can move funds by an ordinary spend while the old authorization remains trustworthy. No mandatory sweep, automatic conversion or generic activation framework.
 
-**Mainnet supply.** Mainnet has an owner-accepted fixed maximum supply, with no permanent minimum issuance. The exact cap, emission schedule and duration, startup/slow-start policy and integer rounding remain open under D07. This changes no Testnet emission rules.
+**Mainnet supply.** The owner-selected working Mainnet baseline and remaining review are recorded in [D07](DECISION_REGISTER.md#d07--monetary-parameters-and-all-reward-paths). Testnet emission remains unchanged.
 
 ### Decisions still requiring the owner
 
 - **Before public testing** — confirm operators, Qaspa bootstrap endpoints, independent archive locations, deployment target and budget. Approve the final manifest and date for the permitted first software-only Public Testnet. Pending physical-miner evidence does not block that limited milestone and grants no ASIC-support claim or Mainnet exemption.
-- **Before monetary genesis** — settle the commitment and its assurance claim, exact fixed supply cap and emission schedule/rounding, rate, startup/slow-start policy and starting difficulty, maturity, fee and reward policy, hardware and throughput targets, confirmation guidance and launch mining participation including pools. Use the [existing decision register](DECISION_REGISTER.md) and [remaining work ledger](REMAINING_WORK_LEDGER.md). Recovery from 24 words is already required before Mainnet.
+- **Before monetary genesis** — settle the commitment and its assurance claim, review and freeze the working monetary baseline under D07, rate, startup/slow-start policy and starting difficulty, maturity, fee and reward policy, hardware and throughput targets, confirmation guidance and launch mining participation including pools. Use the [existing decision register](DECISION_REGISTER.md) and [remaining work ledger](REMAINING_WORK_LEDGER.md). Recovery from 24 words is already required before Mainnet.
 
 ## Owner follow-up: 13 December 2026
 
