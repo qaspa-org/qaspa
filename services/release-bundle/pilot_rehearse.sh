@@ -167,7 +167,8 @@ assert (old["profile"]["genesis_hash"], old["profile"]["chain_id"]) == (new["pro
 assert {k: new["db_schema"].get(k) for k in old["db_schema"]} == old["db_schema"], \
     "this rehearsal deliberately exercises same-schema compatible update"
 PY_IDENTITY
-step install
+# A is installed by its own RUNBOOK: an older A predates the bundle.installed record of upgrade plan 3.1
+step install "$QASPA_HOME/bundle/services/release-bundle/RUNBOOK.md"
 step configure
 sed -e 's/^PILOT_INSTANCE=.*/PILOT_INSTANCE=pilot-ci/' \
     -e 's|^PILOT_NODE1_APPDIR=.*|PILOT_NODE1_APPDIR=$QASPA_HOME/node|' \
@@ -223,8 +224,6 @@ P stop
 (env_of "$QASPA_HOME"; for s in indexer api socket explorer; do
      if [ -f "$RUN/$s.pid" ] && kill -0 "$(cat "$RUN/$s.pid")" 2>/dev/null; then echo "$s still runs" >&2; exit 1; fi
  done)
-# a full start/stop cycle leaves the installed bundle exactly its release: no file appeared in it (upgrade plan 3.1)
-(env_of "$QASPA_HOME"; verify_installed) | sed 's/^/   /'
 P start
 fingerprint "$MAIN_URL" | diff "$ev/fingerprint-before.txt" -
 wallet snapshot "$ev/balances-after-stop-start.json"
@@ -285,9 +284,8 @@ test "$(cat "$QASPA_HOME/bundle/source.txt")" = "$NEW_COMMIT"
 test ! -e "$QASPA_HOME/bundle.next"
 retained=("$QASPA_HOME"/bundle.prev-*/)
 test "${#retained[@]}" = 1 && test -d "${retained[0]}"
-# placement already recorded the candidate; A's record went with A's bundle
+# placement already recorded the candidate; A's record (if A wrote one) went with A's bundle
 grep -qx "seal=$NEW_SEAL" "$QASPA_HOME/bundle.installed"
-test -e "${retained[0]%/}.installed"
 (env_of "$QASPA_HOME"; for service in indexer api socket explorer; do [ "$(service_state "$service")" = stopped ]; done)
 H identities >"$ev/processes-after-interruption.json"
 diff "$ev/processes-before-interruption.json" "$ev/processes-after-interruption.json"
@@ -302,8 +300,8 @@ mv "$QASPA_HOME/bundle" "$QASPA_HOME/bundle.interrupted-$NEW_COMMIT"
 mv "${retained[0]}" "$QASPA_HOME/bundle"
 # each bundle.installed record moves with its bundle, as the rollback step does
 mv "$QASPA_HOME/bundle.installed" "$QASPA_HOME/bundle.interrupted-$NEW_COMMIT.installed"
-mv "${retained[0]%/}.installed" "$QASPA_HOME/bundle.installed"
-(env_of "$QASPA_HOME"; verify_installed) | sed 's/^/   /'
+[ ! -e "${retained[0]%/}.installed" ] || mv "${retained[0]%/}.installed" "$QASPA_HOME/bundle.installed"
+(env_of "$QASPA_HOME"; ! declare -F verify_installed >/dev/null || verify_installed) | sed 's/^/   /'
 test "$(cat "$QASPA_HOME/bundle/source.txt")" = "$QASPA_EXPECT_COMMIT"
 export QASPA_RESTORE_DATABASE_URL=${ORIGINAL_URL%/*}/qaspa_pilot_update_recovered
 step restore "$QASPA_HOME/bundle/services/release-bundle/RUNBOOK.md"
@@ -356,7 +354,7 @@ step update "$here/PILOT.md"
 test "$(ls -d "$QASPA_HOME"/bundle.prev-*/ | wc -l)" = 1 && test ! -e "$QASPA_HOME/bundle.next"
 # bundle.installed names B; A's record went with its bundle
 grep -qx "seal=$NEW_SEAL" "$QASPA_HOME/bundle.installed"
-test "$(ls "$QASPA_HOME"/bundle.prev-*.installed | wc -l)" = 1
+test "$(find "$QASPA_HOME" -maxdepth 1 -name 'bundle.prev-*.installed' | wc -l)" -le 1
 (env_of "$QASPA_HOME"; verify_installed) | sed 's/^/   /'
 H identities >"$ev/processes-after-update.json"
 diff "$ev/processes-before-update.json" "$ev/processes-after-update.json"
