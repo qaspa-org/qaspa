@@ -271,6 +271,7 @@ cmd_status() {
     bundle_processes | while read -r pid s; do
         echo "  WARNING: pid $pid runs $s from inside the Services bundle; move the pilot's binary_dir outside $B"
     done || true
+    upgrade_notes || true
     load_services_env
     indexer_py - "$API_URL" "http://$SOCKET_HOST:$SOCKET_PORT" "http://$EXPLORER_HOST:$EXPLORER_PORT" \
         "$PILOT_NODE1_RPC" "$PILOT_NODE2_RPC" "$PILOT_NODE3_RPC" <<'PY' || rc=1

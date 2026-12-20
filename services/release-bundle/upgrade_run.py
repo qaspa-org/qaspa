@@ -355,7 +355,8 @@ def window_end(record, host, limit):
         except Failed as e:
             return ends[0][0], f"at most {WINDOW_HOURS} h; the node could not be asked ({e}), rollback checks it again"
         margin = record["cursor_daa"] - NOMINAL_BPS * limit - pruning_daa
-        ends.append((time.time() + max(margin, 0) / NOMINAL_BPS, "the nodes prune the history after the S2 cursor"))
+        if pruning_daa > 0:   # a pruning point at Genesis: nothing is pruned yet
+            ends.append((time.time() + max(margin, 0) / NOMINAL_BPS, "the nodes prune the history after the S2 cursor"))
         if record.get("catchup_rate"):
             spare = limit * record["catchup_rate"] - (virtual - record["cursor_daa"])
             ends.append((time.time() + max(spare, 0) / NOMINAL_BPS,
@@ -411,7 +412,8 @@ def window(home, journal, host, service, given=None):
             elif not given:
                 raise Failed("the catch-up speed was not measured: give --catchup-seconds <s> for the previous "
                              "indexer (the downtime grows with it)")
-        if pruning_daa > record["cursor_daa"] - NOMINAL_BPS * catchup:
+        # a pruning point at Genesis (DAA 0) has pruned nothing: a young chain keeps its whole history
+        if pruning_daa > 0 and pruning_daa > record["cursor_daa"] - NOMINAL_BPS * catchup:
             raise Failed(f"the node's pruning point (DAA {pruning_daa}) is too close to the S2 cursor (DAA "
                          f"{record['cursor_daa']}) for the previous indexer to catch up; only the forward path remains")
         print(f"   window: {virtual - record['cursor_daa']} DAA to catch up; pruning point DAA {pruning_daa}")

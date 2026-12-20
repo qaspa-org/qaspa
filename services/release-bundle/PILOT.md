@@ -448,6 +448,8 @@ external readers first; they must return to binaries for the previous schema.
 - A database is dropped only under its exact name, with this operation's mark and the expected oid (plan §4.11), never
   with `FORCE`.
 - The next `upgrade.py check` refuses while a `__prev_` copy is left.
+- `pilot.sh status` names every operation that still keeps something: the end of a `DONE` operation's window (a
+  warning once it has passed), the `__failed_` database of a returned one, an unfinished one.
 
 <!-- step: upgrade-rollback -->
 ```bash

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -23,6 +24,7 @@ DB_URL = os.getenv("PREFLIGHT_TEST_DATABASE_URL")
 LINUX = Path("/proc/sys/kernel/random/boot_id").exists()
 OP = "20261220T130000Z-0badf00d"
 ROLE, DB = "qaspa_run_svc", "qaspa_run_live"
+PASSWORD = "Svc-pw-4c1f9e"   # distinctive, so that a leak into argv or a file is found
 KILL_POINTS = ("S1:done", "S2:intent", "S2:done", "S3:intent", "S3:done", "S4:intent", "S4:done", "S5:intent",
                "S5:bundle:intent", "S5:explorer:intent", "S5:venv-indexer:intent", "S5:venv-socket:intent",
                "S5:done", "S6:intent", "S6:done")
@@ -82,6 +84,31 @@ DRIVER = (
     "sys.exit(upgrade.main([sys.argv[1], '--home', sys.argv[2], *sys.argv[3:]]))\n")
 
 
+class ArgvWatch(threading.Thread):
+    """Plan 8.2: samples the argv of every process this test started (TEST_DIR in its environment) while a command
+    runs; a connection string or the password must never be there."""
+
+    def __init__(self, marker):
+        super().__init__(daemon=True)
+        self.marker, self.leaks, self.halt = marker.encode(), set(), threading.Event()
+
+    def run(self):
+        needles = (b"postgresql://", b"postgres://", PASSWORD.encode())
+        while not self.halt.is_set():
+            for pid in os.listdir("/proc"):
+                if not pid.isdigit() or int(pid) == os.getpid():
+                    continue
+                try:
+                    if self.marker not in Path(f"/proc/{pid}/environ").read_bytes():
+                        continue
+                    argv = Path(f"/proc/{pid}/cmdline").read_bytes()
+                except OSError:
+                    continue
+                if any(n in argv for n in needles):
+                    self.leaks.add(argv.replace(b"\0", b" ").decode(errors="replace").replace(PASSWORD, "<password>"))
+            time.sleep(0.02)
+
+
 def seal(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -95,9 +122,9 @@ class ApplyAndRecover(unittest.TestCase):
         cls.admin = pgconn.Connection(DB_URL)
         cls.drop_all()
         cls.admin.query(f"DROP ROLE IF EXISTS {ROLE}")
-        cls.admin.query(f"CREATE ROLE {ROLE} LOGIN CREATEDB PASSWORD 'svc'")
+        cls.admin.query(f"CREATE ROLE {ROLE} LOGIN CREATEDB PASSWORD '{PASSWORD}'")
         parsed = pgconn.fields(DB_URL)
-        cls.url = f"postgresql://{ROLE}:svc@{parsed['host'].value}:{parsed['port'].value if 'port' in parsed else '5432'}/{DB}"
+        cls.url = f"postgresql://{ROLE}:{PASSWORD}@{parsed['host'].value}:{parsed['port'].value if 'port' in parsed else '5432'}/{DB}"
 
     @classmethod
     def drop_all(cls):
@@ -169,10 +196,21 @@ class ApplyAndRecover(unittest.TestCase):
             pass
 
     def run_tool(self, command, *options, **env):
-        return subprocess.run([sys.executable, "-B", "-c", DRIVER, command, str(self.home), *options, OP],
-                              cwd=self.directory / "tool",
-                              capture_output=True, text=True, timeout=300,
-                              env={**os.environ, "TEST_DIR": str(HERE), **env})
+        marker = f"QASPA_TEST_RUN={self.home}"
+        watch = ArgvWatch(marker)
+        watch.start()
+        try:
+            r = subprocess.run([sys.executable, "-B", "-c", DRIVER, command, str(self.home), *options, OP],
+                               cwd=self.directory / "tool", capture_output=True, text=True, timeout=300,
+                               env={**os.environ, "TEST_DIR": str(HERE), "QASPA_TEST_RUN": str(self.home), **env})
+        finally:
+            watch.halt.set()
+            watch.join()
+        self.assertEqual(watch.leaks, set(), "a connection string or the password in a child's argv")
+        leaked = [str(p) for p in self.directory.rglob("*") if p.is_file() and PASSWORD.encode() in p.read_bytes()]
+        self.assertEqual(leaked, [], "the password in the operation's files")
+        self.assertNotIn(PASSWORD, r.stdout + r.stderr)
+        return r
 
     def state(self):
         return json.loads((self.directory / "state.json").read_text())
@@ -359,7 +397,8 @@ class ApplyAndRecover(unittest.TestCase):
         self.setUp()
         self.done(catchup_rate=0.01)   # 100 DAA behind at 0.01 DAA/s: 10000 s > 1800 s
         self.assert_still_done(self.run_tool("rollback"), "about 10000 s to catch up")
-        self.assert_still_done(self.run_tool("rollback", "--catchup-seconds", "600000"), "only the forward path")
+        self.assert_still_done(self.run_tool("rollback", "--catchup-seconds", "600000", FAKE_PRUNING_DAA="1"),
+                               "only the forward path")
         with (self.home / "pilot.env").open("a") as f:
             f.write("PILOT_CATCHUP_SECONDS=1800\n")
         self.assert_still_done(self.run_tool("rollback", "--catchup-seconds", "20000"), "change it there")
@@ -464,6 +503,34 @@ class MarkerBypass(unittest.TestCase):
                     self.assertEqual(bool(preflight.upgrade_marker_errors(self.home)), expected)
                 finally:
                     os.environ.pop("QASPA_UPGRADE_OP", None)
+
+
+@unittest.skipUnless(shutil.which("python3.11"), "python3.11 required (ops.sh)")
+class StatusNotes(unittest.TestCase):
+    """pilot.sh status names what an operation still keeps (plan 4.3, 4.11)."""
+
+    def test_notes(self):
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home)
+        now = time.time()
+        records = {"20261220T100000Z-00000001": {"state": "DONE", "done_at": now, "window_end": now + 3600},
+                   "20261220T100000Z-00000002": {"state": "DONE", "done_at": now - 90000, "window_end": now - 3600},
+                   "20261220T100000Z-00000003": {"state": "RESTORED"},
+                   "20261220T100000Z-00000004": {"state": "S4"},
+                   "20261220T100000Z-00000005": {"state": "DONE", "done_at": now - 90000, "cleaned": now},
+                   "20261220T100000Z-00000006": {"state": "ABORTED"}}
+        for op, record in records.items():
+            (home / "upgrades" / op).mkdir(parents=True)
+            (home / "upgrades" / op / "state.json").write_text(json.dumps(record))
+        out = subprocess.run(["bash", "-c", '. "$1"; upgrade_notes', "x", str(HERE / "ops.sh")], capture_output=True,
+                             text=True, env={**os.environ, "QASPA_HOME": str(home)}).stdout.splitlines()
+        self.assertEqual(len(out), 4, out)
+        self.assertIn("-00000001 DONE: rollback possible until", out[0])
+        self.assertTrue(out[1].startswith("  WARNING: upgrade 20261220T100000Z-00000002: the rollback window ended"))
+        self.assertIn("cleanup", out[1])
+        self.assertIn("-00000003 RESTORED: __failed_", out[2])
+        self.assertIn("-00000004 is S4, not finished", out[3])
+        self.assertIn("upgrade_notes", (HERE / "pilot.sh").read_text().split("cmd_status() {")[1].split("\n}")[0])
 
 
 if __name__ == "__main__":
