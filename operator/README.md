@@ -95,6 +95,7 @@ artifact with another `state_dir` would find these shared paths without its own 
 | Command | Privilege | Result |
 |---|---|---|
 | `qaspa-operator status` | none | `qaspa.operator.status.v1`: target, service, chain, disk, `config`, `install`, latest operation, `bridge` |
+| `qaspa-operator doctor [--json]` | none; `sudo` shows more | `qaspa.doctor.v1` (`docs/product/contracts/doctor.v1.schema.json`): one verdict, each check with its reason and next action, read-only. Text on a terminal, JSON otherwise or with `--json`. Exit 0 ok, 10 warn, 11 fail, 12 incomplete (a value could not be observed, for example without `sudo`), 2 invalid configuration, 1 internal error. Ends within 15 s |
 | `qaspa-operator config show [--service node\|bridge]` | none | `qaspa.operator.config-view.v1`: revision, saved and effective values, `restart_required` |
 | `qaspa-operator journal [--lines N≤500] [--service node\|bridge]` | none (journal access) | bounded journal tail |
 | `sudo qaspa-operator bridge setup [--op-id ID] [--detach]` | root | own the Bridge unit for the installed artifact (section 6); never starts it |
@@ -104,7 +105,9 @@ artifact with another `state_dir` would find these shared paths without its own 
 | `sudo …/qaspa-operator install --from DIR --expect-seal S --expect-commit C [--op-id ID]` | root | install or resume from a verified extraction |
 | `sudo qaspa-operator update --artifact TAR --expect-seal S --expect-commit C [--op-id ID] [--detach]` | root | update the owned instance to another sealed artifact (section 5) |
 
-Exit codes: 0 ok or pending, 1 failed, 2 invalid, 3 refused, 4 conflict, 5 uncertain, 6 unknown operation ID.
+Exit codes: 0 ok or pending, 1 failed, 2 invalid, 3 refused, 4 conflict, 5 uncertain, 6 unknown operation ID (`doctor`
+has its own, above). `status` and `doctor` share one collector with a 15 s budget: a source that does not answer in
+time (a stuck `systemctl`, a silent RPC) is shown as `unavailable` instead of holding the command.
 
 Ownership: node `act` and `config set` act only on this package's installation. Under the host lock, before the unit
 or `node.env` is touched, the helper runs the same inspection as `install` and `update` (the installation record in

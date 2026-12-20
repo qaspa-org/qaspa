@@ -22,6 +22,11 @@ on:
       - 'testnet/miner_agent/**'
       - 'testing/fixtures/pq_mining_h2_payout.json'
       - '.github/workflows/operator-fit.yml'
+  # Doctor plan 10.10: every PR that touches the operator slice runs the installed fit too.
+  pull_request:
+    paths:
+      - 'operator/**'
+      - '.github/workflows/operator-fit.yml'
 
 permissions:
   contents: read
