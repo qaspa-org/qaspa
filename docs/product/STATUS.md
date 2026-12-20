@@ -45,7 +45,7 @@ Plan: [doctor command](execution/DOCTOR_COMMAND_TECH_PLAN.md). Contract `qaspa.d
 | D0 | merged, [#136](https://github.com/qaspa-org/qaspa/pull/136) | `qaspa-operator doctor`: node checks, one verdict and exit code (0/10/11/12), a next action with its runbook section; `status` and `doctor` share one collector bounded to 15 s. |
 | D1 | merged, [#139](https://github.com/qaspa-org/qaspa/pull/139) | Node + Bridge checks; installed fit scenarios: Bridge not set up, foreign unit, with and without sudo, stopped Bridge, node killed and restarted. |
 | D2 | open, [#141](https://github.com/qaspa-org/qaspa/pull/141) | `pilot.sh doctor` and the RUNBOOK `doctor` step on the one services report that `pilot.sh status` prints. |
-| D3 | open | The Diagnose button on the Cockpit page shows the helper's result. |
+| D3 | open, [#142](https://github.com/qaspa-org/qaspa/pull/142) | The Diagnose button on the Cockpit page shows the helper's result. |
 
 NOT RUN: the manual acceptance by an operator who did not write the code (plan §6, `operator/fit/DOCTOR_ACCEPTANCE.md`), and the disk-full and foreign-chain scenarios on an installed host (unit tests only).
 
