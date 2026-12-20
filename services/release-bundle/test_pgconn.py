@@ -3,6 +3,7 @@ redaction (upgrade plan §6). Redaction is pure Python and runs everywhere; the 
 Linux host and in CI, where no case may skip) and the session cases PREFLIGHT_TEST_DATABASE_URL."""
 import ctypes.util
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -151,6 +152,26 @@ class Sessions(unittest.TestCase):
                              env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(out.stdout.split(), [pgconn.fields(DB_URL)["dbname"].value, "psql"])
+
+
+class NoUrlInArgv(unittest.TestCase):
+    """Every PostgreSQL client the operator documents and scripts run gets its connection through `pg` (libpq's
+    environment), never a database URL in argv, where the password shows in /proc/<pid>/cmdline (upgrade plan §6)."""
+
+    CLIENT = re.compile(r'(?<![\w-])(psql|pg_dump|pg_restore)\b[^\n|;]*"\$\{?(\w*DATABASE_URL|SQL_URI)\b')
+
+    def test_documented_steps_and_scripts_pass_no_url_to_a_client(self):
+        for name in ("RUNBOOK.md", "PILOT.md", "pilot.sh", "ops.sh"):
+            text = (HERE / name).read_text()
+            calls = [m.group(0) for m in self.CLIENT.finditer(text)]
+            self.assertEqual(calls, [], name)
+
+    def test_the_pattern_finds_a_url_in_argv(self):
+        for line in ('psql "$DATABASE_URL" -tAc x', 'pg_dump --file=x "$DATABASE_URL"',
+                     'pg_restore --dbname="$QASPA_RESTORE_DATABASE_URL" x'):
+            self.assertRegex(line, self.CLIENT)
+        for line in ('pg psql -tAc x', 'pg_tools_match "$DATABASE_URL" || exit 1', 'pg pg_dump --file=x'):
+            self.assertNotRegex(line, self.CLIENT)
 
 
 if __name__ == "__main__":

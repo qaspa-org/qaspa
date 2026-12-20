@@ -243,7 +243,7 @@ node_dag
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
 load_services_env
 MIGRATIONS_DIR="$B/services/migrations" "$B/services/bin/api" migrate
-psql "$DATABASE_URL" -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied'
+pg psql -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied'
 ```
 
 <!-- step: start-indexer -->
@@ -356,7 +356,7 @@ load_services_env
 umask 077
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 pg_tools_match "$DATABASE_URL" || exit 1   # pg_dump/pg_restore of the server's major version; nothing written
-pg_dump --format=custom --file="$BACKUPS/qaspa-$stamp.dump" "$DATABASE_URL"
+pg pg_dump --format=custom --file="$BACKUPS/qaspa-$stamp.dump"
 cp "$QASPA_HOME/services.env" "$BACKUPS/services-$stamp.env"
 curl -sS "$API_URL/ready" >"$BACKUPS/ready-$stamp.json" || true
 pg_restore --data-only --table=vars --file=- "$BACKUPS/qaspa-$stamp.dump" | awk -F'\t' '
@@ -384,9 +384,12 @@ restore_db=$(python3.11 -I -c 'import sys, urllib.parse as u; print(u.unquote(u.
     "$QASPA_RESTORE_DATABASE_URL")
 [ -n "$restore_db" ] || { echo "QASPA_RESTORE_DATABASE_URL names no database; nothing created" >&2; exit 1; }
 pg_tools_match "$DATABASE_URL" || exit 1   # the restore target's server; nothing created
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -v restore_db="$restore_db" <<<'CREATE DATABASE :"restore_db"'
-pg_restore --exit-on-error --no-owner --dbname="$QASPA_RESTORE_DATABASE_URL" "$BACKUPS/latest.dump"
-psql "$QASPA_RESTORE_DATABASE_URL" -tAc "SELECT key || '=' || value FROM vars WHERE key IN
+pg psql -X -v ON_ERROR_STOP=1 -v restore_db="$restore_db" <<<'CREATE DATABASE :"restore_db"'
+# pg_restore needs --dbname to restore rather than print SQL; a conninfo without dbname takes every connection field,
+# the database included, from the environment pg built from QASPA_RESTORE_DATABASE_URL
+QASPA_PG_URL_ENV=QASPA_RESTORE_DATABASE_URL pg pg_restore --exit-on-error --no-owner \
+    --dbname=application_name=qaspa-restore "$BACKUPS/latest.dump"
+QASPA_PG_URL_ENV=QASPA_RESTORE_DATABASE_URL pg psql -tAc "SELECT key || '=' || value FROM vars WHERE key IN
     ('network_name', 'history_start_hash', 'history_from_genesis', 'vspc_last_start_hash') AND value IS NOT NULL" \
     | LC_ALL=C sort | diff - "$BACKUPS/latest-identity.txt"
 umask 077
