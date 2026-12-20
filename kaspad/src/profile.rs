@@ -110,17 +110,15 @@ mod tests {
     fn testnet_profile_cannot_adopt_pilot_directory() {
         let public = identity(&PqProfile::Testnet2.params()).unwrap();
         assert!(!public.contains("state-commitment="));
-        for old_profile in [PqProfile::Devnet1] {
-            let temp = tempfile::tempdir().unwrap();
-            let old = identity(&old_profile.params()).unwrap();
-            initialize(temp.path(), Some(&old)).unwrap();
-            assert!(initialize(temp.path(), Some(&public)).is_err());
-            assert_eq!(fs::read(temp.path().join(MARKER)).unwrap(), old.as_bytes());
-            let fresh = temp.path().join("separate-public");
-            initialize(&fresh, Some(&public)).unwrap();
-            assert!(check(&fresh, Some(&public)).unwrap());
-            assert!(check(&fresh, Some(&old)).is_err());
-        }
+        let temp = tempfile::tempdir().unwrap();
+        let old = identity(&PqProfile::Devnet1.params()).unwrap();
+        initialize(temp.path(), Some(&old)).unwrap();
+        assert!(initialize(temp.path(), Some(&public)).is_err());
+        assert_eq!(fs::read(temp.path().join(MARKER)).unwrap(), old.as_bytes());
+        let fresh = temp.path().join("separate-public");
+        initialize(&fresh, Some(&public)).unwrap();
+        assert!(check(&fresh, Some(&public)).unwrap());
+        assert!(check(&fresh, Some(&old)).is_err());
     }
 
     #[test]

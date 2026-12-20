@@ -1975,15 +1975,13 @@ mod tests {
             let original = borsh::to_vec(&wallet.pq_inventory(&secret).await.unwrap()).unwrap();
             wallet.pq_check_backup_profile(&secret, &backup).unwrap();
 
-            for profile in [PqProfile::Testnet2] {
-                wallet.set_network_id(&profile.network_id()).unwrap();
-                assert!(wallet.pq_inventory(&secret).await.is_err());
-                assert!(wallet.pq_generate_keys(&secret, 1, 0, 0).await.is_err());
-                assert!(wallet.pq_receive_address(&secret, "foreign").await.is_err());
-                assert!(wallet.pq_payout_address(&secret).await.is_err());
-                assert!(wallet.pq_check_backup_profile(&secret, &backup).is_err());
-                assert_eq!(std::fs::read(&path).unwrap(), before, "refusal and restore preflight must not write");
-            }
+            wallet.set_network_id(&PqProfile::Testnet2.network_id()).unwrap();
+            assert!(wallet.pq_inventory(&secret).await.is_err());
+            assert!(wallet.pq_generate_keys(&secret, 1, 0, 0).await.is_err());
+            assert!(wallet.pq_receive_address(&secret, "foreign").await.is_err());
+            assert!(wallet.pq_payout_address(&secret).await.is_err());
+            assert!(wallet.pq_check_backup_profile(&secret, &backup).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), before, "refusal and restore preflight must not write");
 
             wallet.set_network_id(&PqProfile::Devnet1.network_id()).unwrap();
             assert_eq!(borsh::to_vec(&wallet.pq_inventory(&secret).await.unwrap()).unwrap(), original);
@@ -2035,50 +2033,48 @@ mod tests {
             .unwrap();
             assert!(keypair.receive_address().is_ok() && resident.receive_address().is_ok() && master.receive_address().is_ok());
 
-            for profile in [PqProfile::Testnet2] {
-                wallet.set_network_id(&profile.network_id()).unwrap();
-                let results = [
-                    wallet.create_account_bip32(&secret, key_id, None, AccountCreateArgsBip32::new(None, None)).await,
-                    wallet.create_account_legacy(&secret, key_id, None).await,
-                    wallet.create_account_keypair(&secret, None, key_id, None, false).await,
-                    wallet.create_account_mldsa_master(&secret, key_id, MlDsaLevel::Level2, None).await,
-                    wallet.create_account_multisig(&secret, vec![], vec![], None, 1).await,
-                    wallet.create_account_bip32_watch(&secret, AccountCreateArgsBip32Watch::new(None, vec![])).await,
-                    wallet.create_account_stealth(&secret, key_id, None, None, None).await,
-                ];
-                for result in results {
-                    assert!(result.err().expect("ordinary account must be refused").to_string().contains("ordinary accounts"));
-                }
-                let args = WalletCreateArgs::new(None, Some("gate".into()), EncryptionKind::XChaCha20Poly1305, None, true);
-                let error = wallet
-                    .create_wallet_with_accounts(&secret, args, None, None, kaspa_bip32::WordCount::Words12, None)
-                    .await
-                    .err()
-                    .expect("ordinary wallet creation must be refused before overwrite");
-                assert!(error.to_string().contains("ordinary accounts"));
-                assert!(Keypair::try_new(&wallet, None, public_key, key_id, false).await.is_err());
-                assert!(Resident::try_load(&wallet, public_key, None).await.is_err());
-                assert!(
-                    MldsaMasterAccount::try_new(
-                        &wallet,
-                        None,
-                        key_id,
-                        master_key.anchor(),
-                        master_key.public_key_bytes().to_vec(),
-                        MlDsaLevel::Level2,
-                        0,
-                        MasterStatus::Active,
-                        vec![],
-                    )
-                    .await
-                    .is_err()
-                );
-                for account in [&keypair as &dyn Account, &resident as &dyn Account, &master as &dyn Account] {
-                    assert!(account.receive_address().is_err());
-                    assert!(account.change_address().is_err());
-                }
-                assert_eq!(std::fs::read(&path).unwrap(), before, "unsupported ordinary commands must preserve the wallet");
+            wallet.set_network_id(&PqProfile::Testnet2.network_id()).unwrap();
+            let results = [
+                wallet.create_account_bip32(&secret, key_id, None, AccountCreateArgsBip32::new(None, None)).await,
+                wallet.create_account_legacy(&secret, key_id, None).await,
+                wallet.create_account_keypair(&secret, None, key_id, None, false).await,
+                wallet.create_account_mldsa_master(&secret, key_id, MlDsaLevel::Level2, None).await,
+                wallet.create_account_multisig(&secret, vec![], vec![], None, 1).await,
+                wallet.create_account_bip32_watch(&secret, AccountCreateArgsBip32Watch::new(None, vec![])).await,
+                wallet.create_account_stealth(&secret, key_id, None, None, None).await,
+            ];
+            for result in results {
+                assert!(result.err().expect("ordinary account must be refused").to_string().contains("ordinary accounts"));
             }
+            let args = WalletCreateArgs::new(None, Some("gate".into()), EncryptionKind::XChaCha20Poly1305, None, true);
+            let error = wallet
+                .create_wallet_with_accounts(&secret, args, None, None, kaspa_bip32::WordCount::Words12, None)
+                .await
+                .err()
+                .expect("ordinary wallet creation must be refused before overwrite");
+            assert!(error.to_string().contains("ordinary accounts"));
+            assert!(Keypair::try_new(&wallet, None, public_key, key_id, false).await.is_err());
+            assert!(Resident::try_load(&wallet, public_key, None).await.is_err());
+            assert!(
+                MldsaMasterAccount::try_new(
+                    &wallet,
+                    None,
+                    key_id,
+                    master_key.anchor(),
+                    master_key.public_key_bytes().to_vec(),
+                    MlDsaLevel::Level2,
+                    0,
+                    MasterStatus::Active,
+                    vec![],
+                )
+                .await
+                .is_err()
+            );
+            for account in [&keypair as &dyn Account, &resident as &dyn Account, &master as &dyn Account] {
+                assert!(account.receive_address().is_err());
+                assert!(account.change_address().is_err());
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), before, "unsupported ordinary commands must preserve the wallet");
             wallet.set_network_id(&PqProfile::Devnet1.network_id()).unwrap();
             assert_eq!(borsh::to_vec(&wallet.pq_inventory(&secret).await.unwrap()).unwrap(), original);
             assert!(keypair.receive_address().is_ok() && resident.receive_address().is_ok() && master.receive_address().is_ok());
