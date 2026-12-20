@@ -186,6 +186,84 @@ def data_dir_from_source(repo, profile):
     require(False, "pq profile data directory not found in kaspad/src/args.rs or daemon.rs")
 
 
+# Migration metadata (upgrade plan 3.4). Migrations up to MIGRATION_BASELINE are applied on the live pilot and their
+# files are frozen byte for byte (plan 3.1: an upgrade requires every migration <= N to be equal), so their metadata
+# lives here; every later migration declares it in one header line of its own file:
+#   -- qaspa-migration: {"rebuilds": [...], "changes": [...], "measured": null | {...}[, "supported_from": N]}
+# rebuilds: tables and indexes the migration rebuilds (space estimate); changes: tables or table.column whose values
+# it changes on purpose (fingerprint, plan 4.4); measured: time, space, WAL and locks on the pilot's volume, required
+# for a migration that writes to or rebuilds a large table; supported_from (newest migration only): the oldest live
+# schema an upgrade to this bundle accepts, default version - 1.
+MIGRATION_BASELINE = 5
+LEGACY_MIGRATIONS = {5: {"rebuilds": ["idx_tx_outputs_address", "idx_tx_outputs_unspent"], "changes": [],
+                         "measured": None}}
+MIGRATION_HEADER = "-- qaspa-migration: "
+MIGRATION_KEYS = {"rebuilds", "changes", "measured", "supported_from"}
+MEASURED_KEYS = {"seconds": (int, float), "bytes": int, "wal_bytes": int, "locks": list, "volume": str}
+# Tables that do not grow with the chain; every other existing table is large.
+SMALL_TABLES = {"vars", "network_info", "goose_db_version"}
+NAME = r"[a-z_][a-z0-9_]*"
+WRITES = re.compile(r"\b(?:ALTER\s+TABLE|UPDATE|DELETE\s+FROM|INSERT\s+INTO|TRUNCATE(?:\s+TABLE)?|CLUSTER|"
+                    r"REINDEX\s+TABLE|VACUUM\s+FULL|CREATE\s+(?:UNIQUE\s+)?INDEX(?:\s+CONCURRENTLY)?"
+                    r"(?:\s+IF\s+NOT\s+EXISTS)?(?:\s+\w+)?\s+ON)\s+(?:ONLY\s+)?(?:public\.)?(\w+)", re.I)
+
+
+def large_tables_written(up, existing):
+    """The large existing tables an Up section writes to or rebuilds (SQL comments ignored)."""
+    code = re.sub(r"--[^\n]*", "", up)
+    return sorted({t.lower() for t in WRITES.findall(code)} & (existing - SMALL_TABLES))
+
+
+def migrations_metadata(texts):
+    """{supported_from, migration_metadata} from the migration files ({version: text}), validated. Build and verify
+    both derive it from the files, so the manifest cannot disagree with them."""
+    require(texts, "no migrations")
+    newest, existing, entries = max(texts), set(), []
+    for version in sorted(texts):
+        text = texts[version]
+        up = text.split("-- +goose Down")[0]
+        headers = [line[len(MIGRATION_HEADER):] for line in text.splitlines() if line.startswith(MIGRATION_HEADER)]
+        if version <= MIGRATION_BASELINE:
+            require(not headers, f"migration {version} is frozen; its metadata is LEGACY_MIGRATIONS")
+            meta = LEGACY_MIGRATIONS.get(version)
+        else:
+            require(len(headers) == 1, f"migration {version} needs exactly one '{MIGRATION_HEADER.strip()}' header line")
+            try:
+                meta = json.loads(headers[0])
+            except ValueError:
+                raise Rejected(f"migration {version}: its metadata header is not JSON") from None
+            require(isinstance(meta, dict) and set(meta) <= MIGRATION_KEYS and {"rebuilds", "changes", "measured"} <= set(meta),
+                    f"migration {version}: metadata keys must be rebuilds, changes, measured[, supported_from]")
+            require("supported_from" not in meta or version == newest,
+                    f"migration {version}: only the newest migration declares supported_from")
+        if meta is not None:
+            require(isinstance(meta["rebuilds"], list) and all(isinstance(n, str) and re.fullmatch(NAME, n)
+                                                               for n in meta["rebuilds"]),
+                    f"migration {version}: rebuilds must be table or index names")
+            require(isinstance(meta["changes"], list) and all(isinstance(n, str) and re.fullmatch(rf"{NAME}(\.{NAME})?", n)
+                                                              for n in meta["changes"]),
+                    f"migration {version}: changes must be table or table.column names")
+            measured = meta["measured"]
+            require(measured is None or (isinstance(measured, dict) and set(measured) == set(MEASURED_KEYS)
+                                         and all(isinstance(measured[k], t) and not isinstance(measured[k], bool)
+                                                 for k, t in MEASURED_KEYS.items())
+                                         and measured["seconds"] > 0 and min(measured["bytes"], measured["wal_bytes"]) >= 0),
+                    f"migration {version}: measured needs {', '.join(MEASURED_KEYS)} on the pilot's volume")
+            if version > MIGRATION_BASELINE:
+                large = large_tables_written(up, existing)
+                require(measured is not None or not large,
+                        f"migration {version} writes to or rebuilds large tables ({', '.join(large)}) without a "
+                        "'measured' declaration (upgrade plan 3.4)")
+            entries.append({"version": version, **{k: meta[k] for k in ("rebuilds", "changes", "measured")}})
+        existing |= {t.lower() for t in re.findall(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?(\w+)", up, re.I)}
+        if version == newest:
+            declared = (meta or {}).get("supported_from")
+    supported_from = newest - 1 if declared is None else declared
+    require(isinstance(supported_from, int) and not isinstance(supported_from, bool) and 1 <= supported_from < newest,
+            f"supported_from {supported_from!r} must be an integer with 1 <= supported_from < {newest}")
+    return {"supported_from": supported_from, "migration_metadata": entries}
+
+
 def schema_from_source(root, migrations):
     """Expected goose version (newest migration) and the writer/reader minimums compiled into the services."""
     versions = [int(m[1]) for p in Path(migrations).glob("*.sql") if (m := re.match(r"(\d+)_", p.name))]
@@ -197,9 +275,11 @@ def schema_from_source(root, migrations):
     reader = [re.search(rf"\b{name} = (\d+)", ready) for name in ("requiredSchemaVersion", "knownSchemaVersion")]
     require(len(writer) == 1 and all(reader),
             "schema range (indexer SCHEMA_VERSIONS, API required/knownSchemaVersion) not found in source")
+    texts = {int(m[1]): p.read_text() for p in Path(migrations).glob("*.sql") if (m := re.match(r"(\d+)_", p.name))}
     return {"version": max(versions), "migrations": len(versions),
             "indexer_writer_min": int(writer[0][0]), "indexer_writer_max": int(writer[0][1]),
-            "api_reader_min": int(reader[0][1]), "api_reader_max": int(reader[1][1]), "table": "goose_db_version"}
+            "api_reader_min": int(reader[0][1]), "api_reader_max": int(reader[1][1]), "table": "goose_db_version",
+            **migrations_metadata(texts)}
 
 
 def profile_digest(genesis, inputs):
@@ -365,6 +445,9 @@ def verify(bundle, repo=None, expect_commit=None):
             and all(sha256(files[f]) == inputs[p] for f, p in bundled.items()), "bundled migrations differ from source")
     versions = [int(re.match(r"(\d+)_", Path(f).name)[1]) for f in bundled]
     require(versions and max(versions) == schema["version"], "bundled migrations disagree with schema version")
+    texts = {int(re.match(r"(\d+)_", Path(f).name)[1]): files[f].read_text() for f in bundled}
+    require({k: schema.get(k) for k in ("supported_from", "migration_metadata")} == migrations_metadata(texts),
+            "db_schema supported_from or migration metadata disagrees with the bundled migrations")
     for side in ("indexer_writer", "api_reader"):
         require(schema[f"{side}_min"] <= schema["version"] <= schema[f"{side}_max"],
                 f"incompatible PostgreSQL schema {schema['version']} for {side} "
