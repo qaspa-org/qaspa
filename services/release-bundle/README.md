@@ -20,12 +20,19 @@ authorize a public Testnet/Mainnet release.
 `source.txt`, `source-tree.txt`, `toolchain.txt`, `source-inputs.sha256`, `genesis.json` and
 `artifact-scope.txt` have the same meaning as in `mining-network-logs/`. `artifact-inputs.sha256` is a
 `sha256sum` list of every other file in the bundle and is a **closed set**: a missing, extra or modified file
-rejects the bundle. `release-manifest.json` (`qaspa.services.release-bundle.v1`) binds these values; it is
+rejects the bundle. `release-manifest.json` (`qaspa.services.release-bundle.v2`) binds these values; it is
 not a version registry:
 
-- Chain identity and Genesis: `testing/fixtures/pq_genesis_reference.py` (Core's genesis source);
-  the profile data directory comes from `Args::data_network_name` (`kaspad/src/args.rs`). The profile digest is SHA-256 over
-  `genesis.json` and the digests of the genesis reference, `genesis.rs`, `params.rs`, `daemon.rs` and `args.rs`.
+- Chain identity and Genesis: `testing/fixtures/pq_genesis_reference.py` (Core's genesis source).
+  The normal built `kaspad --pq-devnet --print-pq-profile` emits `compiled-node-profile.json`, including its
+  immutable identity, effective timing/DAA/maturity, authorization, resource parameters, selected state commitment,
+  actual default build features, node DB write version and directory name. The builder compares its identity to
+  the independent genesis reference. The profile digest also binds the source paths in `PROFILE_SOURCES`.
+- `compiled-wallet-format.json` comes from the normal built `kaspa-cli --print-pq-wallet-format`, without
+  opening a wallet. It records actual reader/writer versions, supported payment-seed material and finite admission
+  limits. `wallet_formats`, `wallet_capacity` and `node_storage` in the manifest must agree with these sealed reports;
+  source verification also checks the numeric owners in `FORMAT_SOURCES`. A readable file is not proof of safe
+  old-writer continuation, wallet lifetime, or node/SQL downgrade compatibility.
 - PostgreSQL schema: newest goose migration in `services/api/db/migrations` (bundled as
   `services/migrations/`), with the supported ranges of the indexer writer (Rust `SCHEMA_VERSIONS` in
   `services/indexer/rust/database/src/client.rs`) and the API reader (`ready.go` `requiredSchemaVersion`..`knownSchemaVersion`); `verify` rejects a bundle
@@ -92,9 +99,15 @@ python3 -I -B services/release-bundle/release.py verify --bundle B --repo .     
 ```
 
 Without `--repo` the verifier checks the closed hash set, internal consistency (source, toolchain, lockfile,
-corpus, Genesis/profile digest, schema range, the complete component inventory) and the platform, ELF
-architecture and execute bit of each binary; a consistently
-forged Genesis can only be detected with `--repo`, which re-runs the canonical sources.
+corpus, compiled reports, Genesis/profile digest, schema range, components) and the platform/ELF architecture.
+Only the builder executes its newly built binaries for these reports. Offline verification never executes the
+bundle's node/CLI. A consistent forged report is not authenticated by a hash alone: the existing out-of-band seal
+and source/rebuild evidence remain necessary. `--repo` additionally checks the canonical source owners.
+
+The older v1 predecessor is verified by its own previously sealed verifier. The existing update path first checks
+the candidate's trusted seal and closed file set, then invokes that candidate's verifier, so the v1-to-v2 rehearsal
+does not reinterpret or rewrite old manifests. This remains an old-pilot compatible Services update; the separate
+Public Testnet profiles need their own identity and native qualification.
 
 ## Preflight
 

@@ -87,11 +87,20 @@ pub fn get_app_dir() -> PathBuf {
 }
 
 pub fn validate_args(args: &Args) -> ConfigResult<()> {
-    if args.pq_devnet && (args.devnet || args.testnet || args.simnet || args.override_params_file.is_some()) {
+    let selected_profiles = [args.pq_devnet, args.pq_testnet].into_iter().filter(|selected| *selected).count();
+    if selected_profiles > 1
+        || (selected_profiles == 1
+            && (args.devnet
+                || args.testnet
+                || args.simnet
+                || args.override_params_file.is_some()
+                || args.testnet_suffix != Args::default().testnet_suffix))
+        || (args.testnet && args.testnet_suffix == 1)
+    {
         return Err(ConfigError::InvalidPqProfile);
     }
     #[cfg(feature = "devnet-prealloc")]
-    if args.pq_devnet && (args.num_prealloc_utxos.is_some() || args.prealloc_address.is_some()) {
+    if args.pq_profile().is_some() && (args.num_prealloc_utxos.is_some() || args.prealloc_address.is_some()) {
         return Err(ConfigError::InvalidPqProfile);
     }
     #[cfg(feature = "devnet-prealloc")]
@@ -128,7 +137,7 @@ pub fn validate_args(args: &Args) -> ConfigResult<()> {
 pub fn validate_startup(args: &Args) -> io::Result<()> {
     args.validate_pq_network()?;
     validate_args(args).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    let expected = args.pq_devnet.then(|| profile::identity(&kaspa_consensus_core::config::params::pq_devnet_params()).unwrap());
+    let expected = args.pq_profile().map(|selected| profile::identity(&selected.params()).unwrap());
     profile::check(&data_dir(args), expected.as_deref()).map(|_| ())
 }
 
@@ -385,7 +394,7 @@ pub fn try_create_core_with_runtime(
     let (rocksdb_preset, cache_budget, wal_dir) = configure_rocksdb(args);
 
     let params = {
-        let params: Params = if args.pq_devnet { kaspa_consensus_core::config::params::pq_devnet_params() } else { network.into() };
+        let params: Params = args.pq_profile().map(|selected| selected.params()).unwrap_or_else(|| network.into());
         match &args.override_params_file {
             Some(path) => {
                 if network.is_mainnet() {

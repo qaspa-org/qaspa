@@ -41,11 +41,11 @@ func TestRepository_NetworkName_Integration(t *testing.T) {
 	require.Equal(t, "kaspa-devnet", dag)
 	require.Equal(t, "kaspa-devnet", network)
 
-	_, err = db.Pool.Exec(ctx, `UPDATE vars SET value = 'kaspa-testnet-1' WHERE key = 'network_name'`)
+	_, err = db.Pool.Exec(ctx, `UPDATE vars SET value = 'kaspa-testnet-2' WHERE key = 'network_name'`)
 	require.NoError(t, err)
 	dag, network = names()
-	require.Equal(t, "kaspa-testnet-1", dag)
-	require.Equal(t, "kaspa-testnet-1", network)
+	require.Equal(t, "kaspa-testnet-2", dag)
+	require.Equal(t, "kaspa-testnet-2", network)
 
 	_, err = db.Pool.Exec(ctx, `DROP TABLE vars`)
 	require.NoError(t, err)

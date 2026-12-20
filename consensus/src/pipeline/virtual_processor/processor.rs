@@ -382,7 +382,11 @@ impl VirtualStateProcessor {
             .notify(Notification::NewBlockTemplate(NewBlockTemplateNotification {}))
             .expect("expecting an open unbounded channel");
         self.notification_root
-            .notify(Notification::UtxosChanged(UtxosChangedNotification::new(accumulated_diff, virtual_parents)))
+            .notify(Notification::UtxosChanged(UtxosChangedNotification::new(
+                accumulated_diff,
+                virtual_parents,
+                pruning_meta_read.utxo_set_generation(),
+            )))
             .expect("expecting an open unbounded channel");
         self.notification_root
             .notify(Notification::SinkBlueScoreChanged(SinkBlueScoreChangedNotification::new(compact_sink_ghostdag_data.blue_score)))
@@ -612,14 +616,11 @@ impl VirtualStateProcessor {
         // Apply the accumulated diff to the virtual UTXO set
         virtual_write.utxo_set.write_diff_batch(&mut batch, accumulated_diff).unwrap();
 
-        // Update virtual state
-        virtual_write.state.set_batch(&mut batch, new_virtual_state).unwrap();
-
         // Update the virtual selected chain
         selected_chain_write.apply_changes(&mut batch, chain_path).unwrap();
 
-        // Flush the batch changes
-        self.db.write(batch).unwrap();
+        // Publish cached state only after all related database changes commit.
+        virtual_write.state.commit_batch(batch, new_virtual_state).unwrap();
 
         // Calling the drops explicitly after the batch is written in order to avoid possible errors.
         drop(virtual_write);

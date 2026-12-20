@@ -1,9 +1,11 @@
 # Qaspa compact PQ payment v1
 
-**State:** implementation candidate for disposable `pq-devnet-1`, native Linux
-x86_64. This is the byte-level authority for bounded core PR #33. Defined,
-implemented and qualified are separate. Public launch, wallet recovery,
-independent cryptographic approval and P0-15 release freeze remain separate.
+**State:** compact payment V1 contract, originally implemented for disposable
+`pq-devnet-1` in core PR #33. The 20 December prelaunch candidate adds the explicit
+known-profile bindings below and updates the pinned ML-DSA backend; native Linux
+x86_64 remains the supported signing target. Defined, implemented and qualified
+are separate. Public launch, wallet recovery, owner-assigned cryptographic review
+and P0-15 release freeze retain their own evidence and authorization boundaries.
 
 ## P0-01/P0-02 intake and dispatch
 
@@ -62,7 +64,7 @@ No full wallet, invoices, service DB, ASIC or public deployment is added.
 
 | Field | Value |
 |---|---|
-| Suite | ML-DSA-44; suite byte 1; ml-dsa =0.1.2, alloc/rand_core/zeroize |
+| Suite | ML-DSA-44; suite byte 1; ml-dsa =0.1.3, alloc/rand_core/zeroize; frozen corpus r1 retains its =0.1.2 producer provenance |
 | Material | ml-dsa-seed; version 1; suite 1; 32 bytes; owned zeroizing non-Clone/non-Serde key |
 | Signature | Pure ML-DSA full message; context ASCII Qaspa/PQPayment/v1; fresh fallible randomness |
 | Commitment | BLAKE2b configured 32 bytes, key ASCII QaspaPaymentKeyV1, input 01 followed by canonical public key[1312] |
@@ -86,6 +88,41 @@ These expected values are independently derived by
 `testing/fixtures/pq_genesis_reference.py`; Rust golden assertions compare the
 actual constructor. Executed evidence belongs in the qualification receipt.
 Matching values from an untrusted RPC endpoint do not establish a trusted view.
+
+### Known-profile bindings in the prelaunch candidate
+
+The payment suite, material, witness and signing-message encoding above are shared;
+the Chain ID remains an input to every signature. Existing `PqProfile` and compiled
+`Params` own the closed mapping. An address HRP or a peer response cannot select a
+different monetary contract. The frozen r1 corpus and pilot genesis keep their
+original bytes and producer provenance.
+
+| Profile / explicit node flag | Wallet/API network | Compact HRP | State commitment | Coinbase maturity, DAA |
+|---|---|---|---|---:|
+| `pq-devnet-1` / `--pq-devnet` | `devnet` | `qaspa-dev1` | Existing MuHash | 10 |
+| `pq-testnet-2` / `--pq-testnet` | `testnet-2` | `qaspa-test2` | Existing MuHash | 1000 |
+
+The independent MuHash qualification instance uses SHA-256 of the exact UTF-8
+string `Qaspa/pq-testnet-2/2026-12-20` as its Chain ID.
+
+| Field | Fixed value |
+|---|---|
+| Chain ID | `d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d7` |
+| Genesis hash | `b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4` |
+| Merkle root | `cda6393b39be9bf4ed09a1d2d5aa5c2eadb3bb919d4f4ecea7518a4522dd4873` |
+| Timestamp, initial bits, nonce | `1797724800000` ms, `0x1e1bf647`, `0` |
+| Address prefix discriminant | `9` (pilot stays `6`, retired values `7` and `8` are invalid) |
+
+Both profiles start at 10 BPS, use the empty MuHash commitment, refuse
+preallocation and have no spendable genesis outputs. The identity binds the
+existing P2P network name to both Chain ID and genesis. Keep separate directory
+markers, backup checks and consumer bindings. Reject the former experimental
+profiles, addresses and data. Legacy `--testnet` with suffix 1 or 2 is invalid.
+
+Compare `testing/fixtures/pq_genesis_reference.py --profile pq-testnet-2`,
+`pq_startup_reference.py` and `pq_address_profiles_v1.json` with the node's
+`--pq-testnet --print-pq-profile` report. This candidate has no public seed list
+or launch authorization. See the [qualification plan](../product/PRELAUNCH_IMPLEMENTATION_PLAN.md).
 
 Only compact monetary paths are allowed here. Reject classical, stealth, legacy
 direct ML-DSA, delegation, script-hash, arbitrary and unknown-version paths.
@@ -293,7 +330,7 @@ Regenerating randomized signatures requires a reviewed corpus/digest update.
 ### Public observation and integer transport
 
 `GetServerInfoResponse::verify_pq_identity` compares trusted expected chain ID,
-genesis and payment version 1 on the development profile, and rejects advertised
+genesis and payment version 1 for the explicitly selected known profile, and rejects advertised
 legacy monetary capabilities. Native response version 5 carries these fields;
 older responses decode them as absent and cannot qualify. `isSynced` is separate
 readiness information. It neither supplies identity nor proves the currentness
@@ -380,7 +417,8 @@ Existing estimate: P0 500–1,000 handwritten lines; P1-01–03 1,300–2,550 ch
 implementation/test lines. Necessary identity adapters stay in Phase 2's envelope.
 Complexity 8–9/10, estimate confidence 6/10; these are not security/test scores.
 
-Sources: [ML-DSA 0.1.2](https://docs.rs/ml-dsa/0.1.2/ml_dsa/),
+Sources: [selected ML-DSA 0.1.3](https://docs.rs/ml-dsa/0.1.3/ml_dsa/),
+[frozen-corpus producer ML-DSA 0.1.2](https://docs.rs/ml-dsa/0.1.2/ml_dsa/),
 [FIPS 204](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf),
 [NIST key-seed FAQ](https://csrc.nist.gov/Projects/Post-Quantum-Cryptography/faqs),
 [BIP 350](https://bips.dev/350/), [BIP 173](https://bips.dev/173/),

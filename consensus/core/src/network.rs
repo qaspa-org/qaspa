@@ -78,7 +78,7 @@ impl TryFrom<Prefix> for NetworkType {
     fn try_from(prefix: Prefix) -> Result<Self, Self::Error> {
         match prefix {
             Prefix::Mainnet | Prefix::StealthMainnet => Ok(NetworkType::Mainnet),
-            Prefix::Testnet | Prefix::StealthTestnet => Ok(NetworkType::Testnet),
+            Prefix::Testnet | Prefix::StealthTestnet | Prefix::PqTestnet => Ok(NetworkType::Testnet),
             Prefix::Simnet => Ok(NetworkType::Simnet),
             Prefix::Devnet | Prefix::PqDevnet => Ok(NetworkType::Devnet),
             #[allow(unreachable_patterns)]
@@ -150,6 +150,12 @@ extern "C" {
 impl TryFrom<&NetworkTypeT> for Prefix {
     type Error = NetworkIdError;
     fn try_from(value: &NetworkTypeT) -> Result<Self, Self::Error> {
+        if let Ok(network) = NetworkId::try_cast_from(value) {
+            return Ok((*network).into());
+        }
+        if let Some(network) = value.as_string().and_then(|name| NetworkId::from_str(&name).ok()) {
+            return Ok(network.into());
+        }
         Ok(NetworkType::try_from(value)?.into())
     }
 }
@@ -293,7 +299,7 @@ impl TryFrom<NetworkType> for NetworkId {
 
 impl From<NetworkId> for Prefix {
     fn from(net: NetworkId) -> Self {
-        (*net).into()
+        if net == NetworkId::with_suffix(NetworkType::Testnet, 2) { Prefix::PqTestnet } else { (*net).into() }
     }
 }
 

@@ -25,7 +25,7 @@ mod utxo_set_override_inner {
     pub fn set_initial_utxo_set(initial_utxo_set: &UtxoCollection, consensus: Arc<Consensus>, genesis_hash: Hash) {
         let utxo_slice = &initial_utxo_set.iter().map(|(op, entry)| (*op, entry.clone())).collect_vec()[..];
         let mut genesis_multiset = MuHash::new();
-        consensus.append_imported_pruning_point_utxos(utxo_slice, &mut genesis_multiset);
+        consensus.append_imported_pruning_point_utxos(utxo_slice, &mut genesis_multiset).unwrap();
         consensus.import_pruning_point_utxo_set(genesis_hash, genesis_multiset).unwrap();
     }
 }

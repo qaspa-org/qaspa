@@ -4,6 +4,8 @@
 
 **20 December 2026 update.** See the [launch decisions](OPEN_DECISIONS.md#launch-decisions-of-20-december-2026) and [Testnet evidence from #90](#testnet-evidence-from-pr-90). The [pilot receipt](#closed-shared-pilot--integration-receipt) and older tables retain their original dates and profiles.
 
+**PR #90 implementation update, 20 December.** The [current plan](PRELAUNCH_IMPLEMENTATION_PLAN.md) replaces both T32 candidates with an independent MuHash qualification profile, `pq-testnet-2`. The pilot remains unchanged. Check the current head, exact tests, combined recovery and real deployment evidence separately. Earlier results apply only to their recorded profiles.
+
 **Authority order:** [Product MVP](QASPA_MVP.md) and [Decision Register](DECISION_REGISTER.md) define accepted scope and decisions; [Launch Readiness Checklist](LAUNCH_READINESS_CHECKLIST.md) rolls up testnet/mainnet evidence; [Research Library](research/README.md) contains non-normative research. A research recommendation never overrides the accepted plan by itself.
 
 ## 1. Accepted direction — do not reopen without decision-changing evidence
@@ -11,9 +13,9 @@
 | Area | Current accepted direction | Boundary / not yet approved |
 |---|---|---|
 | Release sequence | Stage B: transparent PQ payments, wallet recovery, mining rewards and services. Stage A: optional receiver unlinkability later on the same chain. | Stage A does not change released B consensus or relay. |
-| PQ spending | First operational Testnet uses ML-DSA-44 per input. Mainnet targets ML-DSA-87. | Decide Mainnet group timing from payment and reward trials. Freeze and qualify the selected format. |
+| PQ spending | First operational Testnet uses ML-DSA-44 per input. Mainnet targets ML-DSA-87 per input. [Groups deferred after MVP (#122)](https://github.com/qaspa-org/qaspa/blob/599f9300a203504e8d596cfb6d10815f7289bc50/docs/product/research/AUTHORIZATION_MODEL_AND_DEFAULT_SUITE_2026-12-18.md#owner-decision--20-december-2026--signature-groups-deferred), closing #137's group-timing question. | Groups are required for neither Testnet nor first monetary Mainnet; no activation or future delivery commitment. Freeze and qualify the per-input format. |
 | PoW / network | Independent Qaspa network using the inherited kHeavyHash/GHOSTDAG direction. | No new PoW, merge-mining, checkpointing or permissioned mining is approved. |
-| Fair launch | Open participation, reproducible public genesis, no hidden premine or privileged allocation. | Equal hashrate distribution is not guaranteed. Slow-start and whitelisting are not selected. |
+| Fair launch | Open participation, reproducible genesis and no premine or privileged allocation. The working monetary baseline is recorded in [D07](DECISION_REGISTER.md#d07--monetary-parameters-and-all-reward-paths). | Review and qualification before freeze remain open. No permanent minimum issuance. Testnet emission is unchanged. Equal hashrate is not guaranteed and whitelisting is not selected. |
 | Mining mode | Solo-first for Stage B; pool accounting follows qualification of the PQ reward path (existing option C in OPEN_DECISIONS §6). | This is not yet a decision that public Mainnet should be solo-only. RQ-18 informs the D07/D17/G9 owner decision on mining/pool architecture; RQ-19 informs the existing network-readiness evidence. |
 | UTXO commitment | First operational Testnet uses MuHash with a limited state assurance claim. T32 is research only. | QuHash is the preferred candidate for evaluation. Mainnet selection and D19 remain open. |
 | Wallet keys | Use covered random key batches for Testnet. Qualify [24-word root recovery](execution/PQ_ROOT_WALLET_PLAN.md) before Mainnet. | Keep older random keys and backups usable. Bound and measure recovery and operation capacity. |

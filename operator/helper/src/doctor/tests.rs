@@ -19,8 +19,26 @@ fn healthy() -> Value {
         "running": { "status": "ok", "matches_record": true },
         "operation": { "status": "ok", "latest": { "state": "final" } },
         "ports": { "status": "ok", "node_listening": [16610, 16611, 17610] },
+        "bridge": {
+            "status": "ok",
+            "ownership": "owned",
+            "service": { "status": "ok", "state": "running", "main_pid": 200 },
+            "binary": { "state": "current", "running": { "status": "ok", "verified": true } },
+            "stratum": { "listen": "127.0.0.1:5555", "listening": true },
+            "stats": { "status": "ok", "dto": { "workers": [{ "worker": "rig-1" }], "internalCpu": null } },
+        },
+        "bridge_ports": { "status": "ok", "listening": [3030, 5555] },
         "clock": { "status": "ok", "ntp_synchronized": "yes" },
     })
+}
+
+/// The node role alone: the Bridge was never set up.
+fn node_only() -> Value {
+    with(
+        healthy(),
+        "/bridge",
+        json!({ "status": "ok", "ownership": "not_set_up", "service": { "status": "ok", "state": "not_installed" } }),
+    )
 }
 
 fn with(mut facts: Value, pointer: &str, value: Value) -> Value {
@@ -119,6 +137,86 @@ fn every_check_reaches_its_statuses() {
             Status::Unavailable,
             Some("check_clock_source"),
         ),
+        ("bridge.ownership", with(h(), "/bridge/ownership", json!({ "foreign": "no marker" })), Status::Fail, Some("bridge_foreign")),
+        (
+            "bridge.ownership",
+            with(h(), "/bridge/ownership", json!({ "unavailable": "systemctl show: timed out" })),
+            Status::Unavailable,
+            Some("check_bridge_unit"),
+        ),
+        ("bridge.ownership", with(h(), "/bridge", unavailable.clone()), Status::Unavailable, Some("check_bridge_unit")),
+        ("bridge.ownership", node_only(), Status::NotApplicable, None),
+        (
+            "bridge.unit",
+            with(h(), "/bridge/ownership", json!({ "foreign": "no marker" })),
+            Status::Unavailable,
+            Some("see_bridge_ownership"),
+        ),
+        (
+            "bridge.unit",
+            with(h(), "/bridge/ownership", json!({ "unavailable": "systemctl show: timed out" })),
+            Status::Unavailable,
+            Some("check_bridge_unit"),
+        ),
+        ("bridge.unit", with(h(), "/bridge/service/state", json!("starting")), Status::Warn, Some("wait_bridge")),
+        ("bridge.unit", with(h(), "/bridge/service/state", json!("stopped")), Status::Fail, Some("start_bridge")),
+        ("bridge.unit", with(h(), "/bridge/service/state", json!("fault")), Status::Fail, Some("inspect_bridge_journal")),
+        ("bridge.unit", with(h(), "/bridge/service/state", json!("not_installed")), Status::Fail, Some("setup_bridge")),
+        ("bridge.unit", with(h(), "/bridge/service", unavailable.clone()), Status::Unavailable, Some("check_bridge_unit")),
+        ("bridge.binary", with(h(), "/bridge/binary/state", json!("restart_required")), Status::Warn, Some("restart_bridge")),
+        (
+            "bridge.binary",
+            with(h(), "/bridge/binary/state", json!("next_start_unverified")),
+            Status::Warn,
+            Some("recover_bridge_binary"),
+        ),
+        ("bridge.binary", with(h(), "/bridge/binary/state", json!("unverified")), Status::Fail, Some("recover_bridge_binary")),
+        (
+            "bridge.binary",
+            with(
+                with(h(), "/bridge/binary/state", json!("unavailable")),
+                "/bridge/binary/running",
+                json!({ "status": "unavailable", "cause": "permission", "reason": "x" }),
+            ),
+            Status::Unavailable,
+            Some("rerun_with_sudo"),
+        ),
+        (
+            "bridge.binary",
+            with(with(h(), "/bridge/binary/state", json!("not_running")), "/bridge/service/state", json!("stopped")),
+            Status::Unavailable,
+            Some("see_bridge_unit"),
+        ),
+        ("bridge.stratum", with(h(), "/bridge_ports/listening", json!([3030])), Status::Fail, Some("stratum_closed")),
+        (
+            "bridge.stratum",
+            with(with(h(), "/bridge_ports/listening", json!([3030])), "/chain/state", json!("syncing")),
+            Status::Info,
+            None,
+        ),
+        (
+            "bridge.stratum",
+            with(with(h(), "/bridge_ports/listening", json!([3030])), "/chain", unavailable.clone()),
+            Status::Unavailable,
+            Some("check_rpc"),
+        ),
+        (
+            "bridge.stratum",
+            with(h(), "/bridge_ports", json!({ "status": "unavailable", "cause": "permission", "reason": "x" })),
+            Status::Unavailable,
+            Some("rerun_with_sudo"),
+        ),
+        ("bridge.stratum", with(h(), "/bridge_ports", unavailable.clone()), Status::Unavailable, Some("check_ports")),
+        ("bridge.stratum", with(h(), "/bridge/stratum/listen", Value::Null), Status::Unavailable, Some("check_bridge_config")),
+        ("bridge.stratum", with(h(), "/bridge/service/state", json!("stopped")), Status::Unavailable, Some("see_bridge_unit")),
+        ("bridge.workers", with(h(), "/bridge/stats/dto/workers", json!([])), Status::Info, None),
+        ("bridge.workers", with(h(), "/bridge/stats", unavailable.clone()), Status::Unavailable, Some("check_bridge_stats")),
+        (
+            "bridge.workers",
+            with(with(h(), "/bridge/stats", unavailable.clone()), "/bridge/service/state", json!("stopped")),
+            Status::Unavailable,
+            Some("see_bridge_unit"),
+        ),
     ];
     for (id, facts, status, action) in cases {
         let c = check(&facts, id);
@@ -167,6 +265,27 @@ fn not_applicable_only_from_its_fact() {
     for state in ["syncing", "unavailable"] {
         assert_ne!(status_of(&with(healthy(), "/chain/state", json!(state)), "node.sync"), Status::NotApplicable);
     }
+    // bridge.*: only a Bridge that is not set up; a foreign, unobservable or unknown ownership never
+    let bridge_ids = ["bridge.ownership", "bridge.unit", "bridge.binary", "bridge.stratum", "bridge.workers"];
+    let checks = judge(&node_only());
+    for id in bridge_ids {
+        assert_eq!(checks.iter().find(|c| c.id == id).unwrap().status, Status::NotApplicable, "{id}");
+    }
+    assert_eq!(verdict(&checks), ("ok", 0), "a node without a Bridge is healthy");
+    for ownership in [json!({ "foreign": "x" }), json!({ "unavailable": "x" }), json!("garbage"), Value::Null] {
+        let facts = with(healthy(), "/bridge/ownership", ownership.clone());
+        for id in bridge_ids {
+            assert_ne!(status_of(&facts, id), Status::NotApplicable, "{id} with ownership {ownership}");
+        }
+    }
+}
+
+/// Plan 10.7: no external worker is shown as info and does not change the verdict; the internal CPU miner is no worker.
+#[test]
+fn no_external_worker_is_info() {
+    let facts = with(healthy(), "/bridge/stats/dto", json!({ "workers": [], "internalCpu": { "blocksAccepted": 3 } }));
+    assert_eq!(check(&facts, "bridge.workers").status, Status::Info);
+    assert_eq!(verdict(&judge(&facts)), ("ok", 0));
 }
 
 #[test]
@@ -406,15 +525,24 @@ fn status_keeps_its_shape_on_the_collector() {
 #[test]
 fn facts_keep_the_cause() {
     let obs = observation(json!({ "status": "ok", "state": "running", "restarts": 0, "main_pid": 7 }));
-    let f = facts(&obs, false, json!({}), json!({}));
+    let f = facts(&obs, false, json!({}), json!({}), json!({}));
     assert_eq!(f["chain"]["cause"], "deadline");
     assert_eq!(f["running"]["cause"], "permission");
     assert_eq!(f["operation"], json!({ "status": "ok", "latest": null }));
-    let f = facts(&obs, true, json!({}), json!({}));
+    let f = facts(&obs, true, json!({}), json!({}), json!({}));
     assert_eq!(f["running"]["cause"], "error");
     let mut stuck = obs;
     stuck.unit = Err(SourceError::deadline("systemd unit"));
-    assert_eq!(facts(&stuck, true, json!({}), json!({}))["service"]["cause"], "deadline");
+    assert_eq!(facts(&stuck, true, json!({}), json!({}), json!({}))["service"]["cause"], "deadline");
+    // The Bridge section is marked observed, and its running executable is a permission matter only without root.
+    assert_eq!(f["bridge"], json!({ "status": "ok", "ownership": "not_set_up" }));
+    let mut bridged = observation(json!({ "status": "ok", "state": "running" }));
+    bridged.bridge = Ok(json!({ "ownership": "owned", "service": { "state": "running" },
+                                "binary": { "state": "unavailable", "running": { "status": "unavailable", "reason": "EACCES" } } }));
+    assert_eq!(facts(&bridged, false, json!({}), json!({}), json!({}))["bridge"]["binary"]["running"]["cause"], "permission");
+    assert!(facts(&bridged, true, json!({}), json!({}), json!({}))["bridge"]["binary"]["running"].get("cause").is_none());
+    bridged.bridge = Err(SourceError::deadline("Bridge"));
+    assert_eq!(facts(&bridged, true, json!({}), json!({}), json!({}))["bridge"]["cause"], "deadline");
 }
 
 /// A stuck source is cut at the deadline instead of holding the command (plan §6, deadline).
