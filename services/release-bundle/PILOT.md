@@ -228,7 +228,8 @@ fi
 pg_restore --list "$BACKUPS/latest.dump" >/dev/null
 test "$(wc -l <"$BACKUPS/latest-identity.txt")" = 4
 load_services_env
-pg psql -v ON_ERROR_STOP=1 -tAc "SELECT key || '=' || value FROM vars WHERE key IN
+python3.11 -I -B "$QASPA_HOME/bundle.next/services/release-bundle/pgconn.py" exec -- \
+    psql -X -v ON_ERROR_STOP=1 -tAc "SELECT key || '=' || value FROM vars WHERE key IN
     ('network_name', 'history_start_hash', 'history_from_genesis', 'vspc_last_start_hash') AND value IS NOT NULL" \
     | LC_ALL=C sort | diff - "$BACKUPS/latest-identity.txt"
 if ! require_bundle_unused; then
