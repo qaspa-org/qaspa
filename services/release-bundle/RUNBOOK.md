@@ -143,7 +143,10 @@ for l in m["limitations"]: print("  limitation:", l)' "$QASPA_HOME/bundle/releas
 chmod -R a-w "$QASPA_HOME/bundle"
 ```
 
-The bundle stays read-only from here on; re-running `verify` at any time must still pass.
+The bundle stays read-only from here on; re-running `verify` at any time must still pass. The first line of
+`install` below records which release this bundle is in `$QASPA_HOME/bundle.installed` (seal, commit, time), only
+when the bundle's own seal and commit are the expected ones; `verify_installed` (ops.sh) later checks the installed
+bundle in place against it, with the same checks as `verify_bundle`.
 
 ## 2. Install supported artifacts
 

@@ -176,6 +176,14 @@ processes are untouched, but Services stop has already run and `bundle.next` rem
 Inspect status, remove the staged candidate after inspection (not the installed bundle), and restart the old
 Services through `$P start` if needed before retrying with the maintenance window in place.
 
+**Which release is installed.** The install step (RUNBOOK.md §2) and this update write `$QASPA_HOME/bundle.installed`
+(seal, commit, time) for the bundle they installed, and an update or rollback moves each record together with its
+bundle directory (`bundle.prev-<time>.installed`, `bundle.failed-<time>.installed`). `verify_installed` (ops.sh)
+checks the installed bundle in place against that record with the same checks as `verify_bundle`; for an installation
+from before this record, give the release with `INSTALLED_SEAL=<seal> INSTALLED_COMMIT=<commit> verify_installed`.
+The commands here pass the database URL to `psql` and `pg_dump` through `pg` (ops.sh, `pgconn.py`): the connection
+goes into libpq's environment variables, never into argv, so the password does not show in `/proc/<pid>/cmdline`.
+
 <!-- step: update -->
 ```bash
 ( set -euo pipefail
