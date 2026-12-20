@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Bridge ownership and settings checks on the fit VM (node + Bridge role). Run as the test controller with sudo -n:
 #   bridge_checks.sh pre  EVIDENCE   node installed, Bridge not set up: foreign unit, foreign settings and a busy
-#                                    Stratum port are refused; Bridge actions before setup are refused
+#                                    Stratum port are refused; Bridge actions before setup are refused; doctor shows
+#                                    bridge.* not_applicable before setup and bridge.ownership fail for a foreign unit
 #   bridge_checks.sh post EVIDENCE   after the browser set up, started and reconfigured the Bridge: invalid, unknown,
 #                                    fixed and stale settings changes write nothing; the running Bridge is the sealed one
 # Observations go to $EVIDENCE/bridge-checks.jsonl, PASS/FAIL lines to $EVIDENCE/bridge-checks.log; the first failure
@@ -33,6 +34,9 @@ except ValueError: v=json.loads(t.splitlines()[-1])
 for k in sys.argv[1].split("."): v = v.get(k) if isinstance(v, dict) else None
 print("" if v is None else (json.dumps(v) if isinstance(v, (bool, list, dict)) else v))' "$1"; }
 run() { set +e; out=$("$@" 2>>"$EVIDENCE/bridge-checks.stderr"); code=$?; set -e; }
+# The bridge.* checks of a doctor --json answer in $out, sorted: "id=status ..."
+bridge_statuses() { python3 -I -c 'import json,sys
+d=json.loads(sys.argv[1]); print(" ".join(sorted(c["id"]+"="+c["status"] for c in d["checks"] if c["id"].startswith("bridge."))))' "$out"; }
 new_id() { cat /proc/sys/kernel/random/uuid; }
 present() { sudo -n test -e "$1" || sudo -n test -L "$1"; }
 rsha() { sudo -n cat "$1" | sha256sum | cut -c1-64; }
@@ -66,6 +70,13 @@ if [ "$MODE" = pre ]; then
     refused config-before-setup "not set up"
     nothing before-setup
     pass "before setup: act start and config set for the Bridge are refused (exit 3); nothing created"
+    # doctor (plan 2.3): a Bridge that is not set up makes every bridge.* check not_applicable, never a failure
+    run sudo -n "$H" doctor --json
+    printf '%s\n' "$out" > "$EVIDENCE/doctor-bridge-not-set-up.json"
+    obs doctor-not-set-up exit "$code" checks "$(bridge_statuses)"
+    [ "$(bridge_statuses)" = "bridge.binary=not_applicable bridge.ownership=not_applicable bridge.stratum=not_applicable bridge.unit=not_applicable bridge.workers=not_applicable" ] \
+        || fail "doctor before setup: $(bridge_statuses) (exit $code)"
+    pass "doctor before setup: every bridge.* check is not_applicable (Bridge not set up); doctor exit $code"
 
     # a) a foreign qaspa-bridge.service without this installation's marker
     printf '# fit fixture: a foreign Bridge unit without the qaspa-operator marker\n[Service]\nType=oneshot\nExecStart=/bin/true\n' \
@@ -84,6 +95,11 @@ if [ "$MODE" = pre ]; then
         || fail "a) the foreign unit was changed, started, or settings were written"
     run sudo -n "$H" act start --service bridge --op-id "$(new_id)"
     refused foreign-unit-start "foreign Bridge unit"
+    run sudo -n "$H" doctor --json
+    printf '%s\n' "$out" > "$EVIDENCE/doctor-bridge-foreign.json"
+    obs doctor-foreign exit "$code" checks "$(bridge_statuses)"
+    [ "$code" = 11 ] && [[ " $(bridge_statuses) " == *" bridge.ownership=fail "* ]] && [[ "$(bridge_statuses)" != *not_applicable* ]] \
+        || fail "a) doctor with a foreign unit: $(bridge_statuses) (exit $code)"
     [ "$(systemctl is-active "$UNIT" || true)" = inactive ] && [ -z "$(systemctl show "$UNIT" -p InvocationID --value)" ] \
         || fail "a) the foreign unit was started"
     remove_foreign_unit

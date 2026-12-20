@@ -38,6 +38,52 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("wait_operation", "An operation is still pending; check it with qaspa-operator op.", "§6"),
     ("see_operation", "The last operation's outcome is uncertain: read qaspa-operator op and follow its message.", "§9"),
     ("check_operation_store", "The operation record could not be read: check the state directory of the helper.", "§9"),
+    (
+        "check_bridge_unit",
+        "systemd did not answer for the Bridge: check `systemctl status qaspa-bridge.service`, then run doctor again.",
+        "§6",
+    ),
+    (
+        "bridge_foreign",
+        "qaspa-bridge.service is not this installation's unit and the helper will not manage it: remove the foreign unit \
+         yourself, then run sudo qaspa-operator bridge setup.",
+        "§9",
+    ),
+    ("see_bridge_ownership", "The Bridge unit is not this installation's; follow the action of bridge.ownership first.", "§9"),
+    ("setup_bridge", "The Bridge unit is missing: run sudo qaspa-operator bridge setup (or Set up Bridge on the page).", "§9"),
+    ("start_bridge", "Start the Bridge: sudo qaspa-operator act start --service bridge (or Start Bridge on the page).", "§5"),
+    ("wait_bridge", "systemd is starting or stopping the Bridge; run doctor again in a minute.", "§5"),
+    (
+        "inspect_bridge_journal",
+        "Read why the Bridge stopped: qaspa-operator journal --service bridge --lines 100, then start it again.",
+        "§6",
+    ),
+    ("see_bridge_unit", "The Bridge is not running; follow the action of bridge.unit first.", "§5"),
+    (
+        "restart_bridge",
+        "The Bridge will start another verified binary next time: restart it when convenient \
+         (sudo qaspa-operator act restart --service bridge).",
+        "§5",
+    ),
+    (
+        "recover_bridge_binary",
+        "The Bridge's binary is not a verified stratum-bridge of a node-bin: run sudo qaspa-operator bridge setup to render \
+         the unit for the installed node-bin, then restart the Bridge.",
+        "§9",
+    ),
+    (
+        "stratum_closed",
+        "The node is synced but the Bridge does not listen for miners: read qaspa-operator journal --service bridge \
+         --lines 100, then restart the Bridge.",
+        "§5",
+    ),
+    ("check_bridge_config", "The Stratum listen address could not be read: check qaspa-operator config show --service bridge.", "§7"),
+    (
+        "check_bridge_stats",
+        "The Bridge runs but its stats on 127.0.0.1:3030 did not answer: read qaspa-operator journal --service bridge \
+         --lines 100.",
+        "§6",
+    ),
 ];
 
 /// The texts of `host.clock`, shared with the services bundle through the contract fixtures.
