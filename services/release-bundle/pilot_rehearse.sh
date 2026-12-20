@@ -238,7 +238,6 @@ P stop
      if [ -f "$RUN/$s.pid" ] && kill -0 "$(cat "$RUN/$s.pid")" 2>/dev/null; then echo "$s still runs" >&2; exit 1; fi
  done)
 P start
-D ok after-start   # every check of a started pilot passes (services.db_disk and services.miners not_applicable)
 fingerprint "$MAIN_URL" | diff "$ev/fingerprint-before.txt" -
 wallet snapshot "$ev/balances-after-stop-start.json"
 diff "$ev/balances-before.json" "$ev/balances-after-stop-start.json"
@@ -247,7 +246,6 @@ phase stop-start-preserved
 
 echo "== simulated host restart: SIGKILL every node and service, restart PostgreSQL, start again"
 H kill-all
-D fail everything-killed   # nodes and Services gone: services.processes and services.nodes fail
 if [ -n "${PG_CONTAINER:-}" ]; then
     docker restart "$PG_CONTAINER" >/dev/null
     echo "   PostgreSQL container restarted"
@@ -258,7 +256,6 @@ H wait-synced 300
 H identities nodes >/dev/null
 P start
 status_clean
-D ok after-host-restart
 fingerprint "$MAIN_URL" | diff "$ev/fingerprint-before.txt" -
 wallet snapshot "$ev/balances-after-host-restart.json"
 diff "$ev/balances-before.json" "$ev/balances-after-host-restart.json"
@@ -426,11 +423,14 @@ assert sum(int(s.get("tests", 0)) for s in suites) == 5
 assert all(int(s.get(key, 0)) == 0 for s in suites for key in ("errors", "failures", "skipped"))
 PY_TESTS
 status_clean
+# doctor runs from B: A may predate `pilot.sh doctor` (doctor plan §6)
+D ok after-update   # every check passes (services.db_disk and services.miners not_applicable)
 # Exercise the actual launcher's control after update; retained external binaries and chain directories survive.
 H nodes-restart
 H wait-synced 300
 wait_sink "$QASPA_HOME"
 H status >"$ev/pilot-status-after-controlled-restart.json"
+D ok after-controlled-restart
 wallet confirm p4
 python3 - "$ev" "$QASPA_EXPECT_COMMIT" "$QASPA_EXPECT_SEAL" "$NEW_COMMIT" "$NEW_SEAL" <<'PY_RECEIPT'
 import json, sys
@@ -465,6 +465,7 @@ wallet snapshot "$ev/balances-final.json"
 backup_hashes >"$ev/wallet-backups.sha256"
 sed 's/^/   /' "$ev/wallet-backups.sha256"
 P stop
+D fail services-stopped   # the nodes run, Services are stopped: services.processes fails
 copy_url=${MAIN_URL%/*}/qaspa_pilot_copy
 (. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"; pg_tools_match "$MAIN_URL")
 psql "$MAIN_URL" -v ON_ERROR_STOP=1 -qc 'CREATE DATABASE qaspa_pilot_copy'
