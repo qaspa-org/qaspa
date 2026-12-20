@@ -39,12 +39,20 @@ with_database_url() {
         { print }' "$1"
 }
 
+# pg <program> [args]: a PostgreSQL client (psql, pg_dump, pg_restore) with the connection from DATABASE_URL (or the
+# variable QASPA_PG_URL_ENV names) in libpq's environment variables, never in argv, where the password would show in
+# /proc/<pid>/cmdline. pgconn.py parses the URL with libpq and refuses one that a client cannot take from the
+# environment (sslpassword); upgrade plan §6.
+# pgconn.py is the one next to this ops.sh, so a command uses the tool of its own bundle.
+PGCONN=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pgconn.py
+pg() { python3.11 -I -B "$PGCONN" exec --url-env "${QASPA_PG_URL_ENV:-DATABASE_URL}" -- "$@"; }
+
 # pg_tools_match <database url>: pg_dump and pg_restore on PATH are of that server's major version. PostgreSQL does
 # not promise that a newer client's dump restores into an older server (a PostgreSQL 17 dump sets
 # transaction_timeout, which 15 and 16 reject) nor that an older client reads a newer server. Fails closed.
 pg_tools_match() {
     local server tool client
-    server=$(psql "$1" -X -tAc 'SHOW server_version_num') \
+    server=$(QASPA_PG_URL=$1 QASPA_PG_URL_ENV=QASPA_PG_URL pg psql -X -tAc 'SHOW server_version_num') \
         || { echo "cannot read the PostgreSQL server version" >&2; return 1; }
     server=$((server / 10000))
     for tool in pg_dump pg_restore; do

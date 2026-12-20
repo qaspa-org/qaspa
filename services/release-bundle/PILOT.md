@@ -189,7 +189,9 @@ schema=$(python3.11 -c 'import json, sys; a, b = (json.load(open(f"{d}/release-m
 assert a == b, f"not compatible: db_schema {a} -> {b}; only the same schema is supported (new instance, PILOT.md §4)"
 print(b)' "$QASPA_HOME/bundle" "$QASPA_HOME/bundle.next")
 load_services_env
-live=$(PGCONNECT_TIMEOUT=5 psql "$DATABASE_URL" -X -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied') \
+# the verified candidate's pgconn.py: the connection goes to psql in libpq's environment, not in argv
+live=$(PGCONNECT_TIMEOUT=5 python3.11 -I -B "$QASPA_HOME/bundle.next/services/release-bundle/pgconn.py" exec -- \
+    psql -X -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied') \
     || { echo "update refused: cannot read the schema of the service database; nothing stopped" >&2; exit 1; }
 [ "$live" = "$schema" ] || {
     echo "update refused: the service database has schema ${live:-none}, the bundles have $schema; nothing stopped" >&2
@@ -265,7 +267,7 @@ done
 schema=$(python3.11 -c 'import json, sys; print(json.load(open(sys.argv[1]))["db_schema"]["version"])' \
     "$prev/release-manifest.json")
 load_services_env
-live=$(PGCONNECT_TIMEOUT=5 psql "$DATABASE_URL" -X -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied') \
+live=$(PGCONNECT_TIMEOUT=5 pg psql -X -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied') \
     || { echo "rollback refused: cannot read the schema of the service database; installed bundle unchanged" >&2; exit 1; }
 [ "$live" = "$schema" ] || {
     echo "rollback refused: the service database has schema ${live:-none}, $prev has $schema; installed bundle" \

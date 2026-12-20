@@ -256,6 +256,7 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         sleep = Path(shutil.which("sleep")).read_bytes()
         installed = {
             "services/release-bundle/ops.sh": (HERE / "ops.sh").read_bytes(),
+            "services/release-bundle/pgconn.py": (HERE / "pgconn.py").read_bytes(),
             "services/release-bundle/pilot.sh": self.STUB,
             "services/release-bundle/RUNBOOK.md": self.RUNBOOK,
             "release-manifest.json": manifest,
@@ -294,6 +295,7 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         files, seal = sealed({
             "services/release-bundle/release.py": b"pass\n",  # the verifier stand-in
             "services/release-bundle/ops.sh": (HERE / "ops.sh").read_bytes(),
+            "services/release-bundle/pgconn.py": (HERE / "pgconn.py").read_bytes(),
             "services/release-bundle/pilot.sh": self.STUB,
             "services/bin/api": Path(shutil.which("sleep")).read_bytes(),
             "services/indexer/requirements.txt": b"",
@@ -759,7 +761,7 @@ class DatabaseUrlsAreWrittenLiterally(unittest.TestCase):
         self.home = Path(tempfile.mkdtemp())
         installed = self.home / "bundle" / "services" / "release-bundle"
         installed.mkdir(parents=True)
-        for name in ("ops.sh", "services.env.example", "preflight.py"):
+        for name in ("ops.sh", "pgconn.py", "services.env.example", "preflight.py"):
             shutil.copy(HERE / name, installed / name)
         (self.home / "backups").mkdir()
         (self.home / "backups" / "latest-identity.txt").write_text("")
