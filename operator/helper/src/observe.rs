@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const RPC_TIMEOUT: Duration = Duration::from_secs(5);
 /// `systemctl show` answers in milliseconds; past this the manager is stuck and the answer is unknown (#127).
 pub const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(5);
-const UNIT_PROPERTIES: &str = "LoadState,ActiveState,SubState,UnitFileState,Result,MainPID,InvocationID,NRestarts,ExecMainStatus,ActiveEnterTimestamp,Job,FragmentPath";
+const UNIT_PROPERTIES: &str = "LoadState,ActiveState,SubState,UnitFileState,Result,MainPID,InvocationID,NRestarts,ExecMainStatus,ActiveEnterTimestamp,ActiveEnterTimestampMonotonic,Job,FragmentPath";
 
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or_default()
@@ -96,9 +96,21 @@ fn unit_answer(unit: &str, stdout: &str) -> Result<BTreeMap<String, String>, Str
 /// are errors; on timeout the child is killed and reaped.
 pub fn run_bounded(mut command: Command, limit: Duration) -> Result<String, String> {
     use std::io::Read;
+    use std::os::unix::process::CommandExt;
     use std::process::Stdio;
-    let mut child =
-        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot run: {e}"))?;
+    // Its own process group, so a timeout kills whatever the command started too.
+    let mut child = command
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run: {e}"))?;
+    let kill_group = |child: &mut std::process::Child| {
+        // SAFETY: signals the group this child leads; it was created above and is not reaped yet.
+        unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+        let _ = child.wait();
+    };
     // Read both pipes on their own threads so a full pipe never blocks the child past the deadline.
     let pipe = |mut r: Box<dyn Read + Send>| {
         std::thread::spawn(move || {
@@ -115,13 +127,11 @@ pub fn run_bounded(mut command: Command, limit: Duration) -> Result<String, Stri
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
             Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_group(&mut child);
                 return Err(format!("timed out after {} ms", limit.as_millis()));
             }
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_group(&mut child);
                 return Err(format!("cannot wait: {e}"));
             }
         }
@@ -154,10 +164,15 @@ fn job_active(props: &BTreeMap<String, String>) -> Option<bool> {
 }
 
 pub fn service_view(unit: &str) -> Value {
+    service_view_from(unit, &unit_properties(unit))
+}
+
+/// `service_view` on properties already read, so `collect` reads the unit once for the view and for `doctor`.
+pub fn service_view_from(unit: &str, props: &Result<BTreeMap<String, String>, String>) -> Value {
     let observed = now_ms();
-    let props = match unit_properties(unit) {
+    let props = match props {
         Ok(props) => props,
-        Err(reason) => return unavailable(reason),
+        Err(reason) => return unavailable(reason.clone()),
     };
     let text = |k: &str| match props.get(k).map(String::as_str) {
         None | Some("") => Value::Null,
@@ -171,7 +186,7 @@ pub fn service_view(unit: &str) -> Value {
         "observed_at": timestamp(observed),
         "observed_at_ms": observed,
         "unit": unit,
-        "state": service_state(&props),
+        "state": service_state(props),
         "load_state": text("LoadState"),
         "active_state": text("ActiveState"),
         "sub_state": text("SubState"),
@@ -180,7 +195,7 @@ pub fn service_view(unit: &str) -> Value {
         "main_pid": main_pid,
         "invocation_id": text("InvocationID"),
         "restarts": number("NRestarts"),
-        "job_active": job_active(&props),
+        "job_active": job_active(props),
         "active_since": text("ActiveEnterTimestamp"),
     })
 }

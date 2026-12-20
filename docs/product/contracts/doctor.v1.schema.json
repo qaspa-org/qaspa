@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "qaspa.doctor.v1",
+  "title": "qaspa doctor result",
+  "description": "One diagnosis of a host: every check with its status, reason and next action, and the observation it was judged on. Owner: artemrootman (single writer). An incompatible change is doctor.v2, never an edit of v1.",
+  "type": "object",
+  "required": ["schema", "tool", "observed_at", "deadline_ms", "elapsed_ms", "verdict", "checks", "observation"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "qaspa.doctor.v1" },
+    "tool": { "type": "string", "minLength": 1 },
+    "observed_at": { "type": "string", "minLength": 1 },
+    "deadline_ms": { "type": "integer", "minimum": 1 },
+    "elapsed_ms": { "type": "integer", "minimum": 0 },
+    "verdict": { "enum": ["ok", "warn", "fail", "incomplete"] },
+    "checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "status", "cause", "reason", "next_action", "doc"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^(node|bridge|services|host)\\.[a-z_]+$" },
+          "status": { "enum": ["ok", "info", "warn", "fail", "unavailable", "not_applicable"] },
+          "cause": { "enum": [null, "permission", "deadline", "error"] },
+          "reason": { "type": "string", "minLength": 1 },
+          "next_action": { "type": ["string", "null"] },
+          "doc": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "observation": { "type": "object" }
+  }
+}

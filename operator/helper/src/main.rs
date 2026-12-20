@@ -6,6 +6,8 @@
 //! operations. It never opens a wallet, prompts or signs.
 
 mod bridge;
+mod collect;
+mod doctor;
 mod install;
 mod observe;
 mod settings;
@@ -47,6 +49,13 @@ struct Cli {
 enum Cmd {
     /// One-shot structured status: target, service, chain, disk, settings, installation and latest operation
     Status,
+    /// One verdict for this host's node: each check with its reason and next action. Read-only. Exit 0 ok, 10 warn,
+    /// 11 fail, 12 incomplete (something could not be observed; sudo shows more), 2 invalid configuration
+    Doctor {
+        /// JSON (schema qaspa.doctor.v1) even on a terminal; without a terminal JSON is the default
+        #[arg(long)]
+        json: bool,
+    },
     /// Start, stop or restart the configured unit under the operation lock
     Act {
         action: UnitAction,
@@ -1193,13 +1202,17 @@ fn config_view(config: &Config, service: &Value) -> Value {
 }
 
 async fn status(config: &Config) -> Value {
+    status_from(config, &collect::collect(config, tokio::time::Instant::now() + collect::DEADLINE).await)
+}
+
+/// `status.v1` from the bounded collector: the same sections as before, a source past the deadline is `unavailable`.
+fn status_from(config: &Config, obs: &collect::Observation) -> Value {
     let (chain_id, genesis) = observe::expected_identity(&config.profile).expect("validated profile");
-    let observed = now_ms();
-    let latest = view_store(config).map(|s| json!(s.recent.first())).unwrap_or_else(observe::unavailable);
-    let service = observe::service_view(&config.unit);
-    let mut install = install::status_view(&config.state_dir);
+    let observed = obs.observed_ms;
+    let service = collect::shown(&obs.service);
+    let mut install = collect::shown(&obs.install);
     if install["status"] == "ok" {
-        install["running"] = install::running_view(&service, &install["artifact"]);
+        install["running"] = collect::shown(&obs.running);
     }
     json!({
         "schema": "qaspa.operator.status.v1",
@@ -1215,13 +1228,13 @@ async fn status(config: &Config) -> Value {
             "appdir": config.appdir,
             "expected_identity": { "network_id": "devnet", "pq_chain_id": chain_id.to_string(), "genesis_hash": genesis.to_string(), "pq_payment_version": 1 },
         },
-        "config": config_view(config, &service),
+        "config": collect::shown(&obs.config),
         "install": install,
         "service": service,
-        "chain": observe::chain_view(&config.rpc_url, &config.profile).await,
-        "disk": observe::disk_view(&config.appdir),
-        "operation": latest,
-        "bridge": bridge::status_view(config),
+        "chain": collect::shown(&obs.chain),
+        "disk": collect::shown(&obs.disk),
+        "operation": collect::shown(&obs.operation),
+        "bridge": collect::shown(&obs.bridge),
     })
 }
 
@@ -1288,7 +1301,7 @@ async fn run(cli: &Cli) -> (Value, u8) {
         Err(e) => return (response("invalid_config", e, json!({})), 2),
     };
     match &cli.command {
-        Cmd::Install { .. } | Cmd::ActivationCheck { .. } => unreachable!("handled above"),
+        Cmd::Install { .. } | Cmd::ActivationCheck { .. } | Cmd::Doctor { .. } => unreachable!("handled above"),
         Cmd::Status => (status(&config).await, 0),
         Cmd::Journal { lines, service } => (observe::journal_view(&service.unit(&config), *lines), 0),
         Cmd::Op { id } => operation_view(&config, id.as_deref()),
@@ -1333,10 +1346,39 @@ async fn run(cli: &Cli) -> (Value, u8) {
     }
 }
 
+/// Prints and exits at once: a source past the deadline may still hold a thread (a stuck read), and the runtime would wait
+/// for it on return (doctor plan §2.4).
+fn print_and_exit(text: &str, code: u8) -> ! {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{text}");
+    let _ = out.flush();
+    std::process::exit(code.into())
+}
+
+async fn doctor_command(cli: &Cli, as_json: bool) -> ! {
+    let config = match load_config(&cli.config) {
+        Ok(config) => config,
+        Err(e) => print_and_exit(&response("invalid_config", e, json!({})).to_string(), 2),
+    };
+    // SAFETY: isatty only inspects the descriptor.
+    let terminal = unsafe { libc::isatty(libc::STDOUT_FILENO) } == 1;
+    // A panic inside doctor is its own error (exit 1), never a verdict.
+    match tokio::spawn(async move { doctor::doctor(&config, as_json || !terminal).await }).await {
+        Ok((text, code)) => print_and_exit(&text, code),
+        Err(e) => print_and_exit(&json!({ "schema": doctor::SCHEMA, "error": format!("doctor failed: {e}") }).to_string(), 1),
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Cmd::Doctor { json } = cli.command {
+        doctor_command(&cli, json).await;
+    }
     let (value, code) = run(&cli).await;
+    if matches!(cli.command, Cmd::Status) {
+        print_and_exit(&value.to_string(), code);
+    }
     println!("{value}");
     ExitCode::from(code)
 }
