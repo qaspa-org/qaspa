@@ -1,14 +1,13 @@
 /**
  * Fixed independent compact PQ address profiles (docs/protocol/PQ_PAYMENT_V1.md):
- * Bech32m, "qaspa-dev1" (70 chars), "qaspa-t32d1" or "qaspa-test1" (71 chars), data 0x03 || commitment[32]. Rejects wrong HRP/version/length, mixed case,
+ * Bech32m, "qaspa-dev1" (70 chars), "qaspa-test2" (71 chars), data 0x03 || commitment[32]. Rejects wrong HRP/version/length, mixed case,
  * a Bech32 (non-m) checksum, nonzero padding and text over 90 characters; uniform uppercase normalizes.
  * Same rules as the API (services/api/internal/shared/types/pqaddress.go).
  */
 export const PQ_DEVNET_HRP = "qaspa-dev1";
-export const PQ_T32_DEVNET_HRP = "qaspa-t32d1";
-export const PQ_TESTNET_HRP = "qaspa-test1";
+export const PQ_TESTNET_HRP = "qaspa-test2";
 
-const isKnownPQHrp = (hrp: string) => hrp === PQ_DEVNET_HRP || hrp === PQ_T32_DEVNET_HRP || hrp === PQ_TESTNET_HRP;
+const isKnownPQHrp = (hrp: string) => hrp === PQ_DEVNET_HRP || hrp === PQ_TESTNET_HRP;
 
 const ALPHABET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 const BECH32M_CONST = 0x2bc830a3;
@@ -33,7 +32,7 @@ const hrpExpand = (hrp: string) => [
 /** Address text claims the PQ profile, so it must decode strictly (never fall back to legacy prefixes). */
 export const isPQAddressCandidate = (s: string) => {
   const lower = s.toLowerCase();
-  return lower.startsWith(PQ_DEVNET_HRP + "1") || lower.startsWith(PQ_T32_DEVNET_HRP + "1") || lower.startsWith(PQ_TESTNET_HRP + "1");
+  return lower.startsWith(PQ_DEVNET_HRP + "1") || lower.startsWith(PQ_TESTNET_HRP + "1");
 };
 
 /** Decodes a known profile's address. Expected-network identity is checked separately by its consumer. */

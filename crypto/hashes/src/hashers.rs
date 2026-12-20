@@ -30,11 +30,6 @@ blake2b_hasher! {
     struct MerkleBranchHash => b"MerkleBranchHash",
     struct MuHashElementHash => b"MuHashElement",
     struct MuHashFinalizeHash => b"MuHashFinalize",
-    struct QaspaUtxoEmptyT32Hash => b"QaspaUtxoEmptyT32V1",
-    struct QaspaUtxoLeafT32Hash => b"QaspaUtxoLeafT32V1",
-    struct QaspaUtxoBranchT32Hash => b"QaspaUtxoBranchT32V1",
-    struct QaspaUtxoRootT32Hash => b"QaspaUtxoRootT32V1",
-    struct QaspaVirtualStateT32Hash => b"QaspaVirtualStateT32V1",
     struct PersonalMessageSigningHash => b"PersonalMessageSigningHash",
 }
 

@@ -19,7 +19,7 @@ const requiredSchemaVersion = 3
 
 // knownSchemaVersion is the newest migration this binary ships (db/migrations). A newer schema was written by a newer
 // release: a binary that speaks the same protocol does not prove it can read it, so it is never served as ready.
-const knownSchemaVersion = 4
+const knownSchemaVersion = 5
 
 // coverageViews are the indexer's per-view coverage keys (coverage_<view>, services/indexer/helper/KeyValueStore.py).
 var coverageViews = []string{"acceptance", "backfill", "address_mapping"}
@@ -370,7 +370,8 @@ func (c *daaCache) get(ctx context.Context, key daaCacheKey, fetch func(context.
 // getAtLeast is get, but a cached score below atLeast is observed again: the index cursor moved past it after it
 // was cached. On a busy chain (10 bps) the cursor advances within the TTL, and a stale score would report
 // node_behind_index although the node is not behind. A cached failure is still served for the TTL.
-func (c *daaCache) getAtLeast(ctx context.Context, key daaCacheKey, atLeast uint64, fetch func(context.Context) (uint64, error)) *uint64 {
+func (c *daaCache) getAtLeast(ctx context.Context, key daaCacheKey, atLeast uint64,
+	fetch func(context.Context) (uint64, error)) *uint64 {
 	c.init.Do(func() { c.gate = make(chan struct{}, 1) })
 	select {
 	case c.gate <- struct{}{}:
@@ -381,6 +382,7 @@ func (c *daaCache) getAtLeast(ctx context.Context, key daaCacheKey, atLeast uint
 	if ctx.Err() != nil {
 		return nil
 	}
+
 	now := c.now()
 	if c.key == key && !c.at.IsZero() && now.Sub(c.at) < c.ttl && (c.value == nil || *c.value >= atLeast) {
 		return c.value

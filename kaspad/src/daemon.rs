@@ -87,7 +87,7 @@ pub fn get_app_dir() -> PathBuf {
 }
 
 pub fn validate_args(args: &Args) -> ConfigResult<()> {
-    let selected_profiles = [args.pq_devnet, args.pq_t32_devnet, args.pq_testnet].into_iter().filter(|selected| *selected).count();
+    let selected_profiles = [args.pq_devnet, args.pq_testnet].into_iter().filter(|selected| *selected).count();
     if selected_profiles > 1
         || (selected_profiles == 1
             && (args.devnet
@@ -152,15 +152,15 @@ fn data_dir(args: &Args) -> PathBuf {
     get_app_dir_from_args(args).join(args.data_network_name()).join(DEFAULT_DATA_DIR)
 }
 
-fn request_database_deletion_approval(approve: bool) -> bool {
+fn request_database_deletion_approval(approve: bool) -> Result<bool, StartupRefused> {
     let msg = "Node database is from a different Kaspad *DB* version and needs to be fully deleted, do you confirm the delete? (y/n)";
     request_database_deletion_approval_with_message(msg, approve)
 }
 
-fn request_database_deletion_approval_with_message(message: &str, approve: bool) -> bool {
-    get_user_approval_or_exit(message, approve);
+fn request_database_deletion_approval_with_message(message: &str, approve: bool) -> Result<bool, StartupRefused> {
+    get_user_approval(message, approve)?;
     info!("Deleting databases due to incompatible Kaspad DB version");
-    true // Approval was granted; rejection exits the process above, before anything is deleted.
+    Ok(true) // Approval was granted; a rejection returns above, before anything is deleted.
 }
 
 /// A database written by a newer node cannot be opened or upgraded by this one. Returns the
@@ -189,9 +189,26 @@ fn delete_v5_relation_ranges(consensus_db: &kaspa_database::prelude::DB, max_blo
     }
 }
 
-fn get_user_approval_or_exit(message: &str, approve: bool) {
+/// The operator declined an interactive startup confirmation, or it could not be read. The declined operation was not
+/// performed; an earlier step that was confirmed separately (for example a DB version upgrade) may already be
+/// persisted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartupRefused(pub String);
+
+impl std::fmt::Display for StartupRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StartupRefused {}
+
+/// Asks for an interactive confirmation unless `approve` (`--yes`) is set. A rejection is returned, not turned into a
+/// process exit here: the caller still holds open databases, and exiting with them open lets their destructors race
+/// the process teardown (#111). [`create_core_with_runtime`] exits only after every handle has been dropped.
+fn get_user_approval(message: &str, approve: bool) -> Result<(), StartupRefused> {
     if approve {
-        return;
+        return Ok(());
     }
     println!("{}", message);
     let mut input = String::new();
@@ -200,15 +217,15 @@ fn get_user_approval_or_exit(message: &str, approve: bool) {
             let lower = input.to_lowercase();
             let answer = lower.as_str().strip_suffix("\r\n").or(lower.as_str().strip_suffix('\n')).unwrap_or(lower.as_str());
             if answer == "y" || answer == "yes" {
-                // return
+                Ok(())
             } else {
                 println!("Operation was rejected ({}), exiting..", answer);
-                exit(1);
+                Err(StartupRefused(format!("operation was rejected ({answer})")))
             }
         }
         Err(error) => {
             println!("Error reading from console: {error}, exiting..");
-            exit(1);
+            Err(StartupRefused(format!("error reading from console: {error}")))
         }
     }
 }
@@ -343,6 +360,23 @@ fn configure_rocksdb(args: &Args) -> (RocksDbPreset, Option<usize>, Option<PathB
 /// (dropped) before the `Core` is shut down.
 ///
 pub fn create_core_with_runtime(runtime: &Runtime, args: &Args, fd_total_budget: i32) -> (Arc<Core>, Arc<RpcCoreService>) {
+    match try_create_core_with_runtime(runtime, args, fd_total_budget) {
+        Ok(created) => created,
+        // Every database handle opened by the constructor (meta DB, consensus DB, the stores holding clones of them)
+        // was a local of `try_create_core_with_runtime` and is closed by now, so the exit no longer races their
+        // destructors (#111).
+        Err(StartupRefused(_)) => exit(1),
+    }
+}
+
+/// [`create_core_with_runtime`], but a declined startup confirmation is returned instead of ending the process. When
+/// it returns `Err`, the declined operation was not performed and every database it opened has been closed. Steps
+/// confirmed before the refusal (for example a DB version upgrade) are not rolled back.
+pub fn try_create_core_with_runtime(
+    runtime: &Runtime,
+    args: &Args,
+    fd_total_budget: i32,
+) -> Result<(Arc<Core>, Arc<RpcCoreService>), StartupRefused> {
     validate_startup_or_exit(args);
     let normalized_args = args.with_profile_defaults();
     let args = &normalized_args;
@@ -415,7 +449,7 @@ pub fn create_core_with_runtime(runtime: &Runtime, args: &Args, fd_total_budget:
     if is_db_reset_needed && db_dir.exists() {
         let msg = "Reset DB was requested -- this means the current databases will be fully deleted,
 do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm all interactive questions)";
-        get_user_approval_or_exit(msg, args.yes);
+        get_user_approval(msg, args.yes)?;
         info!("Deleting databases");
         fs::remove_dir_all(&db_dir).unwrap();
     }
@@ -489,7 +523,7 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
                     debug!("Genesis is found in active consensus DB. No action needed.");
                 } else {
                     let msg = "Genesis not found in active consensus DB. This happens when Testnets are restarted and your database needs to be fully deleted. Do you confirm the delete? (y/n)";
-                    get_user_approval_or_exit(msg, args.yes);
+                    get_user_approval(msg, args.yes)?;
 
                     is_db_reset_needed = true;
                 }
@@ -510,19 +544,19 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
         let version = mcms.version().unwrap();
 
         if let Some(msg) = newer_db_version_message(version) {
-            is_db_reset_needed = request_database_deletion_approval_with_message(&msg, args.yes);
+            is_db_reset_needed = request_database_deletion_approval_with_message(&msg, args.yes)?;
             continue 'db_upgrade;
         }
 
         if version <= 3 {
-            is_db_reset_needed = request_database_deletion_approval(args.yes);
+            is_db_reset_needed = request_database_deletion_approval(args.yes)?;
             continue 'db_upgrade;
         }
 
         let msg = "NOTE: Node database is from an older version. Proceeding with the upgrade is instant and safe.
 However, downgrading to an older node version later will require deleting the database.
 Do you confirm? (y/n)";
-        get_user_approval_or_exit(msg, args.yes);
+        get_user_approval(msg, args.yes)?;
         if version <= 4 {
             mcms.set_version(5).unwrap();
         }
@@ -553,7 +587,7 @@ Do you confirm? (y/n)";
                     info!("Database is now in version 6");
                 }
                 None => {
-                    is_db_reset_needed = request_database_deletion_approval(args.yes);
+                    is_db_reset_needed = request_database_deletion_approval(args.yes)?;
                     continue 'db_upgrade;
                 }
             }
@@ -595,10 +629,10 @@ Do you confirm? (y/n)";
     }
 
     if !args.archival && MultiConsensusManagementStore::new(meta_db.clone()).is_archival_node().unwrap() {
-        get_user_approval_or_exit(
+        get_user_approval(
             "--archival is set to false although the node was previously archival. Proceeding may delete archived data. Do you confirm? (y/n)",
             args.yes,
-        );
+        )?;
     }
 
     let connect_peers = args.connect_peers.iter().map(|x| x.normalize(config.default_p2p_port())).collect::<Vec<_>>();
@@ -832,7 +866,7 @@ Do you confirm? (y/n)";
     core.bind(consensus_manager);
     core.bind(async_runtime);
 
-    (core, rpc_core_service)
+    Ok((core, rpc_core_service))
 }
 
 #[cfg(test)]

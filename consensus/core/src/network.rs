@@ -80,7 +80,7 @@ impl TryFrom<Prefix> for NetworkType {
             Prefix::Mainnet | Prefix::StealthMainnet => Ok(NetworkType::Mainnet),
             Prefix::Testnet | Prefix::StealthTestnet | Prefix::PqTestnet => Ok(NetworkType::Testnet),
             Prefix::Simnet => Ok(NetworkType::Simnet),
-            Prefix::Devnet | Prefix::PqDevnet | Prefix::PqT32Devnet => Ok(NetworkType::Devnet),
+            Prefix::Devnet | Prefix::PqDevnet => Ok(NetworkType::Devnet),
             #[allow(unreachable_patterns)]
             #[cfg(test)]
             _ => Err(NetworkTypeError::InvalidNetworkType(prefix.to_string())),
@@ -299,13 +299,7 @@ impl TryFrom<NetworkType> for NetworkId {
 
 impl From<NetworkId> for Prefix {
     fn from(net: NetworkId) -> Self {
-        if net == NetworkId::with_suffix(NetworkType::Devnet, 32) {
-            Prefix::PqT32Devnet
-        } else if net == NetworkId::with_suffix(NetworkType::Testnet, 1) {
-            Prefix::PqTestnet
-        } else {
-            (*net).into()
-        }
+        if net == NetworkId::with_suffix(NetworkType::Testnet, 2) { Prefix::PqTestnet } else { (*net).into() }
     }
 }
 

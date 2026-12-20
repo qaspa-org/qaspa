@@ -1,0 +1,36 @@
+.qaspa-explorer-live {
+  --rr-home-text:#102033;
+  --rr-home-panel:#f8fbfd;
+  --rr-home-outline:#d2dce4;
+  --rr-home-muted:#475569;
+  --rr-home-soft:#52667a;
+  --rr-home-cyan:#0d7489;
+  --rr-home-lime:#477c22;
+  --font-mono: "Roboto Mono";
+  min-width:0;
+  color:var(--rr-home-text);
+}
+.dark .qaspa-explorer-live {
+  --rr-home-text:#e8f1fa;
+  --rr-home-panel:#172438;
+  --rr-home-outline:#35485b;
+  --rr-home-muted:#b1c5d6;
+  --rr-home-soft:#91a8bd;
+  --rr-home-cyan:#7de7ff;
+  --rr-home-lime:#c9ff7d;
+}
+.qaspa-explorer-live > h2 { padding-inline:.75rem; }
+.qaspa-explorer-live .qaspa-live-txs { margin-top:0; min-width:0; }
+.qaspa-explorer-live .qaspa-dag-full { background:#eee; }
+.dark .qaspa-explorer-live .qaspa-dag-full { background:var(--rr-home-panel); }
+
+/* Keep the content's right edge, extending the graph to the viewport's left edge. */
+.qaspa-explorer-live .qaspa-dag__preview { margin-left:calc(50% - 50vw); width:calc(50% + 50vw); }
+
+.qaspa-explorer-live .qaspa-live-txs__header { min-height:1.75rem; }
+.qaspa-explorer-live .qaspa-live-blocks th:nth-child(1) { width:35%; }
+.qaspa-explorer-live .qaspa-live-blocks th:nth-child(2) { width:25%; }
+.qaspa-explorer-live .qaspa-live-blocks th:nth-child(3) { width:15%; }
+.qaspa-explorer-live .qaspa-live-blocks th:nth-child(4) { width:25%; }
+
+.qaspa-explorer-live .qaspa-live-txs__scroll { min-height:23.5rem; }

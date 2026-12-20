@@ -36,7 +36,9 @@ async fn template_after_reconnect(api: &KaspaApi, payout: &str) -> Block {
 /// Solve the selected consensus PoW without changing the template's transactions.
 fn solve_local_pow(work: &Block) -> Block {
     let pow = kaspa_pow::State::new(&work.header);
-    let nonce = (0..100_000u64)
+    // Testnet2 bootstrap target needs about 600k trials on average. Keep a finite
+    // search with ample headroom; never weaken the compiled target for this test.
+    let nonce = (0..16_000_000u64)
         .find(|nonce| pow.check_pow(*nonce).0)
         .expect("local PQ profile must yield real PoW within the bounded nonce search");
     let mut header = (*work.header).clone();
@@ -309,10 +311,10 @@ async fn pq_stratum_wire_authorize_submit_and_reauthorize() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn pq_t32_stratum_wire_authorize_submit_and_reauthorize() {
-    tokio::time::timeout(Duration::from_secs(90), run_pq_stratum_wire(PqProfile::T32Devnet1))
+async fn pq_testnet_stratum_wire_authorize_submit_and_reauthorize() {
+    tokio::time::timeout(Duration::from_secs(300), run_pq_stratum_wire(PqProfile::Testnet2))
         .await
-        .expect("T32 Stratum wire scenario timed out");
+        .expect("Testnet Stratum wire scenario timed out");
 }
 
 async fn run_pq_stratum_wire(profile: PqProfile) {
@@ -425,8 +427,7 @@ async fn run_pq_stratum_wire(profile: PqProfile) {
     assert!(!params.skip_proof_of_work);
     let args = Args {
         pq_devnet: profile == PqProfile::Devnet1,
-        pq_t32_devnet: profile == PqProfile::T32Devnet1,
-        pq_testnet: profile == PqProfile::Testnet1,
+        pq_testnet: profile == PqProfile::Testnet2,
         utxoindex: true,
         unsafe_rpc: true,
         enable_unsynced_mining: true,
@@ -495,7 +496,7 @@ async fn run_pq_stratum_wire(profile: PqProfile) {
     assert_eq!(reply["error"][0], -32602);
     assert!(reply["result"].is_null());
 
-    let other = if profile == PqProfile::Devnet1 { PqProfile::T32Devnet1 } else { PqProfile::Devnet1 };
+    let other = if profile == PqProfile::Devnet1 { PqProfile::Testnet2 } else { PqProfile::Devnet1 };
     let other_payout = Address::try_new(other.prefix(), Version::PubKeyMLDSAHash, &[7; 32]).unwrap().to_string();
     send(&mut socket, "wrong-profile", "mining.authorize", json!([other_payout, "x"])).await;
     let reply = receive(&mut socket, |frame| frame["id"] == "wrong-profile").await;

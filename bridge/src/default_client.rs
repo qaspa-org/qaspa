@@ -457,11 +457,11 @@ mod pq_authorize_tests {
 
     #[test]
     fn canonical_payout_is_bound_to_the_locally_selected_profile() {
-        for profile in [PqProfile::Devnet1, PqProfile::T32Devnet1, PqProfile::Testnet1] {
+        for profile in [PqProfile::Devnet1, PqProfile::Testnet2] {
             let address = Address::try_new(profile.prefix(), Version::PubKeyMLDSAHash, &[7; 32]).unwrap().to_string();
             assert_eq!(clean_pq_wallet(&address, profile).unwrap(), address);
             assert_eq!(clean_pq_wallet(&address.to_ascii_uppercase(), profile).unwrap(), address);
-            let other = if profile == PqProfile::Devnet1 { PqProfile::T32Devnet1 } else { PqProfile::Devnet1 };
+            let other = if profile == PqProfile::Devnet1 { PqProfile::Testnet2 } else { PqProfile::Devnet1 };
             assert!(clean_pq_wallet(&address, other).is_err());
         }
     }

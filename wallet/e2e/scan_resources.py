@@ -40,7 +40,7 @@ def main():
     source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=here, text=True).strip()
     tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=here, text=True).strip()
     require(source != "2f46444e058528e0c2a5041ac01e2f8fc12334a7", "scan measurement requires the current fixed CLI")
-    profile = "pq-devnet-1" if case == "keys" else "pq-testnet-1"
+    profile = "pq-devnet-1" if case == "keys" else "pq-testnet-2"
     fixture = next(p for p in json.loads((here.parents[1] / "testing/fixtures/pq_address_profiles_v1.json").read_text())["profiles"]
                    if p["profile"] == profile)
     keys, records, maturity = (2048, 1026, 10) if case == "keys" else (5, 0, 1000)

@@ -69,9 +69,7 @@ pub struct Args {
     pub devnet: bool,
     /// Independent, disposable compact-PQ qualification network.
     pub pq_devnet: bool,
-    /// Separate local canonical-T32 qualification instance; never public discovery.
-    pub pq_t32_devnet: bool,
-    /// Explicit independent public Testnet candidate; never an alias of legacy --testnet.
+    /// Explicit independent MuHash qualification Testnet; never an alias of legacy --testnet.
     pub pq_testnet: bool,
     /// Print compiled PQ profile facts and exit before opening any database. CLI only.
     #[serde(skip)]
@@ -133,7 +131,6 @@ impl Default for Args {
             testnet_suffix: 10,
             devnet: false,
             pq_devnet: false,
-            pq_t32_devnet: false,
             pq_testnet: false,
             print_pq_profile: false,
             simnet: false,
@@ -177,10 +174,9 @@ impl Default for Args {
 impl Args {
     /// Resolve the explicitly selected fixed PQ profile. Validation rejects conflicting flags.
     pub fn pq_profile(&self) -> Option<PqProfile> {
-        match (self.pq_devnet, self.pq_t32_devnet, self.pq_testnet) {
-            (true, false, false) => Some(PqProfile::Devnet1),
-            (false, true, false) => Some(PqProfile::T32Devnet1),
-            (false, false, true) => Some(PqProfile::Testnet1),
+        match (self.pq_devnet, self.pq_testnet) {
+            (true, false) => Some(PqProfile::Devnet1),
+            (false, true) => Some(PqProfile::Testnet2),
             _ => None,
         }
     }
@@ -207,14 +203,14 @@ impl Args {
     }
 
     pub(crate) fn validate_pq_network(&self) -> std::io::Result<()> {
-        if [self.pq_devnet, self.pq_t32_devnet, self.pq_testnet].into_iter().filter(|selected| *selected).count() > 1 {
+        if [self.pq_devnet, self.pq_testnet].into_iter().filter(|selected| *selected).count() > 1 {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "select only one PQ profile"));
         }
         let Some(profile) = self.pq_profile() else {
-            if self.testnet && self.testnet_suffix == 1 {
+            if self.testnet && matches!(self.testnet_suffix, 1 | 2) {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
-                    "independent testnet-1 requires explicit --pq-testnet; legacy --testnet is not an alias",
+                    "testnet-1 is retired; independent testnet-2 requires explicit --pq-testnet without legacy --testnet",
                 ));
             }
             return Ok(());
@@ -311,7 +307,7 @@ impl Args {
     }
 
     pub fn network(&self) -> NetworkId {
-        if self.pq_devnet || self.pq_t32_devnet || self.pq_testnet {
+        if self.pq_devnet || self.pq_testnet {
             return self.pq_profile().expect("only a single PQ profile should be activated").network_id();
         }
         match (self.testnet, self.devnet, self.simnet) {
@@ -477,9 +473,8 @@ Setting to 0 prevents the preallocation and sets the maximum to {}, leading to 0
                 .help("Testnet network suffix number"),
         )
         .arg(arg!(--devnet "Use the development test network").env("KASPAD_DEVNET"))
-        .arg(arg!(--"pq-devnet" "Use the isolated compact-PQ qualification network").conflicts_with_all(["pq-t32-devnet", "pq-testnet", "devnet", "testnet", "simnet", "netsuffix"]))
-        .arg(arg!(--"pq-t32-devnet" "Use the separate local canonical-T32 PQ qualification network").conflicts_with_all(["pq-devnet", "pq-testnet", "devnet", "testnet", "simnet", "netsuffix"]))
-        .arg(arg!(--"pq-testnet" "Use the independent pq-testnet-1 public Testnet candidate").conflicts_with_all(["pq-devnet", "pq-t32-devnet", "devnet", "testnet", "simnet", "netsuffix"]))
+        .arg(arg!(--"pq-devnet" "Use the isolated compact-PQ qualification network").conflicts_with_all(["pq-testnet", "devnet", "testnet", "simnet", "netsuffix"]))
+        .arg(arg!(--"pq-testnet" "Use the independent pq-testnet-2 MuHash qualification Testnet").conflicts_with_all(["pq-devnet", "devnet", "testnet", "simnet", "netsuffix"]))
         .arg(arg!(--"print-pq-profile" "Print the selected compiled PQ profile as JSON and exit without opening data").conflicts_with("reset-db"))
         .arg(arg!(--simnet "Use the simulation test network").env("KASPAD_SIMNET"))
         .arg(arg!(--archival "Run as an archival node: avoids deleting old block data when moving the pruning point (Warning: heavy disk usage)").env("KASPAD_ARCHIVAL"))
@@ -640,7 +635,6 @@ impl Args {
             testnet_suffix: arg_match_unwrap_or::<u32>(&m, "netsuffix", defaults.testnet_suffix),
             devnet: arg_match_unwrap_or::<bool>(&m, "devnet", defaults.devnet),
             pq_devnet: arg_match_unwrap_or::<bool>(&m, "pq-devnet", defaults.pq_devnet),
-            pq_t32_devnet: arg_match_unwrap_or::<bool>(&m, "pq-t32-devnet", defaults.pq_t32_devnet),
             pq_testnet: arg_match_unwrap_or::<bool>(&m, "pq-testnet", defaults.pq_testnet),
             print_pq_profile: m.get_flag("print-pq-profile"),
             simnet: arg_match_unwrap_or::<bool>(&m, "simnet", defaults.simnet),
@@ -698,35 +692,17 @@ mod pq_network_tests {
     use super::*;
 
     #[test]
-    fn t32_profile_is_explicit_local_and_cannot_mix_networks() {
-        let args = Args::parse(["kaspad", "--pq-t32-devnet"]).unwrap();
-        assert_eq!(args.pq_profile(), Some(PqProfile::T32Devnet1));
-        assert_eq!(args.network(), PqProfile::T32Devnet1.network_id());
-        assert_eq!(args.data_network_name(), "qaspa-pq-t32-devnet-1");
-        args.validate_pq_network().unwrap();
-        let normalized = args.with_profile_defaults();
-        assert!(normalized.listen.unwrap().normalize(0).ip.is_loopback());
-        assert!(normalized.rpclisten.unwrap().normalize(0).ip.is_loopback());
-        assert!(normalized.disable_upnp && normalized.disable_dns_seeding);
-        assert_eq!(normalized.outbound_target, 0);
-        assert!(args.listen.is_none() && !args.disable_dns_seeding);
-        for other in ["--pq-devnet", "--pq-testnet", "--devnet", "--simnet", "--testnet"] {
-            assert!(Args::parse(["kaspad", "--pq-t32-devnet", other]).is_err());
-        }
-        let mixed: Args = from_str("pq-t32-devnet = true\npq-devnet = true").unwrap();
-        assert!(mixed.validate_pq_network().is_err());
-        let overridden = Args { override_params_file: Some("not-read.toml".into()), ..args.clone() };
-        assert!(overridden.validate_pq_network().is_err());
-        let public = Args { listen: Some("0.0.0.0:16611".parse().unwrap()), ..args };
-        assert!(public.validate_pq_network().is_err());
+    fn removed_t32_profile_is_rejected() {
+        assert!(Args::parse(["kaspad", "--pq-t32-devnet"]).is_err());
+        assert!(from_str::<Args>("pq-t32-devnet = true").is_err());
     }
 
     #[test]
     fn public_testnet_requires_explicit_selection_and_preserves_safe_defaults() {
         let args = Args::parse(["kaspad", "--pq-testnet"]).unwrap();
-        assert_eq!(args.pq_profile(), Some(PqProfile::Testnet1));
-        assert_eq!(args.network(), PqProfile::Testnet1.network_id());
-        assert_eq!(args.data_network_name(), "qaspa-pq-testnet-1");
+        assert_eq!(args.pq_profile(), Some(PqProfile::Testnet2));
+        assert_eq!(args.network(), PqProfile::Testnet2.network_id());
+        assert_eq!(args.data_network_name(), "qaspa-pq-testnet-2");
         args.validate_pq_network().unwrap();
         let normalized = args.with_profile_defaults();
         assert!(normalized.listen.unwrap().normalize(0).ip.is_loopback());
@@ -744,16 +720,13 @@ mod pq_network_tests {
         for other in ["--pq-devnet", "--pq-t32-devnet", "--devnet", "--simnet", "--testnet", "--netsuffix=1"] {
             assert!(Args::parse(["kaspad", "--pq-testnet", other]).is_err());
         }
-        let legacy_alias = Args::parse(["kaspad", "--testnet", "--netsuffix=1"]).unwrap();
-        assert!(legacy_alias.pq_profile().is_none());
-        assert!(legacy_alias.validate_pq_network().unwrap_err().to_string().contains("explicit --pq-testnet"));
+        for suffix in ["--netsuffix=1", "--netsuffix=2"] {
+            let legacy_alias = Args::parse(["kaspad", "--testnet", suffix]).unwrap();
+            assert!(legacy_alias.pq_profile().is_none());
+            assert!(legacy_alias.validate_pq_network().unwrap_err().to_string().contains("explicit --pq-testnet"));
+        }
         Args::parse(["kaspad", "--testnet", "--netsuffix=10"]).unwrap().validate_pq_network().unwrap();
-        for mixed in [
-            "pq-testnet = true\npq-devnet = true",
-            "pq-testnet = true\npq-t32-devnet = true",
-            "pq-testnet = true\ntestnet = true",
-            "pq-testnet = true\nnetsuffix = 2",
-        ] {
+        for mixed in ["pq-testnet = true\npq-devnet = true", "pq-testnet = true\ntestnet = true", "pq-testnet = true\nnetsuffix = 2"] {
             assert!(from_str::<Args>(mixed).unwrap().validate_pq_network().is_err());
         }
         let overridden = Args { override_params_file: Some("not-read.toml".into()), ..args };
@@ -821,13 +794,9 @@ mod pq_network_tests {
     #[test]
     fn pq_profile_rejects_preallocated_utxos() {
         // The feature supplies a nonzero default amount even when no preallocation is requested.
-        for profile in [PqProfile::Devnet1, PqProfile::T32Devnet1, PqProfile::Testnet1] {
-            let defaults = Args {
-                pq_devnet: profile == PqProfile::Devnet1,
-                pq_t32_devnet: profile == PqProfile::T32Devnet1,
-                pq_testnet: profile == PqProfile::Testnet1,
-                ..Default::default()
-            };
+        for profile in [PqProfile::Devnet1, PqProfile::Testnet2] {
+            let defaults =
+                Args { pq_devnet: profile == PqProfile::Devnet1, pq_testnet: profile == PqProfile::Testnet2, ..Default::default() };
             assert_ne!(defaults.prealloc_amount, 0);
             defaults.validate_pq_network().unwrap();
             let args =

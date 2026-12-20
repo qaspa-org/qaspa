@@ -12,7 +12,6 @@ use kaspa_consensus_core::{
     header::Header,
     pruning::PruningPointProof,
     trusted::TrustedBlock,
-    utxo::state_commitment::{StateCommitmentScheme, TreeRoot},
 };
 use kaspa_core::{debug, trace};
 use kaspa_hashes::Hash;
@@ -145,8 +144,6 @@ impl PruningProofManager {
         let virtual_state = Arc::new(VirtualState {
             parents: virtual_parents.clone(),
             ghostdag_data: self.ghostdag_manager.ghostdag(&virtual_parents),
-            tree_root: (self.virtual_stores.read().state.commitment_scheme() == StateCommitmentScheme::CanonicalT32V1)
-                .then(TreeRoot::empty),
             ..VirtualState::default()
         });
         let mut batch = WriteBatch::default();

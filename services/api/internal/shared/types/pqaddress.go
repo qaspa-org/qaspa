@@ -5,14 +5,13 @@ import (
 	"strings"
 )
 
-// Compact PQ payment addresses for the three fixed implemented profiles:
-// Bech32m, HRP "qaspa-dev1" (70 chars), "qaspa-t32d1" or "qaspa-test1" (71 chars), data = 0x03 || commitment[32]. Rejects wrong HRP/version/
+// Compact PQ payment addresses for the two fixed implemented profiles:
+// Bech32m, HRP "qaspa-dev1" (70 chars), "qaspa-test2" (71 chars), data = 0x03 || commitment[32]. Rejects wrong HRP/version/
 // length, mixed case, a Bech32 (non-m) checksum, nonzero padding and text over 90 characters; uniform uppercase
 // normalizes to lowercase. No legacy kaspa:/qaspa: alias denotes this profile.
 const (
 	PQDevnetHRP           = "qaspa-dev1"
-	PQT32DevnetHRP        = "qaspa-t32d1"
-	PQTestnetHRP          = "qaspa-test1"
+	PQTestnetHRP          = "qaspa-test2"
 	pqAddressVersion      = 0x03
 	pqCommitmentLength    = 32
 	bech32mConst          = 0x2bc830a3
@@ -30,10 +29,8 @@ func KnownPQProfile(name string) (hrp, genesis string, ok bool) {
 	switch name {
 	case "pq-devnet-1":
 		return PQDevnetHRP, "1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8", true
-	case "pq-t32-devnet-1":
-		return PQT32DevnetHRP, "38a51038d24a010826a6cf7cd714545759d08b5e3546aa4cc6e85884f3dbc9ef", true
-	case "pq-testnet-1":
-		return PQTestnetHRP, "a8f7f78e8ab9724cd29624143ae29e02cf98d9046c24cd670214a9739ae7e2a8", true
+	case "pq-testnet-2":
+		return PQTestnetHRP, "b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4", true
 	default:
 		return "", "", false
 	}
@@ -60,7 +57,7 @@ func ParsePQAddressForProfile(s, expectedProfile string) (string, [pqCommitmentL
 // instead of falling back to legacy prefixes.
 func IsPQAddressCandidate(s string) bool {
 	lower := strings.ToLower(s)
-	return strings.HasPrefix(lower, PQDevnetHRP+"1") || strings.HasPrefix(lower, PQT32DevnetHRP+"1") || strings.HasPrefix(lower, PQTestnetHRP+"1")
+	return strings.HasPrefix(lower, PQDevnetHRP+"1") || strings.HasPrefix(lower, PQTestnetHRP+"1")
 }
 
 // ParsePQAddress decodes a known compact profile and returns canonical text and commitment.
@@ -80,7 +77,7 @@ func ParsePQAddress(s string) (string, [pqCommitmentLength]byte, error) {
 		return "", commitment, ErrInvalidPQAddress
 	}
 	hrp := s[:sep]
-	if (hrp != PQDevnetHRP && hrp != PQT32DevnetHRP && hrp != PQTestnetHRP) || len(s) != len(hrp)+60 {
+	if (hrp != PQDevnetHRP && hrp != PQTestnetHRP) || len(s) != len(hrp)+60 {
 		return "", commitment, ErrInvalidPQAddress
 	}
 	symbols := make([]byte, 0, len(s)-sep-1)

@@ -3,8 +3,6 @@ use super::utxo_set_override::{set_genesis_utxo_commitment_from_config, set_init
 use super::{Consensus, ctl::Ctl};
 use crate::{model::stores::U64Key, pipeline::ProcessingCounters};
 use itertools::Itertools;
-#[cfg(feature = "devnet-prealloc")]
-use kaspa_consensus_core::utxo::state_commitment::StateCommitmentScheme;
 use kaspa_consensus_core::{api::ConsensusApi, config::Config, mining_rules::MiningRules};
 use kaspa_consensus_notify::root::ConsensusNotificationRoot;
 use kaspa_consensusmanager::{ConsensusFactory, ConsensusInstance, DynConsensusCtl, SessionLock};
@@ -283,11 +281,7 @@ impl Factory {
         assert!(fd_budget > 0, "fd_budget has to be positive");
         let mut config = config.clone();
         #[cfg(feature = "devnet-prealloc")]
-        if config.utxo_commitment_scheme == StateCommitmentScheme::MuHash {
-            set_genesis_utxo_commitment_from_config(&mut config);
-        } else {
-            assert!(config.initial_utxo_set.is_empty(), "T32 controlled genesis does not permit preallocation");
-        }
+        set_genesis_utxo_commitment_from_config(&mut config);
         config.process_genesis = false;
         let management_store = Arc::new(RwLock::new(MultiConsensusManagementStore::new(management_db)));
         management_store.write().set_is_archival_node(config.is_archival);
@@ -378,9 +372,7 @@ impl ConsensusFactory for Factory {
         // This way we can safely avoid processing genesis in future process runs
         if is_new_consensus {
             #[cfg(feature = "devnet-prealloc")]
-            if self.config.utxo_commitment_scheme == StateCommitmentScheme::MuHash {
-                set_initial_utxo_set(&self.config.initial_utxo_set, consensus.clone(), self.config.params.genesis.hash);
-            }
+            set_initial_utxo_set(&self.config.initial_utxo_set, consensus.clone(), self.config.params.genesis.hash);
             self.management_store.write().save_new_active_consensus(entry).unwrap();
         }
 

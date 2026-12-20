@@ -1,5 +1,5 @@
 # Socket server, explorer builds and the Playwright live-chain suite, shared by run.sh and integrated.sh.
-# Source after setting (and defining stop_pids): services, work, pids (array), PYTHON, MINER_BIN, API_PORT, SOCKET_PORT, indexer_env (array).
+# Source after procs.sh (spawn, stop_pids) and after setting: services, work, pids (array), PYTHON, MINER_BIN, API_PORT, SOCKET_PORT, indexer_env (array).
 
 # start_socket_server <node rpc port>: the existing socket image on loopback; sets socket_container
 start_socket_server() {
@@ -24,8 +24,8 @@ start_explorer() {
     # finds build/client relative to its working directory
     local out="$services/explorer/node_modules/.live-explorer-$1"
     rm -rf "$out" && mkdir -p "$out" && cp -R "$services/explorer/build" "$out/build"
-    (cd "$out" && HOST=127.0.0.1 PORT=$1 \
-        exec "$services/explorer/node_modules/.bin/react-router-serve" build/server/index.js) >"$work/explorer-$1.log" 2>&1 &
+    spawn in_dir "$out" env HOST=127.0.0.1 PORT="$1" \
+        "$services/explorer/node_modules/.bin/react-router-serve" build/server/index.js >"$work/explorer-$1.log" 2>&1
     pids+=($!)
 }
 
@@ -44,17 +44,20 @@ browser_tests() {
         || { docker logs "$socket_container" 2>&1 | tail -20; tail -20 "$work/indexer.log"; curl -sS "http://127.0.0.1:$API_PORT/ready" || true; return 1; }
 }
 
+# miner_after_baseline <node rpc port>: (spawned) waits for the live browser's initial balance, then mines
+miner_after_baseline() {
+    wait_for 120 "browser baseline" test -s "$work/start-browser-miner" || exit 1
+    exec "$MINER_BIN" --node-url "grpc://127.0.0.1:$1" --payout-address "$PAYOUT_ADDRESS" \
+        --threads 2 --target-bps 1 --stats-port 0
+}
+
 # browser_qualification <node rpc port>: live socket-hint tests while real mining resumes, then the money/UI tests at
 # a closed, verified checkpoint. The indexer must already be running. Prints the executed browser test counts.
 browser_qualification() {
     local rpc_port=$1
     # Start real mining only when a live browser has captured its initial balance.
     rm -f "$work/start-browser-miner"
-    (
-        wait_for 120 "browser baseline" test -s "$work/start-browser-miner"
-        exec "$MINER_BIN" --node-url "grpc://127.0.0.1:$rpc_port" --payout-address "$PAYOUT_ADDRESS" \
-            --threads 2 --target-bps 1 --stats-port 0
-    ) >>"$work/miner.log" 2>&1 &
+    spawn miner_after_baseline "$rpc_port" >>"$work/miner.log" 2>&1
     local browser_miner=$!
     pids+=($browser_miner)
     local live_pattern='socket block hints refresh|missed real socket hints recover|explicit reload after missed socket hints|dashboard indexed supply follows'

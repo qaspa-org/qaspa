@@ -9,11 +9,12 @@ const live = process.env.LIVE_DAG_API;
 if (live && (!/^http:\/\/127\.0\.0\.1:\d+$/.test(live)||!/^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.LIVE_DAG_SOCKET??""))) throw new Error("Live qualification requires the local disposable API and Socket.IO server");
 const output = await evidenceDirectory(live?"dag-live":"dag-fixture");
 let step=0, outage=false, invalid=false, missingSupply=false, requests=0, inFlight=0, maxInFlight=0;
-let measureSinglePage=false;
+let measureSinglePage=false, firstStepOneRequest=0;
 const observed=[];
 function observe(snapshot){observed.push(snapshot);if(observed.length>24)observed.shift();}
 const {url,close,wake,joinedCount,socketEvents,observedHeaders}=await startServer({liveSocket:process.env.LIVE_DAG_SOCKET,dagSource:async()=>{
   requests++; inFlight++;
+  if(step===1 && !firstStepOneRequest) firstStepOneRequest=Date.now();
   if(measureSinglePage)maxInFlight=Math.max(maxInFlight,inFlight);
   try {
     if(outage) return {status:503,body:{status:"unavailable"}};
@@ -116,7 +117,7 @@ try {
   browser=await chromium.launch({headless:true,args:["--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"]});
   const profiles=live?[["real-devnet",{width:1440,height:1000}]]:[["desktop",{width:1440,height:1000}],["mobile",{width:390,height:844}]];
   for(const [name,viewport] of profiles){
-    step=0;outage=false;invalid=false;missingSupply=false;measureSinglePage=false;
+    step=0;outage=false;invalid=false;missingSupply=false;measureSinglePage=false;firstStepOneRequest=0;
     const context=await browser.newContext({viewport,deviceScaleFactor:1,colorScheme:"dark",reducedMotion:"no-preference",isMobile:name==="mobile",hasTouch:name==="mobile"});
     const preview=await context.newPage();
     const errors=[];
@@ -154,7 +155,7 @@ try {
     for (const id of ["dag-count","dag-hashrate","dag-supply","dag-bps"]) await preview.getByTestId(id).waitFor({state:"visible"});
     if (!live) {
       assert.equal(await preview.getByTestId("dag-hashrate").getAttribute("data-value"),"1.25 TH/s");
-      assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,567.89012345 QASPA");
+      assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,567.89012345");
       assert.equal(await preview.getByTestId("dag-bps").getAttribute("data-value"),"9.50");
     }
     if (!live) {
@@ -170,30 +171,29 @@ try {
       wake(newBlock.hash,{...newBlock,genesis:"f".repeat(64),session:"a".repeat(32)});
       await preview.waitForTimeout(150);
       assert(!(await readGraph(preview)).hashes.includes(newBlock.hash),"wrong genesis ignored");
-      const started=Date.now();
       wake(newBlock.hash,{...newBlock,genesis:nextFixture.genesis,session:"a".repeat(32)});
       await preview.waitForFunction(({s,h})=>{
         const visible=document.querySelector(s)?.dataset.visibleBlocks;
         return visible&&JSON.parse(visible).some(block=>block.hash===h);
-      },{s:canvasSelector,h:newBlock.hash},{timeout:2500});
+      },{s:canvasSelector,h:newBlock.hash},{timeout:20_000});
       const heldSnapshot=dagFixture(0);
       assert(matchesGraph(await readGraph(preview),heldSnapshot,extendWindow(heldSnapshot.blocks,newBlock)),
         "all expected indexed blocks and the new node header are present before REST changes");
+
       assert.equal(await preview.getByTestId("dag-count").getAttribute("data-value"),initialPreview.count,"node header did not change indexed count");
-      assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,567.89012345 QASPA");
+      assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,567.89012345");
       step=1; wake(newBlock.hash);
       await preview.waitForFunction(old=>document.querySelector('[data-testid="latest-transactions"] tbody tr')?.getAttribute("data-transaction-id")!==old,first,{timeout:20_000});
-      assert(Date.now()-started<2500,"socket wake must beat three-second fallback");
-      assert.equal(await activity.locator("tbody tr").count(),1);
+      assert.equal(await activity.locator("tbody tr").count(),2);
       assert.equal(await preview.getByTestId("dag-count").getAttribute("data-value"),"1,512,201");
-      assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,568.89012345 QASPA");
+      assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,568.89012345");
       assert.equal(await preview.getByTestId("dag-supply").locator(".qaspa-roll").getAttribute("data-direction"),"up");
       missingSupply=true; wake("a".repeat(64));
       await preview.getByText("Updating",{exact:true}).waitFor({timeout:20_000});
-      assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,568.89012345 QASPA");
+      assert.equal(await preview.getByTestId("dag-supply").getAttribute("data-value"),"1,234,568.89012345");
       missingSupply=false;
       step=0;wake("b".repeat(64));
-      await preview.waitForFunction(old=>document.querySelector('[data-testid="latest-transactions"] tbody tr')?.getAttribute("data-transaction-id")===old,first,{timeout:20_000});
+      await preview.waitForFunction(old=>!!document.querySelector(`[data-testid="latest-transactions"] tbody tr[data-transaction-id="${old}"]`),first,{timeout:20_000});
       await preview.waitForFunction(old=>document.querySelector('[data-testid="dag-count"]')?.getAttribute("data-value")===old,initialPreview.count,{timeout:20_000});
       await verifyGraph(preview);
     }
@@ -264,7 +264,25 @@ try {
       assert(process.env.LIVE_DAG_START_MINING);
       outage=true; // prove the graph moves without a fresh REST snapshot
       await writeFile(process.env.LIVE_DAG_START_MINING,"ready\n");
-    }else { step=1;wake(dagFixture(step).blocks.at(-1).hash); }
+    }else {
+      // This is a new document: no earlier fixture hints have been sent to
+      // its socket. Start directly after a completed step-zero REST poll,
+      // so neither pending retries nor a nearly due fallback can pass.
+      for(let i=0;i<100&&joinedCount()!==1;i++)await page.waitForTimeout(30);
+      assert.equal(joinedCount(),1,"only the fullscreen fixture socket is subscribed");
+      const response=await page.waitForResponse(r=>r.url()===url+"/api/landing-dag"&&r.ok(),{timeout:10_000});
+      assert.equal(await response.finished(),null);
+      assert.equal(inFlight,0);
+      firstStepOneRequest=0;
+      step=1;
+      const started=Date.now();
+      wake(dagFixture(step).blocks.at(-1).hash);
+      await page.waitForFunction(({s,old})=>{
+        const raw=document.querySelector(s)?.dataset.renderedGraph;
+        return raw&&JSON.parse(raw).hashes.some(h=>!old.includes(h));
+      },{s:canvasSelector,old:initial.hashes},{timeout:20_000});
+      assert(firstStepOneRequest>=started&&firstStepOneRequest-started<2500,"socket wake must request fresh index data before the three-second fallback");
+    }
     await page.waitForFunction(({s,old})=>{
       const raw=document.querySelector(s)?.dataset.renderedGraph;
       return raw&&JSON.parse(raw).hashes.some(h=>!old.includes(h));

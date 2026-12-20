@@ -27,76 +27,62 @@
     {
       "addresses": [
         {
-          "address": "qaspa-t32d11qvqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqjls6n4",
+          "address": "qaspa-test21qvqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqh7dmz3",
           "commitment_hex": "0000000000000000000000000000000000000000000000000000000000000000"
         },
         {
-          "address": "qaspa-t32d11qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswqj94hq",
+          "address": "qaspa-test21qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qursw9nc5xy",
           "commitment_hex": "0707070707070707070707070707070707070707070707070707070707070707"
         },
         {
-          "address": "qaspa-t32d11q0llllllllllllllllllllllllllllllllllllllllllllllllll7x4yd3k",
+          "address": "qaspa-test21q0llllllllllllllllllllllllllllllllllllllllllllllllll7r5evqj",
           "commitment_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
         }
       ],
-      "chain_id": "72be3bf4d64e0f902b93f8d5e42dbf2583147b0e2e2a82fa0a1a02d5d2b99166",
-      "genesis_hash": "38a51038d24a010826a6cf7cd714545759d08b5e3546aa4cc6e85884f3dbc9ef",
-      "hrp": "qaspa-t32d1",
-      "network_id": "devnet-32",
-      "prefix_discriminant": 7,
-      "profile": "pq-t32-devnet-1"
-    },
-    {
-      "addresses": [
-        {
-          "address": "qaspa-test11qvqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq5nxehv",
-          "commitment_hex": "0000000000000000000000000000000000000000000000000000000000000000"
-        },
-        {
-          "address": "qaspa-test11qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswx7nkne",
-          "commitment_hex": "0707070707070707070707070707070707070707070707070707070707070707"
-        },
-        {
-          "address": "qaspa-test11q0llllllllllllllllllllllllllllllllllllllllllllllllll7qejw40",
-          "commitment_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-        }
-      ],
-      "chain_id": "22a8d0aeffa5030e8120b13e0acfd9eeed8b9496c91d6451eedf4085e66c5b21",
-      "genesis_hash": "a8f7f78e8ab9724cd29624143ae29e02cf98d9046c24cd670214a9739ae7e2a8",
-      "hrp": "qaspa-test1",
-      "network_id": "testnet-1",
-      "prefix_discriminant": 8,
-      "profile": "pq-testnet-1"
+      "chain_id": "d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d7",
+      "genesis_hash": "b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4",
+      "hrp": "qaspa-test2",
+      "network_id": "testnet-2",
+      "prefix_discriminant": 9,
+      "profile": "pq-testnet-2"
     }
   ],
   "reject": [
     {
+      "reason": "retired testnet instance",
+      "text": "qaspa-test11qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswx7nkne"
+    },
+    {
+      "reason": "retired T32 instance",
+      "text": "qaspa-t32d11qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswqj94hq"
+    },
+    {
       "reason": "unsupported future instance",
-      "text": "qaspa-test21qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qursw9nc5xy"
+      "text": "qaspa-test31qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswy0xdj0"
     },
     {
       "reason": "wrong version",
-      "text": "qaspa-t32d11qgrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qursw6ds25h"
+      "text": "qaspa-test21qgrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswlvdt9n"
     },
     {
       "reason": "old checksum",
-      "text": "qaspa-t32d11qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qursw4w4ejz"
+      "text": "qaspa-test21qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qursws0gcrx"
     },
     {
       "reason": "nonzero padding",
-      "text": "qaspa-t32d11qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurs0ay3q2j"
+      "text": "qaspa-test21qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurs0c9vpmk"
     },
     {
       "reason": "mixed case",
-      "text": "Qaspa-t32d11qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswqj94hq"
+      "text": "Qaspa-test21qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qursw9nc5xy"
     },
     {
       "reason": "extra symbol",
-      "text": "qaspa-t32d11qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswqj94hqq"
+      "text": "qaspa-test21qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qursw9nc5xyq"
     },
     {
       "reason": "colon lookalike",
-      "text": "qaspa-t32d1:qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswqj94hq"
+      "text": "qaspa-test2:qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qursw9nc5xy"
     }
   ],
   "revision": "pq-address-profiles-v1-r1"

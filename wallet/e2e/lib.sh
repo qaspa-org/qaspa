@@ -10,10 +10,8 @@ wallet_select_profile() {
     case "$1" in
         pq-devnet-1)
             WALLET_CLI_NETWORK=devnet; WALLET_ADDRESS_PREFIX=qaspa-dev1; WALLET_NODE_FLAG=--pq-devnet ;;
-        pq-t32-devnet-1)
-            WALLET_CLI_NETWORK=devnet-32; WALLET_ADDRESS_PREFIX=qaspa-t32d1; WALLET_NODE_FLAG=--pq-t32-devnet ;;
-        pq-testnet-1)
-            WALLET_CLI_NETWORK=testnet-1; WALLET_ADDRESS_PREFIX=qaspa-test1; WALLET_NODE_FLAG=--pq-testnet ;;
+        pq-testnet-2)
+            WALLET_CLI_NETWORK=testnet-2; WALLET_ADDRESS_PREFIX=qaspa-test2; WALLET_NODE_FLAG=--pq-testnet ;;
         *) echo "unsupported wallet E2E profile: $1" >&2; return 2 ;;
     esac
     WALLET_PROFILE=$1

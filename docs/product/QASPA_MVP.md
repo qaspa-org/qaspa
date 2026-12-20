@@ -36,6 +36,8 @@ The product goals for Genesis v1 are:
 Performance is a product objective, not a claim. Publish measured throughput, latency, signature verification cost, resource use and network behavior only after reproducible benchmarks. Do not compare 2,080-byte Kaspa OTS primitive signatures against 3,739-byte Qaspa *full witnesses* without also counting Kaspa's redeem scripts, actual transaction wire bytes, CPU, mass and wallet recovery.
 
 ## 2. MVP boundary
+**Owner amendment, 13 December 2026:** qualify native 24-word PQ root recovery before monetary Mainnet; keep current Testnet/#90 independent and old random keys/backups usable. [PQ root wallet plan](execution/PQ_ROOT_WALLET_PLAN.md) refines existing D08–D10/RQ-13/G4. No consensus change or automatic Stage A expansion. Older random-only wording applies to the existing foundation/legacy profiles.
+
 
 ### Release sequence accepted on 5 December 2026
 
@@ -50,7 +52,7 @@ The stage letters refer to the privacy alternatives in decision 9; they are not 
 
 The priority labels P0/P1/P2 below describe product scope. They are separate from the numbered implementation Phases 0–4 in the execution map; the implementation phases may overlap where their dependencies permit.
 
-**13 December 2026 owner-directed implementation:** the [six-priority plan](PRELAUNCH_IMPLEMENTATION_PLAN.md) refines existing obligations and selects T32 for controlled implementation/review under D19. The preceding research-status paragraph records the historical/current MuHash baseline; it does not prohibit the newly requested implementation. Public activation, exact monetary values and release qualification retain their explicit decision boundaries.
+**Fair participation over decades.** The owner wants people who discover Qaspa years after launch to have a meaningful opportunity to earn newly issued coins. Publish the rules and mining access fairly, start without a premine and preserve the control of long-term owners. Compare distribution across decades alongside miner participation and security. The [six-priority plan](PRELAUNCH_IMPLEMENTATION_PLAN.md#distribution-over-decades) compares options under D07. No Mainnet schedule is selected.
 
 ### P0 — required before the Stage B public Genesis v1 launch
 

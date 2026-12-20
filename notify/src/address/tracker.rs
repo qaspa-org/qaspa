@@ -655,12 +655,12 @@ mod tests {
     #[test]
     fn compact_profile_scopes_share_script_indexes_but_render_the_selected_prefix() {
         let old = Address::new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[7; 32]);
-        let t32 = Address::new(Prefix::PqT32Devnet, Version::PubKeyMLDSAHash, &[7; 32]);
-        let tracker = Tracker::with_addresses(std::slice::from_ref(&t32));
-        let (index, _) = tracker.get_address(&t32).unwrap();
+        let testnet = Address::new(Prefix::PqTestnet, Version::PubKeyMLDSAHash, &[7; 32]);
+        let tracker = Tracker::with_addresses(std::slice::from_ref(&testnet));
+        let (index, _) = tracker.get_address(&testnet).unwrap();
         assert_eq!(tracker.get_address(&old).unwrap().0, index);
         assert_eq!(tracker.canonical_address_at_index(index), Some(old));
-        assert_eq!(tracker.get_address_at_index(index, Prefix::PqT32Devnet), Some(t32));
+        assert_eq!(tracker.get_address_at_index(index, Prefix::PqTestnet), Some(testnet));
         assert!(tracker.get_address_at_index(index, Prefix::Mainnet).is_none());
     }
 

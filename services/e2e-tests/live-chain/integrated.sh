@@ -17,6 +17,8 @@
 #           DATABASE_URL (disposable, name ends in _test; it and <name>_restored_test are wiped), PYTHON (indexer
 #           requirements + pytest + grpcio-tools), EVIDENCE_DIR, Docker (CLI container and socket server), Go, npm deps
 #           and Playwright Chromium in services/explorer.
+#           INDEXER_BIN (built Rust indexer, services/indexer/rust): the only indexer writer (the Python writer is
+#           deleted, I6.5); the Python code under services/indexer is read-only probes.
 # Optional: PG_TOOLS (command prefix for pg_dump/pg_restore, e.g. "docker exec -i <postgres container>") with
 #           PG_TOOLS_URL (the same database as those tools see it); SOURCE_SHA, WALLET_SOURCE_SHA (provenance);
 #           INTEGRATED_PORT_BASE (default 27000).
@@ -26,12 +28,19 @@ live=$(cd "$(dirname "$0")" && pwd)
 services=$(cd "$live/../.." && pwd)
 repo=$(cd "$services/.." && pwd)
 : "${KASPAD_BIN:?}" "${MINER_BIN:?}" "${CLI_LINUX_BIN:?}" "${WALLET_E2E:?}" "${DATABASE_URL:?}" "${PYTHON:?}" "${EVIDENCE_DIR:?}"
+[[ -n "${INDEXER_BIN:-}" && -x "$INDEXER_BIN" ]] || { echo "INDEXER_BIN must name the built Rust indexer executable" \
+    "(services/indexer/rust, simply-kaspa-indexer); the Python writer is retired from this harness" >&2; exit 2; }
 DATABASE_URL=${DATABASE_URL%%\?*}
 [[ "$DATABASE_URL" =~ ^postgres(ql)?://[^/]+/[A-Za-z0-9_]+_test$ ]] \
     || { echo "DATABASE_URL must be postgresql://host/<name>_test without a query string" >&2; exit 2; }
 RESTORED_URL="${DATABASE_URL%_test}_restored_test"
 PG_TOOLS_URL=${PG_TOOLS_URL:-$DATABASE_URL}
 read -r -a pg_tools <<<"${PG_TOOLS:-}"
+# a new or empty directory only: nothing in EVIDENCE_DIR is ever deleted (e.g. `.` or an earlier receipt)
+if [ -e "$EVIDENCE_DIR" ] && { [ ! -d "$EVIDENCE_DIR" ] || [ -n "$(ls -A "$EVIDENCE_DIR")" ]; }; then
+    echo "EVIDENCE_DIR $EVIDENCE_DIR exists and is not an empty directory; use a new one (nothing deleted)" >&2
+    exit 2
+fi
 mkdir -p "$EVIDENCE_DIR"
 evidence=$(cd "$EVIDENCE_DIR" && pwd)
 [ -z "$(find "$evidence" -mindepth 1 -maxdepth 1 -print -quit)" ] \
@@ -62,6 +71,7 @@ BROWSER_PORT=$((BASE + 184)); WRONG_BROWSER_PORT=$((BASE + 185))
 NODES="A=127.0.0.1:$A_RPC,B=127.0.0.1:$B_RPC,C=127.0.0.1:$C_RPC"
 ports=($A_RPC $A_P2P $A_BORSH $B_RPC $B_P2P $C_RPC $C_P2P $C_P2P_ALONE $WRONG_RPC $((WRONG_RPC + 1)) $API_PORT
     $WRONG_API_PORT $SOCKET_PORT $WRONG_NODE_API_PORT $BROWSER_PORT $WRONG_BROWSER_PORT)
+# a free port here is not ownership of its next listener: cleanup signals only the process groups this run spawned
 for port in "${ports[@]}"; do
     if lsof -ti "tcp:$port" -sTCP:LISTEN >/dev/null 2>&1; then echo "port $port is already in use" >&2; exit 2; fi
 done
@@ -81,23 +91,13 @@ OBSERVER_PYTHON=$PYTHON
 NODE_GRPC="127.0.0.1:$A_RPC"
 # shellcheck source=/dev/null
 source "$here/lib.sh"
+# shellcheck source=procs.sh
+source "$live/procs.sh"
 # shellcheck source=browser.sh
 source "$live/browser.sh"
 
 sanitize() { sed -e "s/$PW/<redacted>/g" -e 's#://[^/@]*@#://<credentials>@#g'; }
 
-# stop_pids pid...: TERM, at most 15s to exit, then KILL; never waits unbounded on a process that ignores TERM
-stop_pids() {
-    local p alive
-    for p in "$@"; do kill -TERM "$p" 2>/dev/null || true; done
-    for _ in $(seq 30); do
-        alive=0
-        for p in "$@"; do kill -0 "$p" 2>/dev/null && alive=1; done
-        [ "$alive" = 0 ] && break
-        sleep 0.5
-    done
-    for p in "$@"; do kill -KILL "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; done
-}
 finish() {
     local status=$?
     set +e
@@ -107,8 +107,8 @@ finish() {
         echo "== FAIL in step: $current_step (exit $status); diagnostics:"
         for f in indexer nodeA nodeB nodeC; do [ -f "$work/$f.log" ] && { echo "-- $f.log"; tail -n 40 "$work/$f.log" | sanitize; }; done
     fi
+    # every started process leads its own group (spawn): its descendants, e.g. react-router-serve's server, go with it
     [ ${#pids[@]} -gt 0 ] && stop_pids "${pids[@]}"
-    # The launcher execs its Explorer process. Reap only the processes this run started.
     [ -n "$socket_container" ] && docker logs "$socket_container" >"$work/socket-server.log" 2>&1
     [ -n "$socket_container" ] && docker rm -f "$socket_container" >/dev/null 2>&1
     docker rm -f "$ctr" >/dev/null 2>&1
@@ -127,8 +127,14 @@ json.dump(summary, open(f"{ev}/summary.json", "w"), indent=1)
 print(f"Integrated qualification: {summary['status']}; steps passed={steps}; tests executed={executed} "
       f"passed={passed} failed={failed} skipped={skipped}")
 PY
-    (cd "$evidence" && find . -type f ! -name MANIFEST.sha256 | LC_ALL=C sort | while read -r f; do
-        if command -v sha256sum >/dev/null; then sha256sum "$f"; else shasum -a 256 "$f"; fi; done >MANIFEST.sha256)
+    if ! (cd "$evidence" && find . -type f ! -name MANIFEST.sha256 | LC_ALL=C sort | while read -r f; do
+        if command -v sha256sum >/dev/null; then sha256sum "$f"; else shasum -a 256 "$f"; fi || exit 1; done \
+        >MANIFEST.sha256); then
+        # no usable receipt: never a success, and the scratch evidence stays for diagnosis
+        echo "== cannot write $evidence/MANIFEST.sha256; scratch evidence kept in $work" >&2
+        [ "$status" -ne 0 ] || status=1
+        exit "$status"
+    fi
     rm -rf "$work"
     exit "$status"
 }
@@ -178,9 +184,9 @@ node_rpc() { case $1 in A) echo "$A_RPC" ;; B) echo "$B_RPC" ;; C) echo "$C_RPC"
 start_node() { # name p2p_port [kaspad args]: same profile, its own appdir; data persists across restarts
     local n=$1 p2p=$2 extra=(); shift 2
     [ "$n" = A ] && extra=(--rpclisten-borsh=127.0.0.1:$A_BORSH)
-    "$KASPAD_BIN" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
+    spawn "$KASPAD_BIN" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
         --appdir="$work/node$n" --rpclisten=127.0.0.1:"$(node_rpc "$n")" --listen=127.0.0.1:"$p2p" \
-        ${extra[@]+"${extra[@]}"} "$@" >>"$work/node$n.log" 2>&1 &
+        ${extra[@]+"${extra[@]}"} "$@" >>"$work/node$n.log" 2>&1
     eval "pid_$n=$!"
     pids+=($!)
     wait_for "$NODE_START_DEADLINE" "node $n rpc" lc dag "127.0.0.1:$(node_rpc "$n")"
@@ -203,8 +209,8 @@ virtual_daa() { lc dag "127.0.0.1:$(node_rpc "$1")" | cut -d' ' -f2; }
 
 # --- mining ---
 start_miner() { # node
-    "$MINER_BIN" --node-url "grpc://127.0.0.1:$(node_rpc "$1")" --payout-address "$PAYOUT" --threads 2 --target-bps 1 \
-        --stats-port 0 >>"$work/miner.log" 2>&1 &
+    spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$(node_rpc "$1")" --payout-address "$PAYOUT" --threads 2 --target-bps 1 \
+        --stats-port 0 >>"$work/miner.log" 2>&1
     miner=$!
     pids+=($miner)
 }
@@ -226,11 +232,17 @@ advanced() { [ "$(lc dag "$NODE_GRPC" | cut -d' ' -f1)" -ge "$1" ]; }
 use_db() { # url: the database the indexer, checks and browser phase use from now on
     db_url=$1
     indexer_env=(env KASPAD_HOST_1="127.0.0.1:$A_RPC" KASPAD_HOST_2="127.0.0.1:$B_RPC" KASPAD_HOST_3="127.0.0.1:$C_RPC"
-        ENABLE_STEALTH_INDEXING=false EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$db_url")
+        ENABLE_STEALTH_INDEXING=false ADDRESS_PROFILE=pq-devnet-1 EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH
+        SQL_URI="$db_url")
 }
 use_db "$DATABASE_URL"
+# the writer under test (see INDEXER_BIN above); it requires ADDRESS_PROFILE
+indexer_cmd=("$INDEXER_BIN" --log-no-color)
+# its readiness marker (services/indexer/rust/indexer/src/markers.rs READY), matched as a whole fixed string
+ready_marker='Indexer writer ready: chain identity verified, indexing started.'
+echo "== indexer writer: ${indexer_cmd[*]}"
 start_indexer() {
-    (cd "$services/indexer" && exec "${indexer_env[@]}" "$PYTHON" main.py) >>"$work/indexer.log" 2>&1 &
+    spawn in_dir "$services/indexer" "${indexer_env[@]}" "${indexer_cmd[@]}" >>"$work/indexer.log" 2>&1
     indexer=$!
     pids+=($indexer)
 }
@@ -240,9 +252,9 @@ indexed() { # the durable acceptance cursor equals node A's sink
 }
 api_env=(env HOST=127.0.0.1 KASPAD_ENABLED=true RATE_LIMIT_ENABLED=false LOG_LEVEL=warn ADDRESS_PROFILE=pq-devnet-1)
 start_api() { # port db genesis node_rpc [address_profile]; blank is only for the generic wrong-chain fixture
-    "${api_env[@]}" ADDRESS_PROFILE="${5-pq-devnet-1}" DATABASE_URL="$2" PORT="$1" \
+    spawn "${api_env[@]}" ADDRESS_PROFILE="${5-pq-devnet-1}" DATABASE_URL="$2" PORT="$1" \
         EXPECTED_GENESIS_HASH="$3" KASPAD_RPC_ADDRESS="127.0.0.1:$4" \
-        "$work/api" >>"$work/api-$1.log" 2>&1 &
+        "$work/api" >>"$work/api-$1.log" 2>&1
     eval "api_$1=$!"
     pids+=($!)
     wait_for 30 "api $1 up" curl -fsS "http://127.0.0.1:$1/ping"
@@ -250,7 +262,7 @@ start_api() { # port db genesis node_rpc [address_profile]; blank is only for th
 stop_api() { local p; eval "p=\$api_$1"; stop_pids "$p"; }
 ready() { within_wait_deadline curl -fsS "http://127.0.0.1:$API_PORT/ready"; }
 start_recorder() {
-    node "$live/socket-recorder.mjs" "http://127.0.0.1:$SOCKET_PORT" "$work/socket.jsonl" >>"$work/socket-recorder.log" 2>&1 &
+    spawn node "$live/socket-recorder.mjs" "http://127.0.0.1:$SOCKET_PORT" "$work/socket.jsonl" >>"$work/socket-recorder.log" 2>&1
     pids+=($!)
 }
 connects() { local c; c=$(grep -c '"type":"connect"' "$work/socket.jsonl" 2>/dev/null) || true; echo "${c:-0}"; }
@@ -328,6 +340,7 @@ json.dump({"source_sha": "${SOURCE_SHA:-$(git -C "$repo" rev-parse HEAD 2>/dev/n
            "binaries": {"kaspad": {"path": "$KASPAD_BIN", "sha256": "$(sha "$KASPAD_BIN")"},
                         "miner-agent": {"path": "$MINER_BIN", "sha256": "$(sha "$MINER_BIN")"},
                         "kaspa-cli (linux/amd64)": {"path": "$CLI_LINUX_BIN", "sha256": "$(sha "$CLI_LINUX_BIN")"}},
+           "indexer_writer": {"rust": {"path": "$INDEXER_BIN", "sha256": "$(sha "$INDEXER_BIN")"}},
            "profile": "pq-devnet-1 (--pq-devnet --utxoindex --enable-unsynced-mining --nodnsseed --disable-upnp)",
            "expected_genesis": "$EXPECTED_GENESIS_HASH", "coinbase_maturity_daa": $COINBASE_MATURITY,
            "deadlines_s": {"node_start": $NODE_START_DEADLINE, "sync": $SYNC_DEADLINE, "fund": $FUND_DEADLINE,
@@ -488,7 +501,13 @@ wallet_after_reorg() {
     session g3 alice "$NODE_URL" "pq open alice" "opened alice" "pq status $op_pr" "^operation $ID [a-z]" \
         "pq keys list" "batch 0" "pq balance" "^balance total="
     balance_matches_node g3
-    echo "   wallet reports pr $(op_state g3 "$op_pr"); its balance equals the node's view"
+    # the wallet's acceptance bit must equal A's selected chain (the node the wallet uses); no particular
+    # non-accepted state is required, but a stale "accepted" while pr is off the selected chain fails
+    local state on_chain=false; state=$(op_state g3 "$op_pr")
+    accepted_on A "$PR" && on_chain=true
+    [ "$([ "$state" = accepted ] && echo true || echo false)" = "$on_chain" ] \
+        || fail "wallet reports pr $state, but pr accepted on A's selected chain is $on_chain"
+    echo "   wallet reports pr $state (selected chain accepted: $on_chain); its balance equals the node's view"
 }
 
 reaccept_pr() {
@@ -507,7 +526,7 @@ mine_blocks() { # node count: real PoW until node A has `count` more blocks
 indexer_crash() {
     start_miner A
     wait_for "$ACCEPT_DEADLINE" "blocks while the indexer runs" advanced $(($(lc dag "$NODE_GRPC" | cut -d' ' -f1) + 5))
-    kill -KILL "$indexer"; wait "$indexer" 2>/dev/null || true
+    kill -KILL "$indexer"; reap "$indexer"
     echo "   indexer SIGKILLed during mining"
     wait_for "$ACCEPT_DEADLINE" "blocks while the indexer is down" advanced $(($(lc dag "$NODE_GRPC" | cut -d' ' -f1) + 5))
     stop_miner
@@ -543,7 +562,7 @@ backup_restore() {
     local dump_s=$(($(date +%s) - t0))
     (cd "$services/indexer" && SQL_URI="$DATABASE_URL" "$PYTHON" -c "
 from dbsession import engine; from sqlalchemy import text
-name = '$RESTORED_URL'.rsplit('/', 1)[1]
+name = '\"' + '$RESTORED_URL'.rsplit('/', 1)[1] + '\"'  # quoted: keeps the case pg_restore connects with
 with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as c:
     c.execute(text(f'DROP DATABASE IF EXISTS {name} WITH (FORCE)')); c.execute(text(f'CREATE DATABASE {name}'))")
     t0=$(date +%s)
@@ -556,7 +575,7 @@ with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as c:
 import json, sys
 import dbsession
 from helper import KeyValueStore
-from VirtualChainProcessor import durable_cursor
+from tests.live_check import durable_cursor
 version = dbsession.require_schema()
 assert version >= dbsession.REQUIRED_SCHEMA_VERSION
 state = {"schema_version": version, "identity": KeyValueStore.chain_identity(), "cursor": durable_cursor(),
@@ -581,22 +600,23 @@ with engine.connect() as c:
 }
 
 wrong_chain_refused() {
-    "$KASPAD_BIN" --simnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
+    spawn "$KASPAD_BIN" --simnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
         --appdir="$work/wrong-node" --rpclisten=127.0.0.1:$WRONG_RPC --listen=127.0.0.1:$((WRONG_RPC + 1)) \
-        >"$work/wrong-node.log" 2>&1 &
+        >"$work/wrong-node.log" 2>&1
     local wrong=$!
     pids+=($wrong)
     wait_for "$NODE_START_DEADLINE" "wrong-chain node rpc" lc dag "127.0.0.1:$WRONG_RPC"
     local before after
     before=$(db_fingerprint "$RESTORED_URL")
-    (cd "$services/indexer" && exec env KASPAD_HOST_1="127.0.0.1:$WRONG_RPC" ENABLE_STEALTH_INDEXING=false \
-        EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$RESTORED_URL" "$PYTHON" main.py) >"$work/indexer-wrong.log" 2>&1 &
+    spawn in_dir "$services/indexer" env KASPAD_HOST_1="127.0.0.1:$WRONG_RPC" ENABLE_STEALTH_INDEXING=false \
+        ADDRESS_PROFILE=pq-devnet-1 EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$RESTORED_URL" "${indexer_cmd[@]}" \
+        >"$work/indexer-wrong.log" 2>&1
     local p=$!
     pids+=($p)
     wait_for "$REFUSAL_DEADLINE" "indexer refuses the wrong-chain endpoint" \
         grep -Eq 'not on the (indexed|expected) chain|wrong_chain' "$work/indexer-wrong.log" \
         || { tail -n 30 "$work/indexer-wrong.log"; return 1; }
-    kill -KILL "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true
+    kill -KILL "$p" 2>/dev/null || true; reap "$p"
     after=$(db_fingerprint "$RESTORED_URL")
     [ "$before" = "$after" ] || fail "the refused endpoint changed the restored database: $before -> $after"
     start_api "$WRONG_NODE_API_PORT" "$RESTORED_URL" "$EXPECTED_GENESIS_HASH" "$WRONG_RPC"
@@ -626,8 +646,9 @@ with engine.connect() as c:
 start_indexer_on() { # log endpoint...: an indexer on the current database with only these endpoints, in this order
     local log=$1 i=1 e hosts=(); shift
     for e in "$@"; do hosts+=("KASPAD_HOST_$i=$e"); i=$((i + 1)); done
-    (cd "$services/indexer" && exec env "${hosts[@]}" ENABLE_STEALTH_INDEXING=false \
-        EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$db_url" "$PYTHON" main.py) >>"$work/$log" 2>&1 &
+    spawn in_dir "$services/indexer" env "${hosts[@]}" ENABLE_STEALTH_INDEXING=false \
+        ADDRESS_PROFILE=pq-devnet-1 EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$db_url" "${indexer_cmd[@]}" \
+        >>"$work/$log" 2>&1
     indexer=$!
     pids+=($indexer)
 }
@@ -676,12 +697,13 @@ lagging_source_failover() {
     before=$(source_fingerprint)
     start_indexer_on indexer-lagging.log "127.0.0.1:$B_RPC"
     wait_for "$REFUSAL_DEADLINE" "the lagging-only source is not used" \
-        grep -Fq "No usable kaspad: {'127.0.0.1:$B_RPC': 'lagging'}" "$work/indexer-lagging.log" \
+        awk -v m="No usable kaspad: 127.0.0.1:$B_RPC lagging" 'substr($0, length($0) - length(m) + 1) == m { f = 1 } END { exit !f }' \
+            "$work/indexer-lagging.log" \
         || { tail -n 30 "$work/indexer-lagging.log"; return 1; }
     wait_for "$READY_DEADLINE" "/ready 503 naming source_lagging" lagging_ready \
         || { cat "$work/lagging-ready.json"; return 1; }
     browser_index_state lagging incomplete_history
-    if grep -Eq 'Indexer loop ready|Start hash:' "$work/indexer-lagging.log"; then
+    if grep -qF -e 'Start hash:' -e "$ready_marker" "$work/indexer-lagging.log"; then
         fail "the indexer entered its loop with only a lagging source"
     fi
     stop_pids "$indexer"
@@ -692,7 +714,7 @@ lagging_source_failover() {
     mine_blocks A 5
     wait_for "$INDEX_DEADLINE" "indexer (lagging B first, A second) at A's sink" indexed \
         || { tail -n 30 "$work/indexer-failover.log"; return 1; }
-    grep -q 'Indexer loop ready' "$work/indexer-failover.log" || fail "the failover indexer did not start its loop"
+    grep -qF "$ready_marker" "$work/indexer-failover.log" || fail "the failover indexer did not start its loop"
     if grep -q 'No usable kaspad' "$work/indexer-failover.log"; then fail "a synced A was not used"; fi
     after=$(cursor_daa)
     [ "$after" -gt "$cursor" ] || fail "the cursor did not continue from the verified one ($cursor -> $after)"
@@ -709,9 +731,15 @@ same_chain_replacement() {
     wait_for "$SYNC_DEADLINE" "A, B and C share one DAG" same_dag A B C
     stop_pids "$indexer"
     start_indexer_on indexer-replace.log "127.0.0.1:$C_RPC" "127.0.0.1:$A_RPC"
-    local p=$indexer before after
+    local p=$indexer before after mark
+    local using_c="Using kaspad 127.0.0.1:$C_RPC (" using_a="Using kaspad 127.0.0.1:$A_RPC ("
     wait_for "$INDEX_DEADLINE" "indexer on C (first endpoint) at the sink" indexed
-    wait_for 60 "indexer loop on C" grep -q 'Indexer loop ready' "$work/indexer-replace.log"
+    wait_for 60 "indexer loop on C" grep -qF "$ready_marker" "$work/indexer-replace.log"
+    # C is the active source: the last endpoint that served a verified operation (the writer's "Using kaspad" line) is C, not A
+    wait_for 60 "a verified operation served by C" grep -Fq "$using_c" "$work/indexer-replace.log"
+    [ "$(grep -o 'Using kaspad [^ ]* (' "$work/indexer-replace.log" | tail -n 1)" = "$using_c" ] \
+        || fail "C was not the indexer's active source before it stopped: $(grep 'Using kaspad' "$work/indexer-replace.log")"
+    mark=$(wc -l <"$work/indexer-replace.log")
     before=$(cursor_daa)
     stop_node C
     mine_blocks A 5
@@ -721,7 +749,9 @@ same_chain_replacement() {
     if grep -Eq 'No usable kaspad|script crashed' "$work/indexer-replace.log"; then
         fail "the replacement source was not used"
     fi
-    [ "$(grep -c 'Indexer loop ready' "$work/indexer-replace.log")" = 1 ] || fail "the indexer restarted"
+    [ "$(grep -cF "$ready_marker" "$work/indexer-replace.log")" = 1 ] || fail "the indexer restarted"
+    grep -Fq "$using_a" < <(tail -n "+$((mark + 1))" "$work/indexer-replace.log") \
+        || fail "the indexer did not switch its active source from C to A"
     after=$(cursor_daa)
     [ "$after" -gt "$before" ] || fail "the cursor did not advance on the replacement ($before -> $after)"
     echo "   C stopped under the running indexer (pid $p); continued on A, cursor DAA $before -> $after"
@@ -783,7 +813,8 @@ for name in ("p1", "p3"):  # the last recipient (bob's "final" address) received
     print(json.dumps({k: str(plan[name][k]) for k in ("txid", "to", "amount", "fee")}))
 PY
     browser_qualification "$A_RPC" || { tests_failed=$((tests_failed + 1)); return 1; }
-    tests_executed=$((tests_executed + 9)); tests_passed=$((tests_passed + 9))
+    # browser_qualification (browser.sh) passes only with exactly 4 live and 6 checkpoint tests, all expected
+    tests_executed=$((tests_executed + 10)); tests_passed=$((tests_passed + 10))
 }
 
 # ======================================================================================================================

@@ -31,8 +31,8 @@ pub fn executable_profile(args: &crate::args::Args) -> std::io::Result<Value> {
 mod tests {
     use super::*;
     use kaspa_consensus_core::config::{
-        genesis::PQ_T32_DEVNET_CHAIN_ID,
-        params::{ForkActivation, pq_devnet_params, pq_t32_devnet_params},
+        genesis::PQ_TESTNET_CHAIN_ID,
+        params::{ForkActivation, pq_devnet_params, pq_testnet_params},
     };
     use kaspa_hashes::Hash;
 
@@ -56,15 +56,15 @@ mod tests {
 
     #[test]
     fn identity_and_root_width_come_from_the_given_genesis() {
-        let mut params = pq_t32_devnet_params();
+        let mut params = pq_testnet_params();
         params.genesis.hash = Hash::from_bytes([8; 32]);
         let report = effective_profile(&params);
-        assert_eq!(report["identity"]["chain_id"], Hash::from_bytes(PQ_T32_DEVNET_CHAIN_ID).to_string());
-        assert_eq!(report["identity"]["profile_name"], "pq-t32-devnet-1");
+        assert_eq!(report["identity"]["chain_id"], Hash::from_bytes(PQ_TESTNET_CHAIN_ID).to_string());
+        assert_eq!(report["identity"]["profile_name"], "pq-testnet-2");
         assert_eq!(report["identity"]["genesis"]["hash"], "08".repeat(32));
         assert_eq!(report["identity"]["genesis"]["spendable_outputs"], 0);
         assert_eq!(report["state_commitment"]["root_bytes"], 32);
-        assert_eq!(report["state_commitment"]["scheme"], "canonical-patricia-blake2b256-v1");
+        assert_eq!(report["state_commitment"]["scheme"], "muhash3072-blake2b256");
         assert!(report["state_commitment"]["serialized_version"].is_null());
         assert_eq!(report["authorization"]["max_payment_inputs"], 6);
         assert_eq!(report["authorization"]["signature_script_bytes"], 3739);

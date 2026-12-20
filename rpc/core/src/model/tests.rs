@@ -1261,7 +1261,7 @@ mod mockery {
     #[test]
     fn pq_identity_survives_json_and_wrpc_roundtrips() {
         use kaspa_consensus_core::config::params::PqProfile;
-        for profile in [PqProfile::Devnet1, PqProfile::T32Devnet1, PqProfile::Testnet1] {
+        for profile in [PqProfile::Devnet1, PqProfile::Testnet2] {
             let response = pq_server_info(profile);
             let chain = response.pq_chain_id.unwrap();
             let genesis = response.genesis_hash.unwrap();
@@ -1276,7 +1276,7 @@ mod mockery {
             assert!(decoded.verify_pq_identity(chain, Hash::from_bytes([0; 32])).is_err());
             let mut wrong_network = decoded.clone();
             wrong_network.network_id =
-                if profile == PqProfile::Devnet1 { PqProfile::T32Devnet1.network_id() } else { PqProfile::Devnet1.network_id() };
+                if profile == PqProfile::Devnet1 { PqProfile::Testnet2.network_id() } else { PqProfile::Devnet1.network_id() };
             assert!(wrong_network.verify_pq_identity(chain, genesis).is_err());
             let unknown = Hash::from_bytes([0x42; 32]);
             let mut unknown_response = decoded;

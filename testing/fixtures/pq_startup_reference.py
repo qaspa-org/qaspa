@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent pq-testnet-1 bootstrap target/DAA reference (Python standard library only).
+"""Independent pq-testnet-2 bootstrap target/DAA reference (Python standard library only).
 
 This computes arithmetic, not a measured kHeavyHash benchmark or a public performance promise.
 The owner supplied 6 MH/s as a conservative lower estimate for ONE shared CPU host; multiple
@@ -95,8 +95,8 @@ def report():
                                 nominal_6000_blocks_seconds=decimal(seconds_per_block * 6_000, 3),
                                 nominal_1000_daa_seconds=decimal(seconds_per_block * 1_000, 3)))
     return dict(
-        schema="qaspa.pq-testnet-startup-reference.v1", profile="pq-testnet-1",
-        genesis_hash="a8f7f78e8ab9724cd29624143ae29e02cf98d9046c24cd670214a9739ae7e2a8",
+        schema="qaspa.pq-testnet-startup-reference.v1", profile="pq-testnet-2",
+        genesis_hash="b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4",
         owner_input=dict(shared_host_hashes_per_second=OWNER_HOST_HASHES_PER_SECOND, nominal_bps=TARGET_BPS,
                         status="conservative owner estimate; not measured full-PoW throughput",
                         accounting="one physical/shared CPU host; do not multiply by 2-3 processes"),

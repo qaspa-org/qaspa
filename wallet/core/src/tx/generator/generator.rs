@@ -1658,14 +1658,7 @@ mod pq_generator_tests {
     #[test]
     fn pq_generator_binds_exact_network_and_address_prefixes() {
         use kaspa_consensus_core::config::params::PqProfile;
-        for (profile, other) in [
-            (PqProfile::Devnet1, PqProfile::T32Devnet1),
-            (PqProfile::T32Devnet1, PqProfile::Devnet1),
-            (PqProfile::Testnet1, PqProfile::Devnet1),
-            (PqProfile::Testnet1, PqProfile::T32Devnet1),
-            (PqProfile::Devnet1, PqProfile::Testnet1),
-            (PqProfile::T32Devnet1, PqProfile::Testnet1),
-        ] {
+        for (profile, other) in [(PqProfile::Testnet2, PqProfile::Devnet1), (PqProfile::Devnet1, PqProfile::Testnet2)] {
             let address = Address::new(profile.prefix(), Version::PubKeyMLDSAHash, &[0x6a; 32]);
             let mut valid = settings_for_address(address.clone(), 1, 40_000_000);
             valid.network_id = profile.network_id();

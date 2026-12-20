@@ -36,8 +36,7 @@ from sqlalchemy import func, select  # noqa: E402
 from dbsession import session_maker  # noqa: E402
 from helper import KeyValueStore  # noqa: E402
 from models import AddressTx, Block, Transaction, TransactionBlock, TxOutput, Utxo  # noqa: E402
-from VirtualChainProcessor import durable_cursor  # noqa: E402
-from tests.live_check import all_blocks, dag_at, dag_state, identity_at, selected_chain, utxos_at  # noqa: E402
+from tests.live_check import all_blocks, durable_cursor, dag_at, dag_state, identity_at, selected_chain, utxos_at  # noqa: E402
 from tests.oracle import Oracle  # noqa: E402
 
 STAGE = os.environ["LIVE_STAGE"]
@@ -87,6 +86,8 @@ def sql_view():
         view = {
             "blocks": set(s.execute(select(Block.hash)).scalars()),
             "raw": set(s.execute(select(Transaction.transaction_id)).scalars()),
+            "payloads": {txid: None if value is None else bytes(value).hex()
+                         for txid, value in s.execute(select(Transaction.transaction_id, Transaction.payload)).all()},
             "appearances": set(map(tuple, s.execute(select(TransactionBlock.transaction_id,
                                                            TransactionBlock.block_hash)).all())),
             "accepted": dict(s.execute(select(Transaction.transaction_id, Transaction.accepting_block_hash)
@@ -169,6 +170,29 @@ def cp():
 
 def record(cp, name, value):
     cp["results"][name] = value
+
+
+def check_payload_bytes_at_checkpoint(cp):
+    # RPC supplies hex, not UTF-8. Compare every stored transaction to the independent node observation,
+    # including real coinbase payloads and ordinary payments, at every existing restart/reorg/backfill checkpoint.
+    expected = {txid: bytes.fromhex(tx["payload"]).hex() for txid, tx in cp["oracle"].txs.items()}
+    assert cp["sql"]["payloads"] == expected
+    # Protocol subnetwork IDs are exactly 20 bytes. Keep the oracle independent of the indexer implementation.
+    coinbase_subnetwork = bytes([1] + [0] * 19).hex()
+    rewards = [txid for txid, tx in cp["oracle"].txs.items()
+               if txid in cp["oracle"].accepted and
+               tx["subnetworkId"] == coinbase_subnetwork and expected[txid]]
+    assert rewards, "checkpoint must contain an accepted coinbase with a nonempty payload"
+    reward = rewards[0]
+    status, body = get(f"/transactions/{reward}")
+    assert status == 200, body
+    assert body["payload_available"] is True and body["payload"] == expected[reward]
+    for name, p in PLAN.items():
+        status, body = cp["rest"]["transactions"][name]
+        if p["txid"] in expected:
+            assert status == 200, body
+            assert body["payload_available"] is True and body["payload"] == expected[p["txid"]]
+    record(cp, "payload_bytes", {"rows": len(expected), "reward": reward})
 
 
 def test_plan_transactions_on_the_selected_chain(cp):
@@ -263,6 +287,7 @@ def test_postgresql_equals_the_oracle(cp):
     assert not identity.pop(KeyValueStore.INCOMPLETE_KEY), sql["identity"]  # unset or empty: complete coverage
     assert identity == {"network_name": cp["network"], "history_start_hash": GENESIS, "history_from_genesis": "true"}
     record(cp, "sql", {k: len(sql[k]) for k in ("blocks", "raw", "accepted", "unspent", "spent", "history")})
+    check_payload_bytes_at_checkpoint(cp)
 
 
 def check_rest(oracle, rest):

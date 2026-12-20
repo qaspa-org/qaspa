@@ -1,6 +1,6 @@
 //! Immutable binding of each explicitly selected PQ profile to its node directory.
 
-use kaspa_consensus_core::{config::params::Params, utxo::state_commitment::StateCommitmentScheme};
+use kaspa_consensus_core::config::params::Params;
 use kaspa_hashes::Hash;
 use std::{
     fs::{self, OpenOptions},
@@ -11,16 +11,9 @@ use std::{
 const MARKER: &str = "pq-profile";
 
 pub(crate) fn identity(params: &Params) -> Option<String> {
-    params.pq_chain_id.map(|chain| {
-        let mut identity = format!("chain-id={}\ngenesis-hash={}\npayment-version=1\n", Hash::from_bytes(chain), params.genesis.hash);
-        // Preserve the existing pilot's marker byte for byte. The new profile also
-        // binds its explicitly selected state interpretation before opening its DB.
-        if params.utxo_commitment_scheme != StateCommitmentScheme::MuHash {
-            let descriptor = params.utxo_commitment_scheme.descriptor();
-            identity.push_str(&format!("state-commitment={}\nstate-record-codec={}\n", descriptor.scheme, descriptor.record_codec));
-        }
-        identity
-    })
+    params
+        .pq_chain_id
+        .map(|chain| format!("chain-id={}\ngenesis-hash={}\npayment-version=1\n", Hash::from_bytes(chain), params.genesis.hash))
 }
 
 /// Read-only, including on mismatch. Run before logging, reset or writable DB opens.
@@ -92,32 +85,32 @@ pub(crate) fn initialize(directory: &Path, expected: Option<&str>) -> io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kaspa_consensus_core::config::params::{PqProfile, pq_devnet_params, pq_t32_devnet_params};
+    use kaspa_consensus_core::config::params::{PqProfile, pq_devnet_params, pq_testnet_params};
 
     #[test]
-    fn t32_marker_binds_state_without_reinterpreting_the_existing_pilot() {
+    fn testnet_marker_preserves_the_existing_pilot() {
         let old = identity(&pq_devnet_params()).unwrap();
         assert_eq!(
             old,
             "chain-id=3962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d\ngenesis-hash=1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8\npayment-version=1\n"
         );
-        let t32 = identity(&pq_t32_devnet_params()).unwrap();
-        assert!(t32.contains("state-commitment=canonical-patricia-blake2b256-v1\n"));
+        let testnet = identity(&pq_testnet_params()).unwrap();
+        assert!(!testnet.contains("state-commitment="));
         let temp = tempfile::tempdir().unwrap();
         initialize(temp.path(), Some(&old)).unwrap();
-        assert!(initialize(temp.path(), Some(&t32)).is_err());
+        assert!(initialize(temp.path(), Some(&testnet)).is_err());
         assert_eq!(fs::read(temp.path().join(MARKER)).unwrap(), old.as_bytes());
-        let fresh = temp.path().join("separate-t32");
-        initialize(&fresh, Some(&t32)).unwrap();
-        assert!(check(&fresh, Some(&t32)).unwrap());
+        let fresh = temp.path().join("separate-testnet");
+        initialize(&fresh, Some(&testnet)).unwrap();
+        assert!(check(&fresh, Some(&testnet)).unwrap());
         assert!(check(&fresh, Some(&old)).is_err());
     }
 
     #[test]
-    fn public_profile_cannot_adopt_either_pilot_directory() {
-        let public = identity(&PqProfile::Testnet1.params()).unwrap();
-        assert!(public.contains("state-commitment=canonical-patricia-blake2b256-v1\n"));
-        for old_profile in [PqProfile::Devnet1, PqProfile::T32Devnet1] {
+    fn testnet_profile_cannot_adopt_pilot_directory() {
+        let public = identity(&PqProfile::Testnet2.params()).unwrap();
+        assert!(!public.contains("state-commitment="));
+        for old_profile in [PqProfile::Devnet1] {
             let temp = tempfile::tempdir().unwrap();
             let old = identity(&old_profile.params()).unwrap();
             initialize(temp.path(), Some(&old)).unwrap();
@@ -127,6 +120,36 @@ mod tests {
             initialize(&fresh, Some(&public)).unwrap();
             assert!(check(&fresh, Some(&public)).unwrap());
             assert!(check(&fresh, Some(&old)).is_err());
+        }
+    }
+
+    #[test]
+    fn retired_testnet_and_devnet32_markers_are_never_adopted() {
+        let public = identity(&pq_testnet_params()).unwrap();
+        // Frozen identities from the retired profiles, including their old state binding.
+        for (directory, chain, genesis) in [
+            (
+                "qaspa-pq-testnet-1",
+                "22a8d0aeffa5030e8120b13e0acfd9eeed8b9496c91d6451eedf4085e66c5b21",
+                "a8f7f78e8ab9724cd29624143ae29e02cf98d9046c24cd670214a9739ae7e2a8",
+            ),
+            (
+                "qaspa-pq-t32-devnet-1",
+                "72be3bf4d64e0f902b93f8d5e42dbf2583147b0e2e2a82fa0a1a02d5d2b99166",
+                "38a51038d24a010826a6cf7cd714545759d08b5e3546aa4cc6e85884f3dbc9ef",
+            ),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let directory = temp.path().join(directory);
+            let old = format!(
+                "chain-id={chain}\ngenesis-hash={genesis}\npayment-version=1\nstate-commitment=canonical-patricia-blake2b256-v1\nstate-record-codec=outpoint-daa-amount-coinbase-script-v1\n"
+            );
+            initialize(&directory, Some(&old)).unwrap();
+            fs::write(directory.join("existing-data"), b"preserve me").unwrap();
+            assert!(check(&directory, Some(&public)).is_err());
+            assert!(initialize(&directory, Some(&public)).is_err());
+            assert_eq!(fs::read(directory.join(MARKER)).unwrap(), old.as_bytes());
+            assert_eq!(fs::read(directory.join("existing-data")).unwrap(), b"preserve me");
         }
     }
 

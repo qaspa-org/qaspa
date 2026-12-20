@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Independent fixed-profile genesis and compact-address references (standard library only).
 
-The default retains pq-devnet-1's existing output. Select the separate local T32
-candidate or the explicit first public Testnet candidate using --profile. --check-address-vectors verifies the
+The default retains pq-devnet-1's existing output. Select the MuHash Testnet
+qualification instance using --profile. --check-address-vectors verifies the
 reviewed shared fixture; --address-vectors prints independent candidate vectors
 without rewriting that fixture or accepting arbitrary profile inputs.
 """
@@ -23,16 +23,11 @@ PROFILES = {
         merkle="c2d6bda9f3051c4cfa51f0b83f59aa1782e6f7413a0b010ccbd399fbbf7cfa7e",
         genesis="1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8",
         network="devnet", hrp="qaspa-dev1", prefix=6),
-    "pq-t32-devnet-1": dict(symbol="PQ_T32_DEVNET", function="pq_t32_devnet_genesis", date="2026-12-13",
-        label=b"Qaspa/PQT32Devnet/1\0", timestamp=1796515200000, payload_len=103, chain_offset=71,
-        merkle="6fe710343a246126505de92c245ecbc1727e58c3dca9da22a1bd5a7a5e102e18",
-        genesis="38a51038d24a010826a6cf7cd714545759d08b5e3546aa4cc6e85884f3dbc9ef",
-        network="devnet-32", hrp="qaspa-t32d1", prefix=7),
-    "pq-testnet-1": dict(symbol="PQ_TESTNET", function="pq_testnet_genesis", date="2026-12-13",
-        label=b"Qaspa/PQTestnet/1\0", timestamp=1797120000000, payload_len=101, chain_offset=69, bits=0x1e1bf647,
-        merkle="89c53b03569198aff63d3d6f2dfdde8db603b857e30e7408ecd4e6a504e4598e",
-        genesis="a8f7f78e8ab9724cd29624143ae29e02cf98d9046c24cd670214a9739ae7e2a8",
-        network="testnet-1", hrp="qaspa-test1", prefix=8),
+    "pq-testnet-2": dict(symbol="PQ_TESTNET", function="pq_testnet_genesis", date="2026-12-20",
+        label=b"Qaspa/PQTestnet/2\0", timestamp=1797724800000, payload_len=101, chain_offset=69, bits=0x1e1bf647,
+        merkle="cda6393b39be9bf4ed09a1d2d5aa5c2eadb3bb919d4f4ecea7518a4522dd4873",
+        genesis="b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4",
+        network="testnet-2", hrp="qaspa-test2", prefix=9),
 }
 
 
@@ -60,19 +55,10 @@ def reference(profile):
                     "payload[51+i]=label[i];", f"payload[{spec['chain_offset']}+i]={symbol}_CHAIN_ID[i];"):
         assert literal in compact, f"Genesis source changed: {literal}"
     assert "Transaction::new(0,Vec::new(),Vec::new(),0,SUBNETWORK_ID_COINBASE,0,self.coinbase_payload.to_vec())" in "".join(source.split())
-    if profile == "pq-devnet-1":
-        assert "utxo_commitment: EMPTY_MUHASH," in fields
-        muhash_source = (ROOT / "crypto/muhash/src/lib.rs").read_text()
-        root = bytes(int(n, 16) for n in re.findall(r"0x[0-9a-f]+", capture(
-            r"pub const EMPTY_MUHASH: Hash = Hash::from_bytes\(\[(.*?)\]\);", muhash_source)))
-    else:
-        assert "utxo_commitment: crate::utxo::state_commitment::TreeRoot::empty().commitment()," in fields
-        hashers = (ROOT / "crypto/hashes/src/hashers.rs").read_text()
-        for kind in ("Empty", "Root"):
-            assert f'struct QaspaUtxo{kind}T32Hash => b"QaspaUtxo{kind}T32V1"' in hashers
-        empty = hashlib.blake2b(key=b"QaspaUtxoEmptyT32V1", digest_size=32).digest()
-        root = hashlib.blake2b(struct.pack("<Q", 0) + empty, key=b"QaspaUtxoRootT32V1", digest_size=32).digest()
-        assert root.hex() == "e2f495078f34460597aaa318690429de9c2dd52bc7ed219b503529f991e44bc8"
+    assert "utxo_commitment: EMPTY_MUHASH," in fields
+    muhash_source = (ROOT / "crypto/muhash/src/lib.rs").read_text()
+    root = bytes(int(n, 16) for n in re.findall(r"0x[0-9a-f]+", capture(
+        r"pub const EMPTY_MUHASH: Hash = Hash::from_bytes\(\[(.*?)\]\);", muhash_source)))
     assert len(root) == 32
 
     # u64 counts/lengths, no inputs or outputs; coinbase subnet = 01 || 00*19.
@@ -132,10 +118,12 @@ def address_vectors():
             "addresses": [{"commitment_hex": (bytes([value]) * 32).hex(), "address": address(spec["hrp"], bytes([value]) * 32)}
                           for value in (0, 7, 255)],
         })
-    hrp, commitment = "qaspa-t32d1", bytes([7]) * 32
+    hrp, commitment = "qaspa-test2", bytes([7]) * 32
     good = address(hrp, commitment)
     rejects = [
-        ("unsupported future instance", address("qaspa-test2", commitment)),
+        ("retired testnet instance", address("qaspa-test1", commitment)),
+        ("retired T32 instance", address("qaspa-t32d1", commitment)),
+        ("unsupported future instance", address("qaspa-test3", commitment)),
         ("wrong version", address(hrp, commitment, version=2)),
         ("old checksum", address(hrp, commitment, checksum=1)),
         ("nonzero padding", address(hrp, commitment, nonzero_padding=True)),

@@ -9,7 +9,7 @@ use kaspa_wallet_core::storage::payment_keys::{KeyState, OperationState, Payment
 use std::path::PathBuf;
 
 #[derive(Default, Handler)]
-#[help("Compact PQ payments: keys, backup, receive, balance, send, status, restore (devnet, devnet-32 or testnet-1)")]
+#[help("Compact PQ payments: keys, backup, receive, balance, send, status, restore (devnet or testnet-2)")]
 pub struct Pq;
 
 const USAGE: &str = "\

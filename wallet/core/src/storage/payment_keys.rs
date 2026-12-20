@@ -620,14 +620,7 @@ mod tests {
     #[test]
     fn known_profiles_keep_separate_inventory_bindings_and_refuse_mixing_without_mutation() {
         use kaspa_consensus_core::config::params::PqProfile;
-        for (profile, other) in [
-            (PqProfile::Devnet1, PqProfile::T32Devnet1),
-            (PqProfile::T32Devnet1, PqProfile::Devnet1),
-            (PqProfile::Testnet1, PqProfile::Devnet1),
-            (PqProfile::Testnet1, PqProfile::T32Devnet1),
-            (PqProfile::Devnet1, PqProfile::Testnet1),
-            (PqProfile::T32Devnet1, PqProfile::Testnet1),
-        ] {
+        for (profile, other) in [(PqProfile::Testnet2, PqProfile::Devnet1), (PqProfile::Devnet1, PqProfile::Testnet2)] {
             let chain = profile.params().pq_chain_id.unwrap();
             let foreign = other.params().pq_chain_id.unwrap();
             let mut inv = PaymentKeyInventory::default();

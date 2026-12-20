@@ -98,7 +98,8 @@ SELECT 'history ' || string_agg(key || '=' || value, ' ' ORDER BY key) FROM vars
     WHERE key IN ('network_name', 'history_start_hash', 'history_from_genesis');
 SELECT 'blocks ' || count(*) || ' ' || md5(coalesce(string_agg(hash, ',' ORDER BY hash), '')) FROM blocks;
 SELECT 'transactions ' || count(*) || ' accepted ' || count(*) FILTER (WHERE is_accepted) || ' ' ||
-    md5(coalesce(string_agg(transaction_id || ':' || is_accepted, ',' ORDER BY transaction_id), '')) FROM transactions;
+    md5(coalesce(string_agg(transaction_id || ':' || is_accepted || ':' || coalesce(encode(payload, 'hex'), '<null>'),
+                             ',' ORDER BY transaction_id), '')) FROM transactions;  -- payload: NULL, empty, bytes distinct
 SELECT 'outputs ' || count(*) || ' ' || coalesce(sum(amount), 0) FROM tx_outputs;
 SELECT 'utxos ' || count(*) || ' ' || coalesce(sum(amount), 0) || ' ' ||
     md5(coalesce(string_agg(transaction_id || ':' || output_index, ',' ORDER BY transaction_id, output_index), '')) FROM utxos;

@@ -13,11 +13,11 @@ use kaspa_consensus_core::{
     pruning::{PruningPointProof, PruningPointsList, PruningProofMetadata},
     trusted::TrustedBlock,
     tx::Transaction,
-    utxo::state_commitment::ImportedUtxoState,
 };
 use kaspa_consensusmanager::{ConsensusProxy, StagingConsensus, spawn_blocking};
 use kaspa_core::{debug, info, time::unix_now, warn};
 use kaspa_hashes::Hash;
+use kaspa_muhash::MuHash;
 use kaspa_p2p_lib::{
     IncomingRoute, Router,
     common::ProtocolError,
@@ -682,13 +682,13 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
             ))
             .await?;
         let mut chunk_stream = PruningPointUtxosetChunkStream::new(&self.router, &mut self.incoming_route);
-        let mut multiset = consensus.clone().spawn_blocking(move |c| c.begin_pruning_point_utxo_import(pruning_point)).await?;
+        let mut multiset = MuHash::new();
         while let Some(chunk) = chunk_stream.next().await? {
             multiset = consensus
                 .clone()
                 .spawn_blocking(move |c| {
                     c.append_imported_pruning_point_utxos(&chunk, &mut multiset)?;
-                    Ok::<ImportedUtxoState, kaspa_consensus_core::errors::pruning::PruningImportError>(multiset)
+                    Ok::<MuHash, kaspa_consensus_core::errors::pruning::PruningImportError>(multiset)
                 })
                 .await?;
         }

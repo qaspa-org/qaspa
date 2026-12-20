@@ -33,7 +33,6 @@ use crate::{
             tips::{DbTipsStore, TipsStoreReader},
             utxo_diffs::{DbUtxoDiffsStore, UtxoDiffsStoreReader},
             utxo_multisets::{DbUtxoMultisetsStore, UtxoMultisetsStoreReader},
-            utxo_tree::{DbUtxoTreeStore, TreeRootOwner},
             virtual_state::{LkgVirtualState, VirtualState, VirtualStateStoreReader, VirtualStores},
         },
     },
@@ -64,7 +63,6 @@ use kaspa_consensus_core::{
     pruning::PruningPointsList,
     tx::{MutableTransaction, Transaction, TransactionOutpoint, UtxoEntry},
     utxo::{
-        state_commitment::{ImportedUtxoState, PreparedTreeUpdate, StateCommitmentScheme, TreeRoot, root_from_sorted_entries},
         utxo_diff::UtxoDiff,
         utxo_view::{UtxoView, UtxoViewComposition},
     },
@@ -129,7 +127,6 @@ pub struct VirtualStateProcessor {
     pub(super) genesis: GenesisBlock,
     pub(super) max_block_parents: u8,
     pub(super) mergeset_size_limit: u64,
-    pub(super) state_commitment_scheme: StateCommitmentScheme,
 
     // Stores
     pub(super) statuses_store: Arc<RwLock<DbStatusesStore>>,
@@ -147,7 +144,6 @@ pub struct VirtualStateProcessor {
     // Utxo-related stores
     pub(super) utxo_diffs_store: Arc<DbUtxoDiffsStore>,
     pub(super) utxo_multisets_store: Arc<DbUtxoMultisetsStore>,
-    pub(super) utxo_tree_store: Arc<DbUtxoTreeStore>,
     pub(super) acceptance_data_store: Arc<DbAcceptanceDataStore>,
     pub(super) virtual_stores: Arc<RwLock<VirtualStores>>,
     pub(super) pruning_meta_stores: Arc<RwLock<PruningMetaStores>>,
@@ -210,7 +206,6 @@ impl VirtualStateProcessor {
             genesis: params.genesis.clone(),
             max_block_parents: params.max_block_parents(),
             mergeset_size_limit: params.mergeset_size_limit(),
-            state_commitment_scheme: params.utxo_commitment_scheme,
 
             db,
             statuses_store: storage.statuses_store.clone(),
@@ -226,7 +221,6 @@ impl VirtualStateProcessor {
             pruning_samples_store: storage.pruning_samples_store.clone(),
             utxo_diffs_store: storage.utxo_diffs_store.clone(),
             utxo_multisets_store: storage.utxo_multisets_store.clone(),
-            utxo_tree_store: storage.utxo_tree_store.clone(),
             acceptance_data_store: storage.acceptance_data_store.clone(),
             virtual_stores: storage.virtual_stores.clone(),
             pruning_meta_stores: storage.pruning_meta_stores.clone(),
@@ -298,7 +292,7 @@ impl VirtualStateProcessor {
         self.pruning_sender.send(PruningProcessingMessage::Exit).unwrap();
     }
 
-    pub(super) fn resolve_virtual(self: &Arc<Self>) -> bool {
+    fn resolve_virtual(self: &Arc<Self>) -> bool {
         // A failed pruning-point UTXO import may leave the virtual store partially rebuilt.
         // The durable flag remains false until IBD has completed the full import, so do not
         // process blocks against a virtual UTXO set that is not known to match its state.
@@ -350,7 +344,7 @@ impl VirtualStateProcessor {
         let (virtual_parents, virtual_ghostdag_data) = self.pick_virtual_parents(new_sink, virtual_parent_candidates, pruning_point);
         assert_eq!(virtual_ghostdag_data.selected_parent, new_sink);
 
-        let sink_multiset = self.parent_multiset(new_sink);
+        let sink_multiset = self.utxo_multisets_store.get(new_sink).unwrap();
         let chain_path = self.dag_traversal_manager.calculate_chain_path(prev_sink, new_sink, None);
         let sink_ghostdag_data = Lazy::new(|| self.ghostdag_store.get_data(new_sink).unwrap());
         // Cache the DAA and Median time windows of the sink for future use, as well as prepare for virtual's window calculations
@@ -488,14 +482,10 @@ impl VirtualStateProcessor {
                     let mergeset_data = self.ghostdag_store.get_data(current).unwrap();
                     let pov_daa_score = header.daa_score;
 
-                    let selected_parent_multiset_hash = self.parent_multiset(selected_parent);
+                    let selected_parent_multiset_hash = self.utxo_multisets_store.get(selected_parent).unwrap();
                     let selected_parent_utxo_view = (&stores.utxo_set).compose(&*diff);
 
-                    let mut ctx = UtxoProcessingContext::new(
-                        mergeset_data.into(),
-                        selected_parent_multiset_hash,
-                        self.parent_tree_root(selected_parent),
-                    );
+                    let mut ctx = UtxoProcessingContext::new(mergeset_data.into(), selected_parent_multiset_hash);
 
                     self.calculate_utxo_state(&mut ctx, &selected_parent_utxo_view, pov_daa_score);
                     let res = self.verify_expected_utxo_state(&mut ctx, &selected_parent_utxo_view, &header);
@@ -516,7 +506,6 @@ impl VirtualStateProcessor {
                             current,
                             ctx.mergeset_diff,
                             ctx.multiset_hash,
-                            ctx.tree_update,
                             ctx.mergeset_acceptance_data,
                             ctx.pruning_sample_from_pov.expect("verified"),
                         );
@@ -536,49 +525,22 @@ impl VirtualStateProcessor {
         diff_point
     }
 
-    pub(super) fn parent_multiset(&self, parent: Hash) -> MuHash {
-        match self.state_commitment_scheme {
-            StateCommitmentScheme::MuHash => self.utxo_multisets_store.get(parent).unwrap(),
-            StateCommitmentScheme::CanonicalT32V1 => MuHash::new(),
-        }
-    }
-
-    fn parent_tree_root(&self, parent: Hash) -> Option<TreeRoot> {
-        (self.state_commitment_scheme == StateCommitmentScheme::CanonicalT32V1).then(|| {
-            self.utxo_tree_store
-                .required_root(TreeRootOwner::Block(parent), parent)
-                .expect("selected parent must retain its authenticated T32 state")
-        })
-    }
-
     fn commit_utxo_state(
         &self,
         current: Hash,
         mergeset_diff: UtxoDiff,
         multiset: MuHash,
-        tree_update: Option<PreparedTreeUpdate>,
         acceptance_data: AcceptanceData,
         pruning_sample_from_pov: Hash,
     ) {
         let mut batch = WriteBatch::default();
         self.utxo_diffs_store.insert_batch(&mut batch, current, Arc::new(mergeset_diff)).unwrap();
-        if self.state_commitment_scheme == StateCommitmentScheme::MuHash {
-            assert!(tree_update.is_none());
-            self.utxo_multisets_store.insert_batch(&mut batch, current, multiset).unwrap();
-        }
+        self.utxo_multisets_store.insert_batch(&mut batch, current, multiset).unwrap();
         self.acceptance_data_store.insert_batch(&mut batch, current, Arc::new(acceptance_data)).unwrap();
         // Note we call idempotent since this field can be populated during IBD with headers proof
         self.pruning_samples_store.insert_batch(&mut batch, current, pruning_sample_from_pov).idempotent().unwrap();
         let write_guard = self.statuses_store.set_batch(&mut batch, current, StatusUTXOValid).unwrap();
-        if self.state_commitment_scheme == StateCommitmentScheme::CanonicalT32V1 {
-            let mut transaction = self.utxo_tree_store.transaction(batch).unwrap();
-            transaction
-                .set_root(TreeRootOwner::Block(current), current, &tree_update.expect("T32 block transition required"))
-                .unwrap();
-            transaction.commit().unwrap();
-        } else {
-            self.db.write(batch).unwrap();
-        }
+        self.db.write(batch).unwrap();
         // Calling the drops explicitly after the batch is written in order to avoid possible errors.
         drop(write_guard);
     }
@@ -592,14 +554,14 @@ impl VirtualStateProcessor {
         accumulated_diff: &mut UtxoDiff,
         chain_path: &ChainPath,
     ) -> Result<Arc<VirtualState>, RuleError> {
-        let (new_virtual_state, tree_update) = self.calculate_virtual_state(
+        let new_virtual_state = self.calculate_virtual_state(
             &virtual_read,
             virtual_parents,
             virtual_ghostdag_data,
             selected_parent_multiset,
             accumulated_diff,
         )?;
-        self.commit_virtual_state(virtual_read, new_virtual_state.clone(), accumulated_diff, chain_path, tree_update);
+        self.commit_virtual_state(virtual_read, new_virtual_state.clone(), accumulated_diff, chain_path);
         Ok(new_virtual_state)
     }
 
@@ -610,13 +572,9 @@ impl VirtualStateProcessor {
         virtual_ghostdag_data: GhostdagData,
         selected_parent_multiset: MuHash,
         accumulated_diff: &mut UtxoDiff,
-    ) -> Result<(Arc<VirtualState>, Option<PreparedTreeUpdate>), RuleError> {
+    ) -> Result<Arc<VirtualState>, RuleError> {
         let selected_parent_utxo_view = (&virtual_stores.utxo_set).compose(&*accumulated_diff);
-        let mut ctx = UtxoProcessingContext::new(
-            (&virtual_ghostdag_data).into(),
-            selected_parent_multiset,
-            self.parent_tree_root(virtual_ghostdag_data.selected_parent),
-        );
+        let mut ctx = UtxoProcessingContext::new((&virtual_ghostdag_data).into(), selected_parent_multiset);
 
         // Calc virtual DAA score, difficulty bits and past median time
         let virtual_daa_window = self.window_manager.block_daa_window(&virtual_ghostdag_data)?;
@@ -630,25 +588,18 @@ impl VirtualStateProcessor {
         accumulated_diff.with_diff_in_place(&ctx.mergeset_diff).unwrap();
 
         // Build the new virtual state
-        // Extract the owned delta before moving the GhostdagData borrowed by ctx.
-        let tree_update = ctx.tree_update;
-        let tree_root = tree_update.as_ref().map(|update| update.root);
-        Ok((
-            Arc::new(VirtualState::new(
-                virtual_parents,
-                virtual_daa_window.daa_score,
-                virtual_bits,
-                virtual_past_median_time,
-                ctx.multiset_hash,
-                tree_root,
-                ctx.mergeset_diff,
-                ctx.accepted_tx_ids,
-                ctx.mergeset_rewards,
-                virtual_daa_window.mergeset_non_daa,
-                virtual_ghostdag_data,
-            )),
-            tree_update,
-        ))
+        Ok(Arc::new(VirtualState::new(
+            virtual_parents,
+            virtual_daa_window.daa_score,
+            virtual_bits,
+            virtual_past_median_time,
+            ctx.multiset_hash,
+            ctx.mergeset_diff,
+            ctx.accepted_tx_ids,
+            ctx.mergeset_rewards,
+            virtual_daa_window.mergeset_non_daa,
+            virtual_ghostdag_data,
+        )))
     }
 
     fn commit_virtual_state(
@@ -657,7 +608,6 @@ impl VirtualStateProcessor {
         new_virtual_state: Arc<VirtualState>,
         accumulated_diff: &UtxoDiff,
         chain_path: &ChainPath,
-        tree_update: Option<PreparedTreeUpdate>,
     ) {
         let mut batch = WriteBatch::default();
         let mut virtual_write = RwLockUpgradableReadGuard::upgrade(virtual_read);
@@ -669,8 +619,8 @@ impl VirtualStateProcessor {
         // Update the virtual selected chain
         selected_chain_write.apply_changes(&mut batch, chain_path).unwrap();
 
-        // Commit the state with the related changes before publishing the cache and LKG view.
-        virtual_write.state.commit_prepared_batch(batch, new_virtual_state, tree_update).unwrap();
+        // Publish cached state only after all related database changes commit.
+        virtual_write.state.commit_batch(batch, new_virtual_state).unwrap();
 
         // Calling the drops explicitly after the batch is written in order to avoid possible errors.
         drop(virtual_write);
@@ -1147,7 +1097,7 @@ impl VirtualStateProcessor {
 
         let accepted_id_merkle_root = self
             .calc_accepted_id_merkle_root(virtual_state.accepted_tx_ids.iter().copied(), virtual_state.ghostdag_data.selected_parent);
-        let utxo_commitment = virtual_state.utxo_commitment(self.state_commitment_scheme);
+        let utxo_commitment = virtual_state.multiset.clone().finalize();
         // Past median time is the exclusive lower bound for valid block time, so we increase by 1 to get the valid min
         let min_block_time = virtual_state.past_median_time + 1;
         let header = Header::new_finalized(
@@ -1190,15 +1140,7 @@ impl VirtualStateProcessor {
             pruning_point_write.set_retention_checkpoint(&mut batch, self.genesis.hash).unwrap();
             pruning_point_write.set_retention_period_root(&mut batch, self.genesis.hash).unwrap();
             pruning_meta_write.set_utxoset_position(&mut batch, self.genesis.hash).unwrap();
-            if self.state_commitment_scheme == StateCommitmentScheme::CanonicalT32V1 {
-                let mut transaction = self.utxo_tree_store.transaction(batch).unwrap();
-                transaction
-                    .set_root(TreeRootOwner::Pruning, self.genesis.hash, &PreparedTreeUpdate::unchanged(TreeRoot::empty()))
-                    .unwrap();
-                transaction.commit().unwrap();
-            } else {
-                self.db.write(batch).unwrap();
-            }
+            self.db.write(batch).unwrap();
             drop(pruning_point_write);
             drop(pruning_meta_write);
         }
@@ -1208,15 +1150,7 @@ impl VirtualStateProcessor {
     /// Note that pruning point-related stores are initialized by `init`
     pub fn process_genesis(self: &Arc<Self>) {
         // Write the UTXO state of genesis
-        let tree_root = (self.state_commitment_scheme == StateCommitmentScheme::CanonicalT32V1).then(TreeRoot::empty);
-        self.commit_utxo_state(
-            self.genesis.hash,
-            UtxoDiff::default(),
-            MuHash::new(),
-            tree_root.map(PreparedTreeUpdate::unchanged),
-            AcceptanceData::default(),
-            ZERO_HASH,
-        );
+        self.commit_utxo_state(self.genesis.hash, UtxoDiff::default(), MuHash::new(), AcceptanceData::default(), ZERO_HASH);
 
         // Init the virtual selected chain store
         let mut batch = WriteBatch::default();
@@ -1226,14 +1160,11 @@ impl VirtualStateProcessor {
         drop(selected_chain_write);
 
         // Init virtual state
-        let mut state = VirtualState::from_genesis(&self.genesis, self.ghostdag_manager.ghostdag(&[self.genesis.hash]));
-        state.tree_root = tree_root;
         self.commit_virtual_state(
             self.virtual_stores.upgradable_read(),
-            Arc::new(state),
+            Arc::new(VirtualState::from_genesis(&self.genesis, self.ghostdag_manager.ghostdag(&[self.genesis.hash]))),
             &Default::default(),
             &Default::default(),
-            None,
         );
     }
 
@@ -1241,48 +1172,15 @@ impl VirtualStateProcessor {
     pub fn import_pruning_point_utxo_set(
         &self,
         new_pruning_point: Hash,
-        mut imported_state: ImportedUtxoState,
+        mut imported_utxo_multiset: MuHash,
     ) -> PruningImportResult<()> {
         info!("Importing the UTXO set of the pruning point {}", new_pruning_point);
-        if imported_state.scheme() != self.state_commitment_scheme {
-            return Err(PruningImportError::UtxoSetImportError("UTXO import scheme differs from the known profile".into()));
-        }
-        if self.state_commitment_scheme == StateCommitmentScheme::CanonicalT32V1
-            && self.pruning_point_store.read().pruning_point().unwrap() != new_pruning_point
-        {
-            return Err(PruningImportError::UtxoSetImportError(
-                "T32 completed import no longer matches the accepted pruning point".into(),
-            ));
-        }
         let new_pruning_point_header = self
             .headers_store
             .get_header(new_pruning_point)
             .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
-        let imported_utxo_multiset_hash = imported_state.finalize();
-        let (imported_utxo_multiset, imported_tree) = match imported_state {
-            ImportedUtxoState::MuHash(multiset) => (*multiset, None),
-            ImportedUtxoState::T32 { pruning_point, root } => {
-                if pruning_point != new_pruning_point
-                    || self
-                        .utxo_tree_store
-                        .required_root(TreeRootOwner::Import, pruning_point)
-                        .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?
-                        != root
-                {
-                    return Err(PruningImportError::UtxoSetImportError(
-                        "T32 completed import checkpoint differs from requested state".into(),
-                    ));
-                }
-                (MuHash::new(), Some(root))
-            }
-        };
+        let imported_utxo_multiset_hash = imported_utxo_multiset.finalize();
         if imported_utxo_multiset_hash != new_pruning_point_header.utxo_commitment {
-            if imported_tree.is_some() {
-                return Err(PruningImportError::ImportedStateCommitmentMismatch(
-                    new_pruning_point_header.utxo_commitment,
-                    imported_utxo_multiset_hash,
-                ));
-            }
             return Err(PruningImportError::ImportedMultisetHashMismatch(
                 new_pruning_point_header.utxo_commitment,
                 imported_utxo_multiset_hash,
@@ -1290,27 +1188,13 @@ impl VirtualStateProcessor {
         }
 
         {
-            // Copy with the existing bounded chunks. MuHash is recomputed during copy;
-            // T32 first uses an independent ordered streaming rebuild of the persisted map.
-            // Neither path retains a second complete live set in memory.
+            // Copy the pruning-point UTXO set into virtual's UTXO set while
+            // independently recomputing the multiset from the materialized store.
+            // This uses the existing bounded copy chunks, so no second full UTXO
+            // set is retained in memory and no additional DB scan is required.
             let pruning_meta_read = self.pruning_meta_stores.read();
             let mut virtual_write = self.virtual_stores.write();
             let mut persisted_multiset = MuHash::new();
-
-            if let Some(expected) = imported_tree {
-                // An independent bounded frontier reads the actual persisted full records.
-                // This deliberately does not reuse the incremental tree's node overlay.
-                let rebuilt = root_from_sorted_entries(
-                    pruning_meta_read
-                        .utxo_set
-                        .iterator()
-                        .map(|entry| entry.map(|(outpoint, entry)| (outpoint, entry.as_ref().clone()))),
-                )
-                .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
-                if rebuilt != expected {
-                    return Err(PruningImportError::PersistedStateCommitmentMismatch(expected.commitment(), rebuilt.commitment()));
-                }
-            }
 
             virtual_write.utxo_set.clear().map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
             for chunk in &pruning_meta_read.utxo_set.iterator().chunks(1000) {
@@ -1318,9 +1202,7 @@ impl VirtualStateProcessor {
                     .collect::<Result<_, _>>()
                     .map_err(|error: Box<dyn std::error::Error>| PruningImportError::UtxoSetImportError(error.to_string()))?;
 
-                if imported_tree.is_none() {
-                    combine_pruning_utxo_entries(&mut persisted_multiset, &entries);
-                }
+                combine_pruning_utxo_entries(&mut persisted_multiset, &entries);
 
                 virtual_write
                     .utxo_set
@@ -1328,10 +1210,8 @@ impl VirtualStateProcessor {
                     .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
             }
 
-            if imported_tree.is_none() {
-                let persisted_multiset_hash = persisted_multiset.finalize();
-                verify_persisted_pruning_utxo_multiset(imported_utxo_multiset_hash, persisted_multiset_hash)?;
-            }
+            let persisted_multiset_hash = persisted_multiset.finalize();
+            verify_persisted_pruning_utxo_multiset(imported_utxo_multiset_hash, persisted_multiset_hash)?;
         }
 
         let virtual_read = self.virtual_stores.upgradable_read();
@@ -1356,28 +1236,15 @@ impl VirtualStateProcessor {
             // Submit partial UTXO state for the pruning point.
             // Note we only have and need the multiset; acceptance data and utxo-diff are irrelevant.
             let mut batch = WriteBatch::default();
-            if imported_tree.is_none() {
-                self.utxo_multisets_store
-                    .set_batch(&mut batch, new_pruning_point, imported_utxo_multiset.clone())
-                    .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
-            }
+            self.utxo_multisets_store
+                .set_batch(&mut batch, new_pruning_point, imported_utxo_multiset.clone())
+                .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
 
             let statuses_write = self
                 .statuses_store
                 .set_batch(&mut batch, new_pruning_point, StatusUTXOValid)
                 .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
-            if let Some(root) = imported_tree {
-                let mut transaction = self
-                    .utxo_tree_store
-                    .transaction(batch)
-                    .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
-                transaction
-                    .set_root(TreeRootOwner::Block(new_pruning_point), new_pruning_point, &PreparedTreeUpdate::unchanged(root))
-                    .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
-                transaction.commit().map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
-            } else {
-                self.db.write(batch).map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
-            }
+            self.db.write(batch).map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
             drop(statuses_write);
         }
 
@@ -1402,19 +1269,7 @@ impl VirtualStateProcessor {
         pruning_meta_write
             .set_utxoset_position(&mut batch, new_pruning_point)
             .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
-        if let Some(root) = imported_tree {
-            let mut transaction =
-                self.utxo_tree_store.transaction(batch).map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
-            transaction
-                .set_root(TreeRootOwner::Pruning, new_pruning_point, &PreparedTreeUpdate::unchanged(root))
-                .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
-            transaction
-                .remove_root(TreeRootOwner::Import)
-                .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
-            transaction.commit().map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
-        } else {
-            self.db.write(batch).map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
-        }
+        self.db.write(batch).map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
 
         Ok(())
     }
@@ -1491,7 +1346,7 @@ mod pruning_utxo_multiset_tests {
             pruning_meta.utxo_set.write_from_iterator_without_cache([(outpoint, Arc::new(UtxoEntry::default()))]).unwrap();
         }
 
-        let result = consensus.virtual_processor().import_pruning_point_utxo_set(config.genesis.hash, MuHash::new().into());
+        let result = consensus.virtual_processor().import_pruning_point_utxo_set(config.genesis.hash, MuHash::new());
 
         assert!(matches!(result, Err(PruningImportError::PersistedMultisetHashMismatch(_, _))));
     }
@@ -1532,7 +1387,7 @@ mod pruning_utxo_multiset_tests {
             (state.ghostdag_data.selected_parent, state.daa_score, state.multiset.clone().finalize())
         };
 
-        let failed = processor.import_pruning_point_utxo_set(config.genesis.hash, MuHash::new().into());
+        let failed = processor.import_pruning_point_utxo_set(config.genesis.hash, MuHash::new());
         assert!(matches!(failed, Err(PruningImportError::PersistedMultisetHashMismatch(_, _))));
         assert!(!processor.pruning_meta_stores.read().pruning_utxoset_stable_flag());
         assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).is_some());
@@ -1579,7 +1434,7 @@ mod pruning_utxo_multiset_tests {
         // Model the normal IBD retry: clear the incomplete pruning set, import the
         // authenticated genesis set, and publish stable only after import succeeds.
         processor.pruning_meta_stores.write().utxo_set.clear().unwrap();
-        processor.import_pruning_point_utxo_set(config.genesis.hash, MuHash::new().into()).unwrap();
+        processor.import_pruning_point_utxo_set(config.genesis.hash, MuHash::new()).unwrap();
         {
             let mut pruning_meta = processor.pruning_meta_stores.write();
             let mut batch = WriteBatch::default();

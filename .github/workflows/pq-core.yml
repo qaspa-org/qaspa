@@ -86,7 +86,7 @@ jobs:
               # Mining runs these explicitly from its hashed release binary in dedicated public-PoW/hour jobs.
               # Keep this debug contract job bounded and require all tests it selects to execute, with zero ignored.
               test_args+=(--skip pq_payment_tests::pq_testnet_payment_maturity_peer_reopen_and_spend)
-              test_args+=(--skip pq_payment_tests::pq_t32_sustained_payment_resource_qualification)
+              test_args+=(--skip pq_payment_tests::pq_muhash_sustained_payment_resource_qualification)
             fi
             cargo test --locked "$@" -- "${test_args[@]}" 2>&1 | tee "evidence/$label.log"
             python3 - "evidence/$label.log" <<'PY'

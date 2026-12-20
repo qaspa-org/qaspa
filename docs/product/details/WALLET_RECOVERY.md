@@ -6,6 +6,8 @@
 
 **Read with:** [Phase 1](../phases/PHASE_1_PQ_WALLET.md), [Phase 4](../phases/PHASE_4_PRIVATE_RECEIVE.md), [decision register](../DECISION_REGISTER.md), [qualification](../QUALIFICATION_PLAN.md) and [upgrade compatibility](../UPGRADE_COMPATIBILITY.md).
 
+**13 December owner amendment:** [pre-Mainnet root wallet](../execution/PQ_ROOT_WALLET_PLAN.md) is approved in goal/timing; exact KDF, storage, discovery and continuation require qualification. The independent-key contract remains applicable to Testnet/legacy. Never relabel old random keys, weaken original retry guarantees or create another encrypted authority.
+
 ## 1. The implementation choice
 
 Keep the minimum authoritative ownership and operation state in the wallet's existing authenticated encrypted snapshot. Use its existing key/account abstractions and extend its versioned payload/cache together. Continue using the existing transaction-history store for derived history and presentation; it is not the sole authority for whether a key was exposed or a payment may have been broadcast.
@@ -193,6 +195,18 @@ Existing backup artifacts retain their own encryption/credentials until explicit
 In the compromise case, already-published destinations and previously submitted mining work remain chain-valid. Identify affected live receive/payout configuration for an explicit update where controlled, and retain old-key monitoring; password rotation cannot revoke those destinations or recall submitted work.
 
 Test current unlock/reopen, old-artifact restore using its applicable credentials, failed replacement backup, late old export acknowledgement and cleanup interruption. Do not delete an old covering artifact solely because the live password changed. A user who deliberately removes the last usable copy must see the resulting coverage boundary rather than a false green status.
+
+### 6.4 ML-DSA master rotation and issued delegations
+
+Policy chosen for [#76](https://github.com/qaspa-org/qaspa/issues/76); implemented in `Wallet::rotate_master_account`. It adds no protocol bytes and no new record kind.
+
+1. **One writer.** Rotation, delegation signing/apply and revocation run under the same wallet guard, so a revocation either completes against the old master before rotation or sees the new one afterwards. It is never signed with a key that a concurrent rotation has already replaced in storage.
+2. **One selection rule, and no orphaned authority.** For each anchor/account the highest nonce of its `Revoked` records is the revocation boundary. An `Active` grant at or below it is never selected again. A new grant above it is allowed, but its expiry or revocation does not bring back authority revoked earlier. Without a revocation, a newer grant does not retire an older one: an older grant without expiry stays in force after a newer finite grant expires. The same rule (`revocation_boundary`, `is_unrevoked_active`) is used by `select_active`, the stealth account's delegation selection, its linked-delegation checks and orphan marking, and the rotation check. A rotation that changes the master anchor (new seed, or the same seed at another level) is refused while any `Active` grant under the old anchor is above its boundary and its `valid_until_daa` is not known to have passed. Expiry is judged only against a DAA score the wallet currently knows. The error names the record to revoke for each blocking account: the newest one, because revoking an older record is refused as a stale nonce. After restart the old signing key is no longer retained, so this check is what keeps every old-anchor delegation revocable or expired.
+3. **Same anchor is not a rotation of authority.** Re-encrypting the same seed at the same level keeps the anchor and is allowed with live delegations; they stay valid and revocable with the same key.
+4. **Memory and storage agree.** Every in-memory object of the master is locked before the new key is committed: the running one (which is also stopped) and a selected one, which may have been stopped and so be absent from the active map. Afterwards a replacement is loaded from storage in the same state: running and selected, running, or only selected (a stopped master stays stopped). If the reload fails, the old objects stay locked, the selection is cleared and the user reopens the wallet; nothing is left able to sign with the replaced key.
+5. **History is kept.** Old delegation records are neither deleted, marked revoked nor rebound to the new anchor. A revocation is a new signed record; nothing in the wallet marks a record expired.
+
+Not covered: an external verifier or relayer that has cached an old delegation is outside the wallet, and the policy does not claim to recall one.
 
 ## 7. Selecting and restoring snapshots safely
 

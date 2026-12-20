@@ -80,8 +80,7 @@ fn address_for_profile(profile: PqProfile, key: &PaymentKey) -> Address {
 fn profile_args(profile: PqProfile) -> Args {
     Args {
         pq_devnet: profile == PqProfile::Devnet1,
-        pq_t32_devnet: profile == PqProfile::T32Devnet1,
-        pq_testnet: profile == PqProfile::Testnet1,
+        pq_testnet: profile == PqProfile::Testnet2,
         utxoindex: true,
         unsafe_rpc: true,
         enable_unsynced_mining: true,
@@ -531,13 +530,6 @@ async fn pq_payment_three_node_relay_and_reopen() {
     assert!(completed.is_ok(), "controlled PQ payment scenario timed out");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pq_t32_payment_three_node_relay_and_reopen() {
-    let mut qualification = Box::pin(run_core_payment(PqProfile::T32Devnet1, true));
-    let completed = tokio::time::timeout(Duration::from_secs(180), qualification.as_mut()).await;
-    assert!(completed.is_ok(), "controlled T32 PQ payment scenario timed out");
-}
-
 async fn wait_for_mempool_ids(clients: &[&GrpcClient], expected: &[Hash]) {
     let mut expected = expected.to_vec();
     expected.sort_unstable();
@@ -571,19 +563,17 @@ async fn pq_testnet_payment_maturity_peer_reopen_and_spend() {
 }
 
 async fn run_public_payment_qualification(deadline: Instant) {
-    use kaspa_consensus_core::utxo::state_commitment::StateCommitmentScheme;
     const FEE: u64 = 100_000;
     kaspa_alloc::init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("warn");
     let started = Instant::now();
-    let profile = PqProfile::Testnet1;
+    let profile = PqProfile::Testnet2;
     let params = profile.params();
-    assert_eq!(params.genesis.hash.to_string(), "a8f7f78e8ab9724cd29624143ae29e02cf98d9046c24cd670214a9739ae7e2a8");
-    assert_eq!(params.genesis.timestamp, 1_797_120_000_000);
+    assert_eq!(params.genesis.hash.to_string(), "b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4");
+    assert_eq!(params.genesis.timestamp, 1_797_724_800_000);
     assert_eq!(params.genesis.bits, 0x1e1b_f647);
     assert_eq!(params.target_time_per_block(), 100);
     assert_eq!(params.coinbase_maturity(), 1_000);
-    assert_eq!(params.utxo_commitment_scheme, StateCommitmentScheme::CanonicalT32V1);
     assert!(!params.skip_proof_of_work);
     assert!(params.dns_seeders.is_empty());
     assert!(params.genesis.build_genesis_transactions().iter().all(|tx| tx.outputs.is_empty()));
@@ -778,7 +768,7 @@ async fn run_public_payment_qualification(deadline: Instant) {
         "schema": "qaspa.pq-testnet-payment-qualification.v1", "profile": profile.name(),
         "chain_id": Hash::from_bytes(chain).to_string(), "genesis_hash": params.genesis.hash.to_string(),
         "genesis_timestamp_ms": params.genesis.timestamp, "startup_bits": "0x1e1bf647", "target_interval_ms": 100,
-        "state_commitment": params.utxo_commitment_scheme.descriptor().scheme, "maturity_daa": 1000,
+        "state_commitment": "muhash3072-blake2b256", "maturity_daa": 1000,
         "reopened_without_peers": true, "accepted_occurrences_per_payment": 1,
         "topology": "two loopback daemons, one host; ephemeral payment keys; ordinary RPC templates and unmodified real clock",
         "qualification_limit": "selected public consensus parameters and persisted peer payment state; no public deployment, WAN, production hashrate, durable wallet or arbitrary release-compatibility claim"
@@ -801,7 +791,7 @@ async fn run_public_payment_qualification(deadline: Instant) {
         "observed_pow_search_ms": mining.search_elapsed.as_millis(), "elapsed_ms": started.elapsed().as_millis()
     });
     eprintln!("PQ_TESTNET_PAYMENT_REPORT {report}");
-    eprintln!("PQ_TESTNET_PAYMENT_E2E PASS: profile=pq-testnet-1 maturity_daa=1000 payments=2 reopened=true blocks={}", mining.blocks);
+    eprintln!("PQ_TESTNET_PAYMENT_E2E PASS: profile=pq-testnet-2 maturity_daa=1000 payments=2 reopened=true blocks={}", mining.blocks);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -812,14 +802,6 @@ async fn pq_payment_policy_boundaries_and_bounded_workload() {
     tokio::time::timeout(Duration::from_secs(180), qualification.as_mut())
         .await
         .expect("bounded PQ policy/workload scenario timed out");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pq_t32_payment_policy_boundaries_and_bounded_workload() {
-    let mut qualification = Box::pin(run_payment_policy_workload(PqProfile::T32Devnet1));
-    tokio::time::timeout(Duration::from_secs(180), qualification.as_mut())
-        .await
-        .expect("bounded T32 PQ policy/workload scenario timed out");
 }
 
 async fn run_payment_policy_workload(profile: PqProfile) {
@@ -1273,7 +1255,7 @@ fn workload_percentile(values: &mut [u128], percent: usize) -> u128 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "explicit 36000-payment real 60-minute arrival qualification; two-hour total budget"]
-async fn pq_t32_sustained_payment_resource_qualification() {
+async fn pq_muhash_sustained_payment_resource_qualification() {
     assert_eq!(std::env::consts::OS, "linux");
     kaspa_alloc::init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("warn");
@@ -1284,7 +1266,7 @@ async fn pq_t32_sustained_payment_resource_qualification() {
 }
 
 async fn run_sustained_payment_resource_qualification() {
-    let profile = PqProfile::T32Devnet1;
+    let profile = PqProfile::Devnet1;
     let params = profile.params();
     let chain = params.pq_chain_id.unwrap();
     assert_eq!(params.target_time_per_block(), SUSTAINED_PERIOD.as_millis() as u64);
@@ -1825,7 +1807,7 @@ async fn run_sustained_payment_resource_qualification() {
         "sustained run completed but missed its declared engineering envelope; inspect retained observations"
     );
     eprintln!(
-        "PQ_T32_SUSTAINED_WORKLOAD PASS: submitted={} accepted={} inputs={} arrivals_s=3600 shape_1in2out=28800 shape_2in2out=7200 p95_ms={p95} drain_ms={drain_ms} reopened=true profile={} public_hardware_qualification=false",
+        "PQ_MUHASH_SUSTAINED_WORKLOAD PASS: submitted={} accepted={} inputs={} arrivals_s=3600 shape_1in2out=28800 shape_2in2out=7200 p95_ms={p95} drain_ms={drain_ms} reopened=true profile={} public_hardware_qualification=false",
         state.submitted,
         state.accepted,
         consumed.len(),

@@ -20,11 +20,11 @@ describe("network identity", () => {
     expect(knownProfile({ history_start_hash: "00".repeat(32), history_from_genesis: true })).toBeUndefined();
     const vectors = JSON.parse(readFileSync(resolve(__dirname, "../../../../testing/fixtures/pq_address_profiles_v1.json"), "utf8"));
     expect(vectors.revision).toBe("pq-address-profiles-v1-r1");
-    expect(vectors.profiles).toHaveLength(3);
+    expect(vectors.profiles).toHaveLength(2);
     for (const candidate of vectors.profiles) {
       expect(knownProfile({ history_start_hash: candidate.genesis_hash, history_from_genesis: true })).toEqual({
         profile: candidate.profile,
-        coinbaseMaturityDaa: candidate.profile === "pq-testnet-1" ? 1000 : 10,
+        coinbaseMaturityDaa: candidate.profile === "pq-testnet-2" ? 1000 : 10,
       });
       expect(knownProfile({ history_start_hash: candidate.genesis_hash, history_from_genesis: false })).toBeUndefined();
     }

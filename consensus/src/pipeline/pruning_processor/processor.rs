@@ -19,7 +19,6 @@ use crate::{
             statuses::StatusesStoreReader,
             tips::{TipsStore, TipsStoreReader},
             utxo_diffs::UtxoDiffsStoreReader,
-            utxo_tree::TreeRootOwner,
             virtual_state::VirtualStateStoreReader,
         },
     },
@@ -35,10 +34,9 @@ use kaspa_consensus_core::{
     muhash::MuHashExtensions,
     pruning::{PruningPointProof, PruningPointTrustedData},
     trusted::ExternalGhostdagData,
-    utxo::state_commitment::{PreparedTreeUpdate, StateCommitmentScheme, prepare_update, root_from_sorted_entries},
 };
 use kaspa_consensusmanager::SessionLock;
-use kaspa_core::{debug, error, info, trace, warn};
+use kaspa_core::{debug, info, trace, warn};
 use kaspa_database::prelude::{BatchDbWriter, DB, MemoryWriter, StoreResultExt};
 use kaspa_hashes::Hash;
 use kaspa_muhash::MuHash;
@@ -270,28 +268,10 @@ impl PruningProcessor {
             let mut pruning_meta_write = RwLockUpgradableReadGuard::upgrade(pruning_meta_read);
 
             let utxo_diff = self.utxo_diffs_store.get(chain_block).expect("chain blocks have utxo state");
-            let prepared_tree = if self.config.utxo_commitment_scheme == StateCommitmentScheme::CanonicalT32V1 {
-                let previous_point = pruning_meta_write.utxoset_position().unwrap();
-                let previous_root = self.utxo_tree_store.required_root(TreeRootOwner::Pruning, previous_point).unwrap();
-                let prepared = prepare_update(previous_root, utxo_diff.as_ref(), |hash| self.utxo_tree_store.node(hash)).unwrap();
-                let accepted = self.utxo_tree_store.required_root(TreeRootOwner::Block(chain_block), chain_block).unwrap();
-                assert_eq!(prepared.root, accepted, "pruning UTXO transition must match the accepted T32 block root");
-                // The accepted block already owns these exact immutable nodes. Keep the
-                // transition check above, then move the pruning owner without re-adding them.
-                Some(PreparedTreeUpdate::unchanged(accepted))
-            } else {
-                None
-            };
             let mut batch = WriteBatch::default();
             pruning_meta_write.utxo_set.write_diff_batch(&mut batch, utxo_diff.as_ref()).unwrap();
             pruning_meta_write.set_utxoset_position(&mut batch, chain_block).unwrap();
-            if let Some(prepared) = prepared_tree {
-                let mut transaction = self.utxo_tree_store.transaction(batch).unwrap();
-                transaction.set_root(TreeRootOwner::Pruning, chain_block, &prepared).unwrap();
-                transaction.commit().unwrap();
-            } else {
-                self.db.write(batch).unwrap();
-            }
+            self.db.write(batch).unwrap();
             drop(pruning_meta_write);
             if (index + 1).is_multiple_of(10_000) || chain_block == new_pruning_point {
                 info!(
@@ -314,21 +294,12 @@ impl PruningProcessor {
     fn assert_utxo_commitment(&self, pruning_point: Hash) {
         info!("Verifying the new pruning point UTXO commitment (sanity test)");
         let commitment = self.headers_store.get_header(pruning_point).unwrap().utxo_commitment;
+        let mut multiset = MuHash::new();
         let pruning_meta_read = self.pruning_meta_stores.read();
-        let actual = if self.config.utxo_commitment_scheme == StateCommitmentScheme::CanonicalT32V1 {
-            root_from_sorted_entries(
-                pruning_meta_read.utxo_set.iterator().map(|entry| entry.map(|(point, entry)| (point, entry.as_ref().clone()))),
-            )
-            .unwrap()
-            .commitment()
-        } else {
-            let mut multiset = MuHash::new();
-            for (outpoint, entry) in pruning_meta_read.utxo_set.iterator().map(|r| r.unwrap()) {
-                multiset.add_utxo(&outpoint, &entry);
-            }
-            multiset.finalize()
-        };
-        assert_eq!(actual, commitment, "Updated pruning point utxo set does not match the header utxo commitment");
+        for (outpoint, entry) in pruning_meta_read.utxo_set.iterator().map(|r| r.unwrap()) {
+            multiset.add_utxo(&outpoint, &entry);
+        }
+        assert_eq!(multiset.finalize(), commitment, "Updated pruning point utxo set does not match the header utxo commitment");
         info!("Pruning point UTXO commitment was verified correctly (sanity test)");
     }
 
@@ -523,9 +494,7 @@ impl PruningProcessor {
                 let mut statuses_write = self.statuses_store.write();
 
                 // Prune data related to block bodies and UTXO state
-                if self.config.utxo_commitment_scheme == StateCommitmentScheme::MuHash {
-                    self.utxo_multisets_store.delete_batch(&mut batch, current).unwrap();
-                }
+                self.utxo_multisets_store.delete_batch(&mut batch, current).unwrap();
                 self.utxo_diffs_store.delete_batch(&mut batch, current).unwrap();
                 self.acceptance_data_store.delete_batch(&mut batch, current).unwrap();
                 self.block_transactions_store.delete_batch(&mut batch, current).unwrap();
@@ -589,13 +558,8 @@ impl PruningProcessor {
                 let reachability_write = staging_reachability.commit(&mut batch).unwrap();
                 staging_reachability_relations.commit(&mut batch).unwrap();
 
-                // Flush the block data and T32 owner removal atomically.
-                let reclamation_pending = if self.config.utxo_commitment_scheme == StateCommitmentScheme::CanonicalT32V1 {
-                    self.utxo_tree_store.prune_block(batch, current).unwrap()
-                } else {
-                    self.db.write(batch).unwrap();
-                    false
-                };
+                // Flush the batch to the DB
+                self.db.write(batch).unwrap();
 
                 // Calling the drops explicitly after the batch is written in order to avoid possible errors.
                 drop(reachability_write);
@@ -603,29 +567,6 @@ impl PruningProcessor {
                 drop(reachability_relations_write);
                 drop(relations_write);
 
-                if reclamation_pending {
-                    // A large retired root can span many batches. No consensus
-                    // pruning/reachability guard is needed for zero-ref nodes.
-                    drop(prune_guard);
-                    loop {
-                        if self.is_consensus_exiting.load(Ordering::Relaxed) {
-                            info!("Header and Block pruning interrupted: Process is exiting");
-                            return;
-                        }
-                        match self.utxo_tree_store.collect_garbage_batch() {
-                            Ok(Some(_)) => {}
-                            Ok(None) => break,
-                            Err(error) => {
-                                // The block removal is committed. Leave its durable
-                                // queue and the unfinished retention checkpoint for recovery.
-                                error!("T32 pruning committed; reclamation remains pending: {}", error);
-                                return;
-                            }
-                        }
-                    }
-                    prune_guard = self.pruning_lock.blocking_write();
-                    lock_acquire_time = Instant::now();
-                }
                 reachability_read = self.reachability_store.upgradable_read();
             }
         }

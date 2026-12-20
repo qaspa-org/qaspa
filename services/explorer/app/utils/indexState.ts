@@ -157,6 +157,19 @@ export interface IndexCheckpoint {
 
 const refreshedView = (q: Query) => isIndexedQuery(q.queryKey) && q.queryKey[0] !== "ready";
 
+/**
+ * Calls `onAnswer` after every successful answer of an indexed view, including one equal to the previous answer.
+ * atCheckpoint reads the answer count, which a component does not subscribe to: a refetch with an unchanged JSON
+ * answer keeps the same `data` reference (structural sharing), so an observer that tracks only `data` is not notified,
+ * and a view hidden or labelled "refreshing" at the checkpoint would stay so until an unrelated render.
+ * Returns the unsubscribe function.
+ */
+export function onIndexedAnswer(queryClient: QueryClient, onAnswer: () => void): () => void {
+  return queryClient.getQueryCache().subscribe((event) => {
+    if (event.type === "updated" && event.action.type === "success" && refreshedView(event.query)) onAnswer();
+  });
+}
+
 /** Is this cached view's answer from after /ready reported its current cursor? */
 export function atCheckpoint(
   checkpoint: IndexCheckpoint | null | undefined,

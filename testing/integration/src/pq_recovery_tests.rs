@@ -1,8 +1,8 @@
-//! Full-depth recovery qualification on either fixed local PQ profile.
+//! Full-depth recovery qualification on the fixed local PQ profile.
 //! The long prefix uses normal templates, real PoW and normal validation, with
 //! historical timestamps at the profile's target interval. It is not a public
 //! network throughput measurement, a hardware test, or Wallet H4 evidence.
-//! The T32 case joins its actual imported state to an ordinary restored CLI wallet.
+//! The MuHash case joins its actual imported state to an ordinary restored CLI wallet.
 
 use crate::common::daemon::Daemon;
 use crate::profile_evidence;
@@ -37,7 +37,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Qualification 1eeccf30 reached 98% of the T32 prefix in three hours.
 // Keep finite hosted-runner budgets for the complete recovery, including IBD.
 const FULL_BUDGET: Duration = Duration::from_secs(330 * 60);
 const SEED_BUDGET: Duration = Duration::from_secs(210 * 60);
@@ -49,7 +48,8 @@ async fn recovery_wallet_phase(node: &Daemon, work: &Path, phase: &'static str, 
         WrpcNetAddress::Custom(address) => format!("ws://127.0.0.1:{}", address.normalize(0).port),
         _ => panic!("the recovered wallet requires the explicit loopback wRPC listener"),
     };
-    let driver = PathBuf::from(std::env::var("QASPA_RECOVERY_WALLET_DRIVER").expect("real CLI driver is required for T32 recovery"));
+    let driver =
+        PathBuf::from(std::env::var("QASPA_RECOVERY_WALLET_DRIVER").expect("real CLI driver is required for MuHash recovery"));
     assert!(driver.is_absolute() && driver.is_file());
     let work = work.to_owned();
     // PTY coordination must not occupy either of the two async node workers.
@@ -71,14 +71,9 @@ async fn recovery_wallet_phase(node: &Daemon, work: &Path, phase: &'static str, 
     .expect("real wallet CLI coordination failed")
 }
 
-async fn t32_pruning_readback(node: &Daemon, profile: PqProfile, expected_point: Hash, expected_sink: Hash) -> serde_json::Value {
-    use kaspa_consensus_core::{
-        api::ConsensusApi,
-        errors::consensus::ConsensusError,
-        utxo::state_commitment::{StateCommitmentScheme, root_from_sorted_entries},
-    };
+async fn muhash_pruning_readback(node: &Daemon, profile: PqProfile, expected_point: Hash, expected_sink: Hash) -> serde_json::Value {
+    use kaspa_consensus_core::{api::ConsensusApi, errors::consensus::ConsensusError, muhash::MuHashExtensions};
 
-    assert_eq!(profile.params().utxo_commitment_scheme, StateCommitmentScheme::CanonicalT32V1);
     let manager = manager(node);
     tokio::task::spawn_blocking(move || {
         let instance = manager.consensus();
@@ -106,8 +101,8 @@ async fn t32_pruning_readback(node: &Daemon, profile: PqProfile, expected_point:
             Ok(())
         };
 
-        // Each short page read holds the normal pruning session. The root builder
-        // retains at most its 288-entry frontier plus this one bounded page.
+        // Each short page read holds the normal pruning session. MuHash
+        // retains a fixed accumulator plus this one bounded page.
         let mut page = Vec::<(TransactionOutpoint, UtxoEntry)>::new().into_iter();
         let mut cursor = None;
         let mut done = false;
@@ -138,25 +133,31 @@ async fn t32_pruning_readback(node: &Daemon, profile: PqProfile, expected_point:
                 }
             }
         });
-        let rebuilt = root_from_sorted_entries(entries).expect("persisted pruning records must form a complete canonical tree");
-        assert!(rebuilt.records > 0);
-        assert_eq!(rebuilt.commitment(), header.utxo_commitment);
+        let mut rebuilt = kaspa_muhash::MuHash::new();
+        let mut records = 0u64;
+        for entry in entries {
+            let (outpoint, entry) = entry.expect("persisted pruning records must be readable");
+            rebuilt.add_utxo(&outpoint, &entry);
+            records += 1;
+        }
+        assert!(records > 0);
+        let commitment = rebuilt.finalize();
+        assert_eq!(commitment, header.utxo_commitment);
         {
             let session = futures::executor::block_on(instance.session_blocking());
             unchanged(&*session).unwrap();
             assert_eq!(session.get_block_status(expected_point), Some(BlockStatus::StatusUTXOValid));
-            assert_eq!(session.get_header(expected_point).unwrap().utxo_commitment, rebuilt.commitment());
+            assert_eq!(session.get_header(expected_point).unwrap().utxo_commitment, commitment);
         }
 
         serde_json::json!({
             "profile": profile.name(),
-            "scheme": StateCommitmentScheme::CanonicalT32V1.descriptor().scheme,
+            "scheme": "muhash3072-blake2b256",
             "pruning_point": expected_point.to_string(),
             "accepted_pruning_header": header.hash.to_string(),
             "accepted_header_commitment": header.utxo_commitment.to_string(),
-            "persisted_records": rebuilt.records,
-            "persisted_tree_node": rebuilt.node.to_string(),
-            "persisted_rebuilt_commitment": rebuilt.commitment().to_string(),
+            "persisted_records": records,
+            "persisted_rebuilt_commitment": commitment.to_string(),
             "sink": expected_sink.to_string(),
             "virtual_daa_score": daa_score.to_string(),
             "utxo_set_generation": generation.to_string(),
@@ -194,8 +195,7 @@ struct Seed {
 fn args(profile: PqProfile, archival: bool) -> Args {
     Args {
         pq_devnet: profile == PqProfile::Devnet1,
-        pq_t32_devnet: profile == PqProfile::T32Devnet1,
-        pq_testnet: profile == PqProfile::Testnet1,
+        pq_testnet: profile == PqProfile::Testnet2,
         archival,
         utxoindex: true,
         unsafe_rpc: true,
@@ -440,12 +440,6 @@ async fn pq_recovery_prefix_calibration() {
     run_calibration(PqProfile::Devnet1).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "explicit 10k T32 profile resource calibration; not full-depth qualification"]
-async fn pq_t32_recovery_prefix_calibration() {
-    run_calibration(PqProfile::T32Devnet1).await;
-}
-
 async fn run_calibration(profile: PqProfile) {
     assert!(!profile.is_public(), "the public genesis does not have the controlled full-depth historical epoch");
     kaspa_alloc::init_allocator_with_default_settings();
@@ -466,8 +460,7 @@ async fn run_calibration(profile: PqProfile) {
     resume_history(&archive_rpc, result.old_block, result.sink, "calibration-prefix").await;
     let label = match profile {
         PqProfile::Devnet1 => "PQ_RECOVERY_CALIBRATION",
-        PqProfile::T32Devnet1 => "PQ_T32_RECOVERY_CALIBRATION",
-        PqProfile::Testnet1 => unreachable!("historical full-depth qualification uses only the controlled elapsed epochs"),
+        PqProfile::Testnet2 => unreachable!("historical full-depth qualification uses only the controlled elapsed epochs"),
     };
     eprintln!(
         "{label} blocks={} elapsed_ms={} scope=valid_prefix_only profile={}",
@@ -483,12 +476,6 @@ async fn run_calibration(profile: PqProfile) {
 #[ignore = "explicit full 1.08M-depth profile plus finality sample; 330-minute budget"]
 async fn pq_full_depth_pruning_archive_ibd_reopen_and_spend() {
     qualify_full_depth(PqProfile::Devnet1).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "explicit T32 full 1.08M-depth profile plus finality sample; 330-minute budget"]
-async fn pq_t32_full_depth_pruning_archive_ibd_reopen_and_spend() {
-    qualify_full_depth(PqProfile::T32Devnet1).await;
 }
 
 async fn qualify_full_depth(profile: PqProfile) {
@@ -511,7 +498,7 @@ async fn run_full_depth(profile: PqProfile) {
     // The first non-genesis pruning sample is one finality interval above
     // genesis. Merely producing `pruning_depth` blocks cannot qualify pruning.
     let blocks = params.pruning_depth() + params.finality_depth() + 200;
-    assert_eq!(blocks, 1_512_200, "both known profiles retain the same full-depth qualification obligation");
+    assert_eq!(blocks, 1_512_200, "controlled profile retains its full-depth qualification obligation");
     assert_eq!(params.target_time_per_block(), 100);
     eprintln!("PQ_EFFECTIVE_PROFILE {}", profile_evidence::effective_profile(&params));
     eprintln!(
@@ -529,7 +516,7 @@ async fn run_full_depth(profile: PqProfile) {
     assert_ne!(source.args.read().appdir, archive.args.read().appdir);
     let source_rpc = source.start().await;
     let archive_rpc = archive.start().await;
-    let wallet = if profile == PqProfile::T32Devnet1 {
+    let wallet = if profile == PqProfile::Devnet1 {
         let receipt = PathBuf::from(std::env::var("QASPA_RECOVERY_WALLET_RECEIPT").expect("public joined receipt path is required"));
         assert!(receipt.is_absolute() && !receipt.exists());
         let work = tempfile::tempdir().unwrap();
@@ -623,7 +610,7 @@ async fn run_full_depth(profile: PqProfile) {
         result.sink, result.reward.outpoint.transaction_id
     );
     let imported_state =
-        if wallet.is_some() { Some(t32_pruning_readback(&recovered, profile, pruning_point, result.sink).await) } else { None };
+        if wallet.is_some() { Some(muhash_pruning_readback(&recovered, profile, pruning_point, result.sink).await) } else { None };
     let directories = [
         ("pruned_source", source.args.read().appdir.clone().unwrap()),
         ("archive_source", archive.args.read().appdir.clone().unwrap()),
@@ -808,7 +795,7 @@ async fn run_full_depth(profile: PqProfile) {
         assert_eq!(accepted["journal_reopened_after_submission"], true);
         let (change_address, change_amount) = change.as_ref().unwrap();
         let receipt = serde_json::json!({
-            "schema": "qaspa.t32-joined-wallet-recovery.v1",
+            "schema": "qaspa.muhash-joined-wallet-recovery.v1",
             "source": prepared["source"],
             "source_tree": prepared["source_tree"],
             "profile": profile.name(),
@@ -835,19 +822,18 @@ async fn run_full_depth(profile: PqProfile) {
                 "recipient": { "address": recipient.to_string(), "outpoint": format!("{txid}:0"), "amount": value },
                 "change": { "address": change_address.to_string(), "outpoint": format!("{txid}:1"), "amount": change_amount },
             },
-            "scope": "same full-depth T32 prefix, independently accepted pruning header and persisted-map reconstruction, clean encrypted-wallet restore, real CLI journal and continued accepted spend; no wallet-side proof protocol or public deployment claim",
+            "scope": "same full-depth MuHash prefix, independently accepted pruning header and persisted-map reconstruction, clean encrypted-wallet restore, real CLI journal and continued accepted spend; no wallet-side proof protocol or public deployment claim",
         });
         std::fs::write(receipt_path, serde_json::to_vec_pretty(&receipt).unwrap()).unwrap();
         eprintln!(
-            "PQ_T32_JOINED_WALLET_RECOVERY PASS: reward={} txid={txid} sink={final_sink} profile={}",
+            "PQ_MuHash_JOINED_WALLET_RECOVERY PASS: reward={} txid={txid} sink={final_sink} profile={}",
             result.reward.outpoint.transaction_id,
             profile.name()
         );
     }
     let label = match profile {
         PqProfile::Devnet1 => "PQ_FULL_DEPTH_RECOVERY",
-        PqProfile::T32Devnet1 => "PQ_T32_FULL_DEPTH_RECOVERY",
-        PqProfile::Testnet1 => unreachable!("historical full-depth qualification uses only the controlled elapsed epochs"),
+        PqProfile::Testnet2 => unreachable!("historical full-depth qualification uses only the controlled elapsed epochs"),
     };
     eprintln!(
         "{label} PASS: blocks={} pruning_depth={} pruning_point={pruning_point} old_cursor={} recovered_spend={txid} sink={final_sink} profile={}; real PoW, archive history, actual P2P IBD, persisted reopen; no hardware/public-release/Wallet-H4 claim",

@@ -1,5 +1,7 @@
 # Prelaunch cryptographic implementation review — 13 December 2026
 
+> Historical review of the 13 December implementation. Its T32 findings do not apply to the [current MuHash candidate](../PRELAUNCH_IMPLEMENTATION_PLAN.md).
+
 ## Result and scope
 
 **Internal/AI-assisted source review: no additional critical correctness defect was established in the reviewed T32 construction, state-publication path or selected ML-DSA payment API. Native qualification of this new candidate remains required.** A source review, historical passing run or Python model is not a native PASS.

@@ -13,6 +13,10 @@ from .messages_pb2 import KaspadMessage
 _logger = logging.getLogger(__name__)
 
 MAX_MESSAGE_LENGTH = 1024 * 1024 * 1024  # 1GB
+
+# HTTP/2 keepalive on the async (subscription) channel: a stream whose connection stops carrying anything, while TCP
+# stays open, ends after an unanswered ping instead of waiting forever, so the follower clears /ready and subscribes
+# again. The node answers pings at the HTTP/2 layer, so a quiet chain with no blocks keeps its subscription.
 KEEPALIVE_TIME_MS = 20_000
 KEEPALIVE_TIMEOUT_MS = 10_000
 
@@ -24,6 +28,9 @@ def _to_dict(message):
         return json_format.MessageToDict(message, always_print_fields_with_no_presence=True)
     except TypeError:  # protobuf < 5.26
         return json_format.MessageToDict(message, including_default_value_fields=True)
+
+# The node network name of the pq-devnet-1 pilot (getBlockDagInfo); another profile is passed explicitly.
+DEFAULT_NETWORK = "kaspa-devnet"
 
 class KaspadCommunicationError(Exception): pass
 
@@ -42,9 +49,9 @@ class KaspadThread(object):
                                                      options=[
                                                          ('grpc.max_send_message_length', MAX_MESSAGE_LENGTH),
                                                          ('grpc.max_receive_message_length', MAX_MESSAGE_LENGTH),
-                                                         # Detect an unreachable peer even while the chain is idle.
                                                          ('grpc.keepalive_time_ms', KEEPALIVE_TIME_MS),
                                                          ('grpc.keepalive_timeout_ms', KEEPALIVE_TIMEOUT_MS),
+                                                         # the client sends nothing after subscribing: keep pinging
                                                          ('grpc.http2.max_pings_without_data', 0),
                                                      ])
         else:
@@ -113,8 +120,7 @@ class KaspadThread(object):
             self.__queue.put_nowait("done")
             await asyncio.sleep(0)
 
-
-    async def notify_verified_devnet(self, genesis, callback):
+    async def notify_verified_devnet(self, genesis, callback, network=DEFAULT_NETWORK):
         """Verify network and genesis on this very stream, then subscribe."""
         stream = self.stub.MessageStream()
 
@@ -142,7 +148,7 @@ class KaspadThread(object):
                     or block.get("verboseData", {}).get("hash") != genesis):
                 raise KaspadCommunicationError("wrong genesis on block stream")
             await send("getBlockDagInfoRequest")
-            if (await response("getBlockDagInfoResponse")).get("networkName") != "kaspa-devnet":
+            if (await response("getBlockDagInfoResponse")).get("networkName") != network:
                 raise KaspadCommunicationError("wrong network on block stream")
             await send("notifyBlockAddedRequest")
             # A notification may race the acknowledgement. Buffer a bounded

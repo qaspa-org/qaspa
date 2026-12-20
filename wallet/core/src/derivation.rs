@@ -598,7 +598,7 @@ mod tests {
     fn compact_pq_prefixes_refuse_ordinary_address_derivation_without_panicking() {
         let key = PublicKey::from_secret_key(SECP256K1, &SecretKey::from_slice(&[1; 32]).unwrap());
         let master = kaspa_wallet_keys::keypair_mldsa::MlDsaKeypair::random(kaspa_mldsa::MlDsaLevel::Level2).unwrap();
-        for prefix in [Prefix::PqDevnet, Prefix::PqT32Devnet, Prefix::PqTestnet] {
+        for prefix in [Prefix::PqDevnet, Prefix::PqTestnet] {
             for ecdsa in [false, true] {
                 assert!(PubkeyDerivationManagerV0::create_address(&key, prefix, ecdsa).is_err());
                 assert!(PubkeyDerivationManager::create_address(&key, prefix, ecdsa).is_err());

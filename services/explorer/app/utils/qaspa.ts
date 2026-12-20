@@ -27,14 +27,9 @@ const PROFILES: Record<string, { profile: string; coinbaseMaturityDaa: number }>
     profile: "pq-devnet-1",
     coinbaseMaturityDaa: 10,
   },
-  // pq_t32_devnet_params(); distinct controlled qualification profile, not Public Testnet.
-  "38a51038d24a010826a6cf7cd714545759d08b5e3546aa4cc6e85884f3dbc9ef": {
-    profile: "pq-t32-devnet-1",
-    coinbaseMaturityDaa: 10,
-  },
-  // pq_testnet_params(); owner-selected first public Testnet candidate.
-  "a8f7f78e8ab9724cd29624143ae29e02cf98d9046c24cd670214a9739ae7e2a8": {
-    profile: "pq-testnet-1",
+  // pq_testnet_params(); MuHash qualification instance.
+  "b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4": {
+    profile: "pq-testnet-2",
     coinbaseMaturityDaa: 1000,
   },
 };

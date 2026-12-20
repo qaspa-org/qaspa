@@ -111,12 +111,9 @@ pub enum Prefix {
     /// Disposable PQ qualification network, instance 1. Not a public release.
     #[serde(rename = "qaspa-dev1")]
     PqDevnet,
-    /// Separate local T32 qualification instance. Not a public release.
-    #[serde(rename = "qaspa-t32d1")]
-    PqT32Devnet = 7,
-    /// Independent first PQ public Testnet candidate.
-    #[serde(rename = "qaspa-test1")]
-    PqTestnet = 8,
+    /// Independent second PQ Testnet qualification instance. Bytes 7 and 8 are retired.
+    #[serde(rename = "qaspa-test2")]
+    PqTestnet = 9,
     #[cfg(test)]
     A,
     #[cfg(test)]
@@ -133,8 +130,7 @@ impl Prefix {
             Prefix::StealthMainnet => "qs",
             Prefix::StealthTestnet => "qstest",
             Prefix::PqDevnet => "qaspa-dev1",
-            Prefix::PqT32Devnet => "qaspa-t32d1",
-            Prefix::PqTestnet => "qaspa-test1",
+            Prefix::PqTestnet => "qaspa-test2",
             #[cfg(test)]
             Prefix::A => "a",
             #[cfg(test)]
@@ -150,7 +146,7 @@ impl Prefix {
 
     /// Known compact PQ address classes; neither legacy aliases nor arbitrary HRPs qualify.
     pub const fn is_compact_pq(&self) -> bool {
-        matches!(self, Prefix::PqDevnet | Prefix::PqT32Devnet | Prefix::PqTestnet)
+        matches!(self, Prefix::PqDevnet | Prefix::PqTestnet)
     }
 
     /// Returns the corresponding stealth prefix for a regular prefix
@@ -203,8 +199,7 @@ impl TryFrom<&str> for Prefix {
             "qs" => Ok(Prefix::StealthMainnet),
             "qstest" => Ok(Prefix::StealthTestnet),
             "qaspa-dev1" => Ok(Prefix::PqDevnet),
-            "qaspa-t32d1" => Ok(Prefix::PqT32Devnet),
-            "qaspa-test1" => Ok(Prefix::PqTestnet),
+            "qaspa-test2" => Ok(Prefix::PqTestnet),
             #[cfg(test)]
             "a" => Ok(Prefix::A),
             #[cfg(test)]
@@ -373,8 +368,7 @@ impl Address {
             Prefix::StealthMainnet => "qs",
             Prefix::StealthTestnet => "qstest",
             Prefix::PqDevnet => "qaspa-dev1",
-            Prefix::PqT32Devnet => "qaspa-t32d1",
-            Prefix::PqTestnet => "qaspa-test1",
+            Prefix::PqTestnet => "qaspa-test2",
             #[cfg(test)]
             Prefix::A => "a",
             #[cfg(test)]
@@ -406,8 +400,7 @@ impl Address {
             Prefix::StealthMainnet => "qs",
             Prefix::StealthTestnet => "qstest",
             Prefix::PqDevnet => "qaspa-dev1",
-            Prefix::PqT32Devnet => "qaspa-t32d1",
-            Prefix::PqTestnet => "qaspa-test1",
+            Prefix::PqTestnet => "qaspa-test2",
             #[cfg(test)]
             Prefix::A => "a",
             #[cfg(test)]

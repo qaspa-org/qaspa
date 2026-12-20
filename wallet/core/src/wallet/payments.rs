@@ -347,7 +347,7 @@ fn profile_chain_id(profile: PqProfile) -> Result<[u8; 32]> {
 /// Only exact supported network IDs select a PQ profile; no NetworkType-only fallback is valid here.
 fn profile_for_network(network_id: NetworkId) -> Result<PqProfile> {
     PqProfile::from_network_id(network_id)
-        .ok_or_else(|| Error::custom(format!("PQ payments need network devnet, devnet-32 or testnet-1, not {network_id}")))
+        .ok_or_else(|| Error::custom(format!("PQ payments need network devnet or testnet-2, not {network_id}")))
 }
 
 /// A payment destination must be a compact PQ address of the profile's network (its prefix and the ML-DSA version).
@@ -1448,14 +1448,7 @@ mod tests {
 
     #[test]
     fn explicit_profiles_require_matching_network_identity_and_destinations() {
-        for (profile, other) in [
-            (PqProfile::Devnet1, PqProfile::T32Devnet1),
-            (PqProfile::T32Devnet1, PqProfile::Devnet1),
-            (PqProfile::Testnet1, PqProfile::Devnet1),
-            (PqProfile::Testnet1, PqProfile::T32Devnet1),
-            (PqProfile::Devnet1, PqProfile::Testnet1),
-            (PqProfile::T32Devnet1, PqProfile::Testnet1),
-        ] {
+        for (profile, other) in [(PqProfile::Testnet2, PqProfile::Devnet1), (PqProfile::Devnet1, PqProfile::Testnet2)] {
             let params = profile.params();
             assert_eq!(profile_for_network(params.net).unwrap(), profile);
             let mut info = valid_pq_server_info();
@@ -1469,7 +1462,8 @@ mod tests {
             assert!(check_pq_destination(&destination, other).is_err());
         }
         assert!(profile_for_network(NetworkId::with_suffix(NetworkType::Devnet, 31)).is_err());
-        assert!(profile_for_network(NetworkId::with_suffix(NetworkType::Testnet, 2)).is_err());
+        assert!(profile_for_network(NetworkId::with_suffix(NetworkType::Testnet, 1)).is_err());
+        assert!(profile_for_network(NetworkId::with_suffix(NetworkType::Devnet, 32)).is_err());
     }
 
     #[test]
@@ -1981,7 +1975,7 @@ mod tests {
             let original = borsh::to_vec(&wallet.pq_inventory(&secret).await.unwrap()).unwrap();
             wallet.pq_check_backup_profile(&secret, &backup).unwrap();
 
-            for profile in [PqProfile::T32Devnet1, PqProfile::Testnet1] {
+            for profile in [PqProfile::Testnet2] {
                 wallet.set_network_id(&profile.network_id()).unwrap();
                 assert!(wallet.pq_inventory(&secret).await.is_err());
                 assert!(wallet.pq_generate_keys(&secret, 1, 0, 0).await.is_err());
@@ -2041,7 +2035,7 @@ mod tests {
             .unwrap();
             assert!(keypair.receive_address().is_ok() && resident.receive_address().is_ok() && master.receive_address().is_ok());
 
-            for profile in [PqProfile::T32Devnet1, PqProfile::Testnet1] {
+            for profile in [PqProfile::Testnet2] {
                 wallet.set_network_id(&profile.network_id()).unwrap();
                 let results = [
                     wallet.create_account_bip32(&secret, key_id, None, AccountCreateArgsBip32::new(None, None)).await,

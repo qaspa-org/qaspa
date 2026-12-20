@@ -10,7 +10,8 @@ type Transaction struct {
 	LockTime                uint64
 	SubnetworkID            string
 	Gas                     uint64
-	Payload                 string
+	Payload                 string // lowercase hex; empty when absent or known empty
+	PayloadAvailable        bool   // distinguishes SQL NULL from a known empty payload
 	Mass                    uint64
 	IsAccepted              bool
 	AcceptingBlockHash      *string

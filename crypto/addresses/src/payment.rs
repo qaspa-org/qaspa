@@ -68,34 +68,18 @@ mod tests {
     }
 
     #[test]
-    fn t32_address_is_distinct_and_preserves_the_compact_monetary_class() {
-        let address = Address::try_new(Prefix::PqT32Devnet, Version::PubKeyMLDSAHash, &[7; 32]).unwrap();
-        let text = address.to_string();
-        assert_eq!(text, "qaspa-t32d11qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswqj94hq");
-        assert_eq!(text.len(), EXTENDED_ENCODED_LENGTH);
-        assert_eq!(Address::try_from(text.as_str()).unwrap(), address);
-        assert_eq!(Address::decode_payload(Prefix::PqT32Devnet, &address.encode_payload()).unwrap(), address);
-        assert_eq!(address.to_string_qaspa(), text);
-        assert!(address.short_qaspa(4).starts_with("qaspa-t32d11"));
-        assert!(Address::try_new(Prefix::PqT32Devnet, Version::PubKey, &[7; 32]).is_err());
-        assert!(Address::decode_payload(Prefix::PqDevnet, &address.encode_payload()).is_err());
-    }
-
-    #[test]
     fn public_testnet_address_keeps_its_distinct_standard_encoding() {
         let address = Address::try_new(Prefix::PqTestnet, Version::PubKeyMLDSAHash, &[7; 32]).unwrap();
         let text = address.to_string();
-        assert_eq!(text, "qaspa-test11qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswx7nkne");
+        assert_eq!(text, "qaspa-test21qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qursw9nc5xy");
         assert_eq!(text.len(), EXTENDED_ENCODED_LENGTH);
         assert_eq!(Address::try_from(text.as_str()).unwrap(), address);
         assert_eq!(Address::try_from(text.to_ascii_uppercase().as_str()).unwrap(), address);
         assert_eq!(Address::decode_payload(Prefix::PqTestnet, &address.encode_payload()).unwrap(), address);
         assert_eq!(address.to_string_qaspa(), text);
-        assert!(address.short_qaspa(4).starts_with("qaspa-test11"));
+        assert!(address.short_qaspa(4).starts_with("qaspa-test21"));
         assert!(Address::try_new(Prefix::PqTestnet, Version::PubKey, &[7; 32]).is_err());
-        for other in [Prefix::PqDevnet, Prefix::PqT32Devnet] {
-            assert!(Address::decode_payload(other, &address.encode_payload()).is_err());
-        }
+        assert!(Address::decode_payload(Prefix::PqDevnet, &address.encode_payload()).is_err());
     }
 
     #[test]
@@ -111,8 +95,10 @@ mod tests {
     #[test]
     fn compact_parser_rejects_wrong_network_version_checksum_case_and_length() {
         let bytes = [[3u8].as_slice(), &[7u8; 32]].concat();
-        let wrong_network = ::bech32::encode::<Bech32m>(Hrp::parse("qaspa-dev2").unwrap(), &bytes).unwrap();
-        assert!(Address::try_from(wrong_network.as_str()).is_err());
+        for retired in ["qaspa-dev2", "qaspa-t32d1", "qaspa-test1"] {
+            let wrong_network = ::bech32::encode::<Bech32m>(Hrp::parse(retired).unwrap(), &bytes).unwrap();
+            assert!(Address::try_from(wrong_network.as_str()).is_err());
+        }
         let old_checksum = ::bech32::encode::<::bech32::Bech32>(Hrp::parse("qaspa-dev1").unwrap(), &bytes).unwrap();
         assert!(Address::try_from(old_checksum.as_str()).is_err());
         for version in [0, 2, 4, 255] {
@@ -147,10 +133,12 @@ mod tests {
             (Prefix::StealthMainnet, 4),
             (Prefix::StealthTestnet, 5),
             (Prefix::PqDevnet, 6),
-            (Prefix::PqT32Devnet, 7),
-            (Prefix::PqTestnet, 8),
+            (Prefix::PqTestnet, 9),
         ] {
             assert_eq!(borsh::to_vec(&prefix).unwrap(), [byte]);
+        }
+        for retired in [7u8, 8] {
+            assert!(borsh::from_slice::<Prefix>(&[retired]).is_err());
         }
         let original = Address::new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[7; 32]);
         let encoded = borsh::to_vec(&original).unwrap();

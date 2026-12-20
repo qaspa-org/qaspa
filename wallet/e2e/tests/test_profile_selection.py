@@ -27,15 +27,17 @@ class ProfileSelectionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'pq-devnet-1|devnet|qaspa-dev1|--pq-devnet')
 
-    def test_explicit_t32_selection_binds_all_three_consumers(self):
-        result = self.selection('pq-t32-devnet-1')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, 'pq-t32-devnet-1|devnet-32|qaspa-t32d1|--pq-t32-devnet')
+    def test_retired_profiles_are_refused(self):
+        for profile in ('pq-t32-devnet-1', 'pq-testnet-1'):
+            with self.subTest(profile=profile):
+                result = self.selection(profile)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('unsupported wallet E2E profile', result.stderr)
 
     def test_explicit_public_selection_binds_all_three_consumers(self):
-        result = self.selection('pq-testnet-1')
+        result = self.selection('pq-testnet-2')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, 'pq-testnet-1|testnet-1|qaspa-test1|--pq-testnet')
+        self.assertEqual(result.stdout, 'pq-testnet-2|testnet-2|qaspa-test2|--pq-testnet')
 
     def test_unknown_profile_starts_neither_daemon_miner_nor_cli(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -44,13 +46,15 @@ class ProfileSelectionTests(unittest.TestCase):
             program = directory / 'must-not-run'
             program.write_text('#!/bin/sh\nprintf started > "$PROFILE_TEST_MARKER"\nexit 99\n')
             program.chmod(0o755)
-            env = dict(os.environ, WALLET_E2E_PROFILE='pq-unknown', PROFILE_TEST_MARKER=str(marker))
-            for variable in ('KASPAD_BIN', 'MINER_BIN', 'CLI_LINUX_BIN', 'OBSERVER_PYTHON'):
-                env[variable] = str(program)
-            result = subprocess.run(['bash', str(E2E / 'run.sh')], env=env, capture_output=True, text=True, timeout=10)
-            self.assertEqual(result.returncode, 2, result.stderr)
-            self.assertIn('unsupported wallet E2E profile', result.stderr)
-            self.assertFalse(marker.exists())
+            for profile in ('pq-unknown', 'pq-t32-devnet-1', 'pq-testnet-1'):
+                with self.subTest(profile=profile):
+                    env = dict(os.environ, WALLET_E2E_PROFILE=profile, PROFILE_TEST_MARKER=str(marker))
+                    for variable in ('KASPAD_BIN', 'MINER_BIN', 'CLI_LINUX_BIN', 'OBSERVER_PYTHON'):
+                        env[variable] = str(program)
+                    result = subprocess.run(['bash', str(E2E / 'run.sh')], env=env, capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn('unsupported wallet E2E profile', result.stderr)
+                    self.assertFalse(marker.exists())
 
 
 if __name__ == '__main__':

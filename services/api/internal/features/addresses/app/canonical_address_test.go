@@ -76,7 +76,7 @@ func TestCanonicalAddress_ConfiguredPQProfile(t *testing.T) {
 			Addresses []struct{ Address string } `json:"addresses"`
 		} `json:"profiles"`
 	}
-	if err := json.Unmarshal(raw, &vectors); err != nil || len(vectors.Profiles) != 3 {
+	if err := json.Unmarshal(raw, &vectors); err != nil || len(vectors.Profiles) != 2 {
 		t.Fatalf("profile vectors: %v", err)
 	}
 	for _, expected := range vectors.Profiles {

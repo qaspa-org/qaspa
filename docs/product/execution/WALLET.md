@@ -6,6 +6,8 @@
 **Active branch:** `mvp/wallet-recovery` (#58), base master. Original `mvp/wallet-storage` is merged; do not reopen or re-merge it.
 **Initial execution profile:** native Linux x86_64, controlled local/dev network and separate data directories. W selects and records the actual local filesystem/lock primitives within this profile; public launch and additional-platform support are outside this assignment.
 
+**Pre-Mainnet owner decision (13 December 2026):** [PQ root wallet plan](PQ_ROOT_WALLET_PLAN.md) describes the bounded native mnemonic-recovery increment. Existing Testnet qualification and historical acceptance below remain unchanged; no second writer or consensus work.
+
 ## Goal and authority
 
 Deliver the existing B wallet requirements in bounded changes: safe payment-key ownership first, ordinary sending next, then complete restoration and the real funded join.

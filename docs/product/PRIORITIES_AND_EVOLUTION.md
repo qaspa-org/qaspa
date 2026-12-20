@@ -15,7 +15,7 @@ This is the front door for deciding **what matters next, why, and what can wait*
 **Review responsibility:** the owner assigned cryptographic review to the assistant/internal reviewers on 12 December 2026. External-auditor availability is not a release dependency. The canonical [owner-assigned review mode](DECISION_REGISTER.md#1b-owner-assigned-cryptographic-review) preserves substantive review obligations and the distinction between review, tests and a security argument; it does not claim external certification.
 
 
-**Detailed implementation:** follow the [six-priority implementation plan](PRELAUNCH_IMPLEMENTATION_PLAN.md) for source paths, sequencing, scope limits, concrete decision proposals and closure evidence. The owner requested implementation and repeated internal review on 13 December 2026; T32 is the controlled state-commitment candidate, with public activation still dependent on actual qualification.
+**20 December 2026.** Follow the [six-priority plan](PRELAUNCH_IMPLEMENTATION_PLAN.md) for the MuHash Testnet candidate. T32 remains on a separate research branch. Evaluate QuHash for Mainnet after node integration and local qualification.
 
 ### Launch decisions to keep in view
 

@@ -34,19 +34,24 @@ not a version registry:
   source verification also checks the numeric owners in `FORMAT_SOURCES`. A readable file is not proof of safe
   old-writer continuation, wallet lifetime, or node/SQL downgrade compatibility.
 - PostgreSQL schema: newest goose migration in `services/api/db/migrations` (bundled as
-  `services/migrations/`), with the supported ranges of the indexer writer (`dbsession.require_schema`
-  min/max) and the API reader (`ready.go` `requiredSchemaVersion`..`knownSchemaVersion`); `verify` rejects a bundle
+  `services/migrations/`), with the supported ranges of the indexer writer (Rust `SCHEMA_VERSIONS` in
+  `services/indexer/rust/database/src/client.rs`) and the API reader (`ready.go` `requiredSchemaVersion`..`knownSchemaVersion`); `verify` rejects a bundle
   whose schema lies outside either range. This is local storage compatibility, separate from
   consensus/relay compatibility.
 - Lockfiles, PQ spec/corpus: digests in `source-inputs.sha256`.
-- Indexer, Socket.IO and this directory run from source: each is bundled as `git archive` of its tree at the
-  bundle commit, and `verify` recomputes the git tree id from the bundled files (no checkout needed), so a
-  consistently resealed edit is still rejected.
+- Indexer writer: the Rust executable `services/bin/qaspa-indexer` (nested workspace `services/indexer/rust`, its
+  own `Cargo.lock` and pinned toolchain), sealed by its sha256 like the other executables. It is the only writer any
+  bundle step starts; its readiness line is `Indexer writer ready: chain identity verified, indexing started.`
+- The indexer's read-only probes (preflight, `tests.live_check`), Socket.IO and this directory run from source: each
+  is bundled as `git archive` of its tree at the bundle commit, and `verify` recomputes the git tree id from the
+  bundled files (no checkout needed), so a consistently resealed edit is still rejected. The `services/indexer`
+  tree holds only those probes, their shared models and gRPC client, and the Rust writer's source (the Python writer
+  is deleted, I6.5).
 - Explorer: `services/explorer/build/` plus `package.json`/`package-lock.json` for `npm ci --omit=dev`; the
   build bakes `VITE_API_BASE=http://127.0.0.1:8080` and `VITE_SOCKET_URL=http://127.0.0.1:8081`
   (`build_env` of the explorer component).
 
-Contents (G9.4): `built-cli/{kaspad,kaspa-cli,miner-agent,stratum-bridge}`, `services/bin/api`,
+Contents (G9.4): `built-cli/{kaspad,kaspa-cli,miner-agent,stratum-bridge}`, `services/bin/{api,qaspa-indexer}`,
 `services/migrations/`, `services/explorer/`, `services/{indexer,socket,release-bundle}/` (sources),
 the identity files above. Install order, configuration, backup/restore and unsupported modes are in
 `RUNBOOK.md`; the manifest `limitations` list is the authoritative known-limitations list. A wallet that talks to
@@ -83,8 +88,13 @@ the trust anchor is the SHA-256 of `artifact-inputs.sha256`, printed by the buil
 
 ## Verify
 
+Installers start with RUNBOOK.md §1 `fetch`: `verify_bundle` checks the seal against the independently obtained
+value and every member against the seal before any Python of the bundle runs, then runs the bundled verifier. The
+first command below starts Python from the bundle itself, so it is only a recheck of an extraction that `fetch`
+already authenticated (RUNBOOK.md `verify`), never the first check of a downloaded bundle.
+
 ```bash
-python3 -I -B services/release-bundle/release.py verify --bundle B --expect-commit SHA   # installer, no checkout
+python3 -I -B services/release-bundle/release.py verify --bundle B --expect-commit SHA   # recheck after `fetch`
 python3 -I -B services/release-bundle/release.py verify --bundle B --repo .              # clean checkout of SHA
 ```
 
@@ -97,7 +107,7 @@ and source/rebuild evidence remain necessary. `--repo` additionally checks the c
 The older v1 predecessor is verified by its own previously sealed verifier. The existing update path first checks
 the candidate's trusted seal and closed file set, then invokes that candidate's verifier, so the v1-to-v2 rehearsal
 does not reinterpret or rewrite old manifests. This remains an old-pilot compatible Services update; the separate
-T32 and public Testnet profiles need their own identity and native qualification.
+Public Testnet profiles need their own identity and native qualification.
 
 ## Preflight
 
@@ -108,9 +118,11 @@ python3 -B services/release-bundle/preflight.py --bundle B --env services.env [-
 
 `--env` is a `KEY=VALUE` file with the existing variables (`ADDRESS_PROFILE`, `EXPECTED_GENESIS_HASH`,
 `KASPAD_HOST_n`, `KASPAD_RPC_ADDRESS`, `KASPAD_ENABLED`, `DATABASE_URL`/`SQL_URI`, ...); without it the process
-environment is used. A file holding database credentials must be mode 600. Live checks need the indexer
-requirements (run with the indexer's Python). Output is `PREFLIGHT=PASS`, `PREFLIGHT=FAILED` or, with
-`--static-only`, `PREFLIGHT=STATIC_OK` (live checks NOT RUN; never a readiness claim).
+environment is used. `DATABASE_URL` is required (the API reads only it); `SQL_URI`, if set, must be equal. A file
+holding database credentials must be mode 600. Live checks need the indexer requirements (run with the indexer's
+Python); the PostgreSQL session is read-only, and a read blocked by a lock or a slow server past 10 s fails.
+Output is `PREFLIGHT=PASS`, `PREFLIGHT=FAILED` or, with `--static-only`, `PREFLIGHT=STATIC_OK` (live checks NOT RUN;
+never a readiness claim).
 
 Documented topology: node P2P and the API/Socket/Explorer may listen publicly; node gRPC/wRPC and Stratum
 bind loopback or private addresses only; services reach the node over loopback/private addresses or a
@@ -121,6 +133,8 @@ non-development bundle. UTXO preallocation is always refused.
 ## Tests
 
 ```bash
+# optional, for the PostgreSQL cases (skipped without it): a disposable database whose name ends in _test, no query
+# string (its tables are dropped); needs psycopg2. Replace the placeholder values with your own before running.
+export PREFLIGHT_TEST_DATABASE_URL='postgresql://USER:PASSWORD@HOST:5432/NAME_test'
 python3 -B -m unittest discover -s services/release-bundle -p 'test_*.py' -v
-PREFLIGHT_TEST_DATABASE_URL=postgresql://... # optional disposable DB; needs psycopg2
 ```

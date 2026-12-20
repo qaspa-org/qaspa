@@ -32,7 +32,6 @@ pub fn effective_profile(params: &Params) -> Value {
         net,
         genesis,
         pq_chain_id,
-        utxo_commitment_scheme,
         timestamp_deviation_tolerance,
         max_difficulty_target,
         max_difficulty_target_f64,
@@ -62,7 +61,6 @@ pub fn effective_profile(params: &Params) -> Value {
     } = params;
     let chain = pq_chain_id.expect("PQ qualification must use an explicit profile");
     let profile = PqProfile::from_chain_id(&chain).expect("PQ qualification must use a known profile");
-    let state_descriptor = utxo_commitment_scheme.descriptor();
     let history = params.bps_history();
     let identity = json!({
         "profile_name": profile.name(),
@@ -138,13 +136,13 @@ pub fn effective_profile(params: &Params) -> Value {
             "source": "consensus/core/src/hashing/pq_payment.rs and crypto/mldsa/src/payment.rs"
         },
         "state_commitment": {
-            "scheme": state_descriptor.scheme, "serialized_version": Value::Null,
+            "scheme": "muhash3072-blake2b256", "serialized_version": Value::Null,
             "root_bytes": genesis.utxo_commitment.as_bytes().len(),
-            "digest_bytes": state_descriptor.digest_bytes, "record_codec": state_descriptor.record_codec,
+            "digest_bytes": 32, "record_codec": "outpoint-daa-amount-coinbase-script-v1",
             "codec": "consensus/core/src/muhash.rs::write_utxo",
             "codec_fields": ["txid32", "index_le32", "accepting_daa_le64", "amount_le64", "coinbase_u8",
                 "script_version_le16", "script_length_le64", "script_bytes"],
-            "selection": "immutable compiled profile; no per-header or peer-negotiated scheme selector"
+            "selection": "fixed MuHash commitment"
         },
         "hash_widths": {"header_id_bytes": Hash::default().as_bytes().len(), "transaction_id_bytes": Hash::default().as_bytes().len()},
         "integer_encoding": "atomic amounts, DAA/depth scores and nonces are decimal strings; limits/counts are JSON integers"

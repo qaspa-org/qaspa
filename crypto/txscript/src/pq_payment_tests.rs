@@ -62,7 +62,7 @@ fn compact_payment_uses_shared_codec_and_actual_multi_input_vm() {
             assert_eq!(entry.script_public_key.version(), PQ_SCRIPT_VERSION);
             assert_eq!(entry.script_public_key.script().len(), PQ_OUTPUT_SIZE);
             assert_eq!(ScriptClass::from_script(&entry.script_public_key), ScriptClass::PubKeyMLDSAHash);
-            for prefix in [Prefix::PqDevnet, Prefix::PqT32Devnet, Prefix::PqTestnet] {
+            for prefix in [Prefix::PqDevnet, Prefix::PqTestnet] {
                 let address = extract_script_pub_key_address(&entry.script_public_key, prefix).unwrap();
                 assert_eq!(address.version, Version::PubKeyMLDSAHash);
                 assert_eq!(address.prefix, prefix);

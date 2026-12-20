@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"time"
 
@@ -286,12 +287,13 @@ func (r *Repository) mapTransactionRow(
 	acceptingBlockBlueScore, blockTime pgtype.Int8,
 ) *domain.Transaction {
 	tx := &domain.Transaction{
-		TransactionID: txID,
-		Hash:          hash,
-		SubnetworkID:  subnetworkID,
-		Mass:          uint64(mass),
-		Payload:       string(payload),
-		IsAccepted:    isAccepted,
+		TransactionID:    txID,
+		Hash:             hash,
+		SubnetworkID:     subnetworkID,
+		Mass:             uint64(mass),
+		Payload:          hex.EncodeToString(payload),
+		PayloadAvailable: payload != nil,
+		IsAccepted:       isAccepted,
 	}
 
 	if acceptingBlockHash.Valid {

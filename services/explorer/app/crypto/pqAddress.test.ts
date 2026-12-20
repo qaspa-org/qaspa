@@ -36,8 +36,8 @@ describe("parsePQAddress (Core corpus pq-payment-v1-r1)", () => {
 describe("fixed PQ profile address vectors", () => {
   it("uses the independent reviewed profile corpus", () => {
     expect(profiles.revision).toBe("pq-address-profiles-v1-r1");
-    expect(profiles.profiles).toHaveLength(3);
-    expect(profiles.reject).toHaveLength(7);
+    expect(profiles.profiles).toHaveLength(2);
+    expect(profiles.reject).toHaveLength(9);
     for (const profile of profiles.profiles) {
       expect(profile.addresses).toHaveLength(3);
       for (const sample of profile.addresses) {

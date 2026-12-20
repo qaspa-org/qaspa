@@ -76,6 +76,7 @@ const SearchBox = (props: Props) => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (
         (event.key === "#" || event.key === "/" || event.key === "-") &&
+        inputFieldRef.current?.getClientRects().length &&
         document.activeElement !== inputFieldRef.current
       ) {
         event.preventDefault();
@@ -105,12 +106,12 @@ const SearchBox = (props: Props) => {
       }}
     >
       <Search
-        className="mx-2 w-5 fill-gray-500"
+        className="mx-1 w-5 shrink-0 fill-gray-500 sm:mx-2"
         onClick={() => {
           inputFieldRef.current?.focus();
         }}
       />
-      <form onSubmit={handleSubmit} className="grow">
+      <form onSubmit={handleSubmit} className="min-w-0 grow">
         <input
           type="text"
           ref={inputFieldRef}
@@ -124,7 +125,7 @@ const SearchBox = (props: Props) => {
         />
       </form>
       <div
-        className="ms-auto flex w-6 h-6 items-center justify-center rounded-sm bg-white dark:bg-slate-600 text-gray-500 dark:text-gray-400
+        className="ms-auto hidden w-6 h-6 items-center justify-center rounded-sm bg-white dark:bg-slate-600 text-gray-500 dark:text-gray-400 sm:flex
        group-focus-within:hidden group-active:hidden"
       >
         {invalidInput ? (

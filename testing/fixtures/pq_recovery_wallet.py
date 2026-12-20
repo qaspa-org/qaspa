@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test-only CLI join for T32 recovery; encrypted data stays in a private temporary directory."""
+"""Test-only CLI join for MuHash recovery; encrypted data stays in a private temporary directory."""
 import argparse
 import hashlib
 import json
@@ -14,7 +14,7 @@ import time
 from urllib.parse import urlsplit
 
 PASSWORD = "disposable-full-depth-wallet-only"
-ADDRESS = r"qaspa-t32d1[0-9a-z]+"
+ADDRESS = r"qaspa-dev1[0-9a-z]+"
 OPERATION = re.compile(
     r"^operation (?P<id>[0-9a-f]{16}-[0-9]+) (?P<state>.+?): "
     r"txid=(?P<txid>[0-9a-f]{64}) to=(?P<recipient>\S+) amount=(?P<amount>[0-9]+) "
@@ -56,7 +56,7 @@ def session(work, label, home, endpoint, commands):
             assert time.monotonic() < deadline, "receiver wRPC listener did not become ready"
             time.sleep(0.1)
     script = work / f"{label}.json"
-    script.write_text(json.dumps([["network devnet-32", "Setting network id"],
+    script.write_text(json.dumps([["network devnet", "Setting network id"],
                                  [f"connect {endpoint}", "Connected to"], *commands]))
     try:
         completed = subprocess.run(
@@ -113,7 +113,7 @@ def prepare(args):
     shutil.rmtree(origin)
     assert not origin.exists()
     return save(work, "prepare.json", {
-        "profile": "pq-t32-devnet-1", "network_id": "devnet-32", "payout": payout,
+        "profile": "pq-devnet-1", "network_id": "devnet", "payout": payout,
         "initial_backup_sha256": initial_hash, "initial_key_count": 5,
         "original_home_removed_before_reward": True, "wallet_format": wallet_format,
         "source": source, "source_tree": tree, "cli_sha256": digest(cli),

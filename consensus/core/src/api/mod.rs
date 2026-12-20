@@ -1,4 +1,5 @@
 use futures_util::future::BoxFuture;
+use kaspa_muhash::MuHash;
 use std::sync::Arc;
 
 use crate::{
@@ -24,7 +25,6 @@ use crate::{
         MutableTransaction, Transaction, TransactionId, TransactionIndexType, TransactionOutpoint, TransactionQueryResult,
         TransactionType, UtxoEntry,
     },
-    utxo::state_commitment::ImportedUtxoState,
 };
 use kaspa_hashes::Hash;
 
@@ -261,19 +261,15 @@ pub trait ConsensusApi: Send + Sync {
         unimplemented!()
     }
 
-    fn begin_pruning_point_utxo_import(&self, pruning_point: Hash) -> PruningImportResult<ImportedUtxoState> {
-        unimplemented!()
-    }
-
     fn append_imported_pruning_point_utxos(
         &self,
         utxoset_chunk: &[(TransactionOutpoint, UtxoEntry)],
-        current_state: &mut ImportedUtxoState,
+        current_multiset: &mut MuHash,
     ) -> PruningImportResult<()> {
         unimplemented!()
     }
 
-    fn import_pruning_point_utxo_set(&self, new_pruning_point: Hash, imported_state: ImportedUtxoState) -> PruningImportResult<()> {
+    fn import_pruning_point_utxo_set(&self, new_pruning_point: Hash, imported_utxo_multiset: MuHash) -> PruningImportResult<()> {
         unimplemented!()
     }
 

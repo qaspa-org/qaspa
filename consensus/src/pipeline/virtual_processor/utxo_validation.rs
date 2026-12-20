@@ -31,7 +31,6 @@ use kaspa_consensus_core::{
     muhash::MuHashExtensions,
     tx::{MutableTransaction, PopulatedTransaction, Transaction, TransactionId, ValidatedTransaction, VerifiableTransaction},
     utxo::{
-        state_commitment::{PreparedTreeUpdate, TreeRoot, prepare_update},
         utxo_diff::UtxoDiff,
         utxo_view::{UtxoView, UtxoViewComposition},
     },
@@ -80,7 +79,6 @@ pub(crate) mod crescendo {
 pub(super) struct UtxoProcessingContext<'a> {
     pub ghostdag_data: Refs<'a, GhostdagData>,
     pub multiset_hash: MuHash,
-    pub tree_update: Option<PreparedTreeUpdate>,
     pub mergeset_diff: UtxoDiff,
     pub accepted_tx_ids: Vec<TransactionId>,
     pub mergeset_acceptance_data: Vec<MergesetBlockAcceptanceData>,
@@ -89,16 +87,11 @@ pub(super) struct UtxoProcessingContext<'a> {
 }
 
 impl<'a> UtxoProcessingContext<'a> {
-    pub fn new(
-        ghostdag_data: Refs<'a, GhostdagData>,
-        selected_parent_multiset_hash: MuHash,
-        selected_parent_tree: Option<TreeRoot>,
-    ) -> Self {
+    pub fn new(ghostdag_data: Refs<'a, GhostdagData>, selected_parent_multiset_hash: MuHash) -> Self {
         let mergeset_size = ghostdag_data.mergeset_size();
         Self {
             ghostdag_data,
             multiset_hash: selected_parent_multiset_hash,
-            tree_update: selected_parent_tree.map(PreparedTreeUpdate::unchanged),
             mergeset_diff: UtxoDiff::default(),
             accepted_tx_ids: Vec::with_capacity(1), // We expect at least the selected parent coinbase tx
             mergeset_rewards: BlockHashMap::with_capacity(mergeset_size),
@@ -124,9 +117,7 @@ impl VirtualStateProcessor {
         let validated_coinbase = ValidatedTransaction::new_coinbase(&selected_parent_transactions[0]);
 
         ctx.mergeset_diff.add_transaction(&validated_coinbase, pov_daa_score).unwrap();
-        if ctx.tree_update.is_none() {
-            ctx.multiset_hash.add_transaction(&validated_coinbase, pov_daa_score);
-        }
+        ctx.multiset_hash.add_transaction(&validated_coinbase, pov_daa_score);
         let validated_coinbase_id = validated_coinbase.id();
         ctx.accepted_tx_ids.push(validated_coinbase_id);
 
@@ -147,16 +138,10 @@ impl VirtualStateProcessor {
             // No need to fully validate selected parent transactions since selected parent txs were already validated
             // as part of selected parent UTXO state verification with the exact same UTXO context.
             let validation_flags = if is_selected_parent { TxValidationFlags::SkipScriptChecks } else { TxValidationFlags::Full };
-            let validated_transactions = if ctx.tree_update.is_none() {
-                let (transactions, inner_multiset) =
-                    self.validate_transactions_with_muhash_in_parallel(&txs, &composed_view, pov_daa_score, validation_flags);
-                ctx.multiset_hash.combine(&inner_multiset);
-                transactions
-            } else {
-                self.validate_transactions_in_parallel(&txs, &composed_view, pov_daa_score, validation_flags)
-                    .into_iter()
-                    .collect::<SmallVec<[_; 2]>>()
-            };
+            let (validated_transactions, inner_multiset) =
+                self.validate_transactions_with_muhash_in_parallel(&txs, &composed_view, pov_daa_score, validation_flags);
+
+            ctx.multiset_hash.combine(&inner_multiset);
 
             let mut block_fee = 0u64;
             for (validated_tx, _) in validated_transactions.iter() {
@@ -185,14 +170,6 @@ impl VirtualStateProcessor {
                 BlockRewardData::new(coinbase_data.subsidy, block_fee, coinbase_data.miner_data.script_public_key),
             );
         }
-        if let Some(previous) = ctx.tree_update.take() {
-            // Spend admissibility and DAG acceptance remain the existing UTXO logic above.
-            // This derived tree follows that exact accepted full-record net diff.
-            ctx.tree_update = Some(
-                prepare_update(previous.root, &ctx.mergeset_diff, |hash| self.utxo_tree_store.node(hash))
-                    .expect("accepted UTXO transition must match its owned T32 parent"),
-            );
-        }
     }
 
     /// Verify that the current block fully respects its own UTXO view. We define a block as
@@ -209,10 +186,7 @@ impl VirtualStateProcessor {
         header: &Header,
     ) -> BlockProcessResult<()> {
         // Verify header UTXO commitment
-        let expected_commitment = match &ctx.tree_update {
-            Some(update) => update.root.commitment(),
-            None => ctx.multiset_hash.finalize(),
-        };
+        let expected_commitment = ctx.multiset_hash.finalize();
         if expected_commitment != header.utxo_commitment {
             return Err(BadUTXOCommitment(header.hash, header.utxo_commitment, expected_commitment));
         }

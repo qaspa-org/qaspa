@@ -152,7 +152,7 @@ jobs:
         run: |
           set -euo pipefail
           "$CLI_LINUX_BIN" --print-pq-wallet-format > wallet-evidence/wallet-format.json
-          for profile in pq-devnet pq-t32-devnet pq-testnet; do
+          for profile in pq-devnet pq-testnet; do
             "$KASPAD_BIN" "--$profile" --print-pq-profile --appdir="$RUNNER_TEMP/profile-readonly-$profile" > "wallet-evidence/$profile.json"
             test ! -e "$RUNNER_TEMP/profile-readonly-$profile"
           done
@@ -164,7 +164,7 @@ jobs:
           python - <<'PYCODE'
           import json, subprocess
           from pathlib import Path
-          for flag, profile in [('pq-devnet', 'pq-devnet-1'), ('pq-t32-devnet', 'pq-t32-devnet-1'), ('pq-testnet', 'pq-testnet-1')]:
+          for flag, profile in [('pq-devnet', 'pq-devnet-1'), ('pq-testnet', 'pq-testnet-2')]:
               actual = json.loads(Path(f'wallet-evidence/{flag}.json').read_text())
               reference = json.loads(subprocess.check_output(['python', 'testing/fixtures/pq_genesis_reference.py', '--profile', profile]))
               identity = actual['identity']
@@ -173,7 +173,7 @@ jobs:
               assert identity['genesis']['hash'] == reference['genesis_hash']
               assert identity['genesis']['spendable_outputs'] == 0
               assert not any(actual['build_features'].values())
-              expected_maturity = '1000' if profile == 'pq-testnet-1' else '10'
+              expected_maturity = '1000' if profile == 'pq-testnet-2' else '10'
               assert actual['timing_and_consensus']['coinbase_maturity_daa_score'] == expected_maturity
               assert actual['timing_and_consensus']['effective_bps_at_genesis'] == 10
           wallet = json.loads(Path('wallet-evidence/wallet-format.json').read_text())
@@ -181,7 +181,7 @@ jobs:
           assert wallet['format']['container_write'] == 0 and wallet['format']['payload_write'] == 3
           assert wallet['capacity']['max_inventory_keys'] == wallet['capacity']['max_payment_records'] == 2048
           PYCODE
-          sha256sum wallet-evidence/built-cli/* wallet-evidence/wallet-format.json wallet-evidence/pq-devnet.json wallet-evidence/pq-t32-devnet.json wallet-evidence/pq-testnet.json > wallet-evidence/compiled-inputs.sha256
+          sha256sum wallet-evidence/built-cli/* wallet-evidence/wallet-format.json wallet-evidence/pq-devnet.json wallet-evidence/pq-testnet.json > wallet-evidence/compiled-inputs.sha256
       - name: Build pinned predecessor CLI for real old-reader compatibility
         shell: bash
         run: |
@@ -216,28 +216,20 @@ jobs:
           set -euo pipefail
           wallet/e2e/run.sh 2>&1 | tee wallet-evidence/rehearsal.log
           grep -F '== PASS (transcript ' wallet-evidence/rehearsal.log
-      - name: T32 actual wallet pay, reopen and backup recovery
-        shell: bash
-        run: |
-          set -euo pipefail
-          WALLET_E2E_PROFILE=pq-t32-devnet-1 WALLET_E2E_OUTPUT_DIR="$GITHUB_WORKSPACE/wallet-evidence/t32" \
-            bash wallet/e2e/run.sh 2>&1 | tee wallet-evidence/t32-rehearsal.log
-          grep -F '== T32_WALLET_PASS:' wallet-evidence/t32-rehearsal.log
-          test -s wallet-evidence/t32/t32-wallet-receipt.json
       - name: Public candidate actual PoW, 1000-DAA wallet maturity and recovery
         shell: bash
         run: |
           set -euo pipefail
-          WALLET_E2E_PROFILE=pq-testnet-1 WALLET_E2E_OUTPUT_DIR="$GITHUB_WORKSPACE/wallet-evidence/pq-testnet" \
+          WALLET_E2E_PROFILE=pq-testnet-2 WALLET_E2E_OUTPUT_DIR="$GITHUB_WORKSPACE/wallet-evidence/pq-testnet" \
             bash wallet/e2e/run.sh 2>&1 | tee wallet-evidence/pq-testnet-rehearsal.log
           grep -F '== PQ_TESTNET_WALLET_PASS:' wallet-evidence/pq-testnet-rehearsal.log
           python - <<'PY'
           import json
           from pathlib import Path
           root = Path('wallet-evidence/pq-testnet')
-          receipt = json.loads((root / 't32-wallet-receipt.json').read_text())
+          receipt = json.loads((root / 'public-wallet-receipt.json').read_text())
           funding = json.loads((root / 'public-funding.json').read_text())
-          assert receipt['profile'] == 'pq-testnet-1' and receipt['network_id'] == 'testnet-1'
+          assert receipt['profile'] == 'pq-testnet-2' and receipt['network_id'] == 'testnet-2'
           assert receipt['coinbase_maturity_daa'] == funding['maturity_daa'] == 1000
           assert int(funding['mature_amount_sompi']) >= 2_000_000_000
           assert receipt['node_restart'] and receipt['stale_backup_restore_then_spend']
@@ -312,8 +304,6 @@ jobs:
             wallet-evidence/unit.log
             wallet-evidence/pq-payment.log
             wallet-evidence/rehearsal.log
-            wallet-evidence/t32-rehearsal.log
-            wallet-evidence/t32
             wallet-evidence/pq-testnet-rehearsal.log
             wallet-evidence/pq-testnet
             wallet-evidence/capacity-continuation.log
@@ -321,7 +311,6 @@ jobs:
             wallet-evidence/capacity-measurements.jsonl
             wallet-evidence/wallet-format.json
             wallet-evidence/pq-devnet.json
-            wallet-evidence/pq-t32-devnet.json
             wallet-evidence/pq-testnet.json
             wallet-evidence/compiled-inputs.sha256
             wallet-evidence/profile-refused.log

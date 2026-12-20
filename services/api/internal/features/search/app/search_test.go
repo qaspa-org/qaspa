@@ -427,12 +427,12 @@ func TestSearchUseCase_ConfiguredPQProfile(t *testing.T) {
 	require.NoError(t, err)
 	var vectors struct {
 		Profiles []struct {
-			Name      string `json:"profile"`
+			Name      string                     `json:"profile"`
 			Addresses []struct{ Address string } `json:"addresses"`
 		} `json:"profiles"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &vectors))
-	require.Len(t, vectors.Profiles, 3)
+	require.Len(t, vectors.Profiles, 2)
 	for _, expected := range vectors.Profiles {
 		for _, sample := range vectors.Profiles {
 			require.Len(t, sample.Addresses, 3)
@@ -461,7 +461,7 @@ func TestSearchUseCase_ConfiguredPQProfile(t *testing.T) {
 		}
 	}
 	// A future public proposal cannot be enabled by passing an arbitrary name.
-	uc := app.NewSearchUseCase(nil, nil, nil, "pq-testnet-2")
+	uc := app.NewSearchUseCase(nil, nil, nil, "pq-testnet-3")
 	_, err = uc.Execute(context.Background(), app.SearchInput{Query: vectors.Profiles[0].Addresses[0].Address})
 	assert.ErrorIs(t, err, domain.ErrInvalidQueryFormat)
 }

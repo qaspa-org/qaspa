@@ -18,6 +18,7 @@ analyzer-target
 testing/integration/perflogs*
 Servers.toml
 release
+!/operator/release/
 package-sizes.js
 .clinerules/byterover-rules.md
 .kilocode/rules/byterover-rules.md
@@ -57,5 +58,6 @@ rustbridge_*.log
 **/*.log
 **/*.pyc
 /services/api/api
+/services/api/cmd/api/api
 /services/api/bin/
 !services/**/pubspec.lock

@@ -1332,7 +1332,7 @@ mod tests {
         use kaspa_consensus_core::{Hash, config::params::PqProfile};
         use kaspa_rpc_core::GetServerInfoResponse;
         use prost::Message;
-        for profile in [PqProfile::Devnet1, PqProfile::T32Devnet1, PqProfile::Testnet1] {
+        for profile in [PqProfile::Devnet1, PqProfile::Testnet2] {
             let params = profile.params();
             let chain = Hash::from_bytes(params.pq_chain_id.unwrap());
             let genesis = params.genesis.hash;

@@ -18,11 +18,11 @@ use crate::config::Config;
 
 #[derive(Debug, thiserror::Error)]
 #[error("PQ mining RPC identity verification failed: {0}")]
-struct IdentityMismatch(kaspa_rpc_core::RpcError);
+pub(crate) struct IdentityMismatch(kaspa_rpc_core::RpcError);
 
 /// Each transport is verified before it can supply work. `connect` deliberately
 /// disables transparent reconnect, which would otherwise bypass this check.
-async fn connect_verified(url: &str, payout: &Address) -> anyhow::Result<GrpcClient> {
+pub(crate) async fn connect_verified(url: &str, payout: &Address) -> anyhow::Result<GrpcClient> {
     let client = GrpcClient::connect(url.to_owned()).await?;
     let server_info = match client.get_server_info().await {
         Ok(info) => info,
@@ -319,7 +319,8 @@ mod tests {
     use tokio::time::timeout;
 
     async fn wait_for_blocks(miner: &Miner, rpc: &GrpcClient, minimum: u64, previous_daa: u64) {
-        timeout(Duration::from_secs(20), async {
+        // Allow the unchanged Testnet2 target to be solved on slower CI hosts.
+        timeout(Duration::from_secs(120), async {
             loop {
                 if miner.stats.blocks_found.load(Ordering::Acquire) >= minimum
                     && rpc.get_block_dag_info().await.unwrap().virtual_daa_score > previous_daa
@@ -343,10 +344,10 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn pq_t32_solo_miner_reconnects_and_refuses_wrong_identity() {
-        let mut scenario = Box::pin(run_lifecycle(PqProfile::T32Devnet1));
-        let completed = timeout(Duration::from_secs(90), scenario.as_mut()).await;
-        assert!(completed.is_ok(), "T32 solo miner lifecycle exceeded its bounded budget");
+    async fn pq_testnet_solo_miner_reconnects_and_refuses_wrong_identity() {
+        let mut scenario = Box::pin(run_lifecycle(PqProfile::Testnet2));
+        let completed = timeout(Duration::from_secs(300), scenario.as_mut()).await;
+        assert!(completed.is_ok(), "Testnet solo miner lifecycle exceeded its bounded budget");
     }
 
     async fn run_lifecycle(profile: PqProfile) {
@@ -354,8 +355,7 @@ mod tests {
         assert!(!profile.params().skip_proof_of_work);
         let args = Args {
             pq_devnet: profile == PqProfile::Devnet1,
-            pq_t32_devnet: profile == PqProfile::T32Devnet1,
-            pq_testnet: profile == PqProfile::Testnet1,
+            pq_testnet: profile == PqProfile::Testnet2,
             enable_unsynced_mining: true,
             disable_dns_seeding: true,
             disable_upnp: true,
@@ -377,6 +377,7 @@ mod tests {
             threads: 1,
             target_bps: Some(20.0),
             extra_data: "pq-miner-reconnect-test".into(),
+            bridge_node_oracle: None,
             stats_host: std::net::Ipv4Addr::LOCALHOST.into(),
             stats_port: 0,
         };
@@ -413,7 +414,6 @@ mod tests {
 
         let mut replacement_args = node.args.read().clone();
         replacement_args.pq_devnet = profile != PqProfile::Devnet1;
-        replacement_args.pq_t32_devnet = false;
         replacement_args.pq_testnet = false;
         replacement_args.devnet = profile == PqProfile::Devnet1;
         rpc.disconnect().await.unwrap();

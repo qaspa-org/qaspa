@@ -4,11 +4,7 @@ mod utxo_set_override_inner {
 
     use itertools::Itertools;
     use kaspa_consensus_core::{
-        api::ConsensusApi,
-        config::Config,
-        header::Header,
-        muhash::MuHashExtensions,
-        utxo::{state_commitment::StateCommitmentScheme, utxo_collection::UtxoCollection},
+        api::ConsensusApi, config::Config, header::Header, muhash::MuHashExtensions, utxo::utxo_collection::UtxoCollection,
     };
     use kaspa_hashes::Hash;
     use kaspa_muhash::MuHash;
@@ -16,11 +12,6 @@ mod utxo_set_override_inner {
     use crate::consensus::Consensus;
 
     pub fn set_genesis_utxo_commitment_from_config(config: &mut Config) {
-        assert_eq!(
-            config.utxo_commitment_scheme,
-            StateCommitmentScheme::MuHash,
-            "T32 controlled genesis does not permit preallocation"
-        );
         let mut genesis_multiset = MuHash::new();
         for (outpoint, entry) in config.initial_utxo_set.iter() {
             genesis_multiset.add_utxo(outpoint, entry);
@@ -33,8 +24,7 @@ mod utxo_set_override_inner {
 
     pub fn set_initial_utxo_set(initial_utxo_set: &UtxoCollection, consensus: Arc<Consensus>, genesis_hash: Hash) {
         let utxo_slice = &initial_utxo_set.iter().map(|(op, entry)| (*op, entry.clone())).collect_vec()[..];
-        let mut genesis_multiset = consensus.begin_pruning_point_utxo_import(genesis_hash).unwrap();
-        assert_eq!(genesis_multiset.scheme(), StateCommitmentScheme::MuHash, "T32 controlled genesis does not permit preallocation");
+        let mut genesis_multiset = MuHash::new();
         consensus.append_imported_pruning_point_utxos(utxo_slice, &mut genesis_multiset).unwrap();
         consensus.import_pruning_point_utxo_set(genesis_hash, genesis_multiset).unwrap();
     }

@@ -1079,7 +1079,7 @@ mod identity_tests {
     #[test]
     fn known_profiles_cannot_reuse_another_identity_binding() {
         use kaspa_consensus_core::config::params::PqProfile;
-        let profiles = [PqProfile::Devnet1, PqProfile::T32Devnet1, PqProfile::Testnet1];
+        let profiles = [PqProfile::Devnet1, PqProfile::Testnet2];
         for profile in profiles {
             let params = profile.params();
             let identity =

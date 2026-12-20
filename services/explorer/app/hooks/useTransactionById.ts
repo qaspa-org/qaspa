@@ -30,7 +30,8 @@ export interface TransactionData {
   transaction_id: string;
   hash: string;
   mass: string;
-  payload: string;
+  payload: string; // lowercase hex
+  payload_available?: boolean; // absent on older APIs: not verified
   block_hash: string[];
   block_time: number;
   is_accepted: boolean;

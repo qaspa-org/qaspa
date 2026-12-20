@@ -1,25 +1,19 @@
 import KasLink from "./KasLink";
-import PageTable from "./PageTable";
-import { api } from "./api/http";
 import { Amount } from "./components/Amount";
-import { AcceptanceTag, IndexTag, TxKindTag } from "./components/Tag";
-import SearchBox from "./header/SearchBox";
+import { ExplorerGraphPreview, ExplorerLatestTransactions, useExplorerDag } from "./components/ExplorerLive";
 import { useBlocks } from "./hooks/useBlocks";
 import { useHashrate } from "./hooks/useHashrate";
 import { useIncomingBlocks } from "./hooks/useIncomingBlocks";
 import { useIndexState } from "./hooks/useIndexState";
-import type { TransactionData } from "./hooks/useTransactionById";
 import Card from "./layout/Card";
-import { balanceLabel, REFRESHING_TEXT } from "./utils/indexState";
-import { knownProfile, networkKind, txKind } from "./utils/qaspa";
-import { parseSompi } from "./utils/sompi";
-import { useQuery } from "@tanstack/react-query";
-import dayjs from "dayjs";
-import relativeTime from "dayjs/plugin/relativeTime";
+import { balanceLabel } from "./utils/indexState";
+import { useRetainedSupply } from "./hooks/useRetainedSupply";
+import { knownProfile } from "./utils/qaspa";
+import { reconcileMiningPayout, type RetainedPayout } from "./utils/miningPayout";
+import { selectLatestBlocks } from "./utils/latestBlocks";
 import numeral from "numeral";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-dayjs.extend(relativeTime);
 
 const Unavailable = ({ why }: { why: string }) => (
   <span className="text-gray-500 dark:text-gray-400" title={why}>
@@ -31,56 +25,55 @@ const count = (n: number | undefined, why: string) =>
 
 /** Every number here comes from the API or the node (via /ready); what is not reported is shown as unavailable. */
 const Dashboard = () => {
-  const [search, setSearch] = useState("");
   const { state, ready, current } = useIndexState();
-  const { data: blocks } = useBlocks(6);
+  const { data: blocks } = useBlocks(8);
   const { data: hashrate } = useHashrate();
   const { blocksPerSecond } = useIncomingBlocks();
   const coverage = ready?.coverage;
   const name = coverage?.network_name;
   const profile = knownProfile(coverage);
-  // The indexed supply is the sum of indexed unspent outputs: shown only when a balance would be verified too, and
-  // only once it was answered after /ready reported its current cursor.
-  const fundsClaim = state === "ready" && balanceLabel(state, ready, 1n, true) === null;
-  const { data: supply } = useQuery({
-    queryKey: ["coinSupply"],
-    queryFn: async () => (await api.get("/info/coinsupply")).data as { circulatingSompi: string },
-    enabled: fundsClaim,
-  });
-  const supplyVerified = fundsClaim && current(["coinSupply"]);
-  const newest = (blocks ?? []).slice(0, 4).map((b) => b.hash);
-  const { data: latestTxs } = useQuery({
-    queryKey: ["transactions", "latest", newest],
-    enabled: newest.length > 0,
-    queryFn: async () => {
-      const ids = await Promise.all(
-        newest.map(async (h) => (await api.get(`/blocks/${h}`)).data.verboseData.transactionIds as string[]),
-      );
-      const { data } = await api.post(
-        "/transactions/search",
-        { transactionIds: [...new Set(ids.flat())].slice(0, 8) },
-        { params: { resolve_previous_outpoints: "light" } },
-      );
-      return data as TransactionData[];
-    },
-  });
+  // Scope retained data to a verified chain identity; never carry it across a network switch.
+  const identity = coverage?.history_from_genesis && coverage.history_start_hash && name && ready?.checks.chain === "ok"
+    ? `${name}:${coverage.history_start_hash}`
+    : undefined;
+  const fundsClaim = !!identity && state === "ready" && balanceLabel(state, ready, 1n, true) === null;
+  const allowRetained = fundsClaim || (!!identity && (state === "stale" || state === "node_unavailable" || state === "unavailable"));
+  const supply = useRetainedSupply(identity, fundsClaim, allowRetained, current);
+  const dag = useExplorerDag(identity && profile ? coverage?.history_start_hash : undefined);
+  const payoutRows = dag.snapshot?.transactions;
+  const [lastPayout, setLastPayout] = useState<RetainedPayout | null>(null);
+  useEffect(() => {
+    setLastPayout(previous => reconcileMiningPayout(identity, previous, payoutRows));
+  }, [identity, payoutRows]);
+  const payout = reconcileMiningPayout(identity, lastPayout, payoutRows)?.sompi;
+  const graphBlocks = selectLatestBlocks(dag.graph?.blocks, dag.snapshot?.blocks, blocks);
+  const liveRows = graphBlocks.slice(0, 8);
+  const indexedByHash = new Map((blocks ?? []).map(block => [block.hash, block]));
+  const [newBlocks, setNewBlocks] = useState<Set<string>>(new Set());
+  const previousBlocks = useRef<Set<string> | null>(null);
+  const blockTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const blockIds = liveRows.map(block => block.hash).join(",");
+  useEffect(() => {
+    if (!blockIds) return;
+    const ids = new Set(blockIds.split(","));
+    const added = previousBlocks.current ? [...ids].filter(id => !previousBlocks.current!.has(id)) : [];
+    previousBlocks.current = ids;
+    if (!added.length) return;
+    setNewBlocks(old => new Set([...old, ...added]));
+    for (const id of added) {
+      clearTimeout(blockTimers.current.get(id));
+      blockTimers.current.set(id, setTimeout(() => {
+        blockTimers.current.delete(id);
+        setNewBlocks(old => { const next = new Set(old); next.delete(id); return next; });
+      }, 1000));
+    }
+  }, [blockIds]);
+  useEffect(() => { const timers = blockTimers.current; return () => { for (const timer of timers.values()) clearTimeout(timer); timers.clear(); }; }, []);
 
   return (
     <>
-      <div className="flex w-full flex-col gap-y-4 rounded-4xl bg-white px-4 py-8 sm:px-8 md:px-14 md:py-12 dark:bg-slate-800">
-        <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-3xl lg:text-[44px] dark:text-gray-100">Qaspa Explorer</h1>
-          <IndexTag state={state} />
-        </div>
-        <span className="text-lg text-gray-600 dark:text-gray-300" data-testid="network-identity">
-          {name
-            ? `Qaspa ${networkKind(name)} · ${profile?.profile ?? `node network ${name}`}`
-            : "Network not reported yet"}
-        </span>
-        <SearchBox value={search} onChange={setSearch} className="w-full py-3" />
-      </div>
-
-      <div className="grid w-full grid-cols-2 gap-2 rounded-4xl bg-white p-4 sm:p-8 lg:grid-cols-4 dark:bg-slate-800">
+      <h1 className="sr-only">Qaspa Explorer</h1>
+      <div className="grid w-full grid-cols-1 gap-2 p-4 sm:grid-cols-2 sm:p-8 lg:grid-cols-4">
         <Card
           title="Node DAA score"
           value={count(coverage?.node_virtual_daa_score, "The API has no verified node connection.")}
@@ -120,52 +113,48 @@ const Dashboard = () => {
           subtext={profile ? `${profile.profile} consensus parameter` : "unknown profile"}
         />
         <Card
-          title="Block reward"
-          value={<Unavailable why="The API does not report the current reward of this network." />}
-          subtext="not reported by the API"
+          title="Latest mining payout"
+          value={payout != null ? <Amount sompi={BigInt(payout)} /> : <Unavailable why="No accepted indexed mining payout observed yet." />}
+          subtext="last accepted coinbase payout; may include merged rewards and fees"
         />
         <Card
           title="Indexed supply"
           value={
-            supplyVerified && supply ? (
-              <Amount sompi={parseSompi(supply.circulatingSompi)} testId="indexed-supply" />
+            supply.value !== undefined ? (
+              <>
+                <Amount sompi={supply.value} testId="indexed-supply" />
+                <span data-testid="indexed-supply-state" data-state={supply.current ? "current" : "retained"} className="block text-xs text-gray-500 dark:text-gray-400">
+                  {supply.current ? "Verified at current checkpoint" : "Last verified · updating"}
+                </span>
+              </>
             ) : (
-              <Unavailable why={fundsClaim ? REFRESHING_TEXT : "Shown only when the index is complete and current."} />
+              <Unavailable why="Shown only after the index verifies current funds." />
             )
           }
           subtext="sum of indexed unspent outputs"
         />
       </div>
 
+      <ExplorerGraphPreview state={dag}/>
       <div className="grid w-full grid-cols-1 gap-2 xl:grid-cols-2">
-        <div className="rounded-4xl bg-white p-4 sm:p-8 dark:bg-slate-800">
-          <h2 className="mb-2 text-xl">Latest blocks</h2>
-          <PageTable
-            className="w-full"
-            headers={["Block", "Blue score", "Txs", "Time"]}
-            rowKeys={(blocks ?? []).map((b) => b.hash)}
-            rows={(blocks ?? []).map((b) => [
-              <KasLink linkType="block" link shorten mono to={b.hash} />,
-              numeral(b.blueScore).format("0,0"),
-              b.txCount,
-              dayjs(Number(b.timestamp)).fromNow(),
-            ])}
-          />
+        <div className="qaspa-explorer-live min-w-0">
+          <section className="qaspa-live-txs qaspa-live-blocks" aria-label="Latest blocks">
+            <div className="qaspa-live-txs__header"><h2>Latest blocks</h2></div>
+            <div className="qaspa-live-txs__scroll"><table>
+              <thead><tr><th scope="col">Block</th><th scope="col">Blue score</th><th scope="col">Txs</th><th scope="col">Time (UTC)</th></tr></thead>
+              <tbody>{liveRows.map(block => {
+                const indexed = indexedByHash.get(block.hash);
+                return <tr key={block.hash} data-block-id={block.hash} className={newBlocks.has(block.hash) ? "qaspa-live-txs__new" : undefined}>
+                  <td title={block.hash}><KasLink linkType="block" link shorten mono to={block.hash}/></td>
+                  <td>{indexed ? numeral(indexed.blueScore).format("0,0") : block.blueScore !== undefined ? block.blueScore.replace(/\B(?=(\d{3})+(?!\d))/g, ",") : "—"}</td>
+                  <td>{indexed?.txCount ?? block.txCount ?? "—"}</td>
+                  <td><time dateTime={new Date(Number(block.timestampMs)).toISOString()}>{new Date(Number(block.timestampMs)).toISOString().slice(11,19)}</time></td>
+                </tr>;
+              })}</tbody>
+            </table></div>
+          </section>
         </div>
-        <div className="rounded-4xl bg-white p-4 sm:p-8 dark:bg-slate-800">
-          <h2 className="mb-2 text-xl">Latest transactions</h2>
-          <PageTable
-            className="w-full"
-            headers={["Transaction", "Type", "Amount", "Status"]}
-            rowKeys={(latestTxs ?? []).map((t) => t.transaction_id)}
-            rows={(latestTxs ?? []).map((t) => [
-              <KasLink linkType="transaction" link shorten mono to={t.transaction_id} />,
-              <TxKindTag kind={txKind(t)} />,
-              <Amount sompi={(t.outputs ?? []).reduce((s, o) => s + parseSompi(o.amount), 0n)} />,
-              <AcceptanceTag accepted={t.is_accepted} />,
-            ])}
-          />
-        </div>
+        <ExplorerLatestTransactions state={dag} identity={identity}/>
       </div>
     </>
   );

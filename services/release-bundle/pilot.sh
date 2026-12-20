@@ -11,8 +11,9 @@
 #                                (exit 0 only when every service runs and /ready is ready)
 #   pilot.sh logs [NAME] [LINES] the tail of one service log, or of every log
 #   pilot.sh reset INSTANCE      services only: typed confirmation, pg_dump + diagnostics, then an empty service
-#                                database (schema and cursor gone), only while no other session (and no indexer of
-#                                any installation) uses that database. Never touches nodes, wallets or backups.
+#                                database (schema and cursor gone), only while no indexer of any installation holds
+#                                its writer lock and no other session is connected when checked (a sample, not an
+#                                admission lock; PILOT.md §4). Never touches nodes, wallets or backups.
 #
 # Requires QASPA_HOME (RUNBOOK.md layout: verified bundle, venvs, services.env) and $QASPA_HOME/pilot.env.
 set -euo pipefail
@@ -55,7 +56,7 @@ stamp() { date -u +%Y%m%dT%H%M%SZ; }
 # empties only the database it showed in its confirmation.
 DB_TARGET_SQL="current_database() || ' (oid ' || (SELECT oid FROM pg_database WHERE datname = current_database())
     || ') on ' || coalesce(host(inet_server_addr()), 'local socket') || ':' || coalesce(inet_server_port()::text, '-')"
-# services/indexer/dbsession.py WRITER_LOCK_ID (0x7161737061_00): every running indexer holds it on its database
+# services/indexer/rust/database/src/client.rs WRITER_LOCK_ID (0x7161737061_00): every running indexer holds it on its database
 WRITER_LOCK_ID=124663362511104
 # Goose lock.DefaultLockID, acquired by each api migrate session (services/api/cmd/api/migrate.go).
 MIGRATION_LOCK_ID=4097083626
@@ -124,13 +125,16 @@ cmd_configure() {
 }
 
 # caught_up SECONDS PID: the indexer stored a cursor on node 1's chain within the /ready lag bound of node 1's virtual;
-# fails at once when the indexer process PID exits
+# fails at once when the indexer process PID exits. SECONDS is a hard deadline for the whole probe: a database read
+# blocked on a lock or a stuck RPC is ended by SIGALRM (default action), so start never holds the lifecycle lock longer.
 caught_up() {
     indexer_py - "$1" "${READY_MAX_DAA_LAG:-600}" "$2" <<'PY'
-import os, sys, time
+import os, signal, sys, time
+timeout, bound, pid = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+signal.signal(signal.SIGALRM, signal.SIG_DFL)
+signal.alarm(max(timeout, 1))
 from helper import KeyValueStore
 from tests.live_check import rpc
-timeout, bound, pid = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
 deadline, last = time.monotonic() + timeout, None
 while time.monotonic() < deadline:
     if not os.path.exists(f"/proc/{pid}"):
@@ -169,11 +173,12 @@ indexer_failed() {
     die "indexer $2: the process exited; see the log above (database, schema or node identity)"
 }
 
-# indexer_ready LOG-OFFSET SECONDS: the identity check passed ("Indexer loop ready."), or fail at once on process exit
+# indexer_ready LOG-OFFSET SECONDS: the identity check passed (the writer's READY marker,
+# services/indexer/rust/indexer/src/markers.rs), or fail at once on process exit
 indexer_ready() {
     local i
     for i in $(seq "$2"); do
-        grep -q 'Indexer loop ready\.' < <(tail -c +$(($1 + 1)) "$LOGS/indexer.log") && return 0
+        grep -qF 'Indexer writer ready: chain identity verified, indexing started.' < <(tail -c +$(($1 + 1)) "$LOGS/indexer.log") && return 0
         running indexer || indexer_failed "$1" "exited during startup"
         sleep 1
     done
@@ -199,10 +204,10 @@ cmd_start() {
         echo "indexer already running (pid $(cat "$RUN/indexer.pid"))"
     else
         offset=$(stat -c %s "$LOGS/indexer.log" 2>/dev/null || echo 0)
-        start_service indexer "$B/services/indexer" "$PY_INDEXER" main.py
+        start_service indexer "$B/services/indexer" "$B/services/bin/qaspa-indexer" --log-no-color
         # The indexer uses only a synced node: its newest block (sink) must be recent (< ~10 min). On a pilot whose
         # miner has been stopped longer than that it waits ("lagging") until mining resumes.
-        # "Indexer loop ready." follows the identity check: Genesis on a fresh index, the stored chain on resume.
+        # The READY marker follows the identity check: Genesis on a fresh index, the stored chain on resume.
         indexer_ready "$offset" "${PILOT_INDEXER_START_SECONDS:-300}"
     fi
     caught_up "${PILOT_CATCHUP_SECONDS:-1800}" "$(cat "$RUN/indexer.pid")" || indexer_failed "${offset:-0}" "not caught up"

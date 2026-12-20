@@ -93,7 +93,7 @@ func TestParsePQAddress_KnownProfileVectors(t *testing.T) {
 	if err := json.Unmarshal(raw, &vectors); err != nil {
 		t.Fatal(err)
 	}
-	if vectors.Revision != "pq-address-profiles-v1-r1" || len(vectors.Profiles) != 3 || len(vectors.Reject) != 7 {
+	if vectors.Revision != "pq-address-profiles-v1-r1" || len(vectors.Profiles) != 2 || len(vectors.Reject) != 9 {
 		t.Fatal("unexpected known-profile vectors")
 	}
 	for _, profile := range vectors.Profiles {
@@ -128,7 +128,7 @@ func TestParsePQAddress_KnownProfileVectors(t *testing.T) {
 			if canonical, _, err := ParsePQAddressForProfile(sample.Address, ""); err != nil || canonical != sample.Address {
 				t.Fatalf("generic codec changed for %s: %v", sample.Address, err)
 			}
-			if _, _, err := ParsePQAddressForProfile(sample.Address, "pq-testnet-2"); !errors.Is(err, ErrInvalidPQAddress) {
+			if _, _, err := ParsePQAddressForProfile(sample.Address, "pq-testnet-3"); !errors.Is(err, ErrInvalidPQAddress) {
 				t.Fatalf("unsupported future profile accepted %s", sample.Address)
 			}
 		}
@@ -141,7 +141,7 @@ func TestParsePQAddress_KnownProfileVectors(t *testing.T) {
 }
 
 func TestKnownPQProfile_RejectsUnknownNames(t *testing.T) {
-	for _, name := range []string{"", "pq-testnet-2", "pq-devnet-2", "PQ-DEVNET-1"} {
+	for _, name := range []string{"", "pq-testnet-3", "pq-devnet-2", "PQ-DEVNET-1"} {
 		if _, _, known := KnownPQProfile(name); known {
 			t.Fatalf("unexpected known profile %q", name)
 		}

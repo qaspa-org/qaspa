@@ -6,14 +6,12 @@ import { LogoMark } from "../../../site-identity/interface/components/logo-mark"
 const footerResourceLinks = [
   { href: "#protocol", label: "Protocol" },
   { href: "#ownership", label: "Ownership" },
-  { href: "#evidence", label: "Evidence" },
   { href: "#faq", label: "FAQ" },
 ] as const;
 
 const footerLegalLinks = [
   { href: `${docsUrl}/STATUS.md`, label: "Engineering status" },
   { href: `${docsUrl}/LAUNCH_READINESS_CHECKLIST.md`, label: "Release readiness" },
-  { href: researchUrl, label: "Research library" },
   { href: `${repoUrl}/blob/master/LICENSE`, label: "License" },
 ] as const;
 
@@ -43,7 +41,7 @@ export function SiteFooter(): React.ReactElement {
             </p>
             <div className="mt-6 grid gap-3 sm:grid-cols-2">
               <a
-                className="group inline-flex min-h-12 min-w-0 items-center gap-3 rounded-lg border border-cyan-200/10 bg-white/[0.03] px-4 text-cyan-50 transition hover:border-cyan-200/30 hover:bg-cyan-200/[0.07]"
+                className="qaspa-action group min-w-0"
                 href={repoUrl}
                 rel="noreferrer noopener"
                 target="_blank"
@@ -52,7 +50,7 @@ export function SiteFooter(): React.ReactElement {
                 <span className="truncate">GitHub repository</span>
               </a>
               <a
-                className="group inline-flex min-h-12 min-w-0 items-center gap-3 rounded-lg border border-cyan-200/10 bg-white/[0.03] px-4 text-cyan-50 transition hover:border-cyan-200/30 hover:bg-cyan-200/[0.07]"
+                className="qaspa-action group min-w-0"
                 href={researchUrl}
               >
                 <BookOpen

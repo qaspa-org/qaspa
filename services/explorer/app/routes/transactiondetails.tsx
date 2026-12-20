@@ -207,11 +207,15 @@ export default function TransactionDetails({ loaderData }: Route.ComponentProps)
             <Field name="Compute mass" info="The mass the fee is computed from.">
               {transaction.mass}
             </Field>
-            {transaction.payload && (
-              <Field name="Payload" info="Miner data in a coinbase transaction.">
-                <Bytes hex={transaction.payload} />
-              </Field>
-            )}
+            <Field name="Payload" info={coinbase ? "Miner data in a coinbase transaction." : "Opaque transaction data, not executable code."}>
+              <span data-testid="transaction-payload">
+                {transaction.payload_available !== true
+                  ? "Not indexed"
+                  : transaction.payload
+                    ? <Bytes hex={transaction.payload} />
+                    : "Empty"}
+              </span>
+            </Field>
             {inputs.map((input, i) => (
               <Field
                 key={`in-${i}`}

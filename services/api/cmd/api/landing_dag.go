@@ -23,7 +23,8 @@ const (
 	landingWindow = 64
 	landingParentLimit = 64
 	landingRefresh = 200 * time.Millisecond
-	landingCountRefresh = 5 * time.Second
+	landingCountRefresh = 3 * time.Second
+	landingMetricsRefresh = 5 * time.Second
 )
 
 var dagHashPattern = regexp.MustCompile("^[a-f0-9]{64}$")
@@ -109,7 +110,16 @@ func (c *landingCache) get() (*landingSnapshot, bool) {
 
 type readinessProbe func(context.Context) (readiness, int)
 
-type landingMetricReader func(context.Context) (uint64, error)
+// landingMetricReader samples a node metric after verifying that the node serves `network`, the network the index is
+// bound to.
+type landingMetricReader func(ctx context.Context, network string) (uint64, error)
+
+// boundNetwork is the node network name the index is bound to (vars.network_name, verified by the indexer against
+// the node and its trusted profile). The landing projection follows that binding rather than a pinned profile.
+func boundNetwork(observation readiness) string {
+	network, _ := observation.Coverage["network_name"].(string)
+	return network
+}
 
 func verifiedFunds(observation readiness) bool {
 	caps, ok := observation.Coverage["history_capabilities"].(map[string]any)
@@ -123,27 +133,60 @@ func sampledBPS(previous, next uint64, elapsed time.Duration) *float64 {
 	return &value
 }
 
+// indexedRate smooths batch commits without treating unseen node blocks as indexed.
+// It is owned by the landing cache's mutex and reset on source/coverage changes.
+type indexedRateSample struct { at time.Time; count uint64 }
+type indexedRate struct { epoch uint64; samples []indexedRateSample }
+func (r *indexedRate) reset() { r.epoch = 0; r.samples = nil }
+func (r *indexedRate) observe(epoch uint64, count uint64, at time.Time) *float64 {
+    if epoch == 0 || at.IsZero() { r.reset(); return nil }
+    if r.epoch != epoch { r.reset(); r.epoch = epoch }
+    if len(r.samples) > 0 {
+        last := r.samples[len(r.samples)-1]
+        if count < last.count || at.Before(last.at) || at.Sub(last.at) > 2*time.Minute {
+            r.reset(); r.epoch = epoch
+        } else if at.Equal(last.at) {
+            return r.value()
+        }
+    }
+    r.samples = append(r.samples, indexedRateSample{at:at, count:count})
+    for len(r.samples) > 1 && at.Sub(r.samples[1].at) >= 15*time.Second { r.samples = r.samples[1:] }
+    if len(r.samples) > 16 { r.samples = r.samples[len(r.samples)-16:] }
+    return r.value()
+}
+func (r *indexedRate) value() *float64 {
+    if len(r.samples) < 2 { return nil }
+    first, last := r.samples[0], r.samples[len(r.samples)-1]
+    elapsed := last.at.Sub(first.at)
+    if elapsed < 12*time.Second || elapsed > 2*time.Minute || last.count < first.count { return nil }
+    rate := float64(last.count-first.count) / elapsed.Seconds()
+    return &rate
+}
+
 func metricBudgetAvailable(ctx context.Context) bool {
 	deadline, ok := ctx.Deadline()
 	return !ok || time.Until(deadline) > 2500*time.Millisecond
 }
 
 func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessProbe, epoch func() uint64, hashrate landingMetricReader, logger *zap.Logger) http.HandlerFunc {
+	var rate indexedRate
 	cache := &landingCache{now: time.Now, epoch: epoch, load: func(ctx context.Context, previous *landingSnapshot) (*landingSnapshot, error) {
 		connection := epoch()
 		observation, status := ready(ctx)
-		if status != http.StatusOK || observation.Coverage["network_name"] != "kaspa-devnet" || connection == 0 || epoch() != connection {
+		network := boundNetwork(observation)
+		if status != http.StatusOK || network == "" || connection == 0 || epoch() != connection {
 			return nil, errors.New("index not ready")
 		}
-		snapshot, err := readLandingSnapshot(ctx, pool, genesis, previous, time.Now().UTC())
+		snapshot, err := readLandingSnapshot(ctx, pool, genesis, network, previous, time.Now().UTC())
 		if err != nil {
 			logger.Warn("landing snapshot unavailable", zap.Error(err))
 			return nil, err
 		}
-		// Sample optional metrics only when the sampled block count refreshes.
+		// Sample monetary and node metrics independently of the faster block count.
 		// Reserve time for the final identity/readiness check; optional metrics
 		// must not consume the entire graph request budget.
-		if previous != nil && previous.CountObservedAt.Equal(snapshot.CountObservedAt) {
+		if previous != nil && previous.MetricsObservedAt != nil &&
+            snapshot.ObservedAt.Sub(*previous.MetricsObservedAt) < landingMetricsRefresh {
 			snapshot.HashrateHPS = previous.HashrateHPS
 			snapshot.IndexedSupplySompi = previous.IndexedSupplySompi
 			snapshot.SupplyCheckpoint = previous.SupplyCheckpoint
@@ -151,7 +194,7 @@ func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessPro
 		} else {
 			if hashrate != nil && metricBudgetAvailable(ctx) {
 				metricCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
-				rate, err := hashrate(metricCtx)
+				rate, err := hashrate(metricCtx, network)
 				cancel()
 				if err == nil { value := strconv.FormatUint(rate, 10); snapshot.HashrateHPS = &value }
 			}
@@ -166,7 +209,7 @@ func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessPro
 			snapshot.MetricsObservedAt = &snapshot.ObservedAt
 		}
 		after, status := ready(ctx)
-		if status != http.StatusOK || after.Coverage["network_name"] != "kaspa-devnet" || epoch() != connection {
+		if status != http.StatusOK || boundNetwork(after) != network || epoch() != connection {
 			return nil, errors.New("index no longer ready")
 		}
 		// The amount is sampled atomically at its reported checkpoint. A later
@@ -176,6 +219,10 @@ func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessPro
 			snapshot.IndexedSupplySompi = nil
 			snapshot.SupplyCheckpoint = ""
 		}
+        if previous == nil { rate.reset() }
+        count, err := strconv.ParseUint(snapshot.IndexedBlocks, 10, 64)
+        if err != nil { rate.reset(); return nil, err }
+        snapshot.IndexedBPS = rate.observe(connection, count, snapshot.CountObservedAt)
 		return snapshot, nil
 	}}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -191,7 +238,7 @@ func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessPro
 
 // This narrow projection intentionally avoids the legacy full-block DTO, which
 // flattens parent levels. The indexer stores level zero first and deduplicates.
-func readLandingSnapshot(ctx context.Context, pool *pgxpool.Pool, genesis string, previous *landingSnapshot, now time.Time) (*landingSnapshot, error) {
+func readLandingSnapshot(ctx context.Context, pool *pgxpool.Pool, genesis, network string, previous *landingSnapshot, now time.Time) (*landingSnapshot, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil { return nil, err }
 	defer tx.Rollback(ctx)
@@ -199,8 +246,8 @@ func readLandingSnapshot(ctx context.Context, pool *pgxpool.Pool, genesis string
 	if err := tx.QueryRow(ctx, `SELECT
 		EXISTS (SELECT 1 FROM vars WHERE key='history_start_hash' AND value=$1)
 		AND EXISTS (SELECT 1 FROM vars WHERE key='history_from_genesis' AND value='true')
-		AND EXISTS (SELECT 1 FROM vars WHERE key='network_name' AND value='kaspa-devnet')
-		AND NOT EXISTS (SELECT 1 FROM vars WHERE key='index_incomplete_reason' AND value <> '')`, genesis).Scan(&identityOK); err != nil { return nil, err }
+		AND EXISTS (SELECT 1 FROM vars WHERE key='network_name' AND value=$2)
+		AND NOT EXISTS (SELECT 1 FROM vars WHERE key='index_incomplete_reason' AND value <> '')`, genesis, network).Scan(&identityOK); err != nil { return nil, err }
 	if !identityOK { return nil, errors.New("index identity changed") }
 	rows, err := tx.Query(ctx, `WITH recent AS (
 		SELECT hash, daa_score, timestamp FROM blocks
@@ -294,7 +341,8 @@ func readLandingSnapshot(ctx context.Context, pool *pgxpool.Pool, genesis string
 func readVerifiedLandingSupply(ctx context.Context, pool *pgxpool.Pool, genesis string, observation readiness) (uint64, error) {
     cursor, _ := observation.Coverage["cursor"].(string)
     expected, _ := observation.Coverage["history_capabilities"].(map[string]any)
-    if !verifiedFunds(observation) || !validDAGHash(cursor) { return 0, errors.New("funds checkpoint unavailable") }
+    network := boundNetwork(observation)
+    if !verifiedFunds(observation) || !validDAGHash(cursor) || network == "" { return 0, errors.New("funds checkpoint unavailable") }
     tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
     if err != nil { return 0, err }
     defer tx.Rollback(ctx)
@@ -303,10 +351,10 @@ func readVerifiedLandingSupply(ctx context.Context, pool *pgxpool.Pool, genesis 
     err = tx.QueryRow(ctx, `SELECT
         EXISTS (SELECT 1 FROM vars WHERE key='history_start_hash' AND value=$1)
         AND EXISTS (SELECT 1 FROM vars WHERE key='history_from_genesis' AND value='true')
-        AND EXISTS (SELECT 1 FROM vars WHERE key='network_name' AND value='kaspa-devnet')
+        AND EXISTS (SELECT 1 FROM vars WHERE key='network_name' AND value=$3)
         AND EXISTS (SELECT 1 FROM vars WHERE key='vspc_last_start_hash' AND value=$2)
         AND NOT EXISTS (SELECT 1 FROM vars WHERE key='index_incomplete_reason' AND value <> ''),
-        COALESCE((SELECT value FROM vars WHERE key='history_capabilities'), '')`,genesis,cursor).Scan(&valid,&raw)
+        COALESCE((SELECT value FROM vars WHERE key='history_capabilities'), '')`,genesis,cursor,network).Scan(&valid,&raw)
     if err != nil { return 0, err }
     var capability map[string]any
     if !valid || json.Unmarshal([]byte(raw),&capability)!=nil || !reflect.DeepEqual(capability,expected) {

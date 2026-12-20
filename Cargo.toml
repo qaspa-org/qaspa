@@ -69,6 +69,7 @@ members = [
     "utils/alloc",
     "testnet/controller",
     "testnet/miner_agent",
+    "operator/helper",
 ]
 
 [workspace.package]

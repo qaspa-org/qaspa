@@ -37,6 +37,15 @@ def cursor_is_sink(cursor):
     return not r.get("error") and not r.get("addedChainBlockHashes") and not r.get("removedChainBlockHashes")
 
 
+def durable_cursor(session=None):
+    """The index's applied acceptance cursor (the last applied chain block, or the bound history start before the
+    first), read from its stored identity in `session` or a new one; None for an unbound index. Read-only; formerly the
+    Python writer's VirtualChainProcessor.durable_cursor."""
+    from helper import KeyValueStore
+    identity = KeyValueStore.chain_identity(session=session)
+    return identity[1] if identity else None
+
+
 def wait_caught_up(timeout):
     """Waits until the stored acceptance cursor equals the node's sink (the miner is stopped, so it is stable)."""
     from helper import KeyValueStore
