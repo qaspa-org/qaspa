@@ -6,7 +6,7 @@
 
 ## Read this first
 
-**Mainnet issuance, 20 December.** [Why 69 billion, 69 years and 23 months, and when a slow start helps](MAINNET_ISSUANCE_AND_SLOW_START_2026-12-20.md) compares the working D07 model with other schedules, reconstructs four launch decisions and tests early and late entry. The recommendation to start at the regular rate is open for discussion. Testnet rules are unchanged.
+**Mainnet issuance, 20 December.** [Issuance and launch mining](MAINNET_ISSUANCE_AND_SLOW_START_2026-12-20.md) records the owner’s priority to limit absolute early farm earnings and preference for a six-month ramp. Starting rate, duration and compensation remain open. Earlier one-month scenarios remain available as controls. Testnet rules are unchanged.
 
 **20 December.** Start with the [launch decisions](../OPEN_DECISIONS.md#launch-decisions-of-20-december-2026) and [evidence by profile](../STATUS.md#testnet-evidence-from-pr-90). The [13 December review](TESTNET_CHOICES_AND_MAINNET_REVIEW_2026-12-13.md) preserves the earlier alternatives. T32 is archived. The Testnet uses ML-DSA-44 per input and Mainnet targets ML-DSA-87.
 

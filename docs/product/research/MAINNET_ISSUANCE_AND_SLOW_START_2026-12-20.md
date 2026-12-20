@@ -1,17 +1,49 @@
-# Mainnet issuance and the first month of mining
+# Mainnet issuance and launch mining
 
 20 December 2026 · Team discussion · [D07 decision record](../DECISION_REGISTER.md#d07--monetary-parameters-and-all-reward-paths) · [Launch plan](../PRELAUNCH_IMPLEMENTATION_PLAN.md#distribution-over-decades)
 
-**The decision for discussion is whether the first weeks are so unusual that we should pay less for work done then.** Start at the regular rate unless launch rehearsals show a short-lived advantage for the first miners that a month of lower rewards would materially reduce. A ramp can also concentrate rewards in the hands of someone who arrives later.
+**Current summary.** The owner wants to reduce the absolute number of coins earned by a large early farm before competition grows. A small initial audience makes that concern relevant even when the farm arrives on day one. The working reference remains 69 billion coins, half issued in 69 nominal years and 23-month periods. The owner currently leans toward a six-month ramp. Starting rate, duration and compensation remain undecided. No protocol or Testnet change is approved.
 
-| Status | What it means |
-|---|---|
-| Owner direction | A fixed supply ceiling, open mining, no premine, no permanent minimum subsidy. |
-| Owner's leading Mainnet design | 69 billion coins, half issued in 69 nominal years, a reduction every 23 nominal months. The schedule still needs review before it can be frozen. |
-| Research recommendation | Use the regular first-period rate from day one. Retain a one-month linear rise from 20% to 100% as a fallback to test. Starting at zero is a comparison case. |
-| Still open | The owner has not selected a starting rate or a way to make up deferred issuance. No consensus change follows from this report. Testnet keeps its existing issuance. |
+The [launch decisions](../OPEN_DECISIONS.md#launch-decisions-of-20-december-2026) retain a fresh Mainnet genesis with no transfer of Testnet balances. Sections 1–5 below preserve the earlier one-month analysis as a control model. Its recommendation to start at the regular rate predates this clarification.
 
-The [launch decisions](../OPEN_DECISIONS.md#launch-decisions-of-20-december-2026) explain the separate technical choices for Testnet and Mainnet. Monetary issuance starts from a fresh genesis. No Testnet balance transfers to Mainnet.
+## 0. Owner follow-up on 20 December 2026
+
+**Absolute early issuance.** Let `M = C / (37 × 23)` be the original first-period monthly rate, approximately 81.081 million coins per nominal month. Consider a 20% to 100% linear ramp lasting `L` months, followed by equal compensation over the rest of the first 23-month period. A miner earns 60% of rewarded work during the first six months and nothing afterward in this comparison. The original rate of rewarded work and those shares are held fixed.
+
+| Ramp length | Miner coins through month 6, millions |
+|---|---:|
+| No ramp | 291.892 |
+| 1 month | 276.855 |
+| 3 months | 242.270 |
+| 6 months | 175.135 |
+
+The ramp defers `0.4 × L × M`. Compensation then raises the original monthly rate by `0.4 × L / (23 − L)`. For six months this creates a 14.12% upward jump immediately after the ramp. It reduces early absolute earnings but makes later work more valuable. This is one compensation rule, not an approved schedule.
+
+**Two ways to remove the jump at month 6.** Both alternatives ramp from 20% to 100% of a recalculated first-period rate over six nominal months and hold that rate until month 23.
+
+- Normalize the first period with `k = 23 / 20.6 = 115/103`. Apply the multiplier only to its monthly rate. The original cumulative curve resumes at month 23.
+- Spread compensation to year 23 with `k = (C/4) / (C/4 − 2.4M) = 4255/4207`. Multiply all twelve original period rates before year 23, including the first. Remove the multiplier at year 23 and follow the original curve thereafter. This is the proposed variant for further testing.
+
+The following rates are coins per nominal month at the stated instant. They are not the amounts paid during the ramp.
+
+| Checkpoint | First-period normalization | Compensation to year 23 |
+|---|---:|---:|
+| Multiplier | 115/103 | 4255/4207 |
+| Rate at month 0, millions/month | 18.105484 | 16.401236 |
+| Rate at month 6, millions/month | 90.527421 | 82.006180 |
+| Rate just after month 23, millions/month | 76.813656 | 77.690065 |
+| First reduction at month 23 | 15.148741% | 5.263158% |
+| Issued through month 6, millions | 325.898714 | 295.222249 |
+| Issued through month 23, millions | 1,864.864865 | 1,689.327312 |
+| Issued by year 20 | 22.463098% of cap | 22.434153% of cap |
+| Issued by year 23, billions | 17.250 | 17.250 |
+| Rate reduction at year 23 | 4.081633% | 5.163673% |
+
+Both remove the upward jump at month 6 and preserve the cap and 69-year halfway point in this idealized budget model. The first restores every original period boundary from month 23. The second changes intermediate `S(n)` values before year 23. It issues approximately 15.479565 billion by year 20, compared with 15.499537 billion originally. Its rate reduction at year 23 is `1538/29785`, including removal of the multiplier.
+
+**A farm whose share later falls.** Suppose its share is `q` during the first six months and `r` through the rest of the first 23 years. Both variants restore the original total at year 23. Relative to the regular schedule, the miner's difference is `(q − r) × (3.6kM − 6M)`. For the proposed year-23 variant, 60% followed by 10% gives **95.632 million fewer coins**. A constant 60% share gives the same cumulative coins by year 23, with fewer received early. The effect depends on when competition grows and who receives the compensation.
+
+**Decision boundary.** A longer ramp lowers early revenue for independent miners too. That can delay entry and prolong the concentration it is meant to limit. These scenarios assume unchanged total work progression and fixed shares within each interval. They do not model miner response, DAA timing or prices. Nominal months are not calendar 30-day intervals. Starting rate, duration, compensation, clock mapping, discrete rewards and rounding require the existing D07 review. The reference `S(n)` remains the working baseline while these variants are considered. No new decision item, release gate or implementation scope is created.
 
 ## 1. Who should have a chance to earn coins?
 
@@ -120,7 +152,7 @@ One possible rule spreads the gap evenly over months 2–23. The normal rate in 
 
 A miner joining after day seven and earning 60% through month 23 would then receive 0.6 × [C/37 − E(7/T)]. At the regular rate that is **1,107.723 million**. With a 20% start it becomes **1,115.649 million**, or **7.926 million more**. A miner who only arrives in month four would also benefit from the higher catch-up rate. Compensation is an illustration for comparison and remains open.
 
-## 5. How to decide before Mainnet
+## 5. Earlier decision criteria retained for comparison
 
 **Keep the regular start** if independent operators can join on comparable terms and the first hours behave as expected. It avoids a special launch rule and pays the regular rate while the network most needs participants.
 
