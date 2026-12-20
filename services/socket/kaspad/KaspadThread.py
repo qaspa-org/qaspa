@@ -121,7 +121,7 @@ class KaspadThread(object):
             await asyncio.sleep(0)
 
     async def notify_verified_devnet(self, genesis, callback, network=DEFAULT_NETWORK):
-        """Verify network and genesis on this very stream, then subscribe."""
+        """Verify network and the node's reported Genesis identity on this very stream, then subscribe."""
         stream = self.stub.MessageStream()
 
         async def send(command, params=None):
@@ -142,10 +142,14 @@ class KaspadThread(object):
             return data
 
         try:
-            await send("getBlockRequest", {"hash": genesis, "includeTransactions": False})
-            block = (await response("getBlockResponse")).get("block", {})
-            if (not isinstance(block.get("header"), dict) or block["header"].get("parents", [])
-                    or block.get("verboseData", {}).get("hash") != genesis):
+            # The node's reported PQ identity, not the Genesis block: a non-archival node prunes that block (#131).
+            # The chain id must be present; this service is configured with the Genesis only, and the indexer and
+            # preflight compare the chain id with the bundle profile.
+            await send("getServerInfoRequest")
+            server = await response("getServerInfoResponse")
+            if not server.get("pqChainId") or not server.get("genesisHash") or not server.get("pqPaymentVersion"):
+                raise KaspadCommunicationError("node reports no PQ chain identity")
+            if str(server["genesisHash"]).lower() != genesis or int(server["pqPaymentVersion"]) != 1:
                 raise KaspadCommunicationError("wrong genesis on block stream")
             await send("getBlockDagInfoRequest")
             if (await response("getBlockDagInfoResponse")).get("networkName") != network:

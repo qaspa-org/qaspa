@@ -205,13 +205,17 @@ def static_checks(manifest, env, node, bundle, bridge_config, allowed):
     return errors
 
 
-def check_node_identity(manifest, dag, genesis_block):
-    """3. the node serves the bundle chain: Genesis is known and parentless; returns the node network name."""
+def check_node_identity(manifest, dag, server):
+    """3. the node serves the bundle chain: the PQ identity it reports in getServerInfo (chain id, Genesis, payment
+    contract) is the bundle's. That identity is configuration and survives pruning; fetching the Genesis block does not
+    once a non-archival node prunes it (#131). Returns the node network name."""
     profile = manifest["profile"]
-    block = (genesis_block or {}).get("block") or {}
-    if genesis_block.get("error") or block.get("verboseData", {}).get("hash") != profile["genesis_hash"] \
-            or block.get("header", {}).get("parents"):
-        raise Failed(f"3: node does not serve Genesis {profile['genesis_hash']}")
+    if server.get("error") or not all(server.get(k) for k in ("pqChainId", "genesisHash", "pqPaymentVersion")):
+        raise Failed("3: node reports no PQ chain identity")
+    theirs = (str(server["pqChainId"]).lower(), str(server["genesisHash"]).lower(), int(server["pqPaymentVersion"]))
+    if theirs != (profile["chain_id"], profile["genesis_hash"], 1):
+        raise Failed(f"3: node serves chain {theirs[0]} Genesis {theirs[1]} contract {theirs[2]}, not the bundle chain "
+                     f"{profile['chain_id']} Genesis {profile['genesis_hash']} contract 1")
     if dag.get("error") or not dag.get("networkName"):
         raise Failed("3: node did not report its network")
     return dag["networkName"]
@@ -313,9 +317,7 @@ def live_checks(manifest, env):
         except Exception as exc:  # the indexer client raises its own communication errors
             raise Failed(f"3: node RPC {address} {command} failed: {type(exc).__name__}") from None
 
-    genesis = manifest["profile"]["genesis_hash"]
-    networks = {check_node_identity(manifest, rpc(a, "getBlockDagInfoRequest", {}),
-                                    rpc(a, "getBlockRequest", {"hash": genesis, "includeTransactions": False}))
+    networks = {check_node_identity(manifest, rpc(a, "getBlockDagInfoRequest", {}), rpc(a, "getServerInfoRequest", {}))
                 for a in sources}
     if len(networks) != 1:
         raise Failed(f"3: configured nodes disagree on the network {sorted(networks)}")
