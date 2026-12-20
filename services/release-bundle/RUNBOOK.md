@@ -7,9 +7,8 @@ procedure. Every block marked `<!-- step: NAME -->` is executable as written; th
 the first failing command then ends that shell and with it the procedure. If you need a command that is not here,
 that is a runbook defect: record it (section 15).
 
-**Acceptance status of this runbook: an end-to-end execution by a person who did not write it is NOT RUN.**
-Only the automated literal execution in CI exists. The brief and result sheet for that pass are in
-[`RUNBOOK_PASS.md`](RUNBOOK_PASS.md).
+**Acceptance status of this runbook:** on 18 December 2026 a person who did not write it (an operator session run at the owner's request, not the author) executed it end to end on a native Ubuntu 24.04 x86_64 host: **PASS with defects**. Steps not executed are NOT RUN in the sheet. The result sheet is in
+[`RUNBOOK_PASS.md`](RUNBOOK_PASS.md). A repeat by a human who has never seen the project is still open.
 
 Responsibilities stay separate: the service operator backs up PostgreSQL and service configuration; each wallet
 owner backs up their own wallet. Service recovery never collects wallet backups, seeds or private keys.
@@ -308,7 +307,7 @@ The wallet CLI connects to the node's wRPC Borsh endpoint; the indexer, API and 
 interactively with your own wallet home (not under `$QASPA_HOME`):
 
 ```text
-$B/built-cli/kaspa-cli
+$B/built-cli/kaspa-cli          # needs a terminal (TTY); with piped input it exits with "No such device or address"
 $ network devnet
 $ connect ws://127.0.0.1:17610
 $ rpc get-block-dag-info          # block_count / sink / pruning_point_hash match node_dag
