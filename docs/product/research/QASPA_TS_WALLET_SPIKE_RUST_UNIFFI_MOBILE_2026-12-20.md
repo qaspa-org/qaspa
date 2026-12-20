@@ -1,6 +1,6 @@
-# Spike: wallet-core on iOS/Android via UniFFI (partial)
+# Spike: wallet-core on iOS/Android via UniFFI
 
-Status: research evidence from a spike/design agent, not an owner decision. Date: 20 Dec 2026. Source revision: master 2e192a382 unless stated.
+Status: research evidence from a spike agent, not an owner decision. Date: 20 Dec 2026. Source revision: master 2e192a382. iOS simulator and Android emulator only, no physical devices.
 
 ---
 
@@ -30,9 +30,18 @@ UniFFI 0.33.0 (stable, proc-macros, bindgen swift+kotlin), tokio-рантайм 
 Один раз rustc 1.97.1 упал ICE на aarch64-android при пересборке (query optimized_mir `console::utils::style`) после правки build.rs; повтор был запущен, результат неизвестен.
 ICE и холодные времена: на нормальном SSD ожидаются кратно меньше.
 
-## 3. Expo-модуль (частично)
-Сделано: Swift (Expo Module, AsyncFunction async/await) + Kotlin (AsyncFunction Coroutine, JNA 5.17 AAR, jniLibs arm64-v8a) + podspec с xcframework. Исправлено по ходу: iOS нужен SWIFT_INCLUDE_PATHS на каталог с module.modulemap (xcframework с -headers давал "redefinition of module" -> xcframework без headers); Xcode Release собирает arm64+x86_64, нужен ARCHS=arm64 ONLY_ACTIVE_ARCH=YES; Kotlin нужен import expo.modules.kotlin.functions.Coroutine.
-НЕ получено: ни одного запуска приложения, скриншотов, проверки connect к недоступному адресу, персистентности, lifecycle. Последние сборки (xcb-ios5.log, Android gradle) не завершены; iOS после правок доходил до Swift-компиляции модуля без ошибок модульного поиска.
+## 3. Expo-модуль: ЗАПУСК ПРОВЕРЕН (iOS sim arm64, Android emulator arm64 API 36, release-сборки)
+Скриншоты: /Volumes/Transcend/qaspa-spike-r2/spike-uniffi/shots (ios-1..4, and-1..4). Приложение само прогоняет сценарий при старте; Rust-код один и тот же на обеих платформах.
+Результаты (одинаковы на iOS и Android):
+- Создание профиля в песочнице: initStorage + open OK (iOS 237 мс, Android 652 мс), wasCreated=true, каталог в app-sandbox (iOS Application Support/qwallet, Android files/qwallet).
+- generate_keys: типизированная ошибка code=ERR_UNSUPPORTED_PLATFORM ("PQ payment signing requires the native Linux x86_64 ..."), keyCount остаётся 0. newAddress до этого: ERR_OTHER "No covered Receive payment key". send с невалидным адресом: ERR_INVALID_INPUT (до gate не доходит).
+- connect к ws://127.0.0.1:9: ERR_CONNECT_FAILED ("Connection refused", 3-8 мс), без падения; isConnected=false; balance без ноды: ERR_OTHER (RPC "WebSocket is not connected"; типизации нет, надо ConnectionLost/NotConnected).
+- Персистентность: после kill (simctl terminate / am force-stop) и повторного запуска wasCreated=false на обеих платформах (профиль и пароль подхвачены). Ключей нет, поэтому сохранность ключей/операций не проверена.
+- Background/foreground: iOS процесс тот же (pid 40244 до и после ухода на springboard); Android после HOME и возврата pid тот же (4072). Остановка/убийство ОС в фоне и async-задачи в фоне не проверялись.
+- Из прежних данных: UniFFI async-вызовы (connect/balance) работают через tokio на обеих платформах.
+Что пришлось исправить в обвязке (не в Rust): iOS: единственный modulemap в hdr/ (xcframework без Headers, убрать HEADER_SEARCH_PATHS, user_target_xcconfig SWIFT_INCLUDE_PATHS для app-таргета, старый XCFrameworkIntermediates с Headers чистить); CocoaPods-скрипт не копирует library-xcframework (нужен .a в XCFrameworkIntermediates вручную или vendored_libraries). Android: R8 в release требует -dontwarn java.awt.** для JNA + keep com.sun.jna.**, uniffi.**. Устаревшие биндинги (Swift/Kotlin) были причиной ложных ошибок после переименования close->shutdown; метаданные UniFFI есть только в dylib, не в stripped Android .so (генерировать из iOS dylib). Подход: скрипт обязан регенерировать биндинги из актуальной сборки.
+Размеры: Android release APK 47.4 МБ (arm64 only, включая RN/Hermes, .so 17.8 МБ); iOS .dylib 16.2 МБ.
+Не проверено: x86_64 Android в запуске, физические устройства, цепочка с реальной нодой (devnet), watch/callback, обнуление секретов, память/потребление батареи, iOS release на устройстве (только simulator), подпись.
 
 ## 4. Архитектурные выводы (рассуждение + код, не измерения)
 - Async: UniFFI-async + tokio feature создаёт один глобальный tokio-рантайм на процесс внутри dylib; Swift/Kotlin ждут future без блокировки потока. Wallet::start() поднимает внутренние задачи (utxo processor, rpc client) на этом же рантайме. wallet-core использует workflow-core/async-channel, поэтому колбэки/watch (pq_watch принимает FnMut) в UniFFI нужно оборачивать в callback-interface или опрос; в спайке не сделано.
