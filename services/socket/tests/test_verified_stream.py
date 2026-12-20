@@ -7,10 +7,13 @@ from kaspad.dag_observation import dag_observation
 
 GENESIS = "a"*64
 BLOCK = "b"*64
+CHAIN = "d"*64
 
 class FakeNode(messages_pb2_grpc.RPCServicer):
-    def __init__(self, genesis=GENESIS, network="kaspa-devnet", notification_first=False):
+    """A node past its pruning depth: getBlock for Genesis fails, getServerInfo reports the configured identity."""
+    def __init__(self, genesis=GENESIS, network="kaspa-devnet", notification_first=False, identity=True, contract=1):
         self.genesis, self.network = genesis, network
+        self.identity, self.contract = identity, contract
         self.notification_first = notification_first
         self.streams = []
 
@@ -22,9 +25,12 @@ class FakeNode(messages_pb2_grpc.RPCServicer):
             received.append(kind)
             response = KaspadMessage()
             if kind == "getBlockRequest":
-                block = response.getBlockResponse.block
-                block.header.SetInParent()
-                block.verboseData.hash = self.genesis
+                response.getBlockResponse.error.message = "some data is missing for block"
+            elif kind == "getServerInfoRequest":
+                info = response.getServerInfoResponse
+                info.networkId = "devnet"
+                if self.identity:
+                    info.pqChainId, info.genesisHash, info.pqPaymentVersion = CHAIN, self.genesis, self.contract
             elif kind == "getBlockDagInfoRequest":
                 response.getBlockDagInfoResponse.networkName = self.network
             elif kind == "notifyBlockAddedRequest":
@@ -63,7 +69,7 @@ class VerifiedStreamTest(unittest.IsolatedAsyncioTestCase):
     async def test_same_stream_verified_before_exact_header(self):
         node = FakeNode()
         events = await self.run_node(node)
-        self.assertEqual(node.streams, [["getBlockRequest", "getBlockDagInfoRequest", "notifyBlockAddedRequest"]])
+        self.assertEqual(node.streams, [["getServerInfoRequest", "getBlockDagInfoRequest", "notifyBlockAddedRequest"]])
         observed = dag_observation(events[1]["blockAddedNotification"]["block"], GENESIS, "f"*32)
         self.assertEqual(observed["hash"], BLOCK)
         self.assertEqual(observed["daaScore"], "9007199254740993")
@@ -71,7 +77,10 @@ class VerifiedStreamTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(observed["timestampMs"], "123")
 
     async def test_wrong_genesis_and_wrong_network_never_subscribe(self):
-        for node in (FakeNode(genesis="c"*64), FakeNode(network="kaspa-mainnet")):
+        """Another Genesis, another network, another payment contract or no PQ identity at all is refused before the
+        subscription; the pruned Genesis block is never asked for (#131)."""
+        for node in (FakeNode(genesis="c"*64), FakeNode(network="kaspa-mainnet"), FakeNode(contract=2),
+                     FakeNode(identity=False)):
             with self.assertRaises(KaspadCommunicationError):
                 await self.run_node(node)
             self.assertNotIn("notifyBlockAddedRequest", node.streams[0])
