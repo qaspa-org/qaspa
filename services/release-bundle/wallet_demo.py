@@ -122,10 +122,10 @@ def wallet_equals_node(out):
     return sum(wallet.values())
 
 
-def keys(state):
+def keys(state, payout_count=1):
     off = STATE / "offline"
     off.mkdir(exist_ok=True)
-    out = session("alice", ("pq create alice", "created wallet"), ("pq keys generate 2 2 1", "batch 0 generated"),
+    out = session("alice", ("pq create alice", "created wallet"), (f"pq keys generate 2 2 {payout_count}", "batch 0 generated"),
                   (f"pq backup export {STATE}/alice-b0.wallet", r"sha256 [0-9a-f]{64}"))
     sha = grab(out, r"sha256 ([0-9a-f]{64})")
     (off / "alice-b0.wallet").write_bytes((STATE / "alice-b0.wallet").read_bytes())
@@ -218,7 +218,7 @@ def confirm(state, name):
     assert spent - sum(a for a, _ in rest_outs) == int(fee), (spent, rest_outs, fee)
     if name == "p3":
         assert set(inputs) <= set(state["recovered"]), ("p3 must spend recovered outputs", inputs)
-    p.update(txid=txid, change=int(change), inputs=inputs)
+    p.update(txid=txid, fee=int(fee), change=int(change), inputs=inputs)
     print(f"DEMO {name} {txid}: wallet accepted = node selected chain (once) = SQL = REST; amount {amount} fee {fee} "
           f"change {change} inputs {len(inputs)}" + (" (all recovered from the backup)" if name == "p3" else ""))
 

@@ -53,6 +53,7 @@ on:
       - 'wallet/e2e/**'
       - 'cli/src/modules/mod.rs'
       - 'cli/src/modules/pq.rs'
+      - 'cli/src/main.rs'
 
 permissions:
   contents: read
@@ -118,7 +119,7 @@ jobs:
           mkdir -p services-evidence
           git rev-parse HEAD | tee services-evidence/source.txt
           bash -n services/e2e-tests/live-chain/run.sh
-          python -m pip install -r services/indexer/requirements.txt pytest
+          python -m pip install -r services/indexer/requirements.txt -r services/e2e-tests/explorer/requirements.txt
           python -m compileall -q services/indexer
           cd services/explorer
           npm ci
@@ -143,6 +144,9 @@ jobs:
           grep -F -- '--- PASS: TestLoadIndexState_Integration' services-evidence/readiness.log
           grep -F -- '--- PASS: TestLandingDAGProjection_Integration' services-evidence/readiness.log
           grep -F -- '--- PASS: TestStealthReadsFollowSelectedChainState_Integration' services-evidence/readiness.log
+          (cd services/api && go test ./internal/features/info/adapters/postgres -count=1 -v \
+            -run '^TestCoinSupplySQLRange_Integration$') | tee services-evidence/money-sql-range.log
+          grep -F -- '--- PASS: TestCoinSupplySQLRange_Integration' services-evidence/money-sql-range.log
       - name: Build the exact devnet node, miner and Core-signed test payment
         shell: bash
         run: |
@@ -367,7 +371,7 @@ jobs:
         run: |
           set -euo pipefail
           bash -n services/e2e-tests/live-chain/integrated.sh
-          python -m pip install -r services/indexer/requirements.txt pytest
+          python -m pip install -r services/indexer/requirements.txt -r services/e2e-tests/explorer/requirements.txt
           cd services/explorer
           npm ci
           npx playwright install --with-deps chromium
@@ -450,4 +454,3 @@ jobs:
           name: explorer-screenshots
           path: explorer-screenshots/
           if-no-files-found: warn
-

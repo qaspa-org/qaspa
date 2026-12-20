@@ -42,7 +42,7 @@ impl QaspaConfig {
         if kaspad_hosts.is_empty() {
             return Err("Please set at least KASPAD_HOST_1 environment variable.".to_string());
         }
-        let name = get("ADDRESS_PROFILE").ok_or("ADDRESS_PROFILE must name the chain profile (pq-devnet-1)")?;
+        let name = get("ADDRESS_PROFILE").ok_or("ADDRESS_PROFILE must name the chain profile (pq-devnet-1 or pq-testnet-2)")?;
         let profile = TrustedProfile::from_name(&name).ok_or(format!("unsupported ADDRESS_PROFILE {name:?}"))?;
         let expected = get("EXPECTED_GENESIS_HASH").unwrap_or_default().to_lowercase();
         if expected.len() != 64 || !expected.bytes().all(|c| c.is_ascii_hexdigit()) {
@@ -109,6 +109,21 @@ mod tests {
         let c = env(&[("SQL_URI", Some("postgres://other:pw@h:1/x"))]).unwrap();
         assert_eq!(c.database_url, "postgres://other:pw@h:1/x");
         assert!(env(&[("EXPECTED_GENESIS_HASH", Some(&GENESIS.to_uppercase()))]).is_ok());
+    }
+
+    #[test]
+    fn testnet_requires_its_own_genesis_and_refuses_retired_profiles() {
+        let genesis = "b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4";
+        let profile = ("ADDRESS_PROFILE", Some("pq-testnet-2"));
+        let expected = ("EXPECTED_GENESIS_HASH", Some(genesis));
+        let config = env(&[profile, expected]).unwrap();
+        assert_eq!(config.profile.name, "pq-testnet-2");
+        assert_eq!(config.profile.chain.to_string(), "d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d7");
+        assert!(env(&[profile]).is_err());
+        assert!(env(&[expected]).is_err());
+        for retired in ["pq-testnet-1", "pq-t32-devnet-1"] {
+            assert!(env(&[("ADDRESS_PROFILE", Some(retired)), expected]).is_err());
+        }
     }
 
     #[test]

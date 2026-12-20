@@ -508,7 +508,6 @@ impl Consensus {
             ghostdag_data: self.services.ghostdag_manager.ghostdag(&virtual_parents),
             ..VirtualState::default()
         });
-        self.virtual_stores.write().state.set_batch(&mut batch, virtual_state).unwrap();
         // Remove old body tips and insert pruning point as the current tip
         self.body_tips_store.write().delete_all_tips(&mut batch).unwrap();
         self.body_tips_store.write().init_batch(&mut batch, &virtual_parents).unwrap();
@@ -521,7 +520,7 @@ impl Consensus {
         // Add the pruning point itself which is also missing a body
         anticone.push(new_pruning_point);
         self.pruning_meta_stores.write().set_body_missing_anticone(&mut batch, anticone).unwrap();
-        self.db.write(batch).unwrap();
+        self.virtual_stores.write().state.commit_batch(batch, virtual_state).unwrap();
         drop(pruning_point_write);
         Ok(())
     }
@@ -1512,6 +1511,10 @@ impl ConsensusApi for Consensus {
     fn is_consensus_in_transitional_ibd_state(&self) -> bool {
         let pruning_meta_read = self.pruning_meta_stores.read();
         pruning_meta_read.is_in_transitional_ibd_state()
+    }
+
+    fn utxo_set_generation(&self) -> u64 {
+        self.pruning_meta_stores.read().utxo_set_generation()
     }
 
     fn get_n_last_pruning_points(&self, n: usize) -> Vec<Hash> {

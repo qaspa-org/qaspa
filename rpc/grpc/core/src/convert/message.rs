@@ -1329,44 +1329,47 @@ mod tests {
 
     #[test]
     fn pq_server_info_protobuf_roundtrip_and_invalid_fields() {
-        use kaspa_consensus_core::{Hash, network::NetworkId};
+        use kaspa_consensus_core::{Hash, config::params::PqProfile};
         use kaspa_rpc_core::GetServerInfoResponse;
         use prost::Message;
-        let chain = Hash::from_bytes([0x42; 32]);
-        let genesis = Hash::from_bytes([0x43; 32]);
-        let response = GetServerInfoResponse {
-            rpc_api_version: 1,
-            rpc_api_revision: 0,
-            server_version: "test-only".into(),
-            network_id: NetworkId::new(kaspa_consensus_core::network::NetworkType::Devnet),
-            has_utxo_index: true,
-            is_synced: false,
-            virtual_daa_score: 1,
-            has_stealth_support: false,
-            has_mldsa_master: false,
-            mldsa_master_enabled: false,
-            mldsa_master_activation_daa: None,
-            pq_chain_id: Some(chain),
-            genesis_hash: Some(genesis),
-            pq_payment_version: Some(1),
-        };
-        let proto: protowire::GetServerInfoResponseMessage = RpcResult::Ok(&response).into();
-        let bytes = proto.encode_to_vec();
-        let decoded = protowire::GetServerInfoResponseMessage::decode(bytes.as_slice()).unwrap();
-        let restored = GetServerInfoResponse::try_from(&decoded).unwrap();
-        restored.verify_pq_identity(chain, genesis).unwrap();
-        let mut invalid = proto.clone();
-        invalid.pq_payment_version = Some(65_537);
-        assert!(GetServerInfoResponse::try_from(&invalid).is_err());
-        invalid = proto.clone();
-        invalid.pq_chain_id = Some("not-a-hash".into());
-        assert!(GetServerInfoResponse::try_from(&invalid).is_err());
-        invalid = proto;
-        invalid.pq_chain_id = None;
-        invalid.genesis_hash = None;
-        invalid.pq_payment_version = None;
-        let legacy = GetServerInfoResponse::try_from(&invalid).unwrap();
-        assert!(legacy.verify_pq_identity(chain, genesis).is_err());
+        for profile in [PqProfile::Devnet1, PqProfile::Testnet2] {
+            let params = profile.params();
+            let chain = Hash::from_bytes(params.pq_chain_id.unwrap());
+            let genesis = params.genesis.hash;
+            let response = GetServerInfoResponse {
+                rpc_api_version: 1,
+                rpc_api_revision: 0,
+                server_version: "test-only".into(),
+                network_id: params.net,
+                has_utxo_index: true,
+                is_synced: false,
+                virtual_daa_score: 1,
+                has_stealth_support: false,
+                has_mldsa_master: false,
+                mldsa_master_enabled: false,
+                mldsa_master_activation_daa: None,
+                pq_chain_id: Some(chain),
+                genesis_hash: Some(genesis),
+                pq_payment_version: Some(1),
+            };
+            let proto: protowire::GetServerInfoResponseMessage = RpcResult::Ok(&response).into();
+            let bytes = proto.encode_to_vec();
+            let decoded = protowire::GetServerInfoResponseMessage::decode(bytes.as_slice()).unwrap();
+            let restored = GetServerInfoResponse::try_from(&decoded).unwrap();
+            restored.verify_pq_identity(chain, genesis).unwrap();
+            let mut invalid = proto.clone();
+            invalid.pq_payment_version = Some(65_537);
+            assert!(GetServerInfoResponse::try_from(&invalid).is_err());
+            invalid = proto.clone();
+            invalid.pq_chain_id = Some("not-a-hash".into());
+            assert!(GetServerInfoResponse::try_from(&invalid).is_err());
+            invalid = proto;
+            invalid.pq_chain_id = None;
+            invalid.genesis_hash = None;
+            invalid.pq_payment_version = None;
+            let legacy = GetServerInfoResponse::try_from(&invalid).unwrap();
+            assert!(legacy.verify_pq_identity(chain, genesis).is_err());
+        }
     }
     use kaspa_rpc_core::{
         ListMldsaDelegationsResponse, RegisterMldsaAnchorRequest, RegisterMldsaAnchorResponse, RpcDelegationRecord, RpcError,

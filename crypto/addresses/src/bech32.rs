@@ -97,7 +97,7 @@ fn conv5to8(payload: &[u8]) -> Vec<u8> {
 
 impl Address {
     pub(crate) fn encode_payload(&self) -> String {
-        if self.prefix == Prefix::PqDevnet {
+        if self.prefix.is_compact_pq() {
             let address = crate::payment::encode(self);
             return address[self.prefix.as_str().len() + 1..].into();
         }
@@ -114,13 +114,13 @@ impl Address {
     }
 
     pub(crate) fn decode_payload(prefix: Prefix, address: &str) -> Result<Self, AddressError> {
-        if prefix == Prefix::PqDevnet {
+        if prefix.is_compact_pq() {
             // Structured Address objects expose the encoded payload separately.
             // Text input rejects a colon above this helper, keeping one text codec.
             if address.len() != 59 {
                 return Err(AddressError::BadPayload);
             }
-            return crate::payment::decode(&alloc::format!("qaspa-dev11{address}"));
+            return crate::payment::decode(&alloc::format!("{prefix}1{address}"));
         }
         // From letters to bytes
         let mut err = Ok(());

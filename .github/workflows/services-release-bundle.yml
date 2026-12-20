@@ -478,12 +478,12 @@ jobs:
           PY
 
   pilot-rehearsal:
-    # Closed shared pilot (services/release-bundle/PILOT.md): no checkout; the verified bundle's pilot_rehearse.sh
-    # installs it per RUNBOOK.md, places the node binaries outside the bundle (PILOT.md node-bin), starts three nodes
-    # and a paced miner from there with the TEST HARNESS (pilot_harness.sh, to be replaced by the C/N launcher) and runs
-    # the services with pilot.sh through payments, restarts, wallet restore, a compatible bundle update with the nodes
-    # running, and an instance-scoped reset.
-    name: Closed pilot rehearsal (pilot.sh, 3 nodes, paced miner, restarts, reset)
+    # Runtime comes only from independently verified predecessor/current installed bundles. The exact candidate
+    # checkout supplies the actual node/miner launcher and read-only browser/RPC observers; no application is built.
+    name: Installed A to B (real pilot, 3 nodes, 2 miners, browser recovery and payment)
+    permissions:
+      contents: read
+      actions: read
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -499,6 +499,11 @@ jobs:
           --health-cmd "pg_isready -U qaspa -d qaspa"
           --health-interval 2s --health-timeout 5s --health-retries 30
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: observer-source
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: |
@@ -518,19 +523,67 @@ jobs:
         with:
           name: qaspa-release-bundle-${{ needs.build.outputs.commit }}
           path: ${{ runner.temp }}/download
-      - name: Pilot rehearsal from the verified bundle
+      # Successful master bundle with the same schema-5 Rust writer contract as the candidate.
+      # The older schema-4 bundle is not an input for a same-schema update rehearsal.
+      - name: Verify the pinned predecessor artifact provenance
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const runId = 50419882586;
+            const artifactId = 17282162825;
+            const source = 'fc86494d8010ef9609e541f8e27a442bf041043a';
+            const repo = { owner: context.repo.owner, repo: context.repo.repo };
+            const { data: run } = await github.rest.actions.getWorkflowRun({ ...repo, run_id: runId });
+            const { data: artifact } = await github.rest.actions.getArtifact({ ...repo, artifact_id: artifactId });
+            if (run.head_sha !== source || run.status !== 'completed' || run.conclusion !== 'success' ||
+                artifact.expired || artifact.workflow_run.id !== runId || artifact.workflow_run.head_sha !== source ||
+                artifact.name !== `qaspa-release-bundle-${source}`) {
+              throw new Error('pinned predecessor source/run/artifact is not the successful verified input');
+            }
+            const fs = require('fs');
+            fs.mkdirSync(`${process.env.RUNNER_TEMP}/pilot-evidence`, { recursive: true });
+            fs.writeFileSync(`${process.env.RUNNER_TEMP}/pilot-evidence/predecessor-provenance.json`, JSON.stringify({
+              run_id: runId, artifact_id: artifactId, commit: source, conclusion: run.conclusion,
+              name: artifact.name, digest: artifact.digest,
+              seal_sha256: 'e4782eb95ffdf568f367f50134c6153ba4421df18515869d288dea81a5cbbfd1',
+              tar_sha256: '4944ab9b7509800c5c8d36b2433d846dc31e2d7afd9c0d220ec1f84aa3e191aa'
+            }, null, 2));
+      - uses: actions/download-artifact@v4
+        with:
+          name: qaspa-release-bundle-fc86494d8010ef9609e541f8e27a442bf041043a
+          run-id: 50419882586
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/predecessor
+      - name: Locked browser observer dependencies (not runtime application builds)
+        working-directory: observer-source/services/explorer
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Pilot rehearsal from two separately verified bundles
         env:
           QASPA_HOME: ${{ runner.temp }}/qaspa
-          QASPA_BUNDLE_TAR: ${{ runner.temp }}/download/qaspa-release-bundle.tar
-          QASPA_EXPECT_COMMIT: ${{ needs.build.outputs.commit }}
-          QASPA_EXPECT_SEAL: ${{ needs.build.outputs.seal }}
+          QASPA_BUNDLE_TAR: ${{ runner.temp }}/predecessor/qaspa-release-bundle.tar
+          QASPA_EXPECT_COMMIT: fc86494d8010ef9609e541f8e27a442bf041043a
+          QASPA_EXPECT_SEAL: e4782eb95ffdf568f367f50134c6153ba4421df18515869d288dea81a5cbbfd1
+          NEW_BUNDLE_TAR: ${{ runner.temp }}/download/qaspa-release-bundle.tar
+          NEW_COMMIT: ${{ needs.build.outputs.commit }}
+          NEW_SEAL: ${{ needs.build.outputs.seal }}
+          PILOT_SOURCE_REPO: ${{ github.workspace }}/observer-source
           QASPA_DATABASE_URL: postgresql://qaspa:rehearsal-only-disposable@127.0.0.1:5432/qaspa
           MINER_PAYOUT_ADDRESS: ${{ needs.build.outputs.payout }}
           PG_CONTAINER: ${{ job.services.postgres.id }}
           EVIDENCE_DIR: ${{ runner.temp }}/pilot-evidence
         run: |
           set -euo pipefail
-          test ! -e .git && test -z "$(ls -A)"
+          test "$(git -C "$PILOT_SOURCE_REPO" rev-parse HEAD)" = "$NEW_COMMIT"
+          test -z "$(git -C "$PILOT_SOURCE_REPO" status --porcelain)"
+          printf '%s  %s\n' 4944ab9b7509800c5c8d36b2433d846dc31e2d7afd9c0d220ec1f84aa3e191aa \
+            "$QASPA_BUNDLE_TAR" | sha256sum --strict -c -
+          export MINER_SECOND_PAYOUT_ADDRESS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["keys"][1]["address"])' \
+            "$PILOT_SOURCE_REPO/testing/fixtures/pq_payment_v1.json")"
+          (cd "$PILOT_SOURCE_REPO" && sha256sum testnet/pilot/pilot.py testnet/pilot/rpc_probe.py \
+            wallet/e2e/observe.py services/explorer/package-lock.json) >"$EVIDENCE_DIR/observer-inputs.sha256"
           # the harness is run only from a bundle whose seal matches the out-of-band value and that the verifier accepts,
           # extracted by the same verified extraction as the clean-install job and RUNBOOK.md `fetch`
           verify_bundle() (
@@ -591,11 +644,13 @@ jobs:
               python3.11 -I -B "$destination/services/release-bundle/release.py" verify --bundle "$destination" --expect-commit "$commit"
           )
           verified="$RUNNER_TEMP/verified-bundle"
-          verify_bundle "$QASPA_BUNDLE_TAR" "$verified" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"
+          verify_bundle "$NEW_BUNDLE_TAR" "$verified" "$NEW_SEAL" "$NEW_COMMIT"
+          verify_bundle "$QASPA_BUNDLE_TAR" "$RUNNER_TEMP/verified-predecessor" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"
           bash "$verified/services/release-bundle/pilot_rehearse.sh" 2>&1 | tee "$RUNNER_TEMP/pilot-rehearsal.log"
+          grep -Fx '== PILOT_INSTALLED_UPDATE_PASS' "$RUNNER_TEMP/pilot-rehearsal.log"
           grep -Fx '== PILOT REHEARSAL PASS' "$RUNNER_TEMP/pilot-rehearsal.log"
           {
-            echo "### Closed pilot rehearsal: PASS (commit \`$QASPA_EXPECT_COMMIT\`)"
+            echo "### Installed A to B pilot: PASS (commit \`$QASPA_EXPECT_COMMIT\` -> \`$NEW_COMMIT\`)"
             echo '```'
             cat "$EVIDENCE_DIR/steps.tsv"
             cat "$EVIDENCE_DIR/pilot-measurements.json"

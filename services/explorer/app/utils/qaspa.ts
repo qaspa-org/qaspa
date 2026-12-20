@@ -27,6 +27,11 @@ const PROFILES: Record<string, { profile: string; coinbaseMaturityDaa: number }>
     profile: "pq-devnet-1",
     coinbaseMaturityDaa: 10,
   },
+  // pq_testnet_params(); MuHash qualification instance.
+  "b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4": {
+    profile: "pq-testnet-2",
+    coinbaseMaturityDaa: 1000,
+  },
 };
 
 /** The profile of the indexed chain: known only when the index starts at a known genesis (GET /ready coverage). */
@@ -44,7 +49,7 @@ export interface ScriptLike {
 export type OutputKind = "pq" | "stealth" | "unsupported" | "unknown";
 
 /**
- * A PQ output is exactly the pq-devnet-1 payment contract output: script version 1, class pubkey_mldsa_hash (a
+ * A PQ output is exactly the supported compact payment contract output: script version 1, class pubkey_mldsa_hash (a
  * commitment to an ML-DSA-44 key, docs/protocol/PQ_PAYMENT_V1.md). Other known classes are not part of the Stage B
  * profile; anything else, including an output without an address, is unknown, never assumed private.
  */

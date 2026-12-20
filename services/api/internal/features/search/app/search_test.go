@@ -2,7 +2,10 @@ package app_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -67,7 +70,7 @@ func TestSearchUseCase_EmptyQuery(t *testing.T) {
 	blocks := new(mockBlockSearcher)
 	txs := new(mockTxSearcher)
 	addrs := new(mockAddressSearcher)
-	uc := app.NewSearchUseCase(blocks, txs, addrs)
+	uc := app.NewSearchUseCase(blocks, txs, addrs, "")
 
 	_, err := uc.Execute(context.Background(), app.SearchInput{Query: ""})
 	assert.ErrorIs(t, err, domain.ErrQueryRequired)
@@ -80,7 +83,7 @@ func TestSearchUseCase_StealthAddress(t *testing.T) {
 	blocks := new(mockBlockSearcher)
 	txs := new(mockTxSearcher)
 	addrs := new(mockAddressSearcher)
-	uc := app.NewSearchUseCase(blocks, txs, addrs)
+	uc := app.NewSearchUseCase(blocks, txs, addrs, "")
 
 	tests := []struct {
 		name  string
@@ -102,7 +105,7 @@ func TestSearchUseCase_InvalidQueryFormat(t *testing.T) {
 	blocks := new(mockBlockSearcher)
 	txs := new(mockTxSearcher)
 	addrs := new(mockAddressSearcher)
-	uc := app.NewSearchUseCase(blocks, txs, addrs)
+	uc := app.NewSearchUseCase(blocks, txs, addrs, "")
 
 	tests := []struct {
 		name  string
@@ -126,7 +129,7 @@ func TestSearchUseCase_FindBlock(t *testing.T) {
 	blocks := new(mockBlockSearcher)
 	txs := new(mockTxSearcher)
 	addrs := new(mockAddressSearcher)
-	uc := app.NewSearchUseCase(blocks, txs, addrs)
+	uc := app.NewSearchUseCase(blocks, txs, addrs, "")
 
 	hash := "abcd1234567890abcd1234567890abcd1234567890abcd1234567890abcd1234"
 	expectedBlock := struct{ Hash string }{Hash: hash}
@@ -146,7 +149,7 @@ func TestSearchUseCase_FindBlockUpperCase(t *testing.T) {
 	blocks := new(mockBlockSearcher)
 	txs := new(mockTxSearcher)
 	addrs := new(mockAddressSearcher)
-	uc := app.NewSearchUseCase(blocks, txs, addrs)
+	uc := app.NewSearchUseCase(blocks, txs, addrs, "")
 
 	hashUpper := "ABCD1234567890ABCD1234567890ABCD1234567890ABCD1234567890ABCD1234"
 	hashLower := "abcd1234567890abcd1234567890abcd1234567890abcd1234567890abcd1234"
@@ -166,7 +169,7 @@ func TestSearchUseCase_FindTransaction(t *testing.T) {
 	blocks := new(mockBlockSearcher)
 	txs := new(mockTxSearcher)
 	addrs := new(mockAddressSearcher)
-	uc := app.NewSearchUseCase(blocks, txs, addrs)
+	uc := app.NewSearchUseCase(blocks, txs, addrs, "")
 
 	txID := "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
 	expectedTx := struct{ ID string }{ID: txID}
@@ -190,7 +193,7 @@ func TestSearchUseCase_HashNotFound(t *testing.T) {
 	blocks := new(mockBlockSearcher)
 	txs := new(mockTxSearcher)
 	addrs := new(mockAddressSearcher)
-	uc := app.NewSearchUseCase(blocks, txs, addrs)
+	uc := app.NewSearchUseCase(blocks, txs, addrs, "")
 
 	hash := "0000000000000000000000000000000000000000000000000000000000000000"
 
@@ -206,7 +209,7 @@ func TestSearchUseCase_FindAddressKaspa(t *testing.T) {
 	blocks := new(mockBlockSearcher)
 	txs := new(mockTxSearcher)
 	addrs := new(mockAddressSearcher)
-	uc := app.NewSearchUseCase(blocks, txs, addrs)
+	uc := app.NewSearchUseCase(blocks, txs, addrs, "")
 
 	// Valid Kaspa address: kaspa:q + 62 chars (61-63 after q)
 	address := "kaspa:qz0000000000000000000000000000000000000000000000000000000000000"
@@ -229,7 +232,7 @@ func TestSearchUseCase_FindAddressQaspa_NormalizesToKaspa(t *testing.T) {
 	blocks := new(mockBlockSearcher)
 	txs := new(mockTxSearcher)
 	addrs := new(mockAddressSearcher)
-	uc := app.NewSearchUseCase(blocks, txs, addrs)
+	uc := app.NewSearchUseCase(blocks, txs, addrs, "")
 
 	// Valid addresses with 62 chars after q
 	qaspaAddress := "qaspa:qz0000000000000000000000000000000000000000000000000000000000000"
@@ -251,7 +254,7 @@ func TestSearchUseCase_FindAddressQaspatest_NormalizesToKaspatest(t *testing.T) 
 	blocks := new(mockBlockSearcher)
 	txs := new(mockTxSearcher)
 	addrs := new(mockAddressSearcher)
-	uc := app.NewSearchUseCase(blocks, txs, addrs)
+	uc := app.NewSearchUseCase(blocks, txs, addrs, "")
 
 	// Valid testnet addresses with 62 chars after q
 	qaspaAddress := "qaspatest:qz0000000000000000000000000000000000000000000000000000000000000"
@@ -273,7 +276,7 @@ func TestSearchUseCase_FindAddressUpperCase(t *testing.T) {
 	blocks := new(mockBlockSearcher)
 	txs := new(mockTxSearcher)
 	addrs := new(mockAddressSearcher)
-	uc := app.NewSearchUseCase(blocks, txs, addrs)
+	uc := app.NewSearchUseCase(blocks, txs, addrs, "")
 
 	// Uppercase address should be normalized to lowercase
 	addressUpper := "KASPA:QZ0000000000000000000000000000000000000000000000000000000000000"
@@ -295,7 +298,7 @@ func TestSearchUseCase_FindAddressMixedCase(t *testing.T) {
 	blocks := new(mockBlockSearcher)
 	txs := new(mockTxSearcher)
 	addrs := new(mockAddressSearcher)
-	uc := app.NewSearchUseCase(blocks, txs, addrs)
+	uc := app.NewSearchUseCase(blocks, txs, addrs, "")
 
 	// Mixed case address should be normalized to lowercase
 	addressMixed := "Kaspa:Qz0000000000000000000000000000000000000000000000000000000000000"
@@ -317,7 +320,7 @@ func TestSearchUseCase_AddressNoActivity(t *testing.T) {
 	blocks := new(mockBlockSearcher)
 	txs := new(mockTxSearcher)
 	addrs := new(mockAddressSearcher)
-	uc := app.NewSearchUseCase(blocks, txs, addrs)
+	uc := app.NewSearchUseCase(blocks, txs, addrs, "")
 
 	// Valid address with 62 chars after q
 	address := "kaspa:qz0000000000000000000000000000000000000000000000000000000000000"
@@ -333,7 +336,7 @@ func TestSearchUseCase_BlockSearchError(t *testing.T) {
 	blocks := new(mockBlockSearcher)
 	txs := new(mockTxSearcher)
 	addrs := new(mockAddressSearcher)
-	uc := app.NewSearchUseCase(blocks, txs, addrs)
+	uc := app.NewSearchUseCase(blocks, txs, addrs, "")
 
 	hash := "abcd1234567890abcd1234567890abcd1234567890abcd1234567890abcd1234"
 	dbError := errors.New("database connection failed")
@@ -350,7 +353,7 @@ func TestSearchUseCase_AddressGetBalanceError(t *testing.T) {
 	blocks := new(mockBlockSearcher)
 	txs := new(mockTxSearcher)
 	addrs := new(mockAddressSearcher)
-	uc := app.NewSearchUseCase(blocks, txs, addrs)
+	uc := app.NewSearchUseCase(blocks, txs, addrs, "")
 
 	// Valid address with 62 chars after q
 	address := "kaspa:qz0000000000000000000000000000000000000000000000000000000000000"
@@ -370,7 +373,7 @@ func TestSearchUseCase_AddressLengthValidation(t *testing.T) {
 	blocks := new(mockBlockSearcher)
 	txs := new(mockTxSearcher)
 	addrs := new(mockAddressSearcher)
-	uc := app.NewSearchUseCase(blocks, txs, addrs)
+	uc := app.NewSearchUseCase(blocks, txs, addrs, "")
 
 	// Generate addresses with specific lengths after 'q'
 	// kaspa:q + N chars
@@ -415,4 +418,50 @@ func TestSearchUseCase_AddressLengthValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Both exact-profile acceptance and foreign-profile refusal are exercised at the
+// use-case boundary. Unexpected repository calls fail the mock immediately.
+func TestSearchUseCase_ConfiguredPQProfile(t *testing.T) {
+	raw, err := os.ReadFile("../../../../../../testing/fixtures/pq_address_profiles_v1.json")
+	require.NoError(t, err)
+	var vectors struct {
+		Profiles []struct {
+			Name      string                     `json:"profile"`
+			Addresses []struct{ Address string } `json:"addresses"`
+		} `json:"profiles"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &vectors))
+	require.Len(t, vectors.Profiles, 2)
+	for _, expected := range vectors.Profiles {
+		for _, sample := range vectors.Profiles {
+			require.Len(t, sample.Addresses, 3)
+			for _, address := range sample.Addresses {
+				blocks := new(mockBlockSearcher)
+				txs := new(mockTxSearcher)
+				addrs := new(mockAddressSearcher)
+				uc := app.NewSearchUseCase(blocks, txs, addrs, expected.Name)
+				if sample.Name == expected.Name {
+					addrs.On("HasActivity", mock.Anything, address.Address).Return(false, nil).Once()
+				}
+				_, err := uc.Execute(context.Background(), app.SearchInput{Query: strings.ToUpper(address.Address)})
+				if sample.Name == expected.Name {
+					assert.ErrorIs(t, err, domain.ErrNotFound)
+				} else {
+					assert.ErrorIs(t, err, domain.ErrInvalidQueryFormat)
+					addrs.AssertNotCalled(t, "HasActivity", mock.Anything, mock.Anything)
+				}
+				addrs.AssertExpectations(t)
+			}
+		}
+		for _, query := range []string{"kaspa:q" + strings.Repeat("q", 62), "qaspa:q" + strings.Repeat("q", 62)} {
+			uc := app.NewSearchUseCase(nil, nil, nil, expected.Name)
+			_, err := uc.Execute(context.Background(), app.SearchInput{Query: query})
+			assert.ErrorIs(t, err, domain.ErrInvalidQueryFormat)
+		}
+	}
+	// A future public proposal cannot be enabled by passing an arbitrary name.
+	uc := app.NewSearchUseCase(nil, nil, nil, "pq-testnet-3")
+	_, err = uc.Execute(context.Background(), app.SearchInput{Query: vectors.Profiles[0].Addresses[0].Address})
+	assert.ErrorIs(t, err, domain.ErrInvalidQueryFormat)
 }

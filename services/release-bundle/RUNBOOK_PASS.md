@@ -1,15 +1,15 @@
 # Non-author RUNBOOK pass: checklist and result sheet
 
-G7 and G9.9 ask for one execution of [`RUNBOOK.md`](RUNBOOK.md) by a person who did not write it. Until then
-`RUNBOOK.md` says "NOT RUN", and so do `EVIDENCE.md` (G9.9) and the receipt (G7). This page is the brief for that
-person and the form for the result. It adds no procedure: every command is in `RUNBOOK.md`.
+G7 and G9.9 ask for a non-author execution of [`RUNBOOK.md`](RUNBOOK.md). The completed 18 December 2026
+operator-session result below is historical evidence for bundle `9523acb2`, **PASS with defects**. It is not a
+qualification of the current candidate or the revised runbook. A fresh independent human repeat remains open.
 
-**What the pass proves:** a person who did not write `RUNBOOK.md` can install, run, back up, restore and resume the
-services with the Rust writer by following that file alone. CI runs the same blocks automatically through
-`rehearse.sh`. CI cannot show that a reader understands the text, finds the inputs or notices a missing step.
+**What the pass records:** following the runbook to install, run, back up, restore and resume services with the
+Rust writer, including the deviations below. CI runs the literal blocks through `rehearse.sh`; neither an
+automated CI run nor an owner-delegated operator session establishes an unfamiliar human's independent repeat.
 
-**Who:** anyone except the author of `RUNBOOK.md` and of the Rust writer branch. The owner or someone the owner
-delegates. On 17 December 2026 the owner took this pass. Until the filled sheet is linked, it stays NOT RUN.
+**Who for the remaining repeat:** someone other than the runbook and implementation authors, using a new
+reviewed bundle and recording its exact source, seal, environment and any deviations.
 
 ## Ground rules
 
@@ -23,9 +23,10 @@ delegates. On 17 December 2026 the owner took this pass. Until the filled sheet 
    repair.
 5. Use only disposable data. Nothing in this pass touches a shared or production database or node.
 
-## Inputs for the current head
+## Historical inputs from the original brief
 
-Bundle of #98 at `182c7aaa`, sealed by CI run
+The brief initially selected bundle #98 at `182c7aaa`; the executed pass used `9523acb2` as recorded below.
+These pins are historical, not the current candidate. The original bundle was sealed by CI run
 [50018777111](https://github.com/qaspa-org/qaspa/actions/runs/50018777111). Both CI rehearsals of it passed
 (clean install and closed pilot). The artifacts expire on 17 March 2027.
 
@@ -42,8 +43,8 @@ Bundle of #98 at `182c7aaa`, sealed by CI run
 gh run download 50018777111 -R qaspa-org/qaspa -n qaspa-release-bundle-182c7aaacea38696da96a8b2bea26bb1a6e06f3b -D <dir>
 ```
 
-If #98 moves on before the pass, take the same artifact from the newest green "Services release bundle" run of the
-#98 head and its seal from that run's summary. Fill in the commit and seal you actually used below.
+For a new repeat, select a reviewed bundle and its out-of-band seal from the matching successful release run.
+Record the exact commit and seal separately; do not overwrite the historical result below.
 
 **Host:** a fresh Ubuntu 24.04 **x86_64** VM, with no other Qaspa state. About 4 vCPU, 8 GB RAM and 20 GB disk is
 enough for this profile. It needs outbound access to PyPI and npm. A local VM is fine; no paid infrastructure is
@@ -104,6 +105,14 @@ Use PASS, FAIL, NOT RUN (with a reason) or DEFECT (passed only after a deviation
 
 Attach `$QASPA_HOME/logs/`, `$QASPA_HOME/backups/identity-*.txt` and `ready.json`. Do **not** attach
 `services.env` or any backup that holds credentials.
+
+## Current-runbook follow-up to the recorded defects
+
+The TTY requirement is now explicit in RUNBOOK §4.4. Section 13 requires available covered change keys before
+another payment and names the existing generate/export/verify/custody sequence when a fresh batch is needed.
+The current `/info/blockdag` contract reports the indexed bound network name and indexed observations, not the
+node's live virtual block count; `/ready` owns live identity and freshness. The historical network-name/count
+observation above remains unchanged. These corrections need a new exact-source operator exercise.
 
 ## After the pass
 

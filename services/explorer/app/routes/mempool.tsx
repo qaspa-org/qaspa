@@ -11,7 +11,8 @@ import dayjs from "dayjs";
 import relativeTime from "dayjs/plugin/relativeTime";
 import numeral from "numeral";
 import { useState } from "react";
-import { getMempoolTransactions, getFeeEstimate, type MempoolTransaction } from "../api/qaspa-api-client";
+import { getMempoolTransactions, type MempoolTransaction } from "../api/qaspa-api-client";
+import { useFeeEstimate } from "../hooks/useFeeEstimate";
 import { SOMPI_PER_KAS, formatSompi, parseSompi } from "../utils/sompi";
 
 dayjs.extend(relativeTime);
@@ -41,11 +42,7 @@ export default function Mempool() {
     refetchInterval: 5000,
   });
 
-  const { data: feeEstimate, isLoading: isLoadingFee } = useQuery({
-    queryKey: ["fee-estimate"],
-    queryFn: getFeeEstimate,
-    refetchInterval: 10000,
-  });
+  const { data: feeEstimate, isLoading: isLoadingFee } = useFeeEstimate();
 
   const handleSort = (field: SortField) => {
     if (sortBy === field) {
@@ -85,12 +82,12 @@ export default function Mempool() {
           <Card
             loading={isLoadingFee}
             title="Low Priority Fee"
-            value={feeEstimate ? `${formatFeeRate(feeEstimate.priority_bucket.low)} sompi/g` : "-"}
+            value={feeEstimate ? `${formatFeeRate(feeEstimate.priority_bucket.low)} sompi/g` : "Unavailable"}
           />
           <Card
             loading={isLoadingFee}
             title="High Priority Fee"
-            value={feeEstimate ? `${formatFeeRate(feeEstimate.priority_bucket.high)} sompi/g` : "-"}
+            value={feeEstimate ? `${formatFeeRate(feeEstimate.priority_bucket.high)} sompi/g` : "Unavailable"}
           />
         </CardContainer>
       </MainBox>

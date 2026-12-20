@@ -6,6 +6,8 @@
 
 ## Read this first
 
+**Mainnet issuance, 20 December.** [Issuance and launch mining](MAINNET_ISSUANCE_AND_SLOW_START_2026-12-20.md) records the owner’s priority to limit absolute early farm earnings and preference for a six-month ramp. Starting rate, duration and compensation remain open. Earlier one-month scenarios remain available as controls. Testnet rules are unchanged.
+
 **20 December.** Start with the [launch decisions](../OPEN_DECISIONS.md#launch-decisions-of-20-december-2026) and [evidence by profile](../STATUS.md#testnet-evidence-from-pr-90). The [13 December review](TESTNET_CHOICES_AND_MAINNET_REVIEW_2026-12-13.md) preserves the earlier alternatives. T32 is archived. The Testnet uses ML-DSA-44 per input and Mainnet targets ML-DSA-87.
 
 Before repeating a measurement, check the [existing signature measurements](https://github.com/qaspa-org/qaspa/blob/5c29ce96e91d9eab9472a5e1b776c2279368db52/docs/product/research/fixtures/pq_signature_native_results.csv), [transaction size estimates](https://github.com/qaspa-org/qaspa/blob/5c29ce96e91d9eab9472a5e1b776c2279368db52/docs/product/research/SIGNATURE_GROUPS_AND_TRANSACTION_SHAPE_2026-12-18.md#L35-L60), [authorization options](https://github.com/qaspa-org/qaspa/blob/5c29ce96e91d9eab9472a5e1b776c2279368db52/docs/product/research/AUTHORIZATION_MODEL_AND_DEFAULT_SUITE_2026-12-18.md#L81-L107) and retained CI results. Identify the missing workload, profile or platform. Primitive timings cannot establish whether a wallet can spend several mature rewards in one relayed payment.

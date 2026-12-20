@@ -17,6 +17,7 @@ import asyncio
 import hashlib
 import json
 import sys
+import time
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -46,11 +47,12 @@ def load_schema():
 messages, services = load_schema()
 
 
-async def request(target, command, params):
+async def request(target, command, params, measurement=None):
     request_message = messages.KaspadRequest(id=1)
     payload = getattr(request_message, command)
     json_format.ParseDict(params or {}, payload)
     payload.SetInParent()
+    started = time.monotonic()
     async with grpc.aio.insecure_channel(
         target, compression=grpc.Compression.Gzip,
         options=[("grpc.max_receive_message_length", 1024 * 1024 * 1024)],
@@ -62,13 +64,20 @@ async def request(target, command, params):
             expected = command.removesuffix("Request") + "Response"
             if response is grpc.aio.EOF or response.WhichOneof("payload") != expected:
                 raise RuntimeError(f"missing or unexpected RPC response for {command}")
+            if measurement is not None:
+                measurement.update({
+                    "request_elapsed_ms": round((time.monotonic() - started) * 1000, 3),
+                    "request_protobuf_bytes": len(request_message.SerializeToString()),
+                    "response_protobuf_bytes": len(response.SerializeToString()),
+                    "scope": "one gRPC request including connection; uncompressed serialized protobuf envelopes, not wire traffic or CLI Borsh bytes",
+                })
             return json_format.MessageToDict(response)
         finally:
             call.cancel()
 
 
-def rpc(target, command, params=None):
-    return asyncio.run(request(target, command, params))
+def rpc(target, command, params=None, measurement=None):
+    return asyncio.run(request(target, command, params, measurement))
 
 
 def current_genesis(target):
@@ -79,6 +88,34 @@ def current_genesis(target):
     if not genesis:
         raise SystemExit("node did not report its genesis hash")
     return genesis
+
+
+def selected_acceptance(target, genesis, txids):
+    """Read a bounded selected-chain prefix to the sink captured before paging."""
+    dag = rpc(target, "getBlockDagInfoRequest")["getBlockDagInfoResponse"]
+    sink = dag.get("sink")
+    if dag.get("error") or not sink or sink == genesis:
+        raise RuntimeError("missing retained selected-chain checkpoint")
+    cursor, seen, accepted = genesis, {genesis}, set()
+    wanted = set(txids)
+    for _ in range(128):
+        response = rpc(target, "getVirtualChainFromBlockRequest",
+                       {"startHash": cursor, "includeAcceptedTransactionIds": True})["getVirtualChainFromBlockResponse"]
+        if response.get("error") or response.get("removedChainBlockHashes"):
+            raise RuntimeError("selected chain unavailable or changed while paging")
+        added = response.get("addedChainBlockHashes", [])
+        acceptance = response.get("acceptedTransactionIds", [])
+        if not added or [item.get("acceptingBlockHash") for item in acceptance] != added:
+            raise RuntimeError("missing retained selected-chain acceptance")
+        for block, item in zip(added, acceptance):
+            if block in seen:
+                raise RuntimeError("selected-chain cursor repeated")
+            seen.add(block)
+            accepted.update(wanted.intersection(item.get("acceptedTransactionIds", [])))
+            if block == sink:
+                return {"sink": sink, "accepted": sorted(accepted)}
+        cursor = added[-1]
+    raise RuntimeError("selected-chain checkpoint exceeded bounded page count")
 
 
 def main():
@@ -127,16 +164,7 @@ def main():
             txids = args[1:]
         else:
             genesis, *txids = args
-        r = rpc(target, "getVirtualChainFromBlockRequest",
-                {"startHash": genesis, "includeAcceptedTransactionIds": True})["getVirtualChainFromBlockResponse"]
-        if r.get("error"):
-            raise SystemExit(r["error"])
-        added = r.get("addedChainBlockHashes", [])
-        acceptance = r.get("acceptedTransactionIds", [])
-        if not added or [item.get("acceptingBlockHash") for item in acceptance] != added:
-            raise SystemExit("missing retained selected-chain acceptance")
-        accepted = {txid for item in acceptance for txid in item.get("acceptedTransactionIds", [])}
-        print(json.dumps({"sink": added[-1], "accepted": sorted(set(txids) & accepted)}))
+        print(json.dumps(selected_acceptance(target, genesis, txids)))
     elif what == "dag":
         r = rpc(target, "getBlockDagInfoRequest")["getBlockDagInfoResponse"]
         # Keep the existing block-count/tip DAG observation contract.

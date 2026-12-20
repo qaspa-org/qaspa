@@ -1,5 +1,22 @@
 # Shared helpers for the wallet CLI scenarios (run.sh, h4.sh). Source after setting: work, ctr, here, PW,
 # OBSERVER_PYTHON and NODE_GRPC (host:port of the node's gRPC, for observe.py).
+# H2/H3/H4 and other existing callers always start on the original pilot. Only a caller that explicitly selects a
+# supported profile below may change these bindings; an inherited environment variable cannot relabel old fixtures.
+WALLET_CLI_NETWORK=devnet
+WALLET_ADDRESS_PREFIX=qaspa-dev1
+WALLET_NODE_FLAG=--pq-devnet
+WALLET_PROFILE=pq-devnet-1
+wallet_select_profile() {
+    case "$1" in
+        pq-devnet-1)
+            WALLET_CLI_NETWORK=devnet; WALLET_ADDRESS_PREFIX=qaspa-dev1; WALLET_NODE_FLAG=--pq-devnet ;;
+        pq-testnet-2)
+            WALLET_CLI_NETWORK=testnet-2; WALLET_ADDRESS_PREFIX=qaspa-test2; WALLET_NODE_FLAG=--pq-testnet ;;
+        *) echo "unsupported wallet E2E profile: $1" >&2; return 2 ;;
+    esac
+    WALLET_PROFILE=$1
+}
+
 fail() { echo "FAIL: $*"; exit 1; }
 observe() { "$OBSERVER_PYTHON" "$here/observe.py" "$NODE_GRPC" "$@"; }
 
@@ -42,10 +59,10 @@ session() {
     if [[ "${WALLET_CLI_HOST_NET:-0}" == 1 && "$url" == ws://host.docker.internal:* ]]; then
         url="ws://127.0.0.1:${url##*:}"
     fi
-    "$OBSERVER_PYTHON" - "$work/$name.json" "$url" "$@" <<'PY'
+    "$OBSERVER_PYTHON" - "$work/$name.json" "$url" "$WALLET_CLI_NETWORK" "$@" <<'PY'
 import json, sys
-out, url, rest = sys.argv[1], sys.argv[2], sys.argv[3:]
-steps = [["network devnet", "Setting network id"], [f"connect {url}", r"Connected to"]]
+out, url, network, rest = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+steps = [[f"network {network}", "Setting network id"], [f"connect {url}", r"Connected to"]]
 steps += [[rest[i], rest[i + 1]] for i in range(0, len(rest), 2)]
 json.dump(steps, open(out, "w"))
 PY
@@ -66,10 +83,10 @@ ID='[0-9a-f]{16}-[0-9]+'
 # balance_matches_node <session>: the session ran `pq keys list` and `pq balance`; the wallet's UTXOs for every key it
 # lists equal the node's (miner stopped)
 balance_matches_node() {
-    "$OBSERVER_PYTHON" - "$work/$1.out" "$here/observe.py" "$NODE_GRPC" <<'PY' || fail "balance of $1 differs from the node"
+    "$OBSERVER_PYTHON" - "$work/$1.out" "$here/observe.py" "$NODE_GRPC" "$WALLET_ADDRESS_PREFIX" <<'PY' || fail "balance of $1 differs from the node"
 import json, re, subprocess, sys
 out = "\n".join(json.loads(l)["output"] for l in open(sys.argv[1]))
-addresses = sorted(set(re.findall(r"(qaspa-dev1[0-9a-z]+) (?:fresh|retired|allocated to \S+)$", out, re.M)))
+addresses = sorted(set(re.findall(r"(" + re.escape(sys.argv[4]) + r"[0-9a-z]+) (?:fresh|retired|allocated to \S+)$", out, re.M)))
 assert addresses, "no keys listed"
 node = json.loads(subprocess.check_output([sys.executable, sys.argv[2], sys.argv[3], "utxos", *addresses]))
 wallet = {f"{m[0]}:{m[1]}": int(m[2]) for m in re.findall(r"^utxo (\w+):(\d+) (\d+) ", out, re.M)}
