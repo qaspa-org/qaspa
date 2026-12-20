@@ -18,7 +18,7 @@ On 5 December 2026 the owner accepted transparent PQ payments first (Stage B), r
 
 The first A release is planned to reuse the released B transaction, verification and relay contract. A feature requiring changed consensus is separate future scope. Product acceptance does not establish that this compatibility is already implemented.
 
-**20 December owner update.** The [current directions](OPEN_DECISIONS.md#launch-decisions-of-20-december-2026) retain MuHash with limited state-assurance claims, ML-DSA-44 per input, covered key batches and solo-first mining for the first Testnet. The [13 December review](research/TESTNET_CHOICES_AND_MAINNET_REVIEW_2026-12-13.md) remains historical evidence. T32 stays isolated. For Mainnet, qualify ML-DSA-87 and decide group timing under D05/D06/D18. Assess QuHash under D19 before selecting the commitment. Pool policy remains open.
+**20 December owner update.** The [current directions](OPEN_DECISIONS.md#launch-decisions-of-20-december-2026) retain MuHash with limited state-assurance claims, ML-DSA-44 per input, covered key batches and solo-first mining for the first Testnet. The [13 December review](research/TESTNET_CHOICES_AND_MAINNET_REVIEW_2026-12-13.md) remains historical evidence. T32 stays isolated. For Mainnet, qualify ML-DSA-87 per input under D05/D06/D18. The [20 December owner decision in #122](https://github.com/qaspa-org/qaspa/blob/599f9300a203504e8d596cfb6d10815f7289bc50/docs/product/research/AUTHORIZATION_MODEL_AND_DEFAULT_SUITE_2026-12-18.md#owner-decision--20-december-2026--signature-groups-deferred) closes #137's group-timing question: groups are deferred after MVP, required for neither Testnet nor the first monetary Mainnet, with no activation or future implementation commitment. Assess QuHash under D19 before selecting the commitment. Pool policy remains open.
 
 Do not send the same alternatives back to the owner as unresolved. Engineers resolve ordinary implementation choices through source inspection, measurements and review. Escalate a concrete tradeoff only when evidence would change an accepted product/security property, such as a different security target, address format, monetary policy or public-launch commitment.
 
@@ -165,7 +165,7 @@ Invoice identifiers, expiry, customer identity and issuance status remain outsid
 
 ### D05 — Signing, suite, randomness and dependency lifecycle
 
-**Direction.** Use ML-DSA-44 for the first operational Testnet and ML-DSA-87 as the Mainnet default. Qualify a chain-bound versioned signing preimage, fixed non-empty context, hedged signing and the randomness profile for each. Test the 87 per-input path before deciding whether to include signature groups at monetary genesis.
+**Direction.** Use ML-DSA-44 per input for the first operational Testnet and ML-DSA-87 per input as the Mainnet default. Qualify a chain-bound versioned signing preimage, fixed non-empty context, hedged signing and the randomness profile for each. Qualify the 87 per-input path for monetary genesis. Signature groups are deferred until after MVP; they are not a Testnet or Mainnet launch requirement and carry no activation or future delivery commitment.
 
 Freeze exact serialization/domain/context and sighash behavior, including every mode exposed by a supported signer. Keep secret-key generation/signing policy separate from deterministic consensus verification. Confirm the chosen library API on every supported target; a version bump or a seed-buffer length is not assurance evidence.
 
