@@ -101,7 +101,9 @@ def verify_update(before_path, log_path, receipt_path):
     assert after["identity"] == before["identity"]
     assert set(before["blocks"]) <= set(after["blocks"]), "pre-update raw block rows were lost"
     assert set(before["transactions"]) <= set(after["transactions"]), "pre-update transaction rows were lost"
-    starts = re.findall(r"Start hash: ([0-9a-f]{64}), network:", Path(log_path).read_text())
+    # Both recovery-resume (A) and ordinary update (B) run the Rust writer. Match its complete startup message.
+    starts = re.findall(r"Start hash: ([0-9a-f]{64}); verified kaspad for the bound index$",
+                        Path(log_path).read_text(), re.M)
     assert len(starts) == 1 and starts[0] != os.environ["EXPECTED_GENESIS_HASH"], starts
     descendants = {h for h, _ in w.selected_chain(w.NODE, before["cursor"])} | {before["cursor"]}
     assert starts[0] in descendants, "indexer did not resume from the preserved prefix"
