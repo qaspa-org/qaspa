@@ -71,6 +71,8 @@ Non-normative research evidence for the owner's TypeScript wallet direction. Non
 - [Mobile signing bridge and platform gate (20 Dec 2026)](QASPA_TS_WALLET_MOBILE_SIGNING_BRIDGE_2026-12-20.md) - Hermes and Wasm, UniFFI-RN versus alternatives, why require_signing_platform exists.
 - [Spike: Rust FFI signing for Expo/RN (20 Dec 2026)](QASPA_TS_WALLET_SPIKE_FFI_SIGNING_2026-12-20.md) - builds, opaque handle, emulator results, go/no-go for device validation.
 - [Spike: Expo, RN-web and Electron shell (20 Dec 2026)](QASPA_TS_WALLET_SPIKE_SHELL_EXPO_ELECTRON_2026-12-20.md) - routing under app://, vault bridge, a11y, iOS build blocker.
+- [TS wallet: frontend stack proposal with open doubts (20 Dec 2026)](QASPA_TS_WALLET_FRONTEND_STACK_PROPOSAL_2026-12-20.md) - proposed platform stack, corrections after critique, unfiltered open questions.
+- [TS wallet: independent critique of the stack proposal (20 Dec 2026)](QASPA_TS_WALLET_FRONTEND_STACK_CRITIQUE_2026-12-20.md) - 11 findings with evidence and per-point verdicts.
 
 ## Current research register
 
