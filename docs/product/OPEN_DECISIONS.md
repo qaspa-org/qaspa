@@ -14,6 +14,27 @@ On 5 December 2026, the owner accepted the recommended choices and plan structur
 
 The recommendations below record the accepted engineering direction, including their existing conditions. Acceptance does not select an unresolved digest, opcode byte, activation parameter or qualified RNG implementation, and does not establish cryptographic safety or release readiness. Complete the remaining protocol work in section 19 without reopening already accepted product choices unless new evidence requires a change. Option letters are local to each table; only section 9 defines the release stages B and A.
 
+## Launch decisions of 20 December 2026
+
+This owner update takes precedence over the 13 December alternatives below and the [18 December choice in draft #122](https://github.com/qaspa-org/qaspa/blob/5c29ce96e91d9eab9472a5e1b776c2279368db52/docs/product/OPEN_DECISIONS.md#L31-L47) wherever they differ. The target window for the first Testnet in late December 2026 or early January 2027 is a planning goal. Deployment still requires the [release evidence](LAUNCH_READINESS_CHECKLIST.md#2-before-a-public-testnet) and an explicit go/no-go decision.
+
+| Stage | Agreed direction | Still to establish |
+|---|---|---|
+| First operational Testnet | Keep MuHash, ML-DSA-44, one signature per input, covered random keys and solo-first mining. Keep the pilot intact. Do not wait for QuHash or signature groups. | Qualify the independent MuHash profile, including the bounded state and snapshot claim. Reuse the [tested parts of #90](STATUS.md#testnet-evidence-from-pr-90) selectively. |
+| Mainnet rehearsal | Exercise single-key ML-DSA-87 **without groups first**. Try QuHash on a fresh test genesis once a node implementation is available. | Decide on groups before freezing the signing format. Assess state recovery separately from payments. A rehearsal can use a disposable environment. |
+| Monetary Mainnet | **ML-DSA-87** is the selected default. QuHash is the preferred state candidate subject to qualification. Start with an independent genesis and no Testnet balances. | Final state commitment and assurance claim remain open. There is no automatic MuHash fallback. Changing the root on a chain whose history must survive requires its own transition plan. |
+
+**T32 stays experimental.** Preserve the [node and both benchmark projects](https://github.com/qaspa-org/qaspa/tree/8d7650ecf602eab6934bacfbc80c46a32fe9dba2/experiments) on `research/t32-pr90-2985c982c`. Keep that implementation out of master and both release builds, including disabled options. Do not merge #90 wholesale. Keep the original research and test results.
+
+**Signature groups.** The owner reopened the 18 December choice to include groups at genesis. A post-launch upgrade is possible if ordinary transfers and mature rewards are practical with one signature per input. With two outputs and one 87 signature per input, the [size estimate](https://github.com/qaspa-org/qaspa/blob/5c29ce96e91d9eab9472a5e1b776c2279368db52/docs/product/research/SIGNATURE_GROUPS_AND_TRANSACTION_SHAPE_2026-12-18.md#L35-L60) fits three inputs under the current transient mass limit. Measure how often payments need four or more inputs, which inputs have identical spent scripts and the cost of additional transactions. Groups help only when scripts repeat. Decide before integrating wallets against a final signing format. The separate vault proposal stays outside launch scope.
+
+**Future algorithms.** Keep one active payment suite at launch, versioned signing rules and explicit rejection of unknown or reserved authorizations at output creation. Apply [D19](DECISION_REGISTER.md#d19--pq-suite-versioning-and-future-migration-path) to any addition. After network activation, wallets may change the default for new addresses. Existing funds retain their original spend conditions. Preserve old keys, backup recovery and historical verification. Owners can move funds by an ordinary spend while the old authorization remains trustworthy. No mandatory sweep, automatic conversion or generic activation framework.
+
+### Decisions still requiring the owner
+
+- **Before public testing** — confirm operators, Qaspa bootstrap endpoints, independent archive locations, deployment target and budget. Approve the final manifest and release scope, including whether to start software-only if physical miner evidence is pending.
+- **Before monetary genesis** — settle the commitment and its assurance claim, group timing, supply and emission, rate, starting difficulty, maturity, fee and reward policy, hardware and throughput targets, confirmation guidance and launch mining participation including pools. Use the [existing decision register](DECISION_REGISTER.md) and [remaining work ledger](REMAINING_WORK_LEDGER.md). Recovery from 24 words is already required before Mainnet.
+
 ## Owner follow-up: 13 December 2026
 
 The owner reaffirmed the Testnet directions below and delegated the MuHash/T32 sequencing choice after reviewing PR #90's separate-profile proposal. The source/research review and its counterarguments are in [Testnet choices and the pre-Mainnet review](research/TESTNET_CHOICES_AND_MAINNET_REVIEW_2026-12-13.md). This update supersedes older decision-status wording for these choices; historical measurements retain their own scope and dates.
@@ -99,6 +120,8 @@ Use 10/20/100-year horizons for custody, recovery and safe-transition scenarios,
 **Recommendation: A.** Avoid circular derivation by defining whether Chain ID is a pre-genesis constant committed into genesis, rather than deriving a hash from a genesis that itself contains that hash. Friendly names and HRPs are display/encoding aids, not replay protection.
 
 ## 3. ML-DSA parameter set
+
+The original comparison below describes the initial Testnet choice. The [20 December update](#launch-decisions-of-20-december-2026) governs Mainnet.
 
 | Option | Design | Reliability | Confidence | Complexity | LOC |
 |---|---|---:|---:|---:|---:|
@@ -299,7 +322,7 @@ The owner has accepted the engineering direction; the remaining work is to speci
 
 1. Define strict-PQ enforcement across every monetary output/spend path, including coinbase and legacy paths.
 2. Freeze the explicit Chain ID construction/commitment, fresh genesis, allocation and public consensus parameters.
-3. Qualify ML-DSA-44, the signing mode/context and chain-bound preimage, dependency lifecycle and RNG profile against the intended security claim.
+3. Qualify the selected suite for the network (44 for the first operational Testnet, 87 for Mainnet), signing mode and context, chain-bound preimage, dependency lifecycle and RNG profile against the intended security claim.
 4. Review and freeze the compact PQ output/commitment, address encoding, serialization, suite/version identifiers and opcode allocation against the selected upstream baseline.
 5. Qualify class-aware mempool bounds, mass/fees and real relay for that final compact output/witness; provisional sizes are not fixed parameters.
 6. Prove ordinary PQ wallet key persistence, backup/restore and reward maturity/spending.
@@ -309,7 +332,7 @@ The owner has accepted the engineering direction; the remaining work is to speci
 
 - [D07](DECISION_REGISTER.md#d07--monetary-parameters-and-all-reward-paths): supply, emission schedule, block rate, maturity and launch difficulty. Current code carries Kaspa's values.
 - [D17](DECISION_REGISTER.md#d17--pow-security-and-confirmation-policy): record the accepted kHeavyHash direction's launch-risk assumptions, confirmation guidance and limits; any change of PoW/trust model needs separate approval.
-- [D18](DECISION_REGISTER.md#d18--pq-throughput-bandwidth-and-reward-consolidation-budget): target throughput and node hardware/bandwidth profile for ~3.7 KB PQ inputs.
+- [D18](DECISION_REGISTER.md#d18--pq-throughput-bandwidth-and-reward-consolidation-budget) covers the sustained workload, reward consolidation and node budget for the selected signing format. Use the [current owner decision list](#decisions-still-requiring-the-owner) for the remaining state and signature choices.
 
 ### Before Stage A enablement
 
