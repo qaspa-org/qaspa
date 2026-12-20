@@ -63,6 +63,14 @@ Non-normative research evidence for the owner's TypeScript wallet direction. Non
 - [Plugin slot order, typed registry and failure isolation (19 Dec 2026)](QASPA_TS_WALLET_PLUGIN_SLOT_ORDER_REGISTRY_ISOLATION_2026-12-19.md) - ordering, id and ref conventions and isolation options.
 - [Styling stack for web, Expo/RN and Electron (19 Dec 2026)](QASPA_TS_WALLET_STYLING_STACK_2026-12-19.md) - token-first candidates and maturity.
 - [Slot and extension-point DX at scale (19 Dec 2026)](QASPA_TS_WALLET_SLOT_DX_INDUSTRY_2026-12-19.md) - VS Code, Backstage, Grafana, Medusa and others.
+- [TS wallet: plugin and slot SPI handoff (20 Dec 2026)](QASPA_TS_WALLET_PLUGIN_SPI_HANDOFF_2026-12-20.md) - what is decided, what is only proposed, ordering model, ids, failure isolation, next steps for another agent.
+- [Slots in other frameworks and ordering critique (20 Dec 2026)](QASPA_TS_WALLET_SLOTS_FRAMEWORKS_ORDERING_CRITIQUE_2026-12-20.md) - who decides order elsewhere, failure modes of our model, minimal model, open questions.
+- [NitroUI and renderer alternatives (20 Dec 2026)](QASPA_TS_WALLET_NITROUI_AND_RENDERER_ALTERNATIVES_2026-12-20.md) - what NitroUI is and why RN plus Expo stays.
+- [Critical view of T3 Code, Electron and RN-web (20 Dec 2026)](QASPA_TS_WALLET_CRITICAL_T3_ELECTRON_RNWEB_2026-12-20.md) - evidence on code sharing, Electron security, Bluesky as RN-web case.
+- [Spike: ML-DSA signing in WASM (20 Dec 2026)](QASPA_TS_WALLET_SPIKE_WASM_PQ_SIGNING_2026-12-20.md) - sizes and timings, platform gate observation.
+- [Mobile signing bridge and platform gate (20 Dec 2026)](QASPA_TS_WALLET_MOBILE_SIGNING_BRIDGE_2026-12-20.md) - Hermes and Wasm, UniFFI-RN versus alternatives, why require_signing_platform exists.
+- [Spike: Rust FFI signing for Expo/RN (20 Dec 2026)](QASPA_TS_WALLET_SPIKE_FFI_SIGNING_2026-12-20.md) - builds, opaque handle, emulator results, go/no-go for device validation.
+- [Spike: Expo, RN-web and Electron shell (20 Dec 2026)](QASPA_TS_WALLET_SPIKE_SHELL_EXPO_ELECTRON_2026-12-20.md) - routing under app://, vault bridge, a11y, iOS build blocker.
 
 ## Current research register
 
