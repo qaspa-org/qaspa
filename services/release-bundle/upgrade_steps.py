@@ -222,7 +222,8 @@ def swap_back(service, database, op, prev_oid, properties):
     """Plan 4.6 step 4, one transaction: the live (migrated) database becomes __failed_<op>, the copy becomes the live
     database and gets the recorded properties; __failed_<op> is closed in the same transaction. When the live name
     already has the copy's oid, only the closing of __failed_<op> is repeated (a run before this order could stop
-    between the two), and only when it still has the oid recorded for the live database in S2."""
+    between the two), and only when it still has the oid recorded for the live database in S2. Otherwise the live name
+    must still have that recorded oid, or nothing is renamed."""
     failed = copy_name(database, op, "failed")
     if database_oid(service, database) == prev_oid:
         failed_oid = database_oid(service, failed)
@@ -235,6 +236,11 @@ def swap_back(service, database, op, prev_oid, properties):
         raise Refused(f"{copy_name(database, op, 'prev')} is not the copy the journal names (oid {prev_oid})")
     service.query("BEGIN")
     try:
+        # the first swap renames only the database recorded in S2: one recreated under the live name is not ours
+        live_oid = database_oid(service, database)
+        if live_oid != properties["oid"]:
+            raise Refused(f"{database} has oid {live_oid}, not the oid {properties['oid']} recorded before the migration; "
+                          "nothing renamed")
         execute(service, "ALTER DATABASE %I RENAME TO %I", database, failed)
         execute(service, "ALTER DATABASE %I RENAME TO %I", copy_name(database, op, "prev"), database)
         execute(service, "ALTER DATABASE %I ALLOW_CONNECTIONS true", database)
