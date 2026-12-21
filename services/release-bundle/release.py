@@ -202,8 +202,9 @@ def data_dir_from_source(repo, profile):
 #   -- qaspa-migration: {"rebuilds": [...], "changes": [...], "measured": null | {...}[, "supported_from": N]}
 # rebuilds: tables and indexes the migration rebuilds (space estimate); changes: tables or table.column whose values
 # it changes on purpose (fingerprint, plan 4.4); measured: time, space, WAL and locks on the pilot's volume, required
-# for a migration that writes to or rebuilds a large table; supported_from (newest migration only): the oldest live
-# schema an upgrade to this bundle accepts, default version - 1.
+# for a migration that writes to or rebuilds a large table; supported_from: the oldest live schema an upgrade to a
+# bundle whose newest migration this is accepts, default version - 1. A file stays byte-identical once released, so an
+# older migration keeps its declaration; only the newest one's applies.
 MIGRATION_BASELINE = 5
 LEGACY_MIGRATIONS = {5: {"rebuilds": ["idx_tx_outputs_address", "idx_tx_outputs_unspent"], "changes": [],
                          "measured": None}}
@@ -244,8 +245,10 @@ def migrations_metadata(texts):
                 raise Rejected(f"migration {version}: its metadata header is not JSON") from None
             require(isinstance(meta, dict) and set(meta) <= MIGRATION_KEYS and {"rebuilds", "changes", "measured"} <= set(meta),
                     f"migration {version}: metadata keys must be rebuilds, changes, measured[, supported_from]")
-            require("supported_from" not in meta or version == newest,
-                    f"migration {version}: only the newest migration declares supported_from")
+            declared = meta.get("supported_from", version - 1)
+            require(isinstance(declared, int) and not isinstance(declared, bool) and 1 <= declared < version,
+                    f"migration {version}: supported_from {declared!r} must be an integer with 1 <= supported_from "
+                    f"< {version}")
         if meta is not None:
             require(isinstance(meta["rebuilds"], list) and all(isinstance(n, str) and re.fullmatch(NAME, n)
                                                                for n in meta["rebuilds"]),
