@@ -379,9 +379,8 @@ checked by the same preflight (schema, chain identity, the node knows its cursor
 ```bash
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
 load_services_env
-# the database name of the URL: the path without its ?options, percent-decoded (as libpq reads it)
-restore_db=$(python3.11 -I -c 'import sys, urllib.parse as u; print(u.unquote(u.urlsplit(sys.argv[1]).path[1:]))' \
-    "$QASPA_RESTORE_DATABASE_URL")
+# the database name of the URL, as libpq reads it; the URL goes through the environment, not argv
+restore_db=$(QASPA_PG_URL_ENV=QASPA_RESTORE_DATABASE_URL pg_dbname) || exit 1
 [ -n "$restore_db" ] || { echo "QASPA_RESTORE_DATABASE_URL names no database; nothing created" >&2; exit 1; }
 pg_tools_match "$DATABASE_URL" || exit 1   # the restore target's server; nothing created
 pg psql -X -v ON_ERROR_STOP=1 -v restore_db="$restore_db" <<<'CREATE DATABASE :"restore_db"'

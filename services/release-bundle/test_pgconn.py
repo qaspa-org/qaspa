@@ -155,23 +155,52 @@ class Sessions(unittest.TestCase):
 
 
 class NoUrlInArgv(unittest.TestCase):
-    """Every PostgreSQL client the operator documents and scripts run gets its connection through `pg` (libpq's
-    environment), never a database URL in argv, where the password shows in /proc/<pid>/cmdline (upgrade plan §6)."""
+    """No program the operator documents or the scripts run gets a database URL in argv, where the password shows in
+    /proc/<pid>/cmdline (upgrade plan §6): PostgreSQL clients run through `pg` (libpq's environment), and any other
+    command, a Python helper included, gets the URL through its environment. A URL variable may be an argument only
+    of the ops.sh shell functions below, which run no process with it in argv."""
 
-    CLIENT = re.compile(r'(?<![\w-])(psql|pg_dump|pg_restore)\b[^\n|;]*"\$\{?(\w*DATABASE_URL|SQL_URI)\b')
+    URL = re.compile(r'"\$\{?(\w*DATABASE_URL|SQL_URI)\}?"')
+    FUNCTIONS = {"with_database_url", "pg_tools_match"}   # bash functions: the URL reaches awk/pg via the environment
 
-    def test_documented_steps_and_scripts_pass_no_url_to_a_client(self):
+    @classmethod
+    def commands_given_a_url(cls, text):
+        text = text.replace("\\\n", " ")
+        found = []
+        for line in text.splitlines():
+            code = re.sub(r"'[^']*'", "''", line.split(" # ")[0])
+            if code.lstrip().startswith("#"):
+                continue
+            for m in cls.URL.finditer(code):
+                segment = re.split(r"\$\(|\||;|&&|\(", code[:m.start()])[-1]
+                words = [w for w in segment.split() if not re.fullmatch(r"\w+=\S*", w)]
+                if not words or words[0] not in cls.FUNCTIONS:
+                    found.append(line.strip())
+        return found
+
+    def test_documented_steps_and_scripts_pass_no_url_in_argv(self):
         for name in ("RUNBOOK.md", "PILOT.md", "pilot.sh", "ops.sh"):
-            text = (HERE / name).read_text()
-            calls = [m.group(0) for m in self.CLIENT.finditer(text)]
-            self.assertEqual(calls, [], name)
+            self.assertEqual(self.commands_given_a_url((HERE / name).read_text()), [], name)
 
-    def test_the_pattern_finds_a_url_in_argv(self):
+    def test_the_check_finds_a_url_in_argv(self):
         for line in ('psql "$DATABASE_URL" -tAc x', 'pg_dump --file=x "$DATABASE_URL"',
-                     'pg_restore --dbname="$QASPA_RESTORE_DATABASE_URL" x'):
-            self.assertRegex(line, self.CLIENT)
-        for line in ('pg psql -tAc x', 'pg_tools_match "$DATABASE_URL" || exit 1', 'pg pg_dump --file=x'):
-            self.assertNotRegex(line, self.CLIENT)
+                     'x=$(pg_restore --dbname="$QASPA_RESTORE_DATABASE_URL" x)',
+                     "restore_db=$(python3.11 -I -c 'import sys; print(sys.argv[1])' \\\n    \"$QASPA_RESTORE_DATABASE_URL\")",
+                     'env=$(QASPA_X=1 helper "${SQL_URI}")'):
+            self.assertTrue(self.commands_given_a_url(line), line)
+        for line in ('pg psql -tAc x', 'pg_tools_match "$DATABASE_URL" || exit 1', 'pg pg_dump --file=x',
+                     'env=$(with_database_url "$f" "$QASPA_RESTORE_DATABASE_URL") || exit 1',
+                     'restore_db=$(QASPA_PG_URL_ENV=QASPA_RESTORE_DATABASE_URL pg_dbname) || exit 1'):
+            self.assertEqual(self.commands_given_a_url(line), [], line)
+
+    @unittest.skipUnless(LIBPQ, "libpq required")
+    def test_dbname_reads_the_url_from_the_environment(self):
+        url = "postgresql://u:secret@h/qaspa%20restore?dbname=other&application_name=x"
+        for value, expected in ((url, "other"), ("postgresql://u:secret@h/qaspa%20restore", "qaspa restore"),
+                                ("postgresql://u:secret@h", "")):
+            r = subprocess.run([sys.executable, "-I", "-B", str(HERE / "pgconn.py"), "dbname", "--url-env", "U"],
+                               capture_output=True, text=True, env={**os.environ, "U": value})
+            self.assertEqual((r.returncode, r.stdout), (0, expected + "\n"), r.stderr)
 
 
 if __name__ == "__main__":

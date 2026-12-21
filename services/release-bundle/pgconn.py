@@ -249,14 +249,24 @@ def main(argv=None):
     run.add_argument("--url-env", default="DATABASE_URL", help="environment variable that holds the URL")
     run.add_argument("--dbname", help="connect to this database instead of the URL's")
     run.add_argument("program", nargs=argparse.REMAINDER, help="-- PROGRAM [ARG...]")
+    name = sub.add_parser("dbname", help="print the database the URL names as libpq reads it (empty if none)")
+    name.add_argument("--url-env", default="DATABASE_URL", help="environment variable that holds the URL")
     args = parser.parse_args(argv)
-    program = args.program[1:] if args.program[:1] == ["--"] else args.program
-    if not program:
+    program = [] if args.command == "dbname" else args.program[1:] if args.program[:1] == ["--"] else args.program
+    if args.command == "exec" and not program:
         parser.error("no program given")
     url = os.environ.get(args.url_env, "")
     if not url:
         print(f"pgconn: {args.url_env} is not set", file=sys.stderr)
         return 2
+    if args.command == "dbname":
+        try:
+            field = fields(url).get("dbname")
+        except Refused as refused:
+            print(f"pgconn: {refused}", file=sys.stderr)
+            return 2
+        print(field.value if field else "")
+        return 0
     try:
         env = child_env(url, dbname=args.dbname)
     except Refused as refused:
