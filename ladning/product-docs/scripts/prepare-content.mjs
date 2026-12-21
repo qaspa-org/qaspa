@@ -1,4 +1,4 @@
-import { readFile, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdir, writeFile, rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,7 +37,7 @@ function rewriteLink(target, source) {
 
 await rm(destination, { recursive: true, force: true });
 for (const source of sources) {
-  const input = await readFile(path.join(repo, source), "utf8");
+  const input = execFileSync("git", ["show", `${revision}:${source}`], { cwd: repo, encoding: "utf8" });
   let fenced = false;
   const lines = input.split("\n").map((line) => {
     if (/^\s*(```|~~~)/.test(line)) { fenced = !fenced; return line; }
