@@ -149,6 +149,45 @@ fn known_profile_signatures_and_address_hints_stay_in_their_own_domain() {
     }
 }
 
+/// PQ root wallet plan A2.4: a root-derived child is an ordinary payment key of its profile. The commitments are the
+/// fixture's implementation values (testing/fixtures/pq_root_wallet_v1.json); the child seeds there are independent.
+#[test]
+fn root_derived_children_are_ordinary_keys_of_their_profile() {
+    use kaspa_consensus_core::config::params::PqProfile;
+    use kaspa_wallet_core::wallet::payments::pq_root_context;
+    use kaspa_wallet_keys::pq_payment_derivation::PqRoot;
+    let fixture: serde_json::Value = serde_json::from_str(include_str!("../../../testing/fixtures/pq_root_wallet_v1.json")).unwrap();
+    let hex = |v: &serde_json::Value| {
+        let s = v.as_str().unwrap();
+        let mut out = vec![0u8; s.len() / 2];
+        faster_hex::hex_decode(s.as_bytes(), &mut out).unwrap();
+        out
+    };
+    let entries = fixture["implementation_commitments"].as_array().unwrap();
+    for entry in entries {
+        let (profile, other) = match entry["chain"].as_str().unwrap() {
+            "pq-devnet-1" => (PqProfile::Devnet1, PqProfile::Testnet2),
+            "pq-testnet-2" => (PqProfile::Testnet2, PqProfile::Devnet1),
+            name => panic!("unknown chain {name}"),
+        };
+        let root = PqRoot::from_entropy(&hex(&entry["entropy"])).unwrap();
+        let slot = entry["slot"].as_u64().unwrap() as u32;
+        let child = root.session(pq_root_context(profile).unwrap()).unwrap().child_key(slot).unwrap();
+        let commitment = payment_commitment(child.public_key().as_bytes()).unwrap();
+        assert_eq!(commitment.to_vec(), hex(&entry["commitment"]));
+        let foreign = root.session(pq_root_context(other).unwrap()).unwrap().child_key(slot).unwrap();
+        assert_ne!(payment_commitment(foreign.public_key().as_bytes()).unwrap(), commitment);
+        let chain = profile.params().pq_chain_id.unwrap();
+        let own = Address::new(profile.prefix(), Version::PubKeyMLDSAHash, &commitment);
+        let mut unsigned = draft(1, 2);
+        unsigned.entries[0] = Some(UtxoEntry::new(100_000_000, pay_to_pq_commitment(&commitment), 0, false));
+        let signed = PqPaymentSigner::new(chain, vec![child]).unwrap().try_sign(unsigned, &[own]).unwrap();
+        assert!(verify(&signed, chain));
+        assert!(!verify(&signed, other.params().pq_chain_id.unwrap()));
+    }
+    assert_eq!(entries.len(), 12);
+}
+
 #[test]
 fn pq_payload_respects_existing_mass_and_fee_boundaries() {
     let calculator = MassCalculator::new(&pq_devnet_params());

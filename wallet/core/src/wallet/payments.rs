@@ -19,6 +19,7 @@ use kaspa_consensus_core::tx::Transaction;
 use kaspa_rpc_core::RpcUtxosByAddressesEntry;
 use kaspa_rpc_core::api::rpc::RpcApi;
 use kaspa_txscript::extract_pq_commitment;
+use kaspa_wallet_keys::pq_payment_derivation::{PQ_ROOT_DERIVATION_VERSION, PqRootContext};
 use kaspa_wrpc_client::KaspaRpcClient;
 
 /// The fee rate (sompi per gram of mass) the wallet pays; the confirmed `max_fee` bounds the result.
@@ -342,6 +343,13 @@ pub struct PqWatchReport {
 
 fn profile_chain_id(profile: PqProfile) -> Result<[u8; 32]> {
     profile.params().pq_chain_id.ok_or_else(|| Error::custom("the wallet's PQ profile defines no chain ID"))
+}
+
+/// The checked context of root derivation version 1 for a known profile (docs/product/execution/PQ_ROOT_WALLET_PLAN.md
+/// A1.3): the profile's own Chain ID and the payment suite. Candidate only; no wallet path derives root keys yet.
+pub fn pq_root_context(profile: PqProfile) -> Result<PqRootContext> {
+    PqRootContext::new(PQ_ROOT_DERIVATION_VERSION, profile_chain_id(profile)?, kaspa_mldsa::PAYMENT_SUITE)
+        .map_err(|e| Error::custom(e.to_string()))
 }
 
 /// Only exact supported network IDs select a PQ profile; no NetworkType-only fallback is valid here.

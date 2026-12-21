@@ -59,7 +59,7 @@ import json, sys
 m = json.load(open(sys.argv[1]))
 assert m['synthetic_cancelled_records'] == 1024
 assert m['key_count'] == (5 if sys.argv[2] == 'refusal' else 1024), 'continuation must cross both original caps'
-assert m['password'] == 'a' and m['format']['payload_write'] == 3
+assert m['password'] == 'a' and m['format']['payload_write'] == 4
 assert m['payout'].startswith('qaspa-dev1') and m['old_receive'].startswith('qaspa-dev1')
 PY
 INITIAL_KEYS=$("$OBSERVER_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["key_count"])' "$work/input/capacity.json")
@@ -250,7 +250,9 @@ steps += [[f'pq send {sys.argv[3]} 11000000 1000000', 'payment records.*new paym
 json.dump(steps, open(sys.argv[2], 'w'))
 opening = steps[:3]
 assert opening[-1][0] == 'pq open a'
-opening[-1][1] = 'opened a|the wallet holds at most 1024 payment keys'
+# an older reader may open the file, refuse its capacity, or (payload 4, root wallet A3) refuse its newer
+# payload version before reading it; each refusal must leave the file unchanged
+opening[-1][1] = 'opened a|the wallet holds at most 1024 payment keys|data has a newer version than the current version'
 json.dump(opening, open(sys.argv[4], 'w'))
 PY
 # Measure the actual reaped historical CLI. The source-specific helper records owned timeout cleanup

@@ -18,6 +18,8 @@ use kaspa_mldsa::{PAYMENT_SEED_LEN, PAYMENT_SEED_VERSION, PAYMENT_SUITE, Payment
 use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
+pub use crate::storage::payment_root::{PaymentRoot, RootCoverage, RootMode, SlotAssociation};
+
 fn mldsa(err: kaspa_mldsa::MlDsaError) -> Error {
     Error::custom(format!("payment key: {err}"))
 }
@@ -137,6 +139,11 @@ impl PaymentKeyRecord {
         &self.state
     }
 
+    /// Whether this record holds exactly `seed` (a root-derived child is checked against its derivation).
+    pub(crate) fn has_seed(&self, seed: &[u8; PAYMENT_SEED_LEN]) -> bool {
+        self.seed.as_slice() == seed.as_slice()
+    }
+
     /// Reconstructs the key and checks that it is the one this record names. Rejects any other material.
     pub fn reconstruct(&self) -> Result<PaymentKey> {
         if (self.material, self.version, self.suite) != (MATERIAL_ML_DSA_SEED, PAYMENT_SEED_VERSION, PAYMENT_SUITE) {
@@ -228,6 +235,26 @@ pub struct PaymentKeyInventory {
     pub(crate) next_operation: u64,
     /// each submitted operation's place on the selected chain (payload version 3; a version 2 payload reads with none)
     pub(crate) chain: Vec<OperationChain>,
+    /// the PQ root this inventory derives keys from, if any (payload version 4; older payloads read with none)
+    pub(crate) root: Option<PaymentRoot>,
+}
+
+/// The inventory as payload version 3 stored it, before the optional root.
+#[derive(BorshDeserialize)]
+pub(crate) struct PaymentKeyInventoryV3 {
+    batches: Vec<KeyBatch>,
+    keys: Vec<PaymentKeyRecord>,
+    operations: Vec<PaymentOperation>,
+    retry_scope: u64,
+    next_operation: u64,
+    chain: Vec<OperationChain>,
+}
+
+impl From<PaymentKeyInventoryV3> for PaymentKeyInventory {
+    fn from(v3: PaymentKeyInventoryV3) -> Self {
+        let PaymentKeyInventoryV3 { batches, keys, operations, retry_scope, next_operation, chain } = v3;
+        Self { batches, keys, operations, retry_scope, next_operation, chain, root: None }
+    }
 }
 
 /// The inventory as payload version 2 stored it, before chain records.
@@ -257,7 +284,7 @@ impl From<PaymentKeyInventoryV2> for PaymentKeyInventory {
                 chain.push(OperationChain { id: operation.id.clone(), anchor: None, accepting_block: None });
             }
         }
-        Self { batches, keys, operations, retry_scope, next_operation, chain }
+        Self { batches, keys, operations, retry_scope, next_operation, chain, root: None }
     }
 }
 
@@ -266,6 +293,9 @@ impl Zeroize for PaymentKeyInventory {
     fn zeroize(&mut self) {
         for key in &mut self.keys {
             key.seed.zeroize();
+        }
+        if let Some(root) = &mut self.root {
+            root.zeroize();
         }
     }
 }
@@ -316,7 +346,7 @@ impl PaymentKeyInventory {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.batches.is_empty() && self.keys.is_empty() && self.operations.is_empty()
+        self.batches.is_empty() && self.keys.is_empty() && self.operations.is_empty() && self.root.is_none()
     }
 
     pub fn batch(&self, id: u32) -> Result<&KeyBatch> {
@@ -381,7 +411,10 @@ impl PaymentKeyInventory {
     /// An inventory belongs to one known chain. Opening another profile never relabels existing keys or originals.
     pub fn ensure_chain(&self, chain: &[u8; 32]) -> Result<()> {
         prefix_for_chain(chain)?;
-        if self.batches.iter().any(|batch| &batch.chain != chain) || self.operations.iter().any(|op| &op.chain != chain) {
+        if self.batches.iter().any(|batch| &batch.chain != chain)
+            || self.operations.iter().any(|op| &op.chain != chain)
+            || self.root.as_ref().is_some_and(|root| &root.chain != chain)
+        {
             return Err(Error::custom(format!(
                 "this wallet retains payment keys or operations of another PQ chain; use its original profile instead of {}",
                 chain.as_slice().to_hex()
@@ -392,7 +425,10 @@ impl PaymentKeyInventory {
 
     /// Checks the single-chain binding, material, reconstruction, unique commitments and unchanged batch digests.
     pub fn validate(&self) -> Result<()> {
-        if let Some(chain) = self.batches.first().map(|batch| &batch.chain).or_else(|| self.operations.first().map(|op| &op.chain)) {
+        let chain = self.root.as_ref().map(|root| &root.chain);
+        if let Some(chain) =
+            chain.or_else(|| self.batches.first().map(|batch| &batch.chain)).or_else(|| self.operations.first().map(|op| &op.chain))
+        {
             self.ensure_chain(chain)?;
         }
         let mut seen = std::collections::HashSet::new();
@@ -413,7 +449,76 @@ impl PaymentKeyInventory {
                 return Err(Error::custom(format!("payment key batch {} does not match its digest", batch.id)));
             }
         }
+        if let Some(root) = &self.root {
+            root.validate(&self.keys)?;
+        }
         Ok(())
+    }
+
+    pub fn root(&self) -> Option<&PaymentRoot> {
+        self.root.as_ref()
+    }
+
+    /// Binds a root to an inventory that has none, on the root's own chain. Nothing is derived or exposed.
+    #[cfg_attr(not(test), allow(dead_code))] // A4 creates roots, A5 imports them
+    pub(crate) fn set_root(&mut self, root: PaymentRoot) -> Result<()> {
+        if self.root.is_some() {
+            return Err(Error::custom("this wallet already has a payment root"));
+        }
+        self.ensure_chain(&root.chain)?;
+        root.validate(&self.keys)?;
+        self.root = Some(root);
+        Ok(())
+    }
+
+    /// Adds the root's keys of `slots`, each with its role, as one new uncovered batch, and records each slot's
+    /// association. A slot already retained, a recovery slot with another role or a slot outside the range refuses
+    /// before anything changes. An ordinary slot at or past the counter moves it past that slot (it never decreases).
+    /// The keys are not usable until the root's coverage allows it (A4).
+    #[cfg_attr(not(test), allow(dead_code))] // A4 allocates slots, A5 materializes a restore
+    pub(crate) fn materialize_root_slots(&mut self, slots: &[(u32, KeyRole)]) -> Result<u32> {
+        let root = self.root.as_ref().ok_or_else(|| Error::custom("this wallet has no payment root"))?;
+        if slots.is_empty() || slots.len() > MAX_BATCH_KEYS {
+            return Err(Error::custom(format!("a payment key batch holds 1 to {MAX_BATCH_KEYS} keys, not {}", slots.len())));
+        }
+        if self.keys.len() + slots.len() > MAX_INVENTORY_KEYS {
+            return Err(Error::custom(format!(
+                "the wallet holds {} retained payment keys (limit {MAX_INVENTORY_KEYS})",
+                self.keys.len()
+            )));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for &(slot, role) in slots {
+            if slot >= kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_SLOT_COUNT
+                || !seen.insert(slot)
+                || root.slots.iter().any(|a| a.slot == slot)
+                || PaymentRoot::designated_role(slot).is_some_and(|designated| designated != role)
+            {
+                return Err(Error::custom(format!("payment root slot {slot} cannot be added as a {role:?} key")));
+            }
+        }
+        let (chain, session) = (root.chain, root.session()?);
+        let mut keys = Vec::with_capacity(slots.len());
+        for &(slot, role) in slots {
+            let key = session.child_key(slot).map_err(|e| Error::custom(format!("payment root: {e}")))?;
+            keys.push((slot, PaymentKeyRecord::new(&key, role, 0)?));
+        }
+        if keys.iter().any(|(_, key)| self.find_key(&key.commitment).is_some()) {
+            return Err(Error::custom("a derived payment key is already retained"));
+        }
+        let id = self.batches.iter().map(|b| b.id + 1).max().unwrap_or(0);
+        let root = self.root.as_mut().expect("checked above");
+        for (slot, key) in &mut keys {
+            key.batch = id;
+            root.slots.push(SlotAssociation { slot: *slot, commitment: key.commitment });
+            if *slot >= root.next_slot {
+                root.next_slot = *slot + 1;
+            }
+        }
+        self.keys.extend(keys.into_iter().map(|(_, key)| key));
+        let digest = self.batch_digest(id, &chain);
+        self.batches.push(KeyBatch { id, chain, digest, coverage: None });
+        Ok(id)
     }
 
     /// Checks that `restored` (decrypted from an artifact) holds batch `id` exactly as this inventory does: the same
@@ -502,6 +607,10 @@ impl PaymentKeyInventory {
     /// After restoring from a backup: every key the backup lists as fresh may have been handed out after the backup
     /// was made. Keep them owned and watched, but never hand them out again.
     pub fn retire_fresh_keys(&mut self) -> usize {
+        // the same uncertainty for a root: which of its slots were issued after this copy is unknown
+        if let Some(root) = &mut self.root {
+            root.mode = RootMode::Recovery;
+        }
         let mut retired = 0;
         for key in self.keys.iter_mut().filter(|k| k.state == KeyState::Fresh) {
             key.state = KeyState::Retired;
