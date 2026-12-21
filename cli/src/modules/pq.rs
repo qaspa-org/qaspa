@@ -130,9 +130,29 @@ impl Pq {
                 "confirm" => {
                     let statement = argv[1..].join(" ");
                     let secret = self.secret(&ctx).await?;
+                    let recovery = wallet
+                        .pq_inventory(&secret)
+                        .await?
+                        .root()
+                        .is_some_and(|root| root.mode() == kaspa_wallet_core::storage::payment_root::RootMode::Recovery);
+                    if recovery {
+                        tprintln!(ctx, "this root is in recovery mode: confirming acknowledges that new receives, change and payouts");
+                        tprintln!(
+                            ctx,
+                            "REUSE its three recovery addresses (slots 0, 1, 2), visible to anyone who sees them on chain;"
+                        );
+                        tprintln!(
+                            ctx,
+                            "no fresh address is ever derived again. For fresh addresses, create a new root and pay yourself."
+                        );
+                    }
                     let words = zeroize::Zeroizing::new(ctx.term().ask(true, "Enter the 24 recovery words: ").await?);
                     wallet.pq_confirm_root(&secret, &words, &statement).await?;
-                    tprintln!(ctx, "root confirmed: receive, change and payout addresses are now derived from it");
+                    if recovery {
+                        tprintln!(ctx, "recovery confirmed: receive, change and payout reuse the recovery addresses");
+                    } else {
+                        tprintln!(ctx, "root confirmed: receive, change and payout addresses are now derived from it");
+                    }
                 }
                 _ => tprintln!(ctx, "{USAGE}"),
             },

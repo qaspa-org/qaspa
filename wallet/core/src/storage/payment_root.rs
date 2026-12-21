@@ -459,10 +459,13 @@ mod tests {
         assert!(err.contains("every ordinary slot") && err.contains("stay"), "{err}");
         assert_eq!(exhausted.reserve(KeyRole::Receive, "receive:a").unwrap().commitment, held);
         inventory.retire_fresh_keys();
+        assert!(inventory.root().unwrap().coverage().is_none(), "a copy is acknowledged anew");
         let err = inventory.reserve(KeyRole::Receive, "receive:new").err().unwrap().to_string();
         assert!(err.contains("recovery mode"), "{err}");
         assert_eq!(inventory.reserve(KeyRole::Receive, "receive:a").unwrap().commitment, held);
-        assert!(inventory.confirm_root(&test_root().words().unwrap(), "again", 2).is_err(), "recovery is not re-confirmed here");
+        // A6: confirming a recovery-mode root acknowledges reuse; it never re-enables fresh issuance
+        inventory.confirm_root(&test_root().words().unwrap(), "reuse acknowledged", 2).unwrap();
+        assert!(!inventory.root().unwrap().issues_fresh_slots());
     }
 
     #[test]
@@ -517,6 +520,55 @@ mod tests {
         inventory.validate().unwrap();
         let mut normal = created();
         assert!(normal.materialize_root_range().is_err(), "a normal root is never materialized over its range");
+    }
+
+    #[test]
+    fn an_acknowledged_recovery_reuses_its_recovery_slots_and_binds_change() {
+        use kaspa_consensus_core::{subnets::SUBNETWORK_ID_NATIVE, tx::*};
+        let words = test_root().words().unwrap();
+        let mut inventory = PaymentKeyInventory::default();
+        inventory.restore_root(&words, &chain()).unwrap();
+        assert!(!inventory.recovery_ready());
+        let err = inventory.reserve(KeyRole::Receive, "receive:a").err().unwrap().to_string();
+        assert!(err.contains("pq root confirm"), "{err}");
+        let other = PqRoot::from_entropy(&[0x5b; 32]).unwrap().words().unwrap();
+        assert!(inventory.confirm_root(&other, "reuse", 1).is_err());
+        inventory.confirm_root(&words, "reuse acknowledged; words on paper", 1).unwrap();
+        assert!(inventory.recovery_ready() && !inventory.root().unwrap().issues_fresh_slots());
+        let slots = inventory.root().unwrap().slots().to_vec();
+        let designated = |slot: u32| slots.iter().find(|a| a.slot == slot).unwrap().commitment;
+        let (receive, change, payout) = (designated(0), designated(1), designated(2));
+        let keys_before = inventory.keys().len();
+        for op in ["receive:a", "receive:b"] {
+            assert_eq!(inventory.reserve(KeyRole::Receive, op).unwrap().commitment, receive);
+        }
+        assert_eq!(inventory.reserve(KeyRole::Payout, "payout").unwrap().commitment, payout);
+        assert_eq!(inventory.keys().len(), keys_before, "nothing new is derived");
+        assert!(inventory.keys().iter().all(|k| k.state() != &KeyState::Fresh));
+        // two ordinary payments each bind the one designated change key
+        let tx = |n: u8| {
+            let input = TransactionInput::new(TransactionOutpoint::new(kaspa_hashes::Hash::from_bytes([n; 32]), 0), vec![], 0, 1);
+            Transaction::new(0, vec![input], vec![], 0, SUBNETWORK_ID_NATIVE, 0, vec![])
+        };
+        let input = |n: u8| crate::storage::payment_keys::ReservedInput {
+            transaction_id: [n; 32],
+            index: 0,
+            amount: 1000,
+            commitment: receive,
+        };
+        for (n, id) in [(1u8, "p1"), (2, "p2")] {
+            let address = inventory.begin_operation(id, &chain(), "qaspa:dest", 100, 10).unwrap();
+            assert_eq!(address.payload.as_slice(), change.as_slice());
+            let wrong = designated(5); // a recovered key of another slot is never change
+            assert!(inventory.attach_signed(id, vec![input(n)], Some((wrong, 5)), 1, tx(n)).is_err());
+            assert!(inventory.attach_signed(id, vec![input(n)], Some((receive, 5)), 1, tx(n)).is_err(), "receive is not change");
+            inventory.attach_signed(id, vec![input(n)], Some((change, 5)), 1, tx(n)).unwrap();
+        }
+        assert!(inventory.attach_signed("p1", vec![input(1)], Some((change, 5)), 1, tx(1)).is_err(), "signed once");
+        let p3 = inventory.begin_operation("p3", &chain(), "qaspa:dest", 100, 10).unwrap();
+        assert!(inventory.attach_signed("p3", vec![input(1)], Some((change, 5)), 1, tx(3)).is_err(), "inputs stay reserved");
+        assert_eq!(p3.payload.as_slice(), change.as_slice());
+        inventory.validate().unwrap();
     }
 
     #[test]

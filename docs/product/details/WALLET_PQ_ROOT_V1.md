@@ -49,6 +49,14 @@ Derived keys stay ordinary payment key records. On every load, import and update
 
 A confirmed normal root derives receive, change and payout keys on demand: each request takes the next ordinary slot (3, 4, …) in the same durable update that reserves it. A retried operation gets its key again, and the configured payout stays stable. Slots 0, 1 and 2 are never handed out as ordinary fresh addresses. When slot 2047 has been issued, new issuance stops and existing keys and funds stay spendable. A recovery-mode root (an imported or exported copy) issues nothing new.
 
+## Recovery and spending after it (candidate, root wallet plans A5 and A6)
+
+- **`pq root restore`** recovers a root from its 24 words, entered on a hidden prompt, into an empty wallet. The root is in recovery mode, and every slot 0–2047 is retained and watched as a non-fresh key: slots 0, 1 and 2 keep their roles, and every other slot gets the role `Recovered`, since its earlier role is unknown. `pq balance` therefore covers the whole range.
+- **Importing a root backup** keeps its records and adds the missing slots the same way. An export or import never carries the original wallet's confirmation.
+- **`pq root confirm` on a recovery-mode root** is an explicit acknowledgement that every new receive, change and payout reuses the recovery addresses: slot 0 for receive, slot 1 for change, slot 2 for payout. No fresh address is derived again.
+- **Change after recovery.** Every payment's change goes to slot 1. A signed transaction whose change is any other key, including another recovered key or the receive key, is refused. Inputs stay reserved per operation, and the intent, fee envelope and original-only retry rules are unchanged.
+- **Fresh addresses again.** For those, create a new root and pay yourself.
+
 ## Not part of version 1
 
 No optional passphrase, other word counts or languages, secret splitting, xpub or public derivation, account tree, gap discovery, multiple roots or a second namespace. Suite 1 (ML-DSA-44) only: the Mainnet ML-DSA-87 suite will need its own reviewed descriptor and vectors. The final slot range, the recovery-slot policy (plan §2.3) and the storage format remain open until frozen.
