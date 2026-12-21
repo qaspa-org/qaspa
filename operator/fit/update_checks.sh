@@ -495,9 +495,7 @@ pre_kill=$out
 sudo -n systemctl kill --signal=SIGKILL "qaspa-operator-op-$x_id.service" || fail "5) could not kill the worker unit (already gone?)"
 obs interrupted step kill pre_kill "$(tail -n 1 <<<"$pre_kill")" instance "$(sudo -n cat "$INSTANCE")"
 deadline=$((SECONDS + 60))
-# Root sees the root-only host lock. The unprivileged view of a killed worker is covered by the helper's unit test
-# an_unprivileged_view_judges_a_taken_operation_by_its_worker_unit; here A's helper answers, and an A from before that
-# fix keeps a killed worker's operation pending for an account that cannot see the lock (run 50551623479).
+# Root sees the root-only host lock; the unprivileged view is asserted right after, from the same A helper.
 while :; do
     run sudo -n "$H" op --id "$x_id"
     [ "$code" = 5 ] && [ "$(field operation.state <<<"$out")" = uncertain ] && break
@@ -506,6 +504,12 @@ while :; do
     sleep 1
 done
 pass "5) a worker killed at update.stage=switching leaves operation $x_id uncertain (exit 5)"
+# An account that cannot read the root-only host lock judges the taken operation by its worker unit (#138):
+# the killed worker's operation is uncertain for it too, never pending.
+run "$H" op --id "$x_id"
+[ "$code" = 5 ] && [ "$(field operation.state <<<"$out")" = uncertain ] \
+    || fail "5) the unprivileged view of the killed update is not uncertain: $code $out"
+pass "5) without root, the same operation $x_id is uncertain too (exit 5)"
 settle interrupted
 inv5=$(inv)
 restarts5=$(systemctl show "$UNIT" -p NRestarts --value)
