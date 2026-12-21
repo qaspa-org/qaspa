@@ -122,6 +122,7 @@ impl PaymentRoot {
     }
 
     /// Whether `other` holds the same root secret (for tests and import checks; reveals nothing).
+    #[cfg_attr(not(test), allow(dead_code))] // A5 compares an imported root with a backup's
     pub(crate) fn has_same_entropy(&self, other: &PaymentRoot) -> bool {
         self.entropy == other.entropy
     }
@@ -304,7 +305,7 @@ mod tests {
         c.root.as_mut().unwrap().slots[0].commitment = [9; 32];
         cases.push(("no single retained key", c));
         let mut c = good.clone();
-        c.root.as_mut().unwrap().entropy = Box::new([0x5b; 32]); // another root under the same associations
+        *c.root.as_mut().unwrap().entropy = [0x5b; 32]; // another root under the same associations
         cases.push(("not derived from this root", c));
         let mut c = good.clone();
         let (a, b) = (c.root.as_ref().unwrap().slots[0].commitment, c.root.as_ref().unwrap().slots[1].commitment);
