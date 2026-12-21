@@ -26,3 +26,4 @@ h3 { font-size: 1rem; margin: 1rem 0 .5rem; }
 .payout { word-break: break-all; white-space: normal; min-width: 18rem; }
 table.workers td { vertical-align: top; }
 table.settings input[type="text"][data-qa$="-input"] { width: 12rem; }
+table.doctor td { vertical-align: top; }
