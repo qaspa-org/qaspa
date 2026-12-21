@@ -258,6 +258,14 @@ jobs:
           if [ "$actual_mining" != "$mining_head" ]; then
             verdict "$(printf 'NOT_RUN (H4 consumes Mining %s; required %s)' "$actual_mining" "$mining_head")"
           fi
+          # A retained H4 node of another admission contract cannot be resumed by this checkout's miner and writer
+          # (PR 93: contracts 1 and 2 refuse each other); that is a producer mismatch, not an H5 result.
+          contract="$(sed -nE 's/^pub const PQ_PAYMENT_CONTRACT_VERSION: u16 = ([0-9]+);$/\1/p' consensus/core/src/constants.rs)"
+          marker="$(find "$artifact/appdir" -name pq-profile -type f | head -1)"
+          node_contract="$(sed -nE 's/^payment-version=([0-9]+)$/\1/p' "$marker" 2>/dev/null)"
+          if [ -z "$contract" ] || [ "$node_contract" != "$contract" ]; then
+            verdict "$(printf 'NOT_RUN (H4 node admission contract %s; this checkout serves %s)' "${node_contract:-unknown}" "${contract:-unknown}")"
+          fi
           mining_run="$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["h3_receipt"]["source"]["mining_run_id"])' "$artifact/h4-receipt.json")"
           actual="$(gh run view "$mining_run" -R "$GITHUB_REPOSITORY" --json name,status,conclusion,headSha -q '"\(.name)|\(.status)|\(.conclusion)|\(.headSha)"')"
           test "$actual" = "Mining Network Baseline|completed|success|$mining_head"
