@@ -327,6 +327,24 @@ class ApplyAndRecover(unittest.TestCase):
                 self.assertEqual(self.calls()[-2]["bundle"], self.from_seal)
                 self.release_holder()
 
+    def test_an_unproven_copy_is_kept_and_reported_with_the_orphan_check(self):
+        """A kill at S3 intent with an unmarked database already under the copy's name: recovery keeps it and the
+        RECOVERY.txt note names it next to the orphan check (one write, neither note lost)."""
+        killed = self.run_tool("apply", QASPA_UPGRADE_KILL_AT="S3:intent")
+        self.assertEqual(killed.returncode, -9, killed.stdout + killed.stderr)
+        prev = st.copy_name(DB, OP, "prev")
+        with pgconn.Connection(self.url, dbname="postgres") as service:
+            service.query(f'CREATE DATABASE "{prev}"')
+            foreign = st.database_oid(service, prev)
+        self.addCleanup(lambda: pgconn.Connection(self.url, dbname="postgres").query(f'DROP DATABASE IF EXISTS "{prev}"'))
+        r = self.run_tool("recover")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        note = (self.directory / "RECOVERY.txt").read_text()
+        self.assertIn(f"kept: {prev} is unmarked", note)
+        self.assertRegex(note, "orphan (base/ directories|check unavailable)")
+        with pgconn.Connection(self.url, dbname="postgres") as service:
+            self.assertEqual(st.database_oid(service, prev), foreign)
+
     def test_an_unrecorded_holder_is_released_by_recover(self):
         """An apply killed after starting its holder but before journaling it (state PREPARED, S1 intent): recover finds
         the holder by its command line and releases it, so the pilot lock is free after ABORTED."""

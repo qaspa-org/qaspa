@@ -495,12 +495,11 @@ def recover(home, op):
                 copy = st.drop_copy(service, database, op, "prev", record["database"]["oid"], before_migration=True,
                                     copy_oid=record.get("prev_oid"))
                 print(f"   copy: {copy}")
-                if copy.startswith("kept"):
-                    (directory / "RECOVERY.txt").open("a").write(f"{copy}\n")
                 orphans = st.orphan_directories(service)
                 note = ("orphan check unavailable (no EXECUTE on pg_ls_dir): compare the data file system's free "
                         "space with the operation's start" if orphans is None else f"orphan base/ directories: {orphans or 'none'}")
-                (directory / "RECOVERY.txt").write_text(note + "\n")
+                # one write: a kept, unproven copy must stay in front of the operator next to the orphan check
+                (directory / "RECOVERY.txt").write_text((f"{copy}\n" if copy.startswith("kept") else "") + note + "\n")
         st.switch_files_back(home, op, record["from"]["seal"], record["to"]["seal"])
         for leftover in (home / "bundle.next", home / "explorer.next"):
             if leftover.exists() and st.seal_of(leftover) != record["from"]["seal"]:
