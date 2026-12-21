@@ -177,6 +177,14 @@ processes are untouched, but Services stop has already run and `bundle.next` rem
 Inspect status, remove the staged candidate after inspection (not the installed bundle), and restart the old
 Services through `$P start` if needed before retrying with the maintenance window in place.
 
+**Which release is installed.** The install step (RUNBOOK.md §2) and this update write `$QASPA_HOME/bundle.installed`
+(seal, commit, time) for the bundle they installed, and an update or rollback moves each record together with its
+bundle directory (`bundle.prev-<time>.installed`, `bundle.failed-<time>.installed`). `verify_installed` (ops.sh)
+checks the installed bundle in place against that record with the same checks as `verify_bundle`; for an installation
+from before this record, give the release with `INSTALLED_SEAL=<seal> INSTALLED_COMMIT=<commit> verify_installed`.
+The commands here pass the database URL to `psql` and `pg_dump` through `pg` (ops.sh, `pgconn.py`): the connection
+goes into libpq's environment variables, never into argv, so the password does not show in `/proc/<pid>/cmdline`.
+
 <!-- step: update -->
 ```bash
 ( set -euo pipefail
@@ -190,7 +198,9 @@ schema=$(python3.11 -c 'import json, sys; a, b = (json.load(open(f"{d}/release-m
 assert a == b, f"not compatible: db_schema {a} -> {b}; only the same schema is supported (new instance, PILOT.md §4)"
 print(b)' "$QASPA_HOME/bundle" "$QASPA_HOME/bundle.next")
 load_services_env
-live=$(PGCONNECT_TIMEOUT=5 psql "$DATABASE_URL" -X -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied') \
+# the verified candidate's pgconn.py: the connection goes to psql in libpq's environment, not in argv
+live=$(PGCONNECT_TIMEOUT=5 python3.11 -I -B "$QASPA_HOME/bundle.next/services/release-bundle/pgconn.py" exec -- \
+    psql -X -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied') \
     || { echo "update refused: cannot read the schema of the service database; nothing stopped" >&2; exit 1; }
 [ "$live" = "$schema" ] || {
     echo "update refused: the service database has schema ${live:-none}, the bundles have $schema; nothing stopped" >&2
@@ -211,15 +221,21 @@ fi
 pg_restore --list "$BACKUPS/latest.dump" >/dev/null
 test "$(wc -l <"$BACKUPS/latest-identity.txt")" = 4
 load_services_env
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -tAc "SELECT key || '=' || value FROM vars WHERE key IN
+python3.11 -I -B "$QASPA_HOME/bundle.next/services/release-bundle/pgconn.py" exec -- \
+    psql -X -v ON_ERROR_STOP=1 -tAc "SELECT key || '=' || value FROM vars WHERE key IN
     ('network_name', 'history_start_hash', 'history_from_genesis', 'vspc_last_start_hash') AND value IS NOT NULL" \
     | LC_ALL=C sort | diff - "$BACKUPS/latest-identity.txt"
 if ! require_bundle_unused; then
     echo "late update refusal: Services stop already ran; installed bundle unchanged; inspect status and bundle.next" >&2
     exit 1
 fi
-mv "$QASPA_HOME/bundle" "$QASPA_HOME/bundle.prev-$(date -u +%Y%m%dT%H%M%SZ)"
+prev=$QASPA_HOME/bundle.prev-$(date -u +%Y%m%dT%H%M%SZ)
+mv "$QASPA_HOME/bundle" "$prev"
 mv "$QASPA_HOME/bundle.next" "$QASPA_HOME/bundle"
+# bundle.installed goes with its bundle; the new bundle's helpers record the new release
+[ ! -e "$QASPA_HOME/bundle.installed" ] || mv "$QASPA_HOME/bundle.installed" "$prev.installed"
+. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+record_installed "$NEW_SEAL" "$NEW_COMMIT"
 # Candidate placed; dependency changes and Services restart have not begun.
 "$QASPA_HOME/venv-indexer/bin/pip" install --quiet --no-cache-dir -r "$B/services/indexer/requirements.txt"
 "$QASPA_HOME/venv-socket/bin/pip" install --quiet --no-cache-dir --require-hashes -r "$B/services/socket/requirements.txt"
@@ -282,7 +298,7 @@ done
 schema=$(python3.11 -c 'import json, sys; print(json.load(open(sys.argv[1]))["db_schema"]["version"])' \
     "$prev/release-manifest.json")
 load_services_env
-live=$(PGCONNECT_TIMEOUT=5 psql "$DATABASE_URL" -X -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied') \
+live=$(PGCONNECT_TIMEOUT=5 pg psql -X -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied') \
     || { echo "rollback refused: cannot read the schema of the service database; installed bundle unchanged" >&2; exit 1; }
 [ "$live" = "$schema" ] || {
     echo "rollback refused: the service database has schema ${live:-none}, $prev has $schema; installed bundle" \
@@ -290,8 +306,12 @@ live=$(PGCONNECT_TIMEOUT=5 psql "$DATABASE_URL" -X -tAc 'SELECT max(version_id) 
     exit 1
 }
 require_bundle_unused
-mv "$QASPA_HOME/bundle" "$QASPA_HOME/bundle.failed-$(date -u +%Y%m%dT%H%M%SZ)"
+failed=$QASPA_HOME/bundle.failed-$(date -u +%Y%m%dT%H%M%SZ)
+mv "$QASPA_HOME/bundle" "$failed"
 mv "$prev" "$QASPA_HOME/bundle"
+# bundle.installed goes with its bundle: the failed candidate's aside, the previous one's back (if it had one)
+[ ! -e "$QASPA_HOME/bundle.installed" ] || mv "$QASPA_HOME/bundle.installed" "$failed.installed"
+[ ! -e "$prev.installed" ] || mv "$prev.installed" "$QASPA_HOME/bundle.installed"
 "$QASPA_HOME/venv-indexer/bin/pip" install --quiet --no-cache-dir -r "$B/services/indexer/requirements.txt"
 "$QASPA_HOME/venv-socket/bin/pip" install --quiet --no-cache-dir --require-hashes -r "$B/services/socket/requirements.txt"
 rm -rf "$QASPA_HOME/explorer" && cp -R "$B/services/explorer" "$QASPA_HOME/explorer" && chmod -R u+w "$QASPA_HOME/explorer"

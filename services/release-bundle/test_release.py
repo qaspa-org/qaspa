@@ -356,6 +356,19 @@ class VerifyTest(Fixture):
                                                           indexer_writer_max=m["db_schema"]["version"] - 1))
         self.rejects("for indexer_writer")
 
+    def test_supported_from_and_migration_metadata_are_derived_and_checked(self):
+        """Upgrade plan 3.1 and 3.4: the manifest carries the supported predecessor and each migration's metadata,
+        derived from the migration files; a manifest that disagrees with the bundled migrations is rejected."""
+        schema = self.manifest["db_schema"]
+        self.assertEqual(schema["supported_from"], schema["version"] - 1)
+        self.assertIn({"version": 5, "rebuilds": ["idx_tx_outputs_address", "idx_tx_outputs_unspent"], "changes": [],
+                       "measured": None}, schema["migration_metadata"])
+        self.edit_manifest(lambda m: m["db_schema"].update(supported_from=1))
+        self.rejects("supported_from or migration metadata disagrees")
+        self.edit_manifest(lambda m: m["db_schema"].update(supported_from=m["db_schema"]["version"] - 1,
+                                                          migration_metadata=[]))
+        self.rejects("supported_from or migration metadata disagrees")
+
     def test_modified_lockfile(self):
         (self.repo / "services/api/go.sum").write_text("tampered\n")
         self.rejects("source input differs from bundle: services/api/go.sum", repo=self.repo)
@@ -472,3 +485,82 @@ class CompareTest(Fixture):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MigrationMetadataTest(unittest.TestCase):
+    """migrations_metadata over synthetic migration files: the header rules of upgrade plan 3.4."""
+    BASE = {1: "-- +goose Up\nCREATE TABLE tx_outputs (id int);\nCREATE TABLE vars (k text);\n-- +goose Down\n",
+            5: "-- +goose Up\nALTER TABLE tx_outputs ALTER COLUMN id TYPE bigint;\n-- +goose Down\n"}
+    MEASURED = {"seconds": 13.6, "bytes": 1 << 30, "wal_bytes": 1 << 29, "locks": ["ACCESS EXCLUSIVE tx_outputs"],
+                "volume": "pilot copy, 12 GB"}
+
+    def meta(self, header=None, sql="SELECT 1;", extra=None):
+        text = "-- +goose Up\n" + (f"-- qaspa-migration: {json.dumps(header)}\n" if header is not None else "") + sql
+        return release.migrations_metadata({**self.BASE, 6: text + "\n-- +goose Down\n", **(extra or {})})
+
+    def rejected(self, message, *args, **kwargs):
+        with self.assertRaises(release.Rejected) as caught:
+            self.meta(*args, **kwargs)
+        self.assertIn(message, str(caught.exception))
+
+    def test_real_migrations(self):
+        texts = {int(p.name[:3]): p.read_text() for p in (ROOT / release.MIGRATIONS).glob("*.sql")}
+        meta = release.migrations_metadata(texts)
+        self.assertEqual(meta["supported_from"], max(texts) - 1)
+
+    def test_a_new_migration_declares_its_metadata(self):
+        self.assertEqual(self.meta({"rebuilds": [], "changes": [], "measured": None}),
+                         {"supported_from": 5, "migration_metadata": [
+                             {"version": 5, **release.LEGACY_MIGRATIONS[5]},
+                             {"version": 6, "rebuilds": [], "changes": [], "measured": None}]})
+        self.rejected("needs exactly one", None)
+        self.rejected("metadata keys", {"rebuilds": [], "changes": []})
+        self.rejected("metadata keys", {"rebuilds": [], "changes": [], "measured": None, "note": "x"})
+        self.rejected("rebuilds must be", {"rebuilds": ["Bad Name"], "changes": [], "measured": None})
+        self.rejected("changes must be", {"rebuilds": [], "changes": ["tx_outputs.id.x"], "measured": None})
+        self.rejected("measured needs", {"rebuilds": [], "changes": [], "measured": {"seconds": 1}})
+        self.rejected("is not JSON", None, sql="-- qaspa-migration: {nope\nSELECT 1;")
+
+    def test_writing_a_large_table_needs_a_measurement(self):
+        write = "UPDATE tx_outputs SET id = id; -- vars is small: UPDATE vars SET k = k;"
+        self.rejected("large tables (tx_outputs) without a 'measured'",
+                      {"rebuilds": [], "changes": ["tx_outputs.id"], "measured": None}, sql=write)
+        self.assertEqual(self.meta({"rebuilds": [], "changes": ["tx_outputs.id"], "measured": self.MEASURED}, sql=write)
+                         ["migration_metadata"][-1]["measured"], self.MEASURED)
+        for sql in ("UPDATE vars SET k = k;", "CREATE TABLE fresh (i int);\nCREATE INDEX idx_fresh ON fresh (i);",
+                    "-- ALTER TABLE tx_outputs is only mentioned in a comment\nSELECT 1;"):
+            self.meta({"rebuilds": [], "changes": [], "measured": None}, sql=sql)
+        for sql in ("CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_o ON public.tx_outputs (id);",
+                    "ALTER TABLE ONLY tx_outputs ADD COLUMN x int;", "INSERT INTO tx_outputs SELECT * FROM tx_outputs;"):
+            self.rejected("without a 'measured'", {"rebuilds": [], "changes": [], "measured": None}, sql=sql)
+
+    def test_supported_from(self):
+        header = {"rebuilds": [], "changes": [], "measured": None}
+        self.assertEqual(self.meta({**header, "supported_from": 4})["supported_from"], 4)
+        for bad in (6, 0, "5", True):
+            self.rejected("supported_from", {**header, "supported_from": bad})
+
+
+    def test_a_released_supported_from_stays_when_a_newer_migration_follows(self):
+        """006 declares supported_from and is released; 007 is added later with 006 byte for byte: the newest one's
+        declaration (or its default) applies, and 006's stays valid."""
+        header = {"rebuilds": [], "changes": [], "measured": None}
+        m006 = f"-- +goose Up\n-- qaspa-migration: {json.dumps({**header, 'supported_from': 4})}\nSELECT 6;\n-- +goose Down\n"
+        self.assertEqual(release.migrations_metadata({**self.BASE, 6: m006})["supported_from"], 4)
+        m007 = f"-- +goose Up\n-- qaspa-migration: {json.dumps(header)}\nSELECT 7;\n-- +goose Down\n"
+        texts = {**self.BASE, 6: m006, 7: m007}
+        meta = release.migrations_metadata(texts)
+        self.assertEqual(meta["supported_from"], 6)
+        self.assertEqual([e["version"] for e in meta["migration_metadata"]], [5, 6, 7])
+        self.assertEqual(texts[6], m006)
+        m007 = f"-- +goose Up\n-- qaspa-migration: {json.dumps({**header, 'supported_from': 5})}\nSELECT 7;\n-- +goose Down\n"
+        self.assertEqual(release.migrations_metadata({**self.BASE, 6: m006, 7: m007})["supported_from"], 5)
+        bad = m006.replace('"supported_from": 4', '"supported_from": 6')   # an older declaration is still checked
+        with self.assertRaises(release.Rejected) as caught:
+            release.migrations_metadata({**self.BASE, 6: bad, 7: m007})
+        self.assertIn("migration 6: supported_from 6", str(caught.exception))
+
+    def test_frozen_migrations_carry_no_header(self):
+        with self.assertRaises(release.Rejected) as caught:
+            release.migrations_metadata({**self.BASE, 5: "-- qaspa-migration: {}\n" + self.BASE[5]})
+        self.assertIn("frozen", str(caught.exception))

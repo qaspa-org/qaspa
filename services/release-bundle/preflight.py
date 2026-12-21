@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
+import pgconn
 import release
 
 INDEXER = Path(__file__).resolve().parents[1] / "indexer"
@@ -42,13 +43,8 @@ class Failed(Exception):
     pass
 
 
-def redact(value):
-    """Database URLs with their password replaced, for messages; never print a secret. libpq also takes the password
-    as a query parameter (`?password=` / `&password=`)."""
-    parts = urlsplit(value)
-    if parts.password:
-        value = value.replace(f":{parts.password}@", ":***@")
-    return re.sub(r"(?i)([?&]password=)[^&#]*", r"\1***", value)
+# Database URLs in messages: the bundle's one redaction (pgconn.py; upgrade plan §6).
+redact = pgconn.redact
 
 
 def read_env(path):

@@ -191,14 +191,14 @@ cmd_start() {
     load_services_env
     configured || die "services.env does not use the pilot node endpoints: run \`pilot.sh configure\`"
     echo "== PostgreSQL"
-    PGCONNECT_TIMEOUT=5 psql "$DATABASE_URL" -tAc 'SELECT 1' >/dev/null || die "PostgreSQL is unreachable"
+    PGCONNECT_TIMEOUT=5 pg psql -tAc 'SELECT 1' >/dev/null || die "PostgreSQL is unreachable"
     echo "== nodes (C/N launcher): every configured node serves the bundle Genesis; preflight"
     wait_until 120 "node 1 gRPC on $NODE_RPC" node_dag
     preflight
     echo "== schema"
     MIGRATIONS_DIR="$B/services/migrations" "$B/services/bin/api" migrate >>"$LOGS/migrate.log" 2>&1 \
         || { tail -20 "$LOGS/migrate.log" >&2; die "migration failed"; }
-    echo "schema $(psql "$DATABASE_URL" -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied')"
+    echo "schema $(pg psql -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied')"
     echo "== indexer"
     if running indexer; then
         echo "indexer already running (pid $(cat "$RUN/indexer.pid"))"
@@ -338,9 +338,9 @@ cmd_reset() {
     require_stopped
     load_services_env
     # The per-home lock and pid checks cover this installation only: the database itself must be unused by anyone else
-    target=$(psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -tAc "SELECT $DB_TARGET_SQL") && [ -n "$target" ] \
+    target=$(pg psql -v ON_ERROR_STOP=1 -tAc "SELECT $DB_TARGET_SQL") && [ -n "$target" ] \
         || die "the service database is unreachable; nothing changed"
-    db_exclusive_sql | psql "$DATABASE_URL" --single-transaction -v ON_ERROR_STOP=1 -q -v target="$target" -f - \
+    db_exclusive_sql | pg psql --single-transaction -v ON_ERROR_STOP=1 -q -v target="$target" -f - \
         >/dev/null || die "database $target is not exclusively this instance's; nothing changed"
     cat <<EOF
 Reset of the SERVICES side of instance $PILOT_INSTANCE:
@@ -366,8 +366,8 @@ EOF
         eval "echo node $s \$PILOT_NODE${s}_RPC"
         (eval "NODE_RPC=\$PILOT_NODE${s}_RPC"; node_dag) 2>&1 || true
     done >"$keep/nodes.txt"
-    psql "$DATABASE_URL" -tAc "SELECT key || '=' || value FROM vars ORDER BY key" >"$keep/vars.txt" 2>&1 || true
-    psql "$DATABASE_URL" -tAc "SELECT max(version_id) FROM goose_db_version WHERE is_applied" >"$keep/schema.txt" 2>&1 || true
+    pg psql -tAc "SELECT key || '=' || value FROM vars ORDER BY key" >"$keep/vars.txt" 2>&1 || true
+    pg psql -tAc "SELECT max(version_id) FROM goose_db_version WHERE is_applied" >"$keep/schema.txt" 2>&1 || true
     pg_tools_match "$DATABASE_URL" || die "the PostgreSQL client tools do not match the server; nothing changed"
     dump=$BACKUPS/qaspa-$PILOT_INSTANCE-pre-reset-$(stamp).dump
     require_stopped
@@ -378,7 +378,7 @@ EOF
         db_exclusive_sql
         cat <<'PSQL'
 \set dump_ok false
-\set dump_ok `if pg_dump --format=custom --file="$QASPA_RESET_DUMP" "$DATABASE_URL" && pg_restore --list "$QASPA_RESET_DUMP" >/dev/null; then printf true; else printf false; fi`
+\set dump_ok `if pg_dump --format=custom --file="$QASPA_RESET_DUMP" && pg_restore --list "$QASPA_RESET_DUMP" >/dev/null; then printf true; else printf false; fi`
 SELECT set_config('qaspa.reset_dump_ok', :'dump_ok', true);
 DO $$
 BEGIN
@@ -390,8 +390,8 @@ $$;
 PSQL
         db_exclusive_sql
         printf 'DROP SCHEMA public CASCADE;\nCREATE SCHEMA public;\n'
-    } | QASPA_RESET_DUMP="$dump" DATABASE_URL="$DATABASE_URL" \
-        psql "$DATABASE_URL" --single-transaction -v ON_ERROR_STOP=1 -q -v target="$target" -f - 2>&1 >/dev/null) || reset_rc=$?
+    } | QASPA_RESET_DUMP="$dump" \
+        pg psql --single-transaction -v ON_ERROR_STOP=1 -q -v target="$target" -f - 2>&1 >/dev/null) || reset_rc=$?
     if [ "$reset_rc" != 0 ]; then
         echo "$err" >&2
         [ ! -e "$dump" ] || echo "pre-reset dump retained at $dump (may be incomplete)" >&2
