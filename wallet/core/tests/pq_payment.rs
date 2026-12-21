@@ -132,7 +132,9 @@ fn root_derived_children_are_ordinary_keys_of_their_profile() {
         assert_ne!(payment_commitment(foreign.public_key().as_bytes()).unwrap(), commitment);
         let chain = profile.params().pq_chain_id.unwrap();
         let own = Address::new(profile.prefix(), Version::PubKeyMLDSAHash, &commitment);
-        let signed = PqPaymentSigner::new(chain, vec![child]).unwrap().try_sign(draft(1, 2), &[own]).unwrap();
+        let mut unsigned = draft(1, 2);
+        unsigned.entries[0] = Some(UtxoEntry::new(100_000_000, pay_to_pq_commitment(&commitment), 0, false));
+        let signed = PqPaymentSigner::new(chain, vec![child]).unwrap().try_sign(unsigned, &[own]).unwrap();
         assert!(verify(&signed, chain));
         assert!(!verify(&signed, other.params().pq_chain_id.unwrap()));
     }
