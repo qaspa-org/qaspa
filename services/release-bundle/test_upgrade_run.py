@@ -13,10 +13,12 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import pgconn
 import upgrade
+import upgrade_run
 import upgrade_steps as st
 
 HERE = Path(__file__).resolve().parent
@@ -324,6 +326,49 @@ class ApplyAndRecover(unittest.TestCase):
                 self.assertEqual(self.calls()[-2:][0]["call"], "start")
                 self.assertEqual(self.calls()[-2]["bundle"], self.from_seal)
                 self.release_holder()
+
+    def test_an_unrecorded_holder_is_released_by_recover(self):
+        """An apply killed after starting its holder but before journaling it (state PREPARED, S1 intent): recover finds
+        the holder by its command line and releases it, so the pilot lock is free after ABORTED."""
+        journal = upgrade.Journal.load(self.directory)
+        journal.mark("S1", "intent")
+        orphan = st.start_holder(self.home, self.directory / "tool")
+        self.addCleanup(st.release_holder, orphan)
+        self.assertFalse(self.lock_free())
+        self.assertEqual(st.find_holders(self.home, self.directory / "tool"), [orphan])
+        r = self.run_tool("recover")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.state()["state"], "ABORTED")
+        self.assertFalse(st.alive(orphan))
+        self.assertTrue(self.lock_free())
+
+    def test_a_recover_killed_after_returned_releases_the_holder_on_reentry(self):
+        """A recover killed between state RETURNED and releasing the holder: the next recover releases it before the
+        previous release's start, which needs the same pilot lock."""
+        failed = self.run_tool("apply", QASPA_UPGRADE_KILL_AT="S5:explorer:intent")
+        self.assertEqual(failed.returncode, -9, failed.stdout + failed.stderr)
+        killed = self.run_tool("recover", QASPA_UPGRADE_KILL_AT="return:done")
+        self.assertEqual(killed.returncode, -9, killed.stdout + killed.stderr)
+        record = self.state()
+        record["state"] = "RETURNED"   # the statement that followed the killed mark
+        (self.directory / "state.json").write_text(json.dumps(record))
+        self.assertTrue(st.alive(record["holder"]))
+        r = self.run_tool("recover")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.state()["state"], "RESTORED")
+        self.assertFalse(st.alive(record["holder"]))
+        self.assertTrue(self.lock_free())
+        self.assertEqual(self.calls()[-2]["call"], "start")
+
+    def test_an_unconfirmed_service_state_is_never_stopped(self):
+        host = upgrade_run.Host(self.home, HERE)
+        with unittest.mock.patch.object(upgrade_run.Host, "_bash",
+                                        return_value=subprocess.CompletedProcess([], 1, stdout="", stderr="boom")):
+            self.assertEqual(host.service_states(), {name: "unknown" for name in upgrade_run.SERVICES})
+            self.assertEqual(set(host.stop_services()), set(upgrade_run.SERVICES))
+        partial = subprocess.CompletedProcess([], 0, stdout=f"{upgrade_run.SERVICES[0]} stopped\n", stderr="")
+        with unittest.mock.patch.object(upgrade_run.Host, "_bash", return_value=partial):
+            self.assertEqual(set(host.stop_services()), set(upgrade_run.SERVICES[1:]))
 
     def test_outside_the_window_recovery_refuses_before_renaming(self):
         killed = self.run_tool("apply", QASPA_UPGRADE_KILL_AT="S4:done")

@@ -306,7 +306,17 @@ class Database(unittest.TestCase):
             steps.drop_copy(self.service, self.DB, OP, "prev", steps.database_oid(self.service, prev), before_migration=True)
         with self.assertRaisesRegex(steps.Refused, "is ever dropped"):
             steps.drop_copy(self.service, self.DB, OP, "live", live_oid)
-        self.assertEqual(steps.drop_copy(self.service, self.DB, OP, "prev", live_oid, before_migration=True), "dropped")
+        # an unmarked database under the copy's name with no recorded oid (S3 failed because it already existed, or
+        # was cut short before the journal recorded the copy): not proven ours, kept for inspection
+        foreign = steps.database_oid(self.service, prev)
+        self.assertRegex(steps.drop_copy(self.service, self.DB, OP, "prev", live_oid, before_migration=True), "^kept: ")
+        self.assertEqual(steps.database_oid(self.service, prev), foreign)
+        with self.assertRaisesRegex(steps.Refused, "not the copy"):
+            steps.drop_copy(self.service, self.DB, OP, "prev", live_oid, before_migration=True, copy_oid="1")
+        self.assertEqual(steps.database_oid(self.service, prev), foreign)
+        # the recorded oid proves the unmarked copy is this operation's
+        self.assertEqual(steps.drop_copy(self.service, self.DB, OP, "prev", live_oid, before_migration=True, copy_oid=foreign),
+                         "dropped")
         self.assertEqual(steps.drop_copy(self.service, self.DB, OP, "prev", live_oid), "absent")
         prev_oid = steps.create_copy(self.service, self.DB, OP, live_oid)
         self.assertEqual(steps.drop_copy(self.service, self.DB, OP, "prev", live_oid), "dropped")

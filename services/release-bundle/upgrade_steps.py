@@ -88,6 +88,25 @@ def start_holder(home, tool):
     return identity(process.pid)
 
 
+def find_holders(home, tool):
+    """Running holders this operation's tool started (`tool/holder.py <home>`), found in /proc: a tool killed between
+    starting its holder and journaling it leaves one that no record names."""
+    script, home = str(Path(tool) / "holder.py"), str(home)
+    found = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            args = [a.decode(errors="replace") for a in (entry / "cmdline").read_bytes().split(b"\0")[:-1]]
+        except OSError:
+            continue
+        if args[-2:] == [script, home]:
+            ident = identity(int(entry.name))
+            if ident["start"] is not None:
+                found.append(ident)
+    return found
+
+
 def release_holder(ident):
     if alive(ident):
         os.kill(ident["pid"], signal.SIGTERM)
@@ -276,10 +295,13 @@ def swap_back(service, database, op, prev_oid, properties):
     return "swapped"
 
 
-def drop_copy(service, database, op, kind, s0_live_oid, before_migration=False):
+def drop_copy(service, database, op, kind, s0_live_oid, before_migration=False, copy_oid=None):
     """Plan 4.11: drops <database>__<kind>_<op> only if its name, oid and comment are this operation's. Never FORCE.
-    `before_migration` admits a __prev_ copy without its comment (S3 interrupted before COMMENT). __failed_<op> is the
-    database that was live in S0, migrated and swapped out: its oid must be the S0 oid, and not the live one."""
+    `copy_oid` is the oid the journal recorded for the copy: given, any other oid refuses. `before_migration` admits a
+    __prev_ copy without its comment (S3 interrupted before COMMENT) only when that recorded oid proves it is the
+    copy; without one it is kept for inspection, since an unmarked database of that name may predate the operation.
+    __failed_<op> is the database that was live in S0, migrated and swapped out: its oid must be the S0 oid, and not
+    the live one."""
     if kind not in ("prev", "failed"):
         raise Refused(f"no {kind} copy is ever dropped")
     name = copy_name(database, op, kind)
@@ -291,8 +313,14 @@ def drop_copy(service, database, op, kind, s0_live_oid, before_migration=False):
         raise Refused(f"{name} has the oid of the live database; not dropped")
     if kind == "failed" and oid != s0_live_oid:
         raise Refused(f"{name} is not the database that was live when operation {op} began; not dropped")
-    if not (comment and comment.startswith(f"qaspa-upgrade {op} ")) and not (kind == "prev" and before_migration and comment is None):
-        raise Refused(f"{name} is not marked as operation {op}'s copy; not dropped")
+    if copy_oid is not None and oid != copy_oid:
+        raise Refused(f"{name} has oid {oid}, not the copy {copy_oid} the journal recorded; not dropped")
+    if not (comment and comment.startswith(f"qaspa-upgrade {op} ")):
+        if not (kind == "prev" and before_migration and comment is None):
+            raise Refused(f"{name} is not marked as operation {op}'s copy; not dropped")
+        if copy_oid is None:
+            return (f"kept: {name} is unmarked and no recorded oid proves it is this operation's copy; inspect it and "
+                    "drop it by hand if it is")
     execute(service, "DROP DATABASE %I", name)
     return "dropped"
 
