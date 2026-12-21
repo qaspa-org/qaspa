@@ -20,6 +20,22 @@ import time
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-Za-z]|\r")
 PASSWORD = re.compile(r"(?:Enter|Re-enter) wallet password:")
+# PQ root wallet E2E (root wallet plan A9): with QASPA_E2E_WORDS_FILE set, 24 printed recovery words are kept in that
+# file (disposable test roots only) and answer the hidden recovery-words prompt; they never reach the transcript
+WORDS_PROMPT = re.compile(r"Enter the 24 recovery words:")
+WORD_LINE = re.compile(r"^(\s*\d{1,2}\.) [a-z]+$", re.M)
+WORDS_FILE = os.environ.get("QASPA_E2E_WORDS_FILE")
+
+
+def capture_words(text):
+    words = re.findall(r"^\s*\d{1,2}\. ([a-z]+)$", text, re.M)
+    if WORDS_FILE and len(words) == 24:
+        with open(WORDS_FILE, "w") as f:
+            f.write(" ".join(words))
+
+
+def redact_words(text):
+    return WORD_LINE.sub(r"\1 <redacted>", text)
 
 
 def run_session(cli, home, password, script_path):
@@ -69,12 +85,16 @@ def run_session(cli, home, password, script_path):
     def wait_for(pattern, timeout, start=0):
         """Waits for `pattern` after the echoed command, answering each password prompt once (the status line may
         redraw after a prompt, so prompts are counted, not matched at the end of the buffer)."""
-        answered = 0
+        answered = words_answered = 0
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline and not dead:
             if len(PASSWORD.findall(buf[start:])) > answered:
                 answered += 1
                 send(password)
+                continue
+            if WORDS_FILE and len(WORDS_PROMPT.findall(buf[start:])) > words_answered:
+                words_answered += 1
+                send(open(WORDS_FILE).read().strip())
                 continue
             if re.search(pattern, after_echo(start), re.M):
                 return True, start
@@ -145,6 +165,8 @@ def run_session(cli, home, password, script_path):
                 while time.monotonic() < end:
                     read(0.2)
                 output = buf[start:]
+                capture_words(output)
+                output = redact_words(output)
                 matched = ok and re.search(expect, after_echo(start), re.M) is not None
                 ok_all &= matched
                 print(json.dumps({"command": command if password not in command else "<redacted>",
