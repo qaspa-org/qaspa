@@ -642,7 +642,7 @@ impl Args {
             sanity: arg_match_unwrap_or::<bool>(&m, "sanity", defaults.sanity),
             yes: arg_match_unwrap_or::<bool>(&m, "yes", defaults.yes),
             user_agent_comments: arg_match_many_unwrap_or::<String>(&m, "user_agent_comments", defaults.user_agent_comments),
-            externalip: m.get_one::<ContextualNetAddress>("externalip").cloned(),
+            externalip: m.get_one::<ContextualNetAddress>("externalip").cloned().or(defaults.externalip),
             perf_metrics: arg_match_unwrap_or::<bool>(&m, "perf-metrics", defaults.perf_metrics),
             perf_metrics_interval_sec: arg_match_unwrap_or::<u64>(&m, "perf-metrics-interval-sec", defaults.perf_metrics_interval_sec),
             // Note: currently used programmatically by benchmarks and not exposed to CLI users
@@ -731,6 +731,25 @@ mod pq_network_tests {
         }
         let overridden = Args { override_params_file: Some("not-read.toml".into()), ..args };
         assert!(overridden.validate_pq_network().is_err());
+    }
+
+    #[test]
+    fn config_file_externalip_is_applied_and_cli_overrides_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, body).unwrap();
+            format!("--configfile={}", path.display())
+        };
+        let public = write("public.toml", "pq-testnet = true\nexternalip = \"198.51.100.7:16411\"\n");
+        let from_file = Args::parse(["kaspad", public.as_str()]).unwrap();
+        assert_eq!(from_file.externalip, Some("198.51.100.7:16411".parse().unwrap()));
+        from_file.validate_pq_network().unwrap();
+        let from_cli = Args::parse(["kaspad", public.as_str(), "--externalip=198.51.100.8:16411"]).unwrap();
+        assert_eq!(from_cli.externalip, Some("198.51.100.8:16411".parse().unwrap()));
+        // The devnet loopback rule now also sees an external address that comes only from the file.
+        let devnet = write("devnet.toml", "pq-devnet = true\nexternalip = \"192.0.2.1\"\n");
+        assert!(Args::parse(["kaspad", devnet.as_str()]).unwrap().validate_pq_network().is_err());
     }
 
     #[test]
