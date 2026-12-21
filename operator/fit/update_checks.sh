@@ -459,10 +459,16 @@ with tarfile.open(sys.argv[1]) as t:
     m = next(x for x in t.getmembers() if x.name.endswith("release-manifest.json"))
     print(json.load(t.extractfile(m)).get("admission_contract", 1))' "$B_TAR")
 if [ "$a_contract" != "$b_contract" ]; then
-    before=$(fingerprint)
-    update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$(new_id)"
-    expect_refused_unchanged admission-transition "$B_COMMIT" "unsupported admission transition" "$before"
-    pass "3b) B (admission contract $b_contract) over A and its data (contract $a_contract) is refused before anything stops; A unchanged"
+    # The update runs A's installed helper. Only a helper that records admission contracts (A from this change on)
+    # refuses the transition; an older A's helper would switch to a B that cannot open A's data. Never run that.
+    if [ -n "$(sudo -n cat "$INSTANCE" | field artifact.admission_contract)" ]; then
+        before=$(fingerprint)
+        update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$(new_id)"
+        expect_refused_unchanged admission-transition "$B_COMMIT" "unsupported admission transition" "$before"
+        pass "3b) B (admission contract $b_contract) over A and its data (contract $a_contract) is refused before anything stops; A unchanged"
+    else
+        log "NOT_RUN 3b: A's installed helper predates admission contracts, so it cannot refuse B (contract $b_contract) over data of contract $a_contract; not attempted"
+    fi
     log "NOT_RUN 4-11: the same-contract update scenarios need a B of A's admission contract $a_contract"
     exit 0
 fi
