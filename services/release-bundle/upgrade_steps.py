@@ -222,11 +222,13 @@ def swap_back(service, database, op, prev_oid, properties):
     """Plan 4.6 step 4, one transaction: the live (migrated) database becomes __failed_<op>, the copy becomes the live
     database and gets the recorded properties; __failed_<op> is closed in the same transaction. When the live name
     already has the copy's oid, only the closing of __failed_<op> is repeated (a run before this order could stop
-    between the two)."""
+    between the two), and only when it still has the oid recorded for the live database in S2."""
     failed = copy_name(database, op, "failed")
     if database_oid(service, database) == prev_oid:
         failed_oid = database_oid(service, failed)
-        if failed_oid is not None and failed_oid != prev_oid:
+        if failed_oid is not None and failed_oid != properties["oid"]:
+            raise Refused(f"{failed} has oid {failed_oid}, not the migrated database's {properties['oid']}; left as it is")
+        if failed_oid is not None:
             execute(service, "ALTER DATABASE %I ALLOW_CONNECTIONS false", failed)
         return "already swapped"
     if database_oid(service, copy_name(database, op, "prev")) != prev_oid:
