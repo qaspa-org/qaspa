@@ -13,6 +13,7 @@ Live checks need the indexer requirements (psycopg2, grpcio) on sys.path, e.g. t
 import argparse
 import asyncio
 import ipaddress
+import json
 import os
 from pathlib import Path
 import re
@@ -60,6 +61,35 @@ def read_env(path):
     if any(env.get(k) for k in ("DATABASE_URL", "SQL_URI")) and Path(path).stat().st_mode & 0o077:
         errors.append(f"8: {path} holds database credentials but is readable by group/others (chmod 600)")
     return env, errors
+
+
+def upgrade_marker_errors(home):
+    """11. an upgrade operation not in a final state owns the instance until it is recovered (upgrade plan 4.8). The
+    operation's own start (QASPA_UPGRADE_OP, its holder alive or the previous release RETURNED) is not refused."""
+    own = os.environ.get("QASPA_UPGRADE_OP", "")
+    for path in sorted(Path(home, "upgrades").glob("*/state.json")):
+        try:
+            record = json.loads(path.read_text())
+            state = record.get("state")
+        except (OSError, ValueError):
+            record, state = {}, "unreadable"
+        if state in ("DONE", "ABORTED", "RESTORED", "RESTORED_STOPPED"):
+            continue
+        if own and path.parent.name == own and (state == "RETURNED" or holder_alive(record.get("holder") or {})):
+            continue
+        op = path.parent.name
+        return [f"11: upgrade operation {op} is {state}, not finished; close it first: python3.11 -I -B "
+                f"{path.parent}/tool/upgrade.py recover --home {home} {op}"]
+    return []
+
+
+def holder_alive(holder):
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        fields = Path(f"/proc/{holder['pid']}/stat").read_text().rsplit(")", 1)[1].split()
+        return fields[0] != "Z" and holder.get("boot") == boot and holder.get("start") == fields[19]
+    except (OSError, KeyError, IndexError, TypeError):
+        return False
 
 
 def parse_node(args):
@@ -221,7 +251,7 @@ def check_schema(manifest, version):
     """4. exact schema: absent (fresh install, `api migrate` comes later in the install order) or the bundle's."""
     expected = manifest["db_schema"]["version"]
     if version is not None and version != expected:
-        direction = "newer than this bundle can open" if version > expected else "older; back up, then run api migrate"
+        direction = "newer than this bundle can open" if version > expected else "older; upgrade it (PILOT.md upgrade)"
         raise Failed(f"4: PostgreSQL schema {version} is not {expected} ({direction})")
 
 
@@ -338,6 +368,8 @@ def main():
     try:
         manifest = release.verify(args.bundle)
         env, errors = read_env(args.env)
+        if args.env is not None:   # services.env lives in $QASPA_HOME
+            errors += upgrade_marker_errors(args.env.resolve().parent)
         errors += static_checks(manifest, env, parse_node(args.node_args), args.bundle, args.bridge_config,
                                 set(args.allow_dev_override))
         if errors:

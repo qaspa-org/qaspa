@@ -39,6 +39,75 @@ with_database_url() {
         { print }' "$1"
 }
 
+# upgrade_open: "<op> <state>" of the first upgrade operation of $QASPA_HOME that is not in a final state (upgrade plan
+# 4.8 marker); exit 1 when there is none. An unreadable state file counts as open. The operation that runs this very
+# command does not count: QASPA_UPGRADE_OP names it, and its lock holder is alive (the same pid, start time and boot)
+# or the operation has RETURNED the previous release and starts it (4.6 step 7).
+upgrade_open() {
+    python3.11 -I - "$QASPA_HOME" "${QASPA_UPGRADE_OP:-}" <<'PY'
+import json, sys
+from pathlib import Path
+home, own = sys.argv[1:]
+def alive(h):
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        fields = Path(f"/proc/{h['pid']}/stat").read_text().rsplit(")", 1)[1].split()
+        return fields[0] != "Z" and h.get("boot") == boot and h.get("start") == fields[19]
+    except (OSError, KeyError, IndexError, TypeError):
+        return False
+for path in sorted(Path(home, "upgrades").glob("*/state.json")):
+    try:
+        record = json.loads(path.read_text())
+        state = record.get("state")
+    except (OSError, ValueError):
+        record, state = {}, "unreadable"
+    if state in ("DONE", "ABORTED", "RESTORED", "RESTORED_STOPPED"):
+        continue
+    if own and path.parent.name == own and (state == "RETURNED" or alive(record.get("holder") or {})):
+        continue
+    print(path.parent.name, state)
+    sys.exit(0)
+sys.exit(1)
+PY
+}
+
+# upgrade_notes: one line per upgrade operation that still keeps something (upgrade plan 4.3, 4.11): a DONE operation's
+# rollback window and __prev_ copy, a returned one's __failed_ database, an unfinished one. Information only; pilot.sh
+# status prints it. Operations already cleaned up, ABORTED ones and unreadable journals print nothing more than a line.
+upgrade_notes() {
+    [ -d "$QASPA_HOME/upgrades" ] || return 0
+    python3.11 -I - "$QASPA_HOME" <<'PY'
+import json, sys, time
+from pathlib import Path
+home = Path(sys.argv[1])
+utc = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+for path in sorted((home / "upgrades").glob("*/state.json")):
+    op = path.parent.name
+    tool = f"python3.11 -I -B {home}/upgrades/{op}/tool/upgrade.py"
+    try:
+        r = json.loads(path.read_text())
+        state = r["state"]
+    except (OSError, ValueError, KeyError):
+        print(f"  WARNING: upgrade {op}: unreadable journal {path}")
+        continue
+    if r.get("cleaned") or state == "ABORTED":
+        continue
+    if state == "DONE":
+        end = r.get("window_end") or r.get("done_at", 0) + 24 * 3600
+        if time.time() < end:
+            print(f"  upgrade {op} DONE: rollback possible until {utc(end)}; then only forward "
+                  f"({tool} rollback|cleanup --home {home} {op})")
+        else:
+            print(f"  WARNING: upgrade {op}: the rollback window ended at {utc(end)}, its __prev_ copy and *.prev-{op} "
+                  f"files still use space: {tool} cleanup --home {home} {op}")
+    elif state in ("RESTORED", "RESTORED_STOPPED"):
+        print(f"  upgrade {op} {state}: __failed_{op} and *.failed-{op} kept for inspection; remove them with "
+              f"{tool} cleanup --home {home} {op}")
+    else:
+        print(f"  WARNING: upgrade {op} is {state}, not finished: {tool} recover --home {home} {op}")
+PY
+}
+
 # pg <program> [args]: a PostgreSQL client (psql, pg_dump, pg_restore) with the connection from DATABASE_URL (or the
 # variable QASPA_PG_URL_ENV names) in libpq's environment variables, never in argv, where the password would show in
 # /proc/<pid>/cmdline. pgconn.py parses the URL with libpq and refuses one that a client cannot take from the
@@ -46,6 +115,8 @@ with_database_url() {
 # pgconn.py is the one next to this ops.sh, so a command uses the tool of its own bundle.
 PGCONN=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pgconn.py
 pg() { python3.11 -I -B "$PGCONN" exec --url-env "${QASPA_PG_URL_ENV:-DATABASE_URL}" -- "$@"; }
+# pg_dbname: the database that URL names, as libpq reads it (empty if none); the URL stays out of argv too.
+pg_dbname() { python3.11 -I -B "$PGCONN" dbname --url-env "${QASPA_PG_URL_ENV:-DATABASE_URL}"; }
 
 # pg_tools_match <database url>: pg_dump and pg_restore on PATH are of that server's major version. PostgreSQL does
 # not promise that a newer client's dump restores into an older server (a PostgreSQL 17 dump sets
@@ -353,6 +424,21 @@ bundle_processes() {
         fi
         case $exe in "$root"/*) echo "$pid $exe" ;; esac
     done
+}
+
+# services_report <node rpc>...: the JSON report of this installation's Services (doctor plan 2.7), the one observer
+# that `pilot.sh status` prints and `doctor.py` judges: processes (service_state), processes running from the bundle
+# (bundle_processes), the given nodes, /ready, Socket.IO and the Explorer. Read-only; it reads no credentials.
+services_report() {
+    local s extra=
+    [ -d "$RUN" ] && extra=$(cd "$RUN" && ls -- *.pid 2>/dev/null | sed 's/\.pid$//' | grep -vxE 'indexer|api|socket|explorer')
+    {
+        for s in indexer api socket explorer $extra; do
+            printf 'process %s %s %s\n' "$s" "$(cat "$RUN/$s.pid" 2>/dev/null || echo -)" "$(service_state "$s")"
+        done
+        bundle_processes | sed 's/^/resident /' || echo resident-error
+    } | "$PY_INDEXER" -B "$B/services/release-bundle/services_report.py" collect --bundle "$B" --home "$QASPA_HOME" \
+        --api "$API_URL" --socket "http://$SOCKET_HOST:$SOCKET_PORT" --explorer "http://$EXPLORER_HOST:$EXPLORER_PORT" -- "$@"
 }
 
 # require_bundle_unused: fails, naming each pid and binary, while any process other than the Services runs from $B
