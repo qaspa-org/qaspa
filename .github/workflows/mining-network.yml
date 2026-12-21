@@ -44,6 +44,11 @@ on:
       - 'cli/src/modules/mod.rs'
       - 'cli/src/modules/pq.rs'
       - 'cli/src/main.rs'
+      - 'consensus/core/src/config/**'
+      - 'crypto/addresses/**'
+      - 'kaspad/src/profile_report.rs'
+      - 'kaspad/src/profile_report/**'
+      - 'cli/src/main.rs'
   pull_request:
     paths:
       - 'consensus/src/processes/coinbase.rs'
@@ -78,6 +83,11 @@ on:
       - 'wallet/e2e/**'
       - 'cli/src/modules/mod.rs'
       - 'cli/src/modules/pq.rs'
+      - 'cli/src/main.rs'
+      - 'consensus/core/src/config/**'
+      - 'crypto/addresses/**'
+      - 'kaspad/src/profile_report.rs'
+      - 'kaspad/src/profile_report/**'
       - 'AGENTS.md'
       - 'wallet/e2e/cli_session.py'
       - 'README.md'
