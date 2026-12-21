@@ -46,6 +46,8 @@ with_database_url() {
 # pgconn.py is the one next to this ops.sh, so a command uses the tool of its own bundle.
 PGCONN=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pgconn.py
 pg() { python3.11 -I -B "$PGCONN" exec --url-env "${QASPA_PG_URL_ENV:-DATABASE_URL}" -- "$@"; }
+# pg_dbname: the database that URL names, as libpq reads it (empty if none); the URL stays out of argv too.
+pg_dbname() { python3.11 -I -B "$PGCONN" dbname --url-env "${QASPA_PG_URL_ENV:-DATABASE_URL}"; }
 
 # pg_tools_match <database url>: pg_dump and pg_restore on PATH are of that server's major version. PostgreSQL does
 # not promise that a newer client's dump restores into an older server (a PostgreSQL 17 dump sets
