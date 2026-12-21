@@ -674,6 +674,11 @@ impl PaymentKeyInventory {
         Ok(missing.len())
     }
 
+    /// [`Self::materialize_root_range`] for a recovery-mode root; nothing for any other inventory.
+    pub(crate) fn materialize_root_range_if_recovery(&mut self) -> Result<usize> {
+        if self.root.as_ref().is_some_and(|root| root.mode == RootMode::Recovery) { self.materialize_root_range() } else { Ok(0) }
+    }
+
     /// Words-only recovery into an empty wallet: the root in recovery mode, its whole range retained (no slot fresh).
     pub(crate) fn restore_root(&mut self, words: &str, chain: &[u8; 32]) -> Result<usize> {
         if !self.is_empty() {
