@@ -16,6 +16,7 @@ pub mod keydata;
 pub mod local;
 pub mod metadata;
 pub mod payment_keys;
+pub mod payment_root;
 pub mod storable;
 pub mod transaction;
 

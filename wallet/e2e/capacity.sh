@@ -59,7 +59,7 @@ import json, sys
 m = json.load(open(sys.argv[1]))
 assert m['synthetic_cancelled_records'] == 1024
 assert m['key_count'] == (5 if sys.argv[2] == 'refusal' else 1024), 'continuation must cross both original caps'
-assert m['password'] == 'a' and m['format']['payload_write'] == 3
+assert m['password'] == 'a' and m['format']['payload_write'] == 4
 assert m['payout'].startswith('qaspa-dev1') and m['old_receive'].startswith('qaspa-dev1')
 PY
 INITIAL_KEYS=$("$OBSERVER_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["key_count"])' "$work/input/capacity.json")

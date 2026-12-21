@@ -26,6 +26,20 @@ The fixed salt is a domain separator for high-entropy input, not an entropy cont
 
 The Rust helper (`wallet/keys/src/pq_payment_derivation.rs`) must equal every independent field. The roots in the fixture are public test inputs: never send funds to them.
 
+## Storage (candidate, root wallet plan A3)
+
+The root lives in the existing encrypted payment inventory, never in a separate file or account. Wallet payload version 4 appends one optional root record to the version-3 inventory. Versions 0–3 stay readable; a version-3 file reads with no root. A binary whose highest readable payload is 3 refuses a version-4 file before reading it, so an upgraded wallet cannot be reopened by an older release, even without a root.
+
+The record holds:
+- the 32 bytes of entropy (encrypted with the inventory, never in Debug output);
+- the derivation version, Chain ID and suite it is bound to (an inventory with a root but no keys is still bound to that chain);
+- the custody coverage: the user confirmed the words and stated where they are kept;
+- the mode: `normal`, or `recovery` for any restored or exported copy;
+- the next ordinary slot, which never decreases;
+- the slot of every retained derived key.
+
+Derived keys stay ordinary payment key records. On every load, import and update before publication, each association must hold one retained key, which must be the key derived for its slot. Recovery slots must have their designated role, and ordinary slots must lie below the counter. Export and import keep the root and switch the copy to `recovery`; the live wallet keeps its own mode and counter. No command creates a root yet (A4).
+
 ## Not part of version 1
 
 No optional passphrase, other word counts or languages, secret splitting, xpub or public derivation, account tree, gap discovery, multiple roots or a second namespace. Suite 1 (ML-DSA-44) only: the Mainnet ML-DSA-87 suite will need its own reviewed descriptor and vectors. The final slot range, the recovery-slot policy (plan §2.3) and the storage format remain open until frozen.

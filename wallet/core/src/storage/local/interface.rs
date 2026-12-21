@@ -296,6 +296,9 @@ impl LocalStoreInner {
             let mut cache = self.cache.write().unwrap();
             let mut inventory = cache.payment_keys.decrypt::<PaymentKeyInventory>(secret)?;
             let out = update(&mut inventory)?;
+            if let Some(root) = inventory.root() {
+                root.validate(inventory.keys())?; // never publish an inconsistent root
+            }
             let previous = cache.payment_keys.clone();
             let encrypted = inventory.encrypt(secret, cache.encryption_kind)?;
             cache.payment_keys.replace(encrypted);
@@ -1976,6 +1979,69 @@ mod tests {
                 let store = open(dir.path(), &pw("a")).await?;
                 assert_eq!(store.inner()?.payment_keys(&pw("a"))?.operation_chain("s-1"), Some(&record));
                 store.close().await?;
+                Ok(())
+            })
+        }
+
+        /// Root wallet plan A3.3–A3.6: the root lives in the one encrypted inventory and survives every real path;
+        /// an export copy and an import are recovery-mode copies while the live root stays as it was.
+        #[test]
+        fn a_payment_root_survives_reopen_rekey_export_and_import() -> Result<()> {
+            use crate::storage::payment_root::{PaymentRoot, RootMode};
+            use kaspa_wallet_keys::pq_payment_derivation::{PQ_ROOT_DERIVATION_VERSION, PqRoot, PqRootContext};
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+                let context = PqRootContext::new(PQ_ROOT_DERIVATION_VERSION, devnet(), kaspa_mldsa::PAYMENT_SUITE).unwrap();
+                let root = PqRoot::from_entropy(&[0x5a; 32]).unwrap(); // public disposable test root
+                store
+                    .inner()?
+                    .update_payment_keys(&pw("a"), |inv| {
+                        inv.set_root(PaymentRoot::new(&root, &context, RootMode::Normal))?;
+                        inv.materialize_root_slots(&[(0, KeyRole::Receive), (1, KeyRole::Change), (3, KeyRole::Receive)])
+                    })
+                    .await?;
+                let live = |inv: &PaymentKeyInventory| {
+                    let r = inv.root().expect("the root is retained");
+                    (r.mode(), r.next_slot(), r.slots().to_vec(), summary(inv))
+                };
+                let committed = live(&disk_inventory(dir.path(), &pw("a")).await?);
+                assert_eq!((committed.0, committed.1, committed.2.len()), (RootMode::Normal, 4, 3));
+
+                // an inconsistent root is never published: the update fails and the file keeps the committed root
+                let err = store
+                    .inner()?
+                    .update_payment_keys(&pw("a"), |inv| {
+                        inv.root.as_mut().unwrap().next_slot = 3;
+                        Ok(())
+                    })
+                    .await
+                    .expect_err("slot 3 is above a counter of 3");
+                assert!(err.to_string().contains("issued range"), "{err}");
+                assert_eq!(live(&disk_inventory(dir.path(), &pw("a")).await?), committed);
+
+                store.close().await?;
+                let store = open(dir.path(), &pw("a")).await?;
+                assert_eq!(live(&store.inner()?.payment_keys(&pw("a"))?), committed, "an ordinary reopen is not a restore");
+                store.change_secret(&pw("a"), &pw("b")).await?;
+                store.close().await?;
+                assert!(open(dir.path(), &pw("a")).await.is_err());
+                let store = open(dir.path(), &pw("b")).await?;
+                assert_eq!(live(&store.inner()?.payment_keys(&pw("b"))?), committed, "a new password keeps the root");
+
+                let artifact = store.wallet_export(&pw("b"), WalletExportOptions { include_transactions: false }).await?;
+                assert_eq!(live(&disk_inventory(dir.path(), &pw("b")).await?), committed, "export leaves the live root alone");
+                store.close().await?;
+                let other = tempfile::tempdir().unwrap();
+                let imported = store_at(other.path());
+                let descriptor = imported.wallet_import(&pw("b"), &artifact).await?;
+                imported.open(&pw("b"), OpenArgs::new(Some(descriptor.filename))).await?;
+                let restored = imported.payment_keys(&pw("b")).await?;
+                let root = restored.root().expect("the copy keeps the root");
+                assert_eq!((root.mode(), root.next_slot(), root.slots()), (RootMode::Recovery, 4, committed.2.as_slice()));
+                assert!(restored.keys().iter().all(|k| k.state() == &KeyState::Retired));
+                restored.validate()?;
+                imported.close().await?;
                 Ok(())
             })
         }
