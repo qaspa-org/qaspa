@@ -400,7 +400,7 @@ def run_check(home, candidate, strict=False, facts=None):
 # --- S0 with writes: prepare, and recovery of an operation that ended in S0 (plan 4.1, 4.2, 4.9, 4.10, 5, 6) -------
 
 S0_STATES = {"S0", "PREPARED"}   # PREPARED: S0 done; S1-S7 (stop, copy, migrate, switch) are not in this release
-TOOL_FILES = ("upgrade.py", "pgconn.py", "ops.sh")
+TOOL_FILES = ("upgrade.py", "upgrade_steps.py", "holder.py", "pgconn.py", "ops.sh")
 IDENTITY_KEYS = ("network_name", "history_start_hash", "history_from_genesis", "vspc_last_start_hash")
 CHAIN_KEYS = IDENTITY_KEYS[:3]   # fixed for a database; vspc_last_start_hash is the cursor, which moves on
 EXIT_REFUSED, EXIT_OPEN = 1, 3   # refused before anything was written; failed with an open operation (run recover)
@@ -633,6 +633,7 @@ def prepare_locked(home, candidate, facts):
         subprocess.run(["chmod", "-R", "u+w", str(explorer)], check=True)
         journal.child("explorer", ["npm", "ci", "--omit=dev", "--no-audit", "--no-fund"], cwd=explorer,
                       output=directory / "explorer.log")
+        (explorer / f".qaspa-upgrade-{op}").write_text(op + "\n")   # upgrade_steps.candidate_mark: which Explorer is new
         journal.mark("explorer", "done")
     except (StepFailed, OSError, subprocess.CalledProcessError, pgconn.Refused) as e:
         journal.record["failure"] = pgconn.redact(str(e), url)
