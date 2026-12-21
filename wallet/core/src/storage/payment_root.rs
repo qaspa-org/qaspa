@@ -145,6 +145,17 @@ impl PaymentRoot {
         self.mode == RootMode::Normal && self.coverage.is_some()
     }
 
+    /// A confirmed normal root whose every ordinary slot has been issued.
+    pub fn is_exhausted(&self) -> bool {
+        self.issues_fresh_slots() && self.next_slot >= PQ_ROOT_SLOT_COUNT
+    }
+
+    /// Whether confirming this root now acknowledges reusing its recovery addresses (recovery mode, or an exhausted
+    /// normal root, which that confirmation moves to recovery mode). The user is told so before entering the words.
+    pub fn confirmation_acknowledges_reuse(&self) -> bool {
+        self.mode == RootMode::Recovery || self.is_exhausted()
+    }
+
     /// The checked derivation context; an unknown version or suite refuses here.
     pub fn context(&self) -> Result<PqRootContext> {
         PqRootContext::new(self.derivation_version, self.chain, self.suite).map_err(root_error)
@@ -632,6 +643,24 @@ mod tests {
         assert_eq!(inventory.reserve(KeyRole::Payout, "payout").unwrap().commitment, designated);
         assert_eq!(inventory.find_key(&earlier).unwrap().state(), &KeyState::Allocated("payout".into()), "still owned");
         assert!(inventory.addresses().unwrap().iter().any(|(_, k)| k.commitment == earlier), "still watched");
+    }
+
+    /// Second review of #162: what the CLI warns about before the words is what the confirmation then does.
+    #[test]
+    fn the_reuse_warning_matches_what_the_confirmation_does() {
+        let words = test_root().words().unwrap();
+        let mut inventory = created();
+        assert!(!inventory.root().unwrap().confirmation_acknowledges_reuse(), "a pending root");
+        assert_eq!(inventory.confirm_root(&words, "kept offline", 1).unwrap(), RootMode::Normal);
+        assert!(!inventory.root().unwrap().confirmation_acknowledges_reuse(), "a normal root with slots left");
+        inventory.root.as_mut().unwrap().next_slot = PQ_ROOT_SLOT_COUNT;
+        assert!(inventory.root().unwrap().confirmation_acknowledges_reuse(), "still Normal, but exhausted");
+        assert_eq!(inventory.confirm_root(&words, "reuse acknowledged", 2).unwrap(), RootMode::Recovery);
+        assert!(inventory.root().unwrap().confirmation_acknowledges_reuse());
+        let mut restored = PaymentKeyInventory::default();
+        restored.restore_root(&words, &chain()).unwrap();
+        assert!(restored.root().unwrap().confirmation_acknowledges_reuse());
+        assert_eq!(restored.confirm_root(&words, "reuse acknowledged", 1).unwrap(), RootMode::Recovery);
     }
 
     #[test]
