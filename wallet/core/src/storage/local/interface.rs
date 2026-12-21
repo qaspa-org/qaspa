@@ -218,6 +218,11 @@ impl LocalStoreInner {
         payment_keys.validate()?;
         payment_keys.retire_fresh_keys();
         payment_keys.restore_operations(rand::random::<u64>() | 1);
+        if payment_keys.root().is_some() {
+            // a root backup may predate later issuance: retain its whole supported range (root wallet plan A5)
+            payment_keys.materialize_root_range()?;
+            payment_keys.validate()?;
+        }
         cache.payment_keys.replace(payment_keys.encrypt(wallet_secret, cache.encryption_kind)?);
         let cache = Arc::new(RwLock::new(cache));
 
@@ -2038,7 +2043,10 @@ mod tests {
                 imported.open(&pw("b"), OpenArgs::new(Some(descriptor.filename))).await?;
                 let restored = imported.payment_keys(&pw("b")).await?;
                 let root = restored.root().expect("the copy keeps the root");
-                assert_eq!((root.mode(), root.next_slot(), root.slots()), (RootMode::Recovery, 4, committed.2.as_slice()));
+                // A5: the import retains the whole supported range; the known associations stay as they were
+                assert_eq!(root.mode(), RootMode::Recovery);
+                assert_eq!(root.slots().len(), kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_SLOT_COUNT as usize);
+                assert!(committed.2.iter().all(|known| root.slots().contains(known)));
                 assert!(restored.keys().iter().all(|k| k.state() == &KeyState::Retired));
                 restored.validate()?;
                 imported.close().await?;

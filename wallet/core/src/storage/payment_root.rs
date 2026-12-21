@@ -466,6 +466,60 @@ mod tests {
     }
 
     #[test]
+    fn words_only_recovery_retains_the_whole_range_and_issues_nothing() {
+        let words = test_root().words().unwrap();
+        let mut inventory = PaymentKeyInventory::default();
+        let other = PqRoot::from_entropy(&[0x5b; 32]).unwrap().words().unwrap();
+        let short = words.rsplit_once(' ').unwrap().0.to_owned();
+        assert!(inventory.restore_root(&short, &chain()).is_err());
+        assert!(inventory.is_empty(), "a refused restore writes nothing");
+        assert_eq!(inventory.restore_root(&words, &chain()).unwrap(), PQ_ROOT_SLOT_COUNT as usize);
+        let root = inventory.root().unwrap();
+        assert_eq!((root.mode(), root.slots().len()), (RootMode::Recovery, PQ_ROOT_SLOT_COUNT as usize));
+        assert!(inventory.keys().iter().all(|k| k.state() == &KeyState::Retired), "no recovered slot is fresh");
+        let session = root.session().unwrap();
+        for (slot, role) in [
+            (0, KeyRole::Receive),
+            (1, KeyRole::Change),
+            (2, KeyRole::Payout),
+            (3, KeyRole::Recovered),
+            (1024, KeyRole::Recovered),
+            (PQ_ROOT_SLOT_COUNT - 1, KeyRole::Recovered),
+        ] {
+            let commitment = root.slots().iter().find(|a| a.slot == slot).unwrap().commitment;
+            assert_eq!(session.child_commitment(slot).unwrap(), commitment);
+            assert_eq!(inventory.find_key(&commitment).unwrap().role, role);
+        }
+        inventory.validate().unwrap();
+        assert!(
+            inventory.batches().iter().all(|b| inventory.batch_keys(b.id).count() <= crate::storage::payment_keys::MAX_BATCH_KEYS)
+        );
+        let err = inventory.reserve(KeyRole::Receive, "receive:new").err().unwrap().to_string();
+        assert!(err.contains("recovery mode"), "{err}");
+        assert_eq!(inventory.materialize_root_range().unwrap(), 0, "a second pass adds nothing");
+        let mut busy = created();
+        assert!(busy.restore_root(&other, &chain()).is_err(), "never into a wallet that holds a root or keys");
+        assert_eq!(roundtrip(&inventory).keys().len(), PQ_ROOT_SLOT_COUNT as usize);
+    }
+
+    #[test]
+    fn a_stale_full_backup_keeps_its_records_and_gains_the_missing_slots() {
+        let mut inventory = created();
+        inventory.confirm_root(&test_root().words().unwrap(), "kept offline", 1).unwrap();
+        let a = inventory.reserve(KeyRole::Receive, "receive:a").unwrap().commitment;
+        let a_batch = inventory.find_key(&a).unwrap().batch;
+        inventory.retire_fresh_keys(); // what an import does first
+        let added = inventory.materialize_root_range().unwrap();
+        assert_eq!(added, PQ_ROOT_SLOT_COUNT as usize - 1);
+        let kept = inventory.find_key(&a).unwrap();
+        assert_eq!((kept.batch, kept.state(), kept.role), (a_batch, &KeyState::Allocated("receive:a".into()), KeyRole::Receive));
+        assert_eq!(inventory.keys().iter().filter(|k| k.state() == &KeyState::Fresh).count(), 0);
+        inventory.validate().unwrap();
+        let mut normal = created();
+        assert!(normal.materialize_root_range().is_err(), "a normal root is never materialized over its range");
+    }
+
+    #[test]
     fn debug_output_names_no_secret() {
         let inventory = rooted(&standard_slots());
         let text = format!("{:?} {:?}", inventory.root().unwrap(), inventory);

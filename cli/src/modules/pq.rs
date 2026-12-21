@@ -18,6 +18,8 @@ pq open <name>                        open a wallet
 pq restore <backup-file>              import a verified backup into this wallet folder, then open it
 pq root create                        (candidate) a 24-word root for this EMPTY wallet: shows the words once
 pq root show                          the words again, only while the root awaits confirmation
+pq root restore                       recover a root into this EMPTY wallet from its 24 words (hidden): every
+                                      supported slot is retained and watched; no fresh address is issued
 pq root confirm <statement...>        re-enter the 24 words (hidden) and state where they are kept; then
                                       receive, change and payout addresses are derived from the root
 pq keys generate <receive> <change> <payout>
@@ -110,6 +112,20 @@ impl Pq {
                         tprintln!(ctx, "  {:>2}. {word}", i + 1);
                     }
                     tprintln!(ctx, "no address exists yet: run `pq root confirm <where you keep them>` and re-enter the words");
+                }
+                "restore" => {
+                    let secret = self.secret(&ctx).await?;
+                    let profile = wallet.pq_profile()?;
+                    tprintln!(
+                        ctx,
+                        "recovering a CANDIDATE root (derivation v1) on {} (chain {}): the same words on another chain derive another wallet",
+                        profile.name(),
+                        faster_hex::hex_string(&profile.params().pq_chain_id.unwrap_or_default())
+                    );
+                    let words = zeroize::Zeroizing::new(ctx.term().ask(true, "Enter the 24 recovery words: ").await?);
+                    let retained = wallet.pq_restore_root(&secret, &words).await?;
+                    tprintln!(ctx, "root recovered in recovery mode: {retained} slots retained and watched; run `pq balance`");
+                    tprintln!(ctx, "words alone cannot restore earlier payments, labels or which addresses were handed out");
                 }
                 "confirm" => {
                     let statement = argv[1..].join(" ");

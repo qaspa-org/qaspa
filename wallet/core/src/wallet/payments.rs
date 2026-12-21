@@ -481,6 +481,13 @@ impl Wallet {
         inventory.root().ok_or_else(|| Error::custom("this wallet has no payment root"))?.pending_words()
     }
 
+    /// Words-only recovery into this empty wallet: the root in recovery mode with every supported slot retained, so
+    /// a later balance scan covers the whole range. Returns the number of slots retained.
+    pub async fn pq_restore_root(&self, secret: &Secret, words: &str) -> Result<usize> {
+        let chain = self.pq_chain_id()?;
+        self.pq_update(secret, |inventory| inventory.restore_root(words, &chain)).await
+    }
+
     /// Confirms the root from re-entered words and the user's custody statement; then it issues fresh addresses.
     pub async fn pq_confirm_root(&self, secret: &Secret, words: &str, statement: &str) -> Result<()> {
         self.pq_update(secret, |inventory| inventory.confirm_root(words, statement, now_ms())).await

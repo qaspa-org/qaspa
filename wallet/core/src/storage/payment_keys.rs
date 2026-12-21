@@ -70,6 +70,8 @@ pub enum KeyRole {
     Change,
     /// a deliberately configured mining payout destination; may receive many rewards
     Payout,
+    /// a root slot reconstructed during recovery whose earlier role is unknown; owned and watched, never fresh
+    Recovered,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
@@ -323,6 +325,7 @@ impl PaymentKeyInventory {
                 KeyRole::Receive => capacity.covered_fresh_receive += 1,
                 KeyRole::Change => capacity.covered_fresh_change += 1,
                 KeyRole::Payout => capacity.covered_fresh_payout += 1,
+                KeyRole::Recovered => {}
             }
         }
         for operation in &self.operations {
@@ -645,6 +648,42 @@ impl PaymentKeyInventory {
         }
         self.materialize_root_slots(&[(slot, role)])?;
         Ok(self.keys.len() - 1)
+    }
+
+    /// Recovery (root wallet plan A5): retains every supported slot of a recovery-mode root that is not retained yet,
+    /// in bounded batches, as owned non-fresh keys: slots 0, 1 and 2 with their designated roles, every other missing
+    /// slot as `Recovered` (its earlier role is unknown). Known records stay as they are. Returns the number added.
+    pub(crate) fn materialize_root_range(&mut self) -> Result<usize> {
+        use kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_SLOT_COUNT;
+        let root = self.root.as_ref().ok_or_else(|| Error::custom("this wallet has no payment root"))?;
+        if root.mode != RootMode::Recovery {
+            return Err(Error::custom("only a recovery-mode root is materialized over its whole range"));
+        }
+        let retained: std::collections::HashSet<u32> = root.slots.iter().map(|a| a.slot).collect();
+        let missing: Vec<(u32, KeyRole)> = (0..PQ_ROOT_SLOT_COUNT)
+            .filter(|slot| !retained.contains(slot))
+            .map(|slot| (slot, PaymentRoot::designated_role(slot).unwrap_or(KeyRole::Recovered)))
+            .collect();
+        for chunk in missing.chunks(MAX_BATCH_KEYS) {
+            let first = self.keys.len();
+            self.materialize_root_slots(chunk)?;
+            for key in &mut self.keys[first..] {
+                key.state = KeyState::Retired;
+            }
+        }
+        Ok(missing.len())
+    }
+
+    /// Words-only recovery into an empty wallet: the root in recovery mode, its whole range retained (no slot fresh).
+    pub(crate) fn restore_root(&mut self, words: &str, chain: &[u8; 32]) -> Result<usize> {
+        if !self.is_empty() {
+            return Err(Error::custom("a root is restored only into an empty wallet (create a new one for it)"));
+        }
+        let root = kaspa_wallet_keys::pq_payment_derivation::PqRoot::from_words(words)
+            .map_err(|e| Error::custom(format!("payment root: {e}")))?;
+        let context = crate::wallet::payments::pq_root_context_for_chain(chain)?;
+        self.set_root(PaymentRoot::new(&root, &context, RootMode::Recovery))?;
+        self.materialize_root_range()
     }
 
     /// A new root for this wallet: only on an inventory with no key, batch, operation or root. Not covered yet:
