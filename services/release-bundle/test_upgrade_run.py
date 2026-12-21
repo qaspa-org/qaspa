@@ -234,6 +234,23 @@ class ApplyAndRecover(unittest.TestCase):
         self.assertLessEqual(state["window_end"], state["done_at"] + 24 * 3600)
         self.assertIn("rollback possible until", r.stdout)
 
+    def test_apply_and_recover_wait_for_another_upgrade_command(self):
+        lock = open(self.home / "upgrades/.lock", "a")   # a prepare (or another command) in flight
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            results = [self.run_tool(command) for command in ("apply", "recover")]
+        finally:
+            lock.close()
+        for r in results:
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("another upgrade command", r.stderr)
+        self.assertEqual(self.state()["state"], "PREPARED")
+        self.assertEqual(self.calls(), [])
+        self.assertTrue(self.lock_free())
+        r = self.run_tool("apply")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.state()["state"], "DONE")
+
     def test_a_failed_migration_returns_to_the_previous_release(self):
         r = self.run_tool("apply", FAKE_MIGRATE_FAIL="1")
         self.assertEqual(r.returncode, 10, r.stdout + r.stderr)

@@ -255,7 +255,15 @@ class Database(unittest.TestCase):
             self.assertEqual(conn.query("SHOW search_path"), [('"$user", public',)])
         with self.assertRaisesRegex(pgconn.Refused, "not currently accepting connections"):
             pgconn.Connection(self.url, dbname=steps.copy_name(self.DB, OP, "failed"))
+        # a run stopped after the rename COMMIT but before closing __failed_ (the order before the fix): the retry closes it
         failed = steps.copy_name(self.DB, OP, "failed")
+        self.service.query(f'ALTER DATABASE "{failed}" ALLOW_CONNECTIONS true')
+        pgconn.Connection(self.url, dbname=failed).close()
+        self.assertEqual(steps.swap_back(self.service, self.DB, OP, prev_oid, recorded), "already swapped")
+        self.assertEqual(self.service.query("SELECT datallowconn::text FROM pg_database WHERE datname = $1", (failed,)),
+                         [("false",)])
+        with self.assertRaisesRegex(pgconn.Refused, "not currently accepting connections"):
+            pgconn.Connection(self.url, dbname=failed)
         self.assertTrue(self.service.query("SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = $1",
                                            (failed,))[0][0].startswith(f"qaspa-upgrade {OP} migrated "))
         with self.assertRaisesRegex(steps.Refused, "not the database that was live"):

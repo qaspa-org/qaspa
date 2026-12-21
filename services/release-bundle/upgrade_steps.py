@@ -226,10 +226,14 @@ def database_oid(service, name):
 
 def swap_back(service, database, op, prev_oid, properties):
     """Plan 4.6 step 4, one transaction: the live (migrated) database becomes __failed_<op>, the copy becomes the live
-    database and gets the recorded properties. Skipped when the live name already has the copy's oid. Step 5 closes
-    __failed_<op>."""
+    database and gets the recorded properties; __failed_<op> is closed in the same transaction. When the live name
+    already has the copy's oid, only the closing of __failed_<op> is repeated (a run before this order could stop
+    between the two)."""
     failed = copy_name(database, op, "failed")
     if database_oid(service, database) == prev_oid:
+        failed_oid = database_oid(service, failed)
+        if failed_oid is not None and failed_oid != prev_oid:
+            execute(service, "ALTER DATABASE %I ALLOW_CONNECTIONS false", failed)
         return "already swapped"
     if database_oid(service, copy_name(database, op, "prev")) != prev_oid:
         raise Refused(f"{copy_name(database, op, 'prev')} is not the copy the journal names (oid {prev_oid})")
@@ -256,11 +260,11 @@ def swap_back(service, database, op, prev_oid, properties):
             execute(service, "COMMENT ON DATABASE %I IS NULL", database)
         else:
             execute(service, "COMMENT ON DATABASE %I IS %L", database, properties["comment"])
+        execute(service, "ALTER DATABASE %I ALLOW_CONNECTIONS false", failed)
         service.query("COMMIT")
     except BaseException:
         service.query("ROLLBACK")
         raise
-    execute(service, "ALTER DATABASE %I ALLOW_CONNECTIONS false", failed)
     return "swapped"
 
 

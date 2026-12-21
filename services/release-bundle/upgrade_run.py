@@ -9,6 +9,7 @@ starting the Services, their status, the node) goes through `Host`, so tests can
 database with stand-in services.
 """
 import fcntl
+import functools
 import json
 import os
 import re
@@ -176,8 +177,24 @@ def space_recheck(conn, paths, rebuilds, with_copy):
     return size
 
 
+def locked(command):
+    """upgrades/.lock (upgrade.command_lock) around a command, taken before it reads the journal: one prepare, apply,
+    recover, rollback or cleanup of an installation at a time; a command called from another reuses it."""
+    @functools.wraps(command)
+    def run(home, op, *args, **kwargs):
+        import upgrade
+        with upgrade.command_lock(Path(home)) as held:
+            if not held:
+                print(f"upgrade.py: another upgrade command of this installation is running; {op}: nothing changed",
+                      file=sys.stderr)
+                return 2
+            return command(home, op, *args, **kwargs)
+    return run
+
+
 # --- forward ------------------------------------------------------------------------------------------------------
 
+@locked
 def apply(home, op):
     import upgrade
     home = Path(home)
@@ -418,6 +435,7 @@ def window(home, journal, host, service, given=None):
         print(f"   window: {virtual - record['cursor_daa']} DAA to catch up; pruning point DAA {pruning_daa}")
 
 
+@locked
 def recover(home, op):
     """Any state from S1 to S7, RETURNED included, back to the previous release (plan 4.2 table)."""
     import upgrade
@@ -499,6 +517,7 @@ def recover(home, op):
     return 0
 
 
+@locked
 def rollback(home, op, catchup_seconds=None):
     """Plan 4.6 after DONE: the lock holder first, so no cleanup, recover or pilot.sh runs meanwhile; then the journal
     is read and the window checked before anything changes; then state ROLLBACK and the same return as recover (which
@@ -542,6 +561,7 @@ def rollback(home, op, catchup_seconds=None):
     return recover(home, op)
 
 
+@locked
 def cleanup(home, op, no_rollback=False):
     """Plan 4.11: what a finished operation leaves. DONE: __prev_<op> and the previous release's files, only after the
     window or with --no-rollback. RESTORED(_STOPPED): __failed_<op> and the candidate's files. Any: the wheels; the
