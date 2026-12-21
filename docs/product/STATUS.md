@@ -1,6 +1,8 @@
 # Qaspa — current project status
 
-**Snapshot:** 9 December 2026, checked at 16:49 EET (14:49 UTC). Master source snapshot `f294ded87468b69edb025a2bca72f7e541f284b6` already includes Mining #34 (`d0412f4e`), Wallet #37 (`8956a469`) and Services #35 (`3504f693`). Sync #29 and Core #33 are merged. All follow-ups use master; never re-merge the original feature branches after squash. This is a dated snapshot, not a live dashboard. See [Remaining Work & Acceptance Ledger](REMAINING_WORK_LEDGER.md).
+**21 December 2026 · Public Testnet.** [#90](https://github.com/qaspa-org/qaspa/pull/90) merged. The MuHash candidate exists. [#93](https://github.com/qaspa-org/qaspa/pull/93) still needs [integration with the node and Services](PRELAUNCH_IMPLEMENTATION_PLAN.md#integrating-pr-93-after-pr-90). See [remaining launch work](LAUNCH_READINESS_CHECKLIST.md#work-remaining-after-pr-90) and the [final Testnet decision](LAUNCH_READINESS_CHECKLIST.md#final-testnet-decision). [#96](https://github.com/qaspa-org/qaspa/pull/96) delivered the [wallet plan](execution/PQ_ROOT_WALLET_PLAN.md#40-first-delivery-and-review-order). Its implementation and [emission review](execution/MAINNET_SLOW_START_PLAN.md) belong to Mainnet.
+
+**Earlier source snapshot.** 9 December 2026, 16:49 EET (14:49 UTC). Master `f294ded87468b69edb025a2bca72f7e541f284b6` already includes Mining #34 (`d0412f4e`), Wallet #37 (`8956a469`) and Services #35 (`3504f693`). Sync #29 and Core #33 are merged. All follow-ups use master. Never re-merge the original feature branches after squash. See [Remaining Work & Acceptance Ledger](REMAINING_WORK_LEDGER.md).
 
 **20 December 2026 update.** See the [launch decisions](OPEN_DECISIONS.md#launch-decisions-of-20-december-2026) and [Testnet evidence from #90](#testnet-evidence-from-pr-90). The [pilot receipt](#closed-shared-pilot--integration-receipt) and older tables retain their original dates and profiles.
 
@@ -27,6 +29,17 @@
 
 ### Testnet evidence from PR 90
 
+The [merge source](https://github.com/qaspa-org/qaspa/commit/d3bfb8c6597569d40de74561051723d3ad2cb947) is `d3bfb8c6597569d40de74561051723d3ad2cb947`. On 21 December, 35/35 checks were successful on that revision. The [current source reviewed for planning](https://github.com/qaspa-org/qaspa/commit/10a601ebca1e42fdcd059fd3842141367a61e621) also includes #140, #142 and #143. Keep the receipts below attributed to the merge source.
+
+| Evidence on the merged revision | Remaining boundary |
+|---|---|
+| [Public candidate PoW, maturity, peer relay and persisted spend](https://github.com/qaspa-org/qaspa/actions/runs/50642651839/job/156285976912) on MuHash `pq-testnet-2` | Check final mining capacity, genesis parameters, public seeds, independent operators, wrong-network rejection and routes. |
+| [Full-depth recovery](https://github.com/qaspa-org/qaspa/actions/runs/50642651839/job/156285976909) and [36,000-payment workload](https://github.com/qaspa-org/qaspa/actions/runs/50642651839/job/156285976889) | Controlled profile and direct-signer load. The public deployment, full native history and actual recovery still require evidence. |
+| [Mining H3](https://github.com/qaspa-org/qaspa/actions/runs/50642651839) → [Wallet H4 and supplement](https://github.com/qaspa-org/qaspa/actions/runs/50642651903/job/156266086877) → [Services H5](https://github.com/qaspa-org/qaspa/actions/runs/50642651847/job/156561625643) on the same source. H5 passed on attempt 2 after a producer wait timed out. | Requalify the changed admission contract and public release configuration together. |
+| [Bundle, clean install and pilot upgrade](https://github.com/qaspa-org/qaspa/actions/runs/50642651843) | Prepare the actual Testnet package and non-author runbook rehearsal. |
+
+**Historical draft evidence.** The next table predates the MuHash integration. Its T32, profile and pending combined-run notes apply only to the old draft.
+
 On 20 December 2026, [draft #90](https://github.com/qaspa-org/qaspa/pull/90) at `2985c982ce27937e74a0f509d73a0b0e0cab8a5b` had 44 successful checks out of 44 and conflicted with master `fc86494d8010ef9609e541f8e27a442bf041043a`. The evidence spans different profiles. The earlier [combined run on master](research/README.md) covered a different revision. Keep these results and rerun the affected scenarios on the integrated MuHash release candidate.
 
 | Area | Implemented and exercised | Remaining release work |
@@ -47,7 +60,7 @@ Plan: [doctor command](execution/DOCTOR_COMMAND_TECH_PLAN.md). Contract `qaspa.d
 | D0 | merged, [#136](https://github.com/qaspa-org/qaspa/pull/136) | `qaspa-operator doctor`: node checks, one verdict and exit code (0/10/11/12), a next action with its runbook section; `status` and `doctor` share one collector bounded to 15 s. |
 | D1 | merged, [#139](https://github.com/qaspa-org/qaspa/pull/139) | Node + Bridge checks; installed fit scenarios: Bridge not set up, foreign unit, with and without sudo, stopped Bridge, node killed and restarted. |
 | D2 | open, [#141](https://github.com/qaspa-org/qaspa/pull/141) | `pilot.sh doctor` and the RUNBOOK `doctor` step on the one services report that `pilot.sh status` prints. |
-| D3 | open, [#142](https://github.com/qaspa-org/qaspa/pull/142) | The Diagnose button on the Cockpit page shows the helper's result. |
+| D3 | merged, [#142](https://github.com/qaspa-org/qaspa/pull/142) | The Diagnose button on the Cockpit page shows the helper's result. |
 
 NOT RUN: the manual acceptance by an operator who did not write the code (plan §6, `operator/fit/DOCTOR_ACCEPTANCE.md`), and the disk-full and foreign-chain scenarios on an installed host (unit tests only).
 
