@@ -79,7 +79,7 @@ set_toml '^archival = true' 'archval = true';                  expect_fail "unkn
 
 set_toml '^nodnsseed = true$' 'nodnsseed = true\nunsaferpc = true'; expect_fail "unsaferpc" "sets unsaferpc"
 set_toml '^nodnsseed = true$' 'nodnsseed = true\nyes = true';       expect_fail "yes" "sets yes"
-set_toml '^nodnsseed = true$' 'nodnsseed = true\nexternalip = "198.51.100.9:16411"'; expect_fail "externalip in toml" "ignores in a config file"
+set_toml '^nodnsseed = true$' 'nodnsseed = true\nexternalip = "198.51.100.9:16411"'; expect_fail "externalip in toml" "comes only from EXTERNAL_IP"
 set_toml '^rpclisten-borsh = .*$' 'rpclisten-borsh = "127.0.0.1:17210"'; expect_fail "wRPC on container loopback" "rpclisten-borsh is '127.0.0.1:17210'"
 set_env EXTERNAL_IP 203.0.113.10:16411;                        expect_fail "example EXTERNAL_IP" "still the example address"
 

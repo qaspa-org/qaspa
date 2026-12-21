@@ -88,7 +88,7 @@ ok "checkout and Compose configuration at $sha"
 toml="$here/kaspad.toml"
 has_key() { grep -Eq "^[[:space:]]*$1[[:space:]]*=" "$toml"; }
 grep -q '203\.0\.113\.' "$toml" && fail "kaspad.toml still has example addresses (203.0.113.x)"
-has_key externalip && fail "kaspad.toml sets externalip, which kaspad ignores in a config file: use EXTERNAL_IP in .env"
+has_key externalip && fail "kaspad.toml sets externalip: here it comes only from EXTERNAL_IP in .env (KASPAD_EXTERNALIP), so two sources cannot disagree"
 has_key yes && fail "kaspad.toml sets yes: it would approve deleting archived data"
 grep -Eq '^[[:space:]]*unsaferpc[[:space:]]*=[[:space:]]*true' "$toml" && fail "kaspad.toml sets unsaferpc: never on a node with public or shared RPC"
 # RPC must listen on the container's interfaces at the ports Compose expects: the miner and nginx reach the node over

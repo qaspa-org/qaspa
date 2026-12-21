@@ -77,7 +77,7 @@ At the first start of a new network, only the mining host needs `enable-unsynced
 
 ## Check
 
-- `docker compose logs node | grep 'External address'` shows `External address is publicly routable <your IP>`. Any other result means `EXTERNAL_IP` is not a public address and the node advertises nothing usable. (`externalip` in `kaspad.toml` is ignored by kaspad; that is why it lives in `.env`.)
+- `docker compose logs node | grep 'External address'` shows `External address is publicly routable <your IP>`. Any other result means `EXTERNAL_IP` is not a public address and the node advertises nothing usable. (The external address has one source, `EXTERNAL_IP` in `.env`; preflight refuses `externalip` in `kaspad.toml`.)
 - `docker compose logs node`: peers connected (`P2P Connected to ...`) and accepted blocks.
 - Every node reports the same virtual DAA score and tip within seconds of each other.
 - After a restart (`docker compose restart node`) the node resumes from its database and rejoins.

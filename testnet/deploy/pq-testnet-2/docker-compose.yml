@@ -23,8 +23,8 @@ services:
     container_name: qaspa-pq-testnet-node
     command: ["/app/kaspad", "--configfile=/etc/qaspa/kaspad.toml"]
     environment:
-      # kaspad ignores `externalip` in a config file (it reads only --externalip / KASPAD_EXTERNALIP), so it is set
-      # here. preflight.sh refuses it in kaspad.toml.
+      # The external address has one source, EXTERNAL_IP in .env; preflight.sh refuses `externalip` in kaspad.toml.
+      # (Builds before #159 also ignored `externalip` in a config file.)
       KASPAD_EXTERNALIP: ${EXTERNAL_IP:?set EXTERNAL_IP in .env to this host's public IP:16411}
     volumes:
       - ${QASPA_DATA_DIR:?set QASPA_DATA_DIR in .env}:/app/data
