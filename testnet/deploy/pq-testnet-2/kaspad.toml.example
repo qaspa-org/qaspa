@@ -6,8 +6,8 @@ pq-testnet = true
 # Full history from the first block. Keep this on every archive host from genesis: a node started later, or
 # restarted without it, does not have the early blocks. kaspad asks before dropping archived data; in Docker there is
 # no terminal to answer, so it refuses and exits. Do not add `yes = true`.
-archival = true
-utxoindex = true
+archival = true            # edge host: false (clients should not load an archive)
+utxoindex = true           # required for wallet UTXO queries on an edge host
 
 appdir = "/app/data"
 nologfiles = true          # logs go to `docker compose logs`
@@ -21,6 +21,9 @@ externalip = "203.0.113.10:16411"
 # the host's loopback only.
 rpclisten = "0.0.0.0:16210"
 rpclisten-borsh = "0.0.0.0:17210"
+# Edge host only, for ws://<host>/json through nginx:
+# rpclisten-json = "0.0.0.0:18210"
+# Never set unsaferpc on a node behind the edge: it opens administrative and unbounded RPC calls to the public.
 
 # EDIT: the other hosts of this network (their public IP:16411). List every other host on every host.
 # There are no DNS seeds for pq-testnet-2 yet, so these are the only way the nodes find each other.

@@ -21,6 +21,7 @@ head=$(git -C "$root" rev-parse HEAD)
 
 grep -q '203\.0\.113\.' "$here/kaspad.toml" && fail "kaspad.toml still has example addresses (203.0.113.x)"
 grep -Eq '^[[:space:]]*yes[[:space:]]*=' "$here/kaspad.toml" && fail "kaspad.toml sets yes: it would approve deleting archived data"
+grep -Eq '^[[:space:]]*unsaferpc[[:space:]]*=[[:space:]]*true' "$here/kaspad.toml" && fail "kaspad.toml sets unsaferpc: never on a node with public or shared RPC"
 
 image="qaspa/kaspad:$sha"
 docker image inspect "$image" >/dev/null 2>&1 || fail "image $image not built (docker compose build)"

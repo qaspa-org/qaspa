@@ -8,6 +8,7 @@ Run Qaspa `pq-testnet-2` nodes and a solo miner on our own servers. This is for 
 |---|---|---|
 | Archive node | `node` | `archival = true` from the first block. Run at least two, with different providers or regions. |
 | Mining host | `node` + `--profile mining` | Solo `miner-agent` over gRPC to its own node (the path CI qualifies on `pq-testnet-2`). |
+| Edge host | `node` + `--profile edge` | Public wRPC for wallets through nginx. An ordinary node: `archival = false`, `utxoindex = true`. |
 
 Every host runs a complete node. The miner talks only to the node on its host.
 
@@ -16,6 +17,8 @@ Every host runs a complete node. The miner talks only to the node on its host.
 | 16411 | all interfaces | P2P. Open it in the host firewall for the other hosts. During the closed rehearsal allow only our hosts. |
 | 16210 | 127.0.0.1 | gRPC. Never public. |
 | 17210 | 127.0.0.1 | wRPC Borsh for Services later. Never public. |
+| 18210 | 127.0.0.1 | wRPC JSON, only if `rpclisten-json` is set. Never public directly. |
+| 80 | all interfaces (`EDGE_HTTP_PORT`) | Edge hosts only: nginx, `ws://<host>/borsh` and `/json`. |
 
 ## Before the first start
 
@@ -72,6 +75,22 @@ At the first start of a new network, only the mining host needs `enable-unsynced
 - `docker compose logs node`: peers connected (`P2P Connected to ...`) and accepted blocks.
 - Every node reports the same virtual DAA score and tip within seconds of each other.
 - After a restart (`docker compose restart node`) the node resumes from its database and rejoins.
+
+## Edge host (public wRPC)
+
+Wallets need the node itself: UTXOs of their addresses, `submitTransaction` and change subscriptions. History, balances and search for the Explorer come from Services, not from here.
+
+```sh
+# kaspad.toml: archival = false, utxoindex = true; for /json also rpclisten-json = "0.0.0.0:18210"
+docker compose --profile edge up -d
+curl -s http://<host>/healthz            # nginx is up
+```
+
+- `ws://<host>/borsh` (SDK, `kaspa-cli`) and `ws://<host>/json`. Other paths return 404; a plain HTTP request to them returns 426.
+- Limits in `nginx/edge.conf`: 8 open connections per client address, 2000 in total, 30 new handshakes a minute per address (burst 10). An idle connection is closed after 1 hour.
+- nginx cannot see the RPC messages inside a WebSocket. It does not limit message size (the node accepts up to 128 MB) or the rate of `submitTransaction` within one connection, and the node has no wRPC client cap of its own. Watch these on the first public exposure; a message-level limit needs a node or protocol change, not a proxy setting.
+- Plain HTTP only. If a TLS proxy is put in front later, allow port 80 only from it and only then enable the real-IP lines in `edge.conf`; trusting the header from everyone defeats the per-address limits.
+- Never set `unsaferpc` on this node: it enables calls such as `AddPeer`, `Ban` and `Shutdown`. `preflight.sh` refuses it.
 
 ## Stop and update
 
