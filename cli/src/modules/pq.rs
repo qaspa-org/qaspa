@@ -16,6 +16,10 @@ const USAGE: &str = "\
 pq create <name>                      create an empty wallet (asks the password twice)
 pq open <name>                        open a wallet
 pq restore <backup-file>              import a verified backup into this wallet folder, then open it
+pq root create                        (candidate) a 24-word root for this EMPTY wallet: shows the words once
+pq root show                          the words again, only while the root awaits confirmation
+pq root confirm <statement...>        re-enter the 24 words (hidden) and state where they are kept; then
+                                      receive, change and payout addresses are derived from the root
 pq keys generate <receive> <change> <payout>
 pq keys list                          capacity, supported formats, batches and retained addresses
 pq backup export <file>               write the wallet export (never overwrites)
@@ -89,6 +93,33 @@ impl Pq {
                 tprintln!(ctx, "keys handed out after this backup cannot be known: unallocated keys are retired, not reused");
                 tprintln!(ctx, "the backup holds keys and the operations saved when it was made; later sends are not in it");
             }
+            "root" => match arg(0)?.as_str() {
+                "create" | "show" => {
+                    let secret = self.secret(&ctx).await?;
+                    let words = if arg(0)? == "create" {
+                        wallet.pq_create_root(&secret).await?
+                    } else {
+                        wallet.pq_pending_root_words(&secret).await?
+                    };
+                    tprintln!(ctx, "CANDIDATE root (derivation v1, not frozen): use only on test networks, never for real funds");
+                    tprintln!(
+                        ctx,
+                        "write these 24 words down and keep them offline; anyone with them controls every address of this root:"
+                    );
+                    for (i, word) in words.split(' ').enumerate() {
+                        tprintln!(ctx, "  {:>2}. {word}", i + 1);
+                    }
+                    tprintln!(ctx, "no address exists yet: run `pq root confirm <where you keep them>` and re-enter the words");
+                }
+                "confirm" => {
+                    let statement = argv[1..].join(" ");
+                    let secret = self.secret(&ctx).await?;
+                    let words = zeroize::Zeroizing::new(ctx.term().ask(true, "Enter the 24 recovery words: ").await?);
+                    wallet.pq_confirm_root(&secret, &words, &statement).await?;
+                    tprintln!(ctx, "root confirmed: receive, change and payout addresses are now derived from it");
+                }
+                _ => tprintln!(ctx, "{USAGE}"),
+            },
             "keys" => match arg(0)?.as_str() {
                 "generate" => {
                     let secret = self.secret(&ctx).await?;
@@ -121,6 +152,23 @@ impl Pq {
                         format.payment_suite,
                         format.payment_seed_bytes
                     );
+                    if let Some(root) = inventory.root() {
+                        let state = match (root.mode(), root.coverage()) {
+                            (kaspa_wallet_core::storage::payment_root::RootMode::Recovery, _) => "recovery mode (no fresh slots)",
+                            (_, None) => "awaiting confirmation (no addresses)",
+                            (_, Some(_)) => "confirmed",
+                        };
+                        let first = kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_FIRST_FRESH_SLOT;
+                        let end = kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_SLOT_COUNT;
+                        tprintln!(
+                            ctx,
+                            "root (candidate derivation v{}): {state}; ordinary slots issued {} of {}, derived keys retained {}",
+                            root.derivation_version,
+                            root.next_slot() - first,
+                            end - first,
+                            root.slots().len()
+                        );
+                    }
                     for batch in inventory.batches() {
                         let coverage = match batch.coverage() {
                             Some(c) if c.custody.is_some() => format!("covered by {}", c.artifact_sha256.as_slice().to_hex()),

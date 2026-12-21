@@ -89,7 +89,6 @@ fn root_error(err: kaspa_wallet_keys::pq_payment_derivation::PqRootError) -> Err
 
 impl PaymentRoot {
     /// A root of this wallet bound to `context`: `Normal`, not yet covered, nothing derived.
-    #[cfg_attr(not(test), allow(dead_code))] // A4 creates roots
     pub(crate) fn new(root: &PqRoot, context: &PqRootContext, mode: RootMode) -> Self {
         let mut entropy = Box::new([0u8; 32]);
         entropy.copy_from_slice(root.entropy());
@@ -125,6 +124,25 @@ impl PaymentRoot {
     #[cfg_attr(not(test), allow(dead_code))] // A5 compares an imported root with a backup's
     pub(crate) fn has_same_entropy(&self, other: &PaymentRoot) -> bool {
         self.entropy == other.entropy
+    }
+
+    /// Whether `root` (e.g. from re-entered words) is this root's secret.
+    pub(crate) fn matches(&self, root: &PqRoot) -> bool {
+        self.entropy.as_slice() == root.entropy().as_slice()
+    }
+
+    /// The words of a pending root (normal, not yet confirmed), for an explicit re-display after an interrupted
+    /// creation. Once the root is confirmed, or in recovery mode, they are never shown again.
+    pub(crate) fn pending_words(&self) -> Result<zeroize::Zeroizing<String>> {
+        if self.mode != RootMode::Normal || self.coverage.is_some() {
+            return Err(Error::custom("the recovery words are shown only while a new root awaits confirmation"));
+        }
+        PqRoot::from_entropy(self.entropy.as_slice()).and_then(|root| root.words()).map_err(root_error)
+    }
+
+    /// A normal root with custody coverage derives fresh ordinary slots; pending and recovery-mode roots do not.
+    pub fn issues_fresh_slots(&self) -> bool {
+        self.mode == RootMode::Normal && self.coverage.is_some()
     }
 
     /// The checked derivation context; an unknown version or suite refuses here.
@@ -351,6 +369,100 @@ mod tests {
         assert_eq!((root.mode(), root.next_slot()), (RootMode::Recovery, 10), "the counter is kept, never reset");
         assert!(inventory.keys().iter().all(|k| k.state() == &KeyState::Retired));
         assert_eq!(roundtrip(&inventory).root().unwrap().mode(), RootMode::Recovery);
+    }
+
+    fn created() -> PaymentKeyInventory {
+        let mut inventory = PaymentKeyInventory::default();
+        inventory.create_root(&test_root(), &chain()).unwrap();
+        inventory
+    }
+
+    fn slot_of(inventory: &PaymentKeyInventory, commitment: &[u8; 32]) -> u32 {
+        inventory.root().unwrap().slots().iter().find(|a| &a.commitment == commitment).unwrap().slot
+    }
+
+    #[test]
+    fn a_pending_root_issues_nothing_until_its_words_are_confirmed() {
+        let mut inventory = created();
+        let words = test_root().words().unwrap();
+        assert_eq!(*inventory.root().unwrap().pending_words().unwrap(), *words);
+        let err = inventory.reserve(KeyRole::Receive, "receive:a").err().unwrap().to_string();
+        assert!(err.contains("not confirmed"), "{err}");
+        assert!(inventory.keys().is_empty(), "nothing derived while pending");
+        let other = PqRoot::from_entropy(&[0x5b; 32]).unwrap().words().unwrap();
+        let short = words.rsplit_once(' ').unwrap().0.to_owned();
+        for (entered, statement, expected) in [
+            (other.as_str(), "kept offline", "not this wallet's root"),
+            (short.as_str(), "kept offline", "24 English BIP39 words"),
+            (words.as_str(), " ", "custody statement"),
+        ] {
+            let before = borsh::to_vec(&inventory).unwrap();
+            let err = inventory.confirm_root(entered, statement, 1).err().unwrap().to_string();
+            assert!(err.contains(expected), "{err}");
+            assert_eq!(borsh::to_vec(&inventory).unwrap(), before);
+        }
+        inventory.confirm_root(&format!("  {}\n", words.as_str()), "paper copy in a safe", 7).unwrap();
+        let coverage = inventory.root().unwrap().coverage().unwrap();
+        assert_eq!((coverage.confirmed_at_ms, coverage.custody.statement.as_str()), (7, "paper copy in a safe"));
+        assert!(inventory.root().unwrap().pending_words().is_err(), "never shown again once confirmed");
+    }
+
+    #[test]
+    fn a_confirmed_root_derives_ordinary_slots_on_demand() {
+        let mut inventory = created();
+        inventory.confirm_root(&test_root().words().unwrap(), "kept offline", 1).unwrap();
+        let a = inventory.reserve(KeyRole::Receive, "receive:a").unwrap().commitment;
+        assert_eq!(inventory.reserve(KeyRole::Receive, "receive:a").unwrap().commitment, a, "same operation, same key");
+        let b = inventory.reserve(KeyRole::Receive, "receive:b").unwrap().commitment;
+        let change = inventory.reserve(KeyRole::Change, "op-1").unwrap().commitment;
+        let payout = inventory.reserve(KeyRole::Payout, "payout").unwrap().commitment;
+        assert_eq!(inventory.reserve(KeyRole::Payout, "payout").unwrap().commitment, payout, "the payout stays stable");
+        let slots: Vec<u32> = [a, b, change, payout].iter().map(|c| slot_of(&inventory, c)).collect();
+        assert_eq!(slots, [3, 4, 5, 6]);
+        let session = inventory.root().unwrap().session().unwrap();
+        for (commitment, slot) in [a, b, change, payout].iter().zip(&slots) {
+            assert_eq!(session.child_commitment(*slot).unwrap(), *commitment);
+        }
+        // the recovery slots, even when retained, are never handed out as ordinary fresh addresses
+        inventory.materialize_root_slots(&[(0, KeyRole::Receive), (1, KeyRole::Change), (2, KeyRole::Payout)]).unwrap();
+        let c = inventory.reserve(KeyRole::Receive, "receive:c").unwrap().commitment;
+        assert_eq!(slot_of(&inventory, &c), 7);
+        assert_eq!(inventory.root().unwrap().next_slot(), 8);
+        inventory.validate().unwrap();
+        let restored = roundtrip(&inventory);
+        restored.validate().unwrap();
+        assert_eq!(restored.root().unwrap().slots(), inventory.root().unwrap().slots());
+        assert!(restored.root().unwrap().issues_fresh_slots());
+    }
+
+    #[test]
+    fn roots_and_random_keys_never_mix() {
+        let mut rooted = created();
+        let err = rooted.generate_batch_with(&chain(), &[(KeyRole::Receive, 1)], || unreachable!()).err().unwrap().to_string();
+        assert!(err.contains("derives its payment keys from its root"), "{err}");
+        let mut random = crate::storage::payment_keys::capacity_fixture(1, 0);
+        let err = random.create_root(&test_root(), &chain()).err().unwrap().to_string();
+        assert!(err.contains("only in an empty wallet"), "{err}");
+        assert!(random.root().is_none());
+        let mut twice = created();
+        assert!(twice.create_root(&test_root(), &chain()).is_err());
+    }
+
+    #[test]
+    fn recovery_mode_and_exhaustion_issue_nothing_new_but_keep_existing_reservations() {
+        let mut inventory = created();
+        inventory.confirm_root(&test_root().words().unwrap(), "kept offline", 1).unwrap();
+        let held = inventory.reserve(KeyRole::Receive, "receive:a").unwrap().commitment;
+        let mut exhausted = inventory.clone();
+        exhausted.root.as_mut().unwrap().next_slot = PQ_ROOT_SLOT_COUNT;
+        let err = exhausted.reserve(KeyRole::Receive, "receive:z").err().unwrap().to_string();
+        assert!(err.contains("every ordinary slot") && err.contains("stay"), "{err}");
+        assert_eq!(exhausted.reserve(KeyRole::Receive, "receive:a").unwrap().commitment, held);
+        inventory.retire_fresh_keys();
+        let err = inventory.reserve(KeyRole::Receive, "receive:new").err().unwrap().to_string();
+        assert!(err.contains("recovery mode"), "{err}");
+        assert_eq!(inventory.reserve(KeyRole::Receive, "receive:a").unwrap().commitment, held);
+        assert!(inventory.confirm_root(&test_root().words().unwrap(), "again", 2).is_err(), "recovery is not re-confirmed here");
     }
 
     #[test]

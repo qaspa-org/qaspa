@@ -2046,6 +2046,47 @@ mod tests {
             })
         }
 
+        /// Root wallet plan A4: a root created and confirmed through the durable writer derives a receive address that
+        /// a reopen and a retry of the same operation return again; a pending root exposes none.
+        #[test]
+        fn a_confirmed_root_issues_durable_addresses_across_reopen() -> Result<()> {
+            use kaspa_wallet_keys::pq_payment_derivation::PqRoot;
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+                let root = PqRoot::from_entropy(&[0x5a; 32]).unwrap(); // public disposable test root
+                store.inner()?.update_payment_keys(&pw("a"), |inv| inv.create_root(&root, &devnet())).await?;
+                let pending = store
+                    .inner()?
+                    .update_payment_keys(&pw("a"), |inv| inv.reserve(KeyRole::Receive, "receive:x").map(|k| k.commitment))
+                    .await;
+                assert!(pending.is_err(), "a pending root exposes no address");
+                let words = root.words().unwrap();
+                store.inner()?.update_payment_keys(&pw("a"), |inv| inv.confirm_root(&words, "test: disposable", 1)).await?;
+                let first = store
+                    .inner()?
+                    .update_payment_keys(&pw("a"), |inv| inv.reserve(KeyRole::Receive, "receive:x").map(|k| k.commitment))
+                    .await?;
+                assert_eq!(
+                    disk_inventory(dir.path(), &pw("a")).await?.find_key(&first).map(|k| k.state().clone()),
+                    Some(KeyState::Allocated("receive:x".into())),
+                    "durable before it is returned"
+                );
+                store.close().await?;
+                let store = open(dir.path(), &pw("a")).await?;
+                let again = store
+                    .inner()?
+                    .update_payment_keys(&pw("a"), |inv| inv.reserve(KeyRole::Receive, "receive:x").map(|k| k.commitment))
+                    .await?;
+                assert_eq!(again, first);
+                let inventory = store.inner()?.payment_keys(&pw("a"))?;
+                assert_eq!(inventory.root().unwrap().next_slot(), 4);
+                inventory.validate()?;
+                store.close().await?;
+                Ok(())
+            })
+        }
+
         #[test]
         fn second_writer_process_is_refused_while_the_first_holds_the_profile() -> Result<()> {
             futures::executor::block_on(async {

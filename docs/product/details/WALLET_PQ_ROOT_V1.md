@@ -40,6 +40,15 @@ The record holds:
 
 Derived keys stay ordinary payment key records. On every load, import and update before publication, each association must hold one retained key, which must be the key derived for its slot. Recovery slots must have their designated role, and ordinary slots must lie below the counter. Export and import keep the root and switch the copy to `recovery`; the live wallet keeps its own mode and counter. No command creates a root yet (A4).
 
+## Creation, confirmation and issuance (candidate, root wallet plan A4)
+
+1. `pq create <name>` makes an empty wallet as before.
+2. `pq root create` gives that wallet a root from fresh OS randomness, only if it holds no key, batch or operation, and prints the 24 words once after the root is saved. An existing random-key wallet is never converted, and a rooted wallet never receives independent random keys.
+3. Until `pq root confirm` succeeds, no address exists. `pq root show` re-displays the words, for example after an interrupted creation; once the root is confirmed, the words are never shown again.
+4. `pq root confirm <statement>` asks for the 24 words on a hidden prompt and checks that they are this root's. It then records the custody statement. The statement is the user's own declaration, not a proof of storage.
+
+A confirmed normal root derives receive, change and payout keys on demand: each request takes the next ordinary slot (3, 4, …) in the same durable update that reserves it. A retried operation gets its key again, and the configured payout stays stable. Slots 0, 1 and 2 are never handed out as ordinary fresh addresses. When slot 2047 has been issued, new issuance stops and existing keys and funds stay spendable. A recovery-mode root (an imported or exported copy) issues nothing new.
+
 ## Not part of version 1
 
 No optional passphrase, other word counts or languages, secret splitting, xpub or public derivation, account tree, gap discovery, multiple roots or a second namespace. Suite 1 (ML-DSA-44) only: the Mainnet ML-DSA-87 suite will need its own reviewed descriptor and vectors. The final slot range, the recovery-slot policy (plan §2.3) and the storage format remain open until frozen.
