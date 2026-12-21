@@ -57,8 +57,10 @@ class Host:
         return {n: s for n, s in self.service_states().items() if s != "stopped"}
 
     def service_states(self):
+        """{service: state} for every service; a failed or incomplete answer counts as unknown, never as stopped."""
         r = self._bash('for s in "$@"; do echo "$s $(service_state "$s")"; done', *SERVICES)
-        return dict(line.split(" ", 1) for line in r.stdout.splitlines() if " " in line)
+        states = dict(line.split(" ", 1) for line in r.stdout.splitlines() if " " in line) if r.returncode == 0 else {}
+        return {name: states.get(name) or "unknown" for name in SERVICES}
 
     def pilot(self, command, op=None, log=None, env=None):
         """pilot.sh <command> of the installed bundle; QASPA_UPGRADE_OP lets the operation's own start/stop through."""
@@ -447,7 +449,11 @@ def recover(home, op):
     url = env_url(home)
     database = record["database"]["name"]
     if record["state"] != "RETURNED":
-        # the holder survives a killed tool, not a reboot (4.8): the first command brings it back before acting
+        # the holder survives a killed tool, not a reboot (4.8): the first command brings it back before acting. A tool
+        # killed after starting it but before journaling it left it running unrecorded: adopt that one
+        if not st.alive(record.get("holder")) and (orphans := st.find_holders(home, directory / "tool")):
+            record["holder"] = orphans[0]
+            journal.write()
         if not st.alive(record.get("holder")):
             try:
                 record["holder"] = st.start_holder(home, directory / "tool")
@@ -484,7 +490,11 @@ def recover(home, op):
             if migrated:
                 print(f"   database: {st.swap_back(service, database, op, record['prev_oid'], record['properties'])}")
             elif started(journal, "S3"):
-                print(f"   copy: {st.drop_copy(service, database, op, 'prev', record['database']['oid'], before_migration=True)}")
+                copy = st.drop_copy(service, database, op, "prev", record["database"]["oid"], before_migration=True,
+                                    copy_oid=record.get("prev_oid"))
+                print(f"   copy: {copy}")
+                if copy.startswith("kept"):
+                    (directory / "RECOVERY.txt").open("a").write(f"{copy}\n")
                 orphans = st.orphan_directories(service)
                 note = ("orphan check unavailable (no EXECUTE on pg_ls_dir): compare the data file system's free "
                         "space with the operation's start" if orphans is None else f"orphan base/ directories: {orphans or 'none'}")
@@ -495,7 +505,11 @@ def recover(home, op):
                 upgrade.remove_tree(leftover)
         journal.mark("return", "done")
         journal.state("RETURNED")
-        st.release_holder(record.get("holder"))
+    # released on every entry: a tool killed between RETURNED and this release left the holder, which the previous
+    # release's pilot.sh would wait for
+    st.release_holder(record.get("holder"))
+    for orphan in st.find_holders(home, directory / "tool"):
+        st.release_holder(orphan)
     # 4.6 step 7: the previous release starts by itself (its pilot.sh takes pilot.lock); only a verified start is RESTORED
     catchup = {"PILOT_CATCHUP_SECONDS": str(record["catchup_seconds"])} if record.get("catchup_seconds") else None
     started_ok = host.pilot("start", op=op, log=directory / "restore-start.log", env=catchup) == 0
@@ -612,8 +626,9 @@ def cleanup_locked(home, op, directory, no_rollback):
     if kind and database:
         try:
             with session(env_url(home), op, "cleanup", dbname="postgres") as service:
-                removed.append(f"{st.copy_name(database, op, kind)}: "
-                               f"{st.drop_copy(service, database, op, kind, record['database']['oid'])}")
+                copy_oid = record.get("prev_oid") if kind == "prev" else None
+                dropped = st.drop_copy(service, database, op, kind, record["database"]["oid"], copy_oid=copy_oid)
+                removed.append(f"{st.copy_name(database, op, kind)}: {dropped}")
         except st.Refused as e:
             print(f"UPGRADE_CLEANUP=REFUSED {op}: {e}", file=sys.stderr)
             return 2
