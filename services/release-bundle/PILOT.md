@@ -326,7 +326,7 @@ never run an older bundle against a newer schema: a schema downgrade is unsuppor
 
 **Upgrade across a schema change: the check.** A candidate with a newer `db_schema.version` cannot use the update
 above. It needs the upgrade (docs/product/execution/SERVICES_UPGRADE_TECH_PLAN.md) in three steps: `check`, `prepare`,
-`apply`. Rollback after DONE (`--rollback`) and removal of the kept copies (`--cleanup`) are not available yet. The
+`apply`; then `rollback` or `cleanup` (below). The
 first step, `upgrade.py check`, judges every condition the upgrade checks before it stops anything (plan §4.1 S0),
 and it changes nothing. Run it ahead of a maintenance window, as the services user. It verifies the candidate with the
 installed bundle's `verify_bundle` and runs the candidate's own `upgrade.py` from that verified extraction, then
@@ -370,14 +370,17 @@ database now refuses too. It then writes the operation; the Services keep runnin
 `YYYYmmddTHHMMSSZ-<8 hex>`. It writes:
 - `upgrades/<op>/state.json`, the journal: each step as intent and done, the processes it started;
 - `upgrades/<op>/tool/`, the files recovery needs, checked against the candidate's seal list;
-- the hot dump `backups/qaspa-<instance>-pre-upgrade-<op>.dump`, with its identity rows compared to the live database
-  and its SHA-256 in the journal;
+- the hot dump `backups/qaspa-<instance>-pre-upgrade-<op>.dump`. Its chain and history identity rows are compared
+  to the live database; the cursor is not, since the indexer moves it on after the snapshot. The journal records the
+  snapshot's cursor and the dump's SHA-256;
 - the wheels of both venvs, the only network step;
 - `explorer.next`, prepared with `npm ci`.
 
 It ends in `PREPARED`. Until the operation is finished or recovered, `pilot.sh configure/start/stop/reset` and
 preflight refuse and print the command that closes it. `recover` of a `PREPARED` operation gives `ABORTED`: it removes
-`bundle.next`, `explorer.next` and the wheels and keeps the dump and the journal. Exit codes of `prepare`:
+`bundle.next`, `explorer.next` and the wheels and keeps the dump and the journal. `prepare`, `apply`, `recover`,
+`rollback` and `cleanup` take `upgrades/.lock` before reading the journal; while one runs, another refuses and changes
+nothing. Exit codes of `prepare`:
 - `1`: refused before anything was written; the step then removes `bundle.next`;
 - `3`: failed with an open operation; run the printed `recover`.
 
@@ -450,6 +453,9 @@ external readers first; they must return to binaries for the previous schema.
 - The next `upgrade.py check` refuses while a `__prev_` copy is left.
 - `pilot.sh status` names every operation that still keeps something: the end of a `DONE` operation's window (a
   warning once it has passed), the `__failed_` database of a returned one, an unfinished one.
+- `rollback` and `cleanup` exclude each other through `pilot.lock`, as does any `pilot.sh`. Each takes it before
+  reading the journal. `cleanup` refuses while it is held, including by the holder of a rollback cut short;
+  `recover` first.
 
 <!-- step: upgrade-rollback -->
 ```bash

@@ -8,6 +8,8 @@ The journal only supplies names, oids and identities. Everything outside Postgre
 starting the Services, their status, the node) goes through `Host`, so tests can run the same steps against a real
 database with stand-in services.
 """
+import fcntl
+import functools
 import json
 import os
 import re
@@ -175,8 +177,24 @@ def space_recheck(conn, paths, rebuilds, with_copy):
     return size
 
 
+def locked(command):
+    """upgrades/.lock (upgrade.command_lock) around a command, taken before it reads the journal: one prepare, apply,
+    recover, rollback or cleanup of an installation at a time; a command called from another reuses it."""
+    @functools.wraps(command)
+    def run(home, op, *args, **kwargs):
+        import upgrade
+        with upgrade.command_lock(Path(home)) as held:
+            if not held:
+                print(f"upgrade.py: another upgrade command of this installation is running; {op}: nothing changed",
+                      file=sys.stderr)
+                return 2
+            return command(home, op, *args, **kwargs)
+    return run
+
+
 # --- forward ------------------------------------------------------------------------------------------------------
 
+@locked
 def apply(home, op):
     import upgrade
     home = Path(home)
@@ -419,6 +437,7 @@ def window(home, journal, host, service, given=None):
         print(f"   window: {virtual - record['cursor_daa']} DAA to catch up; pruning point DAA {pruning_daa}")
 
 
+@locked
 def recover(home, op):
     """Any state from S1 to S7, RETURNED included, back to the previous release (plan 4.2 table)."""
     import upgrade
@@ -500,48 +519,51 @@ def recover(home, op):
     return 0
 
 
+@locked
 def rollback(home, op, catchup_seconds=None):
-    """Plan 4.6 after DONE: the window checked before anything changes, then the lock holder, state ROLLBACK and the
-    same return as recover (which also finishes a rollback cut short)."""
+    """Plan 4.6 after DONE: the lock holder first, so no cleanup, recover or pilot.sh runs meanwhile; then the journal
+    is read and the window checked before anything changes; then state ROLLBACK and the same return as recover (which
+    also finishes a rollback cut short)."""
     import upgrade
     home = Path(home)
     directory = home / "upgrades" / op
-    journal = upgrade.Journal.load(directory)
-    record = journal.record
-    if record.get("state") != "DONE":
-        print(f"upgrade.py: operation {op} is {record.get('state')}; rollback is for DONE only (before DONE: recover)",
-              file=sys.stderr)
-        return 2
-    if record.get("cleaned"):
-        print(f"UPGRADE_ROLLBACK=REFUSED {op}: cleaned up at {utc(record['cleaned'])}; only the forward path remains",
-              file=sys.stderr)
-        return 2
-    configured = upgrade.read_env_file(home / "pilot.env").get("PILOT_CATCHUP_SECONDS")
-    if catchup_seconds and configured and int(configured) != catchup_seconds:
-        print(f"UPGRADE_ROLLBACK=REFUSED {op}: pilot.env sets PILOT_CATCHUP_SECONDS={configured}, which the previous "
-              f"pilot.sh would use instead of {catchup_seconds}; change it there", file=sys.stderr)
-        return 2
-    host = host_for(home, directory)
     try:
-        with session(env_url(home), op, "rollback", dbname="postgres") as service:
-            window(home, journal, host, service, catchup_seconds)
-    except Failed as e:
-        print(f"UPGRADE_ROLLBACK=REFUSED {op}: {e}", file=sys.stderr)
-        return 2
-    try:
-        record["holder"] = st.start_holder(home, directory / "tool")
+        holder = st.start_holder(home, directory / "tool")
     except st.Refused as e:
         print(f"UPGRADE_ROLLBACK=REFUSED {op}: {e}", file=sys.stderr)
         return 2
-    record.update(rollback_at=time.time(), **({"catchup_seconds": catchup_seconds} if catchup_seconds else {}))
-    record.pop("rollback_refused", None)
-    journal.state("ROLLBACK")
+    try:
+        journal = upgrade.Journal.load(directory)
+        record = journal.record
+        if record.get("state") != "DONE":
+            raise Failed(f"operation {op} is {record.get('state')}; rollback is for DONE only (before DONE: recover)")
+        if record.get("cleaned"):
+            raise Failed(f"cleaned up at {utc(record['cleaned'])}; only the forward path remains")
+        configured = upgrade.read_env_file(home / "pilot.env").get("PILOT_CATCHUP_SECONDS")
+        if catchup_seconds and configured and int(configured) != catchup_seconds:
+            raise Failed(f"pilot.env sets PILOT_CATCHUP_SECONDS={configured}, which the previous pilot.sh would use "
+                         f"instead of {catchup_seconds}; change it there")
+        host = host_for(home, directory)
+        with session(env_url(home), op, "rollback", dbname="postgres") as service:
+            window(home, journal, host, service, catchup_seconds)
+        record["holder"] = holder
+        record.update(rollback_at=time.time(), **({"catchup_seconds": catchup_seconds} if catchup_seconds else {}))
+        record.pop("rollback_refused", None)
+        journal.state("ROLLBACK")
+    except Failed as e:
+        st.release_holder(holder)
+        print(f"UPGRADE_ROLLBACK=REFUSED {op}: {e}", file=sys.stderr)
+        return 2
+    except BaseException:
+        st.release_holder(holder)   # nothing changed yet: the journal still says DONE
+        raise
     journal.mark("rollback", "intent")
     print(f"UPGRADE_ROLLBACK {op}: the candidate stops; the S2 copy becomes the live database; the migrated one is kept "
           f"as {st.copy_name(record['database']['name'], op, 'failed')}")
     return recover(home, op)
 
 
+@locked
 def cleanup(home, op, no_rollback=False):
     """Plan 4.11: what a finished operation leaves. DONE: __prev_<op> and the previous release's files, only after the
     window or with --no-rollback. RESTORED(_STOPPED): __failed_<op> and the candidate's files. Any: the wheels; the
@@ -549,6 +571,24 @@ def cleanup(home, op, no_rollback=False):
     import upgrade
     home = Path(home)
     directory = home / "upgrades" / op
+    # the same pilot.lock as rollback's holder, held by this process until it exits: the journal is read only after
+    # it, so a rollback, recover or pilot.sh either finished before or starts after; a killed cleanup frees it
+    lock = os.open(home / "pilot.lock", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(lock)
+        print(f"UPGRADE_CLEANUP=REFUSED {op}: pilot.lock is held (a pilot.sh, or the lock holder of an operation); "
+              "retry when it is free", file=sys.stderr)
+        return 2
+    try:
+        return cleanup_locked(home, op, directory, no_rollback)
+    finally:
+        os.close(lock)
+
+
+def cleanup_locked(home, op, directory, no_rollback):
+    import upgrade
     journal = upgrade.Journal.load(directory)
     record = journal.record
     state = record.get("state")
