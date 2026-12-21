@@ -20,6 +20,10 @@ head=$(git -C "$root" rev-parse HEAD)
 [ -z "$(git -C "$root" status --porcelain --untracked-files=no)" ] || fail "tracked files differ from $head"
 
 grep -q '203\.0\.113\.' "$here/kaspad.toml" && fail "kaspad.toml still has example addresses (203.0.113.x)"
+grep -Eq '^[[:space:]]*externalip[[:space:]]*=' "$here/kaspad.toml" && fail "kaspad.toml sets externalip, which kaspad ignores in a config file: use EXTERNAL_IP in .env"
+external=$(sed -n 's/^EXTERNAL_IP=//p' "$here/.env")
+[[ "$external" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:16411$ ]] || fail "EXTERNAL_IP in .env is '${external:-unset}', expected <public IPv4>:16411"
+[[ "$external" == 203.0.113.* ]] && fail "EXTERNAL_IP is still the example address"
 grep -Eq '^[[:space:]]*yes[[:space:]]*=' "$here/kaspad.toml" && fail "kaspad.toml sets yes: it would approve deleting archived data"
 grep -Eq '^[[:space:]]*unsaferpc[[:space:]]*=[[:space:]]*true' "$here/kaspad.toml" && fail "kaspad.toml sets unsaferpc: never on a node with public or shared RPC"
 

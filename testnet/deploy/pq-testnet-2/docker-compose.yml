@@ -20,6 +20,10 @@ services:
     image: qaspa/kaspad:${QASPA_SOURCE_SHA:?set QASPA_SOURCE_SHA in .env to the checked-out commit}
     container_name: qaspa-pq-testnet-node
     command: ["/app/kaspad", "--configfile=/etc/qaspa/kaspad.toml"]
+    environment:
+      # kaspad ignores `externalip` in a config file (it reads only --externalip / KASPAD_EXTERNALIP), so it is set
+      # here. preflight.sh refuses it in kaspad.toml.
+      KASPAD_EXTERNALIP: ${EXTERNAL_IP:?set EXTERNAL_IP in .env to this host's public IP:16411}
     volumes:
       - ${QASPA_DATA_DIR:?set QASPA_DATA_DIR in .env}:/app/data
       - ./kaspad.toml:/etc/qaspa/kaspad.toml:ro
@@ -46,6 +50,8 @@ services:
       target: miner
     image: qaspa/miner-agent:${QASPA_SOURCE_SHA:?set QASPA_SOURCE_SHA in .env to the checked-out commit}
     container_name: qaspa-pq-testnet-miner
+    # miner-agent has no SIGTERM handler; as PID 1 in a distroless image it would ignore `docker stop` until killed.
+    init: true
     environment:
       MINING_MODE: solo
       NODE_GRPC_URL: grpc://node:16210

@@ -29,8 +29,8 @@ Bring up a network only from a merged candidate commit. A change to the transact
    ```sh
    git fetch && git checkout <candidate-sha>
    cd testnet/deploy/pq-testnet-2
-   cp .env.example .env              # QASPA_SOURCE_SHA=<candidate-sha>, QASPA_DATA_DIR
-   cp kaspad.toml.example kaspad.toml  # externalip, addpeer; on archive hosts keep archival = true
+   cp .env.example .env              # QASPA_SOURCE_SHA=<candidate-sha>, QASPA_DATA_DIR, EXTERNAL_IP
+   cp kaspad.toml.example kaspad.toml  # addpeer; on archive hosts keep archival = true
    ```
 
 2. **Build the images** (one Rust build for both; about 20–40 min on a small server, or build once per CPU architecture and `docker save | ssh host docker load`):
@@ -69,7 +69,7 @@ At the first start of a new network, only the mining host needs `enable-unsynced
 
 ## Check
 
-- `docker compose logs node | grep 'External address'` shows `External address is publicly routable <your IP>`. Any other result means `externalip` is not a public address and the node advertises nothing usable.
+- `docker compose logs node | grep 'External address'` shows `External address is publicly routable <your IP>`. Any other result means `EXTERNAL_IP` is not a public address and the node advertises nothing usable. (`externalip` in `kaspad.toml` is ignored by kaspad; that is why it lives in `.env`.)
 - `docker compose logs node`: peers connected (`P2P Connected to ...`) and accepted blocks.
 - Every node reports the same virtual DAA score and tip within seconds of each other.
 - After a restart (`docker compose restart node`) the node resumes from its database and rejoins.

@@ -14,8 +14,7 @@ nologfiles = true          # logs go to `docker compose logs`
 
 # P2P on every interface inside the container (published on the host's public interface by docker-compose.yml).
 listen = "0.0.0.0:16411"
-# EDIT: this host's public IP. Without it the node advertises its container address to peers.
-externalip = "203.0.113.10:16411"
+# This host's public address is EXTERNAL_IP in .env, not here: kaspad ignores `externalip` in a config file.
 
 # RPC listens on the container network so the miner and Services can reach it; docker-compose.yml publishes it on
 # the host's loopback only.
