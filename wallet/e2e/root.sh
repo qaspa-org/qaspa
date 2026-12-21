@@ -80,6 +80,8 @@ DEST=$("$OBSERVER_PYTHON" -c 'import json,re,sys
 found = [m for l in open(sys.argv[1]) for m in re.findall(r"^(" + sys.argv[2] + ")$", json.loads(l)["output"], re.M)]
 print(found[1])' "$work/r2.out" "$ADDR")
 [ "$PAYOUT" != "$DEST" ] || fail "payout and receive must be different slots"
+session r2b alice "$NODE_URL" "pq open alice" "opened alice" "pq backup export /work/alice-root.wallet" "sha256 [0-9a-f]{64}"
+cp "$work/alice-root.wallet" "$work/offline/alice-root.wallet"   # an export made before any later address is funded
 
 echo "== mine to the root payout; rewards mature"
 mine "$PAYOUT" 25
@@ -100,9 +102,35 @@ total = lambda path: re.search(r"^balance total=(\d+)", "\n".join(json.loads(l)[
 assert total(sys.argv[1]) == total(sys.argv[2]) != "0", (total(sys.argv[1]), total(sys.argv[2]))
 PY
 
-echo "== recovery: no payment before the reuse acknowledgement, then a payment with change to recovery slot 1"
+echo "== late funds after the recovery: slots 1024 and 2047, never handed out, across large unpaid gaps"
+FAR=$(grab r4 "^\s*batch \d+ Recovered slot 1024 ($ADDR) ")
+LAST=$(grab r4 "^\s*batch \d+ Recovered slot 2047 ($ADDR) ")
+mine "$FAR" 6
+mine "$LAST" 6
+[ "$(observe utxos "$FAR")" != "{}" ] && [ "$(observe utxos "$LAST")" != "{}" ] || fail "no reward reached slots 1024/2047"
+session r4b carol "$NODE_URL" "pq open carol" "opened carol" "pq keys list" "recovery mode" "pq balance" "^balance total="
+balance_matches_node r4b
+"$OBSERVER_PYTHON" - "$work/r4b.out" "$FAR" "$LAST" <<'PY' || fail "the recovered wallet does not show the late funds at slots 1024/2047"
+import json, re, sys
+out = "\n".join(json.loads(l)["output"] for l in open(sys.argv[1]))
+owned = {m for m in re.findall(r"^utxo \w+:\d+ \d+ (\S+)", out, re.M)}
+assert sys.argv[2] in owned and sys.argv[3] in owned, owned
+PY
+
+echo "== the export made before those funds, restored as a file, watches them too"
+session r4c dave "$NODE_URL" "pq restore /work/offline/alice-root.wallet" "restored" "pq keys list" "recovery mode" \
+    "pq balance" "^balance total="
+balance_matches_node r4c
+"$OBSERVER_PYTHON" - "$work/r4b.out" "$work/r4c.out" <<'PY' || fail "the restored export misses funds the words found"
+import json, re, sys
+total = lambda path: re.search(r"^balance total=(\d+)", "\n".join(json.loads(l)["output"] for l in open(path)), re.M)[1]
+assert total(sys.argv[1]) == total(sys.argv[2]), (total(sys.argv[1]), total(sys.argv[2]))
+PY
+
+echo "== recovery: no payment (send-all included) before the reuse acknowledgement, then payments with change to slot 1"
 session r5 carol "$NODE_URL" \
     "pq open carol" "opened carol" \
+    "pq send-all $DEST 1000000" "pq root confirm" \
     "pq send $DEST 123456789 1000000" "pq root confirm" \
     "pq root confirm test: recovery reuse acknowledged" "recovery confirmed" \
     "pq send $DEST 123456789 1000000" "^operation $ID [a-z]"
@@ -110,11 +138,22 @@ P1_ID=$(grab r5 "^operation ($ID) [a-z]")
 mine "$PAYOUT" 8
 session r6 carol "$NODE_URL" "pq open carol" "opened carol" "pq status $P1_ID" "^operation $P1_ID accepted" \
     "pq keys list" "recovery mode"
-CHANGE=$(grab r6 "^\s*batch \d+ Change ($ADDR) ")
+CHANGE=$(grab r6 "^\s*batch \d+ Change slot 1 ($ADDR) ")
 "$OBSERVER_PYTHON" - "$(observe utxos "$DEST")" "$(observe utxos "$CHANGE")" <<'PY' || fail "the node does not hold the payment and its change"
 import json, sys
 dest, change = (json.loads(v) for v in sys.argv[1:])
 assert any(v[0] == 123456789 and not v[2] for v in dest.values()), dest
 assert change and all(not v[2] for v in change.values()), change
 PY
-echo "== PQ_ROOT_WALLET_PASS: root created and confirmed, rewards to its payout, words-only recovery over 2048 slots with the node's balance, reuse acknowledged, payment $P1_ID with change to recovery slot 1 accepted"
+echo "== a second payment reuses the same recovery change address"
+session r7 carol "$NODE_URL" "pq open carol" "opened carol" "pq send $DEST 23456789 1000000" "^operation $ID [a-z]"
+P2_ID=$(grab r7 "^operation ($ID) [a-z]")
+mine "$PAYOUT" 8
+session r8 carol "$NODE_URL" "pq open carol" "opened carol" "pq status $P2_ID" "^operation $P2_ID accepted"
+"$OBSERVER_PYTHON" - "$(observe utxos "$DEST")" "$(observe utxos "$CHANGE")" <<'PY' || fail "the second payment or its change is missing"
+import json, sys
+dest, change = (json.loads(v) for v in sys.argv[1:])
+assert any(v[0] == 23456789 for v in dest.values()), dest
+assert len(change) >= 2, change
+PY
+echo "== PQ_ROOT_WALLET_PASS: root created and confirmed, rewards to its payout, words-only recovery over 2048 slots with the node's balance, late funds at slots 1024/2047, a pre-funding export restored with the same balance, send-all and send refused before the reuse acknowledgement, payments $P1_ID and $P2_ID with change to recovery slot 1 accepted"

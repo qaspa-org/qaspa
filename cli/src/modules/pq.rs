@@ -219,7 +219,13 @@ impl Pq {
                             KeyState::Allocated(op) => format!("allocated to {op}"),
                             KeyState::Retired => "retired".to_string(),
                         };
-                        tprintln!(ctx, "  batch {} {:?} {address} {state}", key.batch, key.role);
+                        // a root key also names its slot (root wallet plan A9: early, middle and final slots are checked)
+                        let slot = inventory
+                            .root()
+                            .and_then(|root| root.slots().iter().find(|a| a.commitment == key.commitment))
+                            .map(|a| format!(" slot {}", a.slot))
+                            .unwrap_or_default();
+                        tprintln!(ctx, "  batch {} {:?}{slot} {address} {state}", key.batch, key.role);
                     }
                 }
                 _ => tprintln!(ctx, "{USAGE}"),
