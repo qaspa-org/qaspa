@@ -90,6 +90,20 @@ curl -s http://<host>/healthz            # nginx is up
 - Plain HTTP only. If a TLS proxy is put in front later, allow port 80 only from it and only then enable the real-IP lines in `edge.conf`; trusting the header from everyone defeats the per-address limits.
 - Never set `unsaferpc` on this node: it enables calls such as `AddPeer`, `Ban` and `Shutdown`. `preflight.sh` refuses it.
 
+## Measure mining hashrate
+
+Before the starting difficulty is fixed, measure `miner-agent` on every host that will mine. The planned 6 MH/s is the total over all mining hosts.
+
+```sh
+docker compose --profile mining build
+docker compose stop miner        # if this host already mines
+./bench-miner.sh                 # 1, 2, 4, 8 and N threads, N = physical cores
+```
+
+The miner mines against a throwaway node started by the script (no peers, database in tmpfs). Nothing reaches the network or an archive. Each thread count gets a 60 s warm-up and a 600 s window; the rate is the change of `hashes_computed` from the miner's `/stats`, so it does not depend on difficulty. Blocks per second come from the throwaway node, whose difficulty adjusts during the run: use them only as a sanity check. Set `WARMUP_SECONDS`, `WINDOW_SECONDS` and `SAMPLE_SECONDS` to change the timing; the default run of five thread counts takes about an hour.
+
+The result is a Markdown table and `bench-miner-<sha>-<host>-<time>.csv` with the commit, image architecture, CPU model and core counts. Changing the starting difficulty changes genesis, so measure before genesis is frozen.
+
 ## Stop and update
 
 `docker compose down` stops cleanly; the grace period is 3 minutes so RocksDB can close. Never remove `QASPA_DATA_DIR` on an archive host.

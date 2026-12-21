@@ -1,2 +1,3 @@
 .env
 kaspad.toml
+bench-miner-*.csv
