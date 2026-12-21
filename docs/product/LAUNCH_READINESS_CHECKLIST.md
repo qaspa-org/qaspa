@@ -41,9 +41,18 @@ Current C/N source and successful #65 merge-source combined qualification eviden
 
 **20 December direction.** Use MuHash, ML-DSA-44 per input, covered random keys with measured limits and solo-first mining. Record the unresolved PQ state and snapshot assurance boundary. Keep T32 outside release builds and preserve the pilot. The [owner decisions](OPEN_DECISIONS.md#launch-decisions-of-20-december-2026) and [candidate evidence from #90](STATUS.md#testnet-evidence-from-pr-90) explain which results can be reused. The checkboxes below refer to the actual release candidate.
 
-The first operational Testnet qualifies the selected B payment/consensus candidate with a clearly separate testnet genesis, supply, keys and operating profile. It is not assumed to use the final Mainnet state commitment. These checks are the existing MVP/G0–G8 scope organized as a testnet milestone, not new gate IDs. The earlier residual estimate of **900–2,500 LOC** (confidence 5/10) is not a fresh estimate including a state replacement; use the [Remaining Work & Acceptance Ledger](REMAINING_WORK_LEDGER.md) and each selected implementation scope for remaining work and exact E2E closure. No launch-readiness claim follows from that estimate.
+The [#90 merge receipt](STATUS.md#testnet-evidence-from-pr-90) covers candidate behavior. The sections below track what remains to ship and qualify on the public build. Use the [remaining work ledger](REMAINING_WORK_LEDGER.md) for the ownership split. Earlier estimates predate integration with the current node, admission contract and Services.
 
 **Owner-approved delivery split (9 December 2026):** [owner-approved Public Testnet execution split](QASPA_MVP.md#public-testnet--owner-approved-execution-split-9-december-2026). C/N own public identity/genesis/profile/bootstrap and node-side qualification; Artem (`artemrootman`) owns Wallet (#58) and Services (#55), including Testnet deployment preparation. Controlled devnet identity already exists; public identity and bootstrap are still distinct qualification inputs. Integration coordinates #60 and final combined evidence; a non-author must independently rehearse the runbook.
+
+### Work remaining after PR 90
+
+**21 December 2026, source `10a601ebc`.** Use the existing MuHash genesis, profile separation, mature reward spend and recovery work. Solo software mining is sufficient for this stage. Pool integration, a faucet, signature groups, Mainnet emission and the 24-word wallet are outside the initial Public Testnet.
+
+- [ ] **Core, Wallet and Services · integrate [#93](PRELAUNCH_IMPLEMENTATION_PLAN.md#integrating-pr-93-after-pr-90).** Support bounded signed native payloads on the new candidate. Align node, bridge, wallet, RPC, API, Socket, indexer and release preflight on admission 2. Preserve signing v1 and the running admission-1 pilot. Record successful relay, acceptance, retrieval, restart and wrong-version rejection.
+- [ ] **Network · provide public bootstrap.** [PQ defaults](../../kaspad/src/args.rs) disable DNS and bind P2P locally. [Testnet seeders](../../consensus/core/src/config/params.rs) are empty. Publish working Qaspa-only seed endpoints. For explicit peers use the public listener and `--addpeer` with normal discovery. [`--connect`](../../kaspad/src/daemon.rs) suppresses it. A DNS-based release also needs a public-profile code change. Keep the pilot local and RPC private. Verify peer address handling and seed failure below.
+- [ ] **Services · package a reproducible Testnet installation.** The [builder](../../services/release-bundle/release.py), [startup](../../services/release-bundle/ops.sh) and [example environment](../../services/release-bundle/services.env.example) target the pilot. Select `--pq-testnet`, `pq-testnet-2`, its generated genesis, compiled reports, data paths, endpoints, Explorer URLs and matching manifest together. Preserve the pilot package. If shipping the [operator helper](../../operator/helper/src/settings.rs), update its [identity checks](../../operator/helper/src/observe.rs) and installed units too. A tested manual installation can precede that UI.
+- [ ] **Network and Services · qualify the public configuration.** [Full-depth recovery](../../testing/integration/src/pq_recovery_tests.rs) currently runs on Devnet1. Supply equivalent public-profile evidence for pruning, fresh sync, restart, restore and spend. Run the [selected load](PRELAUNCH_IMPLEMENTATION_PLAN.md#72-owner-selected-operating-target-and-engineering-experiment-for-d18) and report the actual signer, CPU, RAM, disk, network and peer placement.
 
 ### Protocol and chain identity — G0/G1, D01–D05
 
@@ -65,6 +74,7 @@ The first operational Testnet qualifies the selected B payment/consensus candida
 
 ### Mining, rewards and network — G1/G5/G7, P2-01–P2-08
 
+- [ ] Measure aggregate work on permitted mining hosts, record template control and validate DAA response under low, joining and departing hashrate. [6 MH/s and initial bits `0x1e1bf647`](PRELAUNCH_IMPLEMENTATION_PLAN.md#71-owner-selected-public-testnet-target) are provisional. If genesis bytes change, regenerate the identity, consumer bindings and affected evidence before freeze.
 - [ ] Fresh independent Qaspa nodes agree on genesis and network identity.
 - [ ] Qaspa Testnet uses its own reproducible genesis/immutable Chain ID and Qaspa-specific seed configuration; inherited Kaspa Mainnet/Testnet genesis and DNS seed entries are not treated as Qaspa identity or bootstrap.
 - [ ] Cross-network P2P negative E2E proves Qaspa rejects Kaspa Mainnet and Kaspa Testnet peers (and vice versa) on immutable identity before address gossip, IBD or relay; a network-name/HRP match or protocol-version mismatch is not accepted as isolation evidence.
@@ -72,7 +82,7 @@ The first operational Testnet qualifies the selected B payment/consensus candida
 - [ ] For a miner-facing public-testnet profile, qualify at least one named physical ASIC/firmware path. The owner permits a first software-only Public Testnet before that evidence is available: mark ASIC qualification open and claim only the qualified software reward path, not full G5/public-miner or ASIC-support readiness. Named physical-hardware evidence remains required before an ASIC-support claim and for the applicable Mainnet gates; this Testnet exception does not extend to Mainnet.
 - [ ] The accepted reward ledger covers all applicable BlockDAG blue/red/non-DAA paths, fees, maturity and reorg effects.
 - [ ] A mature PQ reward is actually spent by the intended wallet; an accepted share or coinbase appearance alone is insufficient.
-- [ ] Three or more independent nodes converge through restart, delayed peer, partition/reconnect and controlled reorg.
+- [ ] Three or more independently operated nodes converge through restart, delayed peer, partition/reconnect and controlled reorg. Record who controls access, updates and recovery, along with host, provider, ASN, region and actual paths. Multiple machines under one administrator count as one operator.
 - [ ] Clean nodes bootstrap through the documented public discovery path; seed outage, stale answers and a seed returning only untrusted peers do not leave the node permanently isolated.
 - [ ] Peer gossip/discovery can add independently operated peers after bootstrap; DNS seeds are not the only source of peer knowledge.
 - [ ] Public-profile peer-address admission explicitly handles loopback, unspecified, private, link-local, documentation, multicast and reserved ranges; private/dev profiles retain only explicitly configured local peers. Test the policy against peer-gossiped addresses and record the source-provenance/trust limitation.
@@ -82,12 +92,20 @@ The first operational Testnet qualifies the selected B payment/consensus candida
 
 ### Services and operations — G8/G9, P3-01–P3-08
 
+- [ ] Prepare two complete native archives in independent failure domains before genesis. Enable `--archival` from the first block. Record retention, disk growth, consistent backups and restoration on a clean host. Rebuild the index from one surviving archive and verify early payload bytes and accepted history. SQL is a derived copy. Ordinary nodes may prune.
 - [ ] Indexer, PostgreSQL, API, socket and Explorer agree with independently queried node state at one checkpoint.
 - [ ] Reorg, replay, restart, backfill/live cutover and incomplete-history behavior are tested.
 - [ ] Clean-machine install, reproducible binaries, checksums, secure RPC/P2P configuration, backups and runbooks exist.
 - [ ] Testnet-only overrides are explicit and cannot be mistaken for production values.
 - [ ] Public testnet documentation states that coins have no production value, how to obtain test funds by mining and ordinary transfers of matured rewards, what is monitored and where to report failures. A public faucet is deferred and is not a launch prerequisite for the initial Testnet.
 - [ ] The exact integrated candidate qualifies H3 → H4 (+ supplement) → H5 on one source SHA/profile; required recovery assertions and a non-author runbook execution have actual receipts. Prepare service deployment configuration without inventing another public identity or declaring launch authorization.
+
+### Final Testnet decision
+
+- [ ] Record operators and contacts, host permissions, seed and archive placement, storage and traffic cost, domain and public endpoints. Agree who responds to loss of peers, stalled blocks, disk pressure, lagging services or an archive failure.
+- [ ] Have an operator who did not write the runbook follow the actual release instructions from a clean machine. Verify artifacts, join from public seeds, mine, spend a mature reward, restart and recover. Rehearse rollback of compatible binaries, backup recovery and the separately announced Testnet reset procedure. Preserve the pilot.
+- [ ] Prepare the exact candidate SHA, artifacts and checksums, manifest, genesis, network and admission version, bootstrap and mining instructions, backup limits, test-fund disclaimer, incident contact and open limitations for publication. Record any software-only ASIC exception and actual evidence for the checks above.
+- [ ] **Owner decision immediately before release.** Review that same candidate, confirm the final manifest and launch date or hold. A changed manifest requires a new comparison and rerun of affected evidence. No Testnet balances carry over to Mainnet.
 
 **Historical snapshot (8 Dec 2026; superseded by [STATUS.md](STATUS.md) and the 9 Dec ownership update above):** Sync #29 and Core #33 are merged. Mining #34 has H3 Baseline, Tests, PQ Core and ML-DSA E2E PASS; its macOS Sync TLS job was cancelled, so the full Sync Package Trial is not PASS. Services #35 has a scoped H5 PASS using older Wallet/Mining producer heads, plus unresolved proxy-trust and same-checkout/fail-closed actions. Wallet #37 has PQ Core and Sync Package Trial PASS; general Tests and exact-current H4 are still in progress, with backup-publication and watch-RPC identity findings outstanding. Exact heads and run IDs are in [STATUS.md](STATUS.md). None of these states declares Public Testnet ready.
 
@@ -97,7 +115,7 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 
 ### Monetary, protocol and cryptographic decisions
 
-- [ ] Review, qualify and freeze the working monetary baseline in [D07](DECISION_REGISTER.md#d07--monetary-parameters-and-all-reward-paths), including its remaining arithmetic and slow-start decisions. Freeze block rate, difficulty, maturity, fee and reward parameters. Complete the independent integer supply audit and boundary simulations. Testnet emission remains unchanged.
+- [ ] Close [D07](DECISION_REGISTER.md#d07--monetary-parameters-and-all-reward-paths). Freeze the fresh Mainnet genesis, issuance schedule, block rate, difficulty, maturity and fees. Decide whether to use the [six-month slow start](execution/MAINNET_SLOW_START_PLAN.md). Independently check the clock, integer boundaries, tail and actual accepted subsidy across parallel blocks, exclusions and reorgs. Verify the aggregate cap separately from transfer limits. Testnet emission remains unchanged.
 - [ ] D03–D06 and D18. Qualify ML-DSA-87 per input on the Mainnet candidate, including payment, change, reward spends, recovery, supported hardware, randomness, fees and relay. The [20 December owner decision in #122](https://github.com/qaspa-org/qaspa/blob/599f9300a203504e8d596cfb6d10815f7289bc50/docs/product/research/AUTHORIZATION_MODEL_AND_DEFAULT_SUITE_2026-12-18.md#owner-decision--20-december-2026--signature-groups-deferred) closes #137's group-timing question: signature groups are deferred after MVP and are not required for Testnet or the first monetary Mainnet. No group activation or future implementation commitment is approved. Freeze the selected format, limits, vectors and supported money classes.
 - [ ] RQ-01/D19. Decide the commitment and state assurance claim. For QuHash, verify consensus, resource use, reorgs, pruning, snapshot import into a fresh node, IBD and restart on the Qaspa candidate. Distinguish a fresh genesis from a change preserving live history, which also needs transition and rollback evidence. Neither an upstream release nor MuHash Testnet uptime qualifies Mainnet.
 - [ ] Owner-assigned cryptographic review covers transaction authorization, state/snapshot commitment, key generation/lifecycle, header/root binding and the exact PQ claims. Record mathematical, implementation and composition findings separately. The existing internal/AI-assisted assignment does not claim external certification or require procuring an external auditor.
@@ -106,7 +124,7 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 
 ### Mainnet wallet recovery — existing D08–D10/G4
 
-- [ ] Qualify [native PQ root/mnemonic recovery](execution/PQ_ROOT_WALLET_PLAN.md): reviewed derivation vectors, bounded complete mnemonic-only discovery, real restored ordinary spend with change and continued use, old random-backup spend, exact original recovery where available, supported format transition, resources and explicit recovery limits. Required before monetary genesis, not a new Testnet gate.
+- [ ] Implement and qualify [24-word recovery from #96](execution/PQ_ROOT_WALLET_PLAN.md#40-first-delivery-and-review-order). Verify reviewed vectors, complete bounded discovery from words alone, ordinary spend with change, later receipt and repeat spend, legacy random-backup spend, exact retries where original bytes survive, format compatibility and behavior at capacity. Record resource and continuation limits before monetary genesis.
 
 ### Fair launch, early hashrate and 51% risk — D07/D17, R19, RQ-18
 
@@ -147,9 +165,11 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 - [ ] Monitor rented-hash availability, block propagation, stale/orphan rates, reorg depth, DAA response, node diversity and pool/bridge availability.
 - [ ] Publish alerts and runbooks for abnormal hashrate jumps, pool/operator concentration, deep reorgs, pool payout failure, bridge compromise and network partition.
 - [ ] Wallet/Explorer/API distinguish observed confirmations from deterministic finality and show pending/accepted/reversed states honestly.
+- [ ] Rehearse the final independent Mainnet identity with the actual release artifacts. Establish independent native archives from genesis, verify restore and reindex, and repeat the applicable Public Testnet money, bootstrap and recovery checks on the final parameters. No pilot or Testnet keys, databases or balances are imported as a launch allocation.
 - [ ] Release artifacts, genesis manifest, node/miner/bridge versions, source revisions and rollback/incident procedures are reproducible and archived.
+- [ ] Record the owner's Mainnet launch decision against the frozen manifest, review findings, remaining limitations and launch schedule before monetary genesis.
 
-**Mainnet additional allowances (not a current total):** historical economic/operational hardening **300–900 LOC**, plus owner-required [root wallet](execution/PQ_ROOT_WALLET_PLAN.md) **1,610–3,260 LOC**, giving **1,910–4,160 LOC** for these two nonoverlapping planning increments only. Extra RQ-15 lifetime continuation if required, conditional pool/different crypto or state design, Rust indexer adaptation, existing unfinished Testnet/integration work and hardware/qualification are not included. Do not count the already-written #90 T32 candidate as wholly unwritten replacement work. See the [current cross-PR decision overlay](REMAINING_WORK_LEDGER.md#10-current-cross-pr-decision-overlay--13-december-2026) and its source-specific evidence/remaining decisions.
+**Planning estimates.** [Root recovery](execution/PQ_ROOT_WALLET_PLAN.md#41-estimates-without-double-counting) is estimated at 1,610–3,260 changed code and test lines. [The proposed monetary implementation](execution/MAINNET_SLOW_START_PLAN.md#5-estimated-handwritten-changes) includes the base curve and optional ramp. The earlier 300–900-line hardening allowance does not estimate that specific design. Avoid summing historical allowances into a launch total. State selection, suite integration, lifetime continuation, any pool, deployment and qualification have separate dependencies.
 
 ## 4. RQ-18/RQ-19 research is deliberately not a design decision
 

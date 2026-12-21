@@ -1,6 +1,6 @@
 # Six prelaunch priorities for the first operational Testnet
 
-**20 December 2026 · [PR #90](https://github.com/qaspa-org/qaspa/pull/90)**
+**21 December 2026 · After [#90](https://github.com/qaspa-org/qaspa/pull/90) · [Launch checklist](LAUNCH_READINESS_CHECKLIST.md#2-before-a-public-testnet)**
 
 Build the first operational Testnet on MuHash and compact ML-DSA-44, with one signature per input. Preserve the existing pilot and use a fresh disposable network for qualification. Keep T32 and both prototypes on [the research branch](https://github.com/qaspa-org/qaspa/tree/8d7650ecf602eab6934bacfbc80c46a32fe9dba2). That branch also preserves the [original six work packages, design review and experiment log](https://github.com/qaspa-org/qaspa/blob/2985c982ce27937e74a0f509d73a0b0e0cab8a5b/docs/product/PRELAUNCH_IMPLEMENTATION_PLAN.md). The earlier T32 selection, numeric identity and commands are historical.
 
@@ -14,16 +14,27 @@ The [decision register](DECISION_REGISTER.md) and [launch checklist](LAUNCH_READ
 
 ## 2. Network identity and payments
 
-1. Preserve `pq-devnet-1` byte for byte. Derive a new MuHash candidate named `pq-testnet-2`. The former instance used a different state commitment. Never relabel its database, wallet, keys or signatures. See the [compiled profile and independent vectors](../protocol/PQ_PAYMENT_V1.md#known-profile-bindings-in-the-prelaunch-candidate).
+1. Preserve the running `pq-devnet-1` pilot byte for byte. Start from the merged MuHash candidate `pq-testnet-2`. The former Testnet instance used a different state commitment. Never relabel its database, wallet, keys or signatures. See the [compiled profile and independent vectors](../protocol/PQ_PAYMENT_V1.md#known-profile-bindings-in-the-prelaunch-candidate).
 2. Compare independent genesis, target and address fixtures with the compiled node report. Exercise P2P rejection and reconnection, directory markers, wallet, miner, bridge, RPC, API, socket, indexer, Explorer and installed bundle. Refuse retired names and discriminants.
 3. Keep the single suite, version and signing mode in [the v1 message](../../consensus/core/src/hashing/pq_payment.rs). Unknown versions remain invalid. No group encoding, spare witness bytes or dynamic algorithm selector in this release. A future suite needs explicit activation and continued support for existing outputs.
-4. Keep the current empty-payload contract explicit. Reconcile [#93](https://github.com/qaspa-org/qaspa/pull/93) admission version 2, signed payload and separate archives before a launch that includes those features. Signing version and admission version are distinct. Recheck [#132](https://github.com/qaspa-org/qaspa/pull/132) for identity after pruning.
+4. Integrate the approved bounded signed payload and archive requirement before public launch. See [T2 and T3](REMAINING_WORK_LEDGER.md#10-current-cross-pr-decision-overlay--13-december-2026). The inventory CLI keeps its empty-payload default.
+
+### Integrating PR 93 after PR 90
+
+Review of [draft #93](https://github.com/qaspa-org/qaspa/pull/93) at `07998c545` against `10a601ebc` found 12 conflicting files. Retain the [payload scope](https://github.com/qaspa-org/qaspa/blob/07998c545ef749cff9f3a2001fb45d965de01011/docs/product/execution/CORE_FOUNDATION.md#owner-approved-payload-increment--13-december-2026). The draft's single-profile results cannot cover the merged two-profile source.
+
+1. **Integrate current master into the draft.** Resolve the workflow, protocol text, bridge, node marker, RPC/gRPC, wallet and integration fixtures together. Keep #90's MuHash profiles, recovery assertions, bounded wallet and full-depth recovery time budget. Preserve #93's checked length, signed bytes, payload-dependent input choice and sweep fee. Recheck cleanly merged files too.
+2. **Keep signing format v1 and select admission contract 2 for the new candidate.** Retain the Chain ID, genesis and old empty signing vectors for each unchanged profile. Preserve profile resolution in [RPC](../../rpc/core/src/model/message.rs). Require the exact expected network, chain, genesis and admission revision in P2P, RPC, wallet, bridge and [node marker](../../kaspad/src/profile.rs). Reconcile the [compiled report](../../kaspad/src/profile_report/effective.rs) field `ordinary_payload_bytes: 0` with the actual capability. A zero-byte default cannot describe the admission limit.
+3. **Keep the deployed pilot on its current binary, marker and data.** Run the new candidate in fresh directories. Exercise rejection in both directions for v1/v2 peers, endpoints and directories, including reset flags without modifying old data. Preserve the existing negative cases and add the actual Testnet profile. Any retained-data upgrade needs separate evidence.
+4. **Update the consumers in the same integration.** The [API](../../services/api/internal/platform/kaspad/client.go), [Socket](../../services/socket/kaspad/KaspadThread.py) and [bundle preflight](../../services/release-bundle/preflight.py) currently require revision 1. Bind each to the release's expected revision and reject the other. Preserve [#132](https://github.com/qaspa-org/qaspa/pull/132) identity checks after pruning. The [Rust indexer](../../services/indexer/rust/kaspad/src/manager.rs) shares RPC verification. Update its positive and negative fixtures. Never accept both versions indiscriminately.
+5. **Prove the change.** Keep empty vectors byte-identical. Mutating a signed byte must fail. Verify lengths, mass, fees and sweep at the admission boundary. Relay a nonempty transaction across three nodes, mine, observe acceptance and the exact bytes, restart, then restore and reindex from native history. Confirm API, Socket and Explorer agree with their respective contracts, including empty versus unavailable data. Reuse existing projections. Leave tokens, a VM and new CLI payload input out.
+6. **Refresh the PR evidence.** The [Mining recovery run](https://github.com/qaspa-org/qaspa/actions/runs/49172276040/job/151284111712) hit the old IBD timeout. [Wallet H4](https://github.com/qaspa-org/qaspa/actions/runs/49172276060/job/151265599101) could not run against that producer. Recheck the affected tests and the matching Mining → Wallet → Services chain on the integrated source. Record the exact profile and head. Deployment and archive failover still need operational evidence.
 
 ## 3. Monetary and mining rules
 
 The test-fund schedule stays unchanged. Check independent issuance against accepted rewards, fees and balances through maturity, spends and reorgs. Use solo software mining first. Physical ASIC evidence is optional for this first Testnet launch, and remains necessary for any hardware-support claim. Mainnet pool policy remains open.
 
-The owner-selected working Mainnet baseline and remaining review are recorded in [D07](DECISION_REGISTER.md#d07--monetary-parameters-and-all-reward-paths). Testnet emission remains unchanged. Use the [distribution comparison](#distribution-over-decades) to discuss the remaining parameters. This plan activates no monetary change.
+The owner-selected working Mainnet baseline and remaining review are recorded in [D07](DECISION_REGISTER.md#d07--monetary-parameters-and-all-reward-paths). The [six-month slow-start plan](execution/MAINNET_SLOW_START_PLAN.md) covers the reference calculation, accepted BlockDAG rewards, rounding, tests and effort. Use the [distribution comparison](#distribution-over-decades) to discuss the remaining parameters. This plan activates no monetary change.
 
 ## 4. Resources
 
@@ -39,7 +50,7 @@ Rehearse ML-DSA-87 per input before Mainnet. Test normal payments, reward spends
 
 Verify installed A-to-B updates with populated SQL, node and wallet data, rollback, exact monetary API values, Rust indexer identity and the browser path. Check the resulting bundle against the intended network, including after pruning. Keep a release rehearsal by an independent operator open until recorded. Distinguish the [earlier runbook exercise](https://github.com/qaspa-org/qaspa/pull/117) from this build.
 
-Join Mining H3 → Wallet H4 and supplement → Services H5 from matching source and artifacts. The earlier sibling workflow results establish component behavior. They cannot stand in for this combined run.
+The [merged #90 receipt](STATUS.md#testnet-evidence-from-pr-90) covers the recorded source. Repeat Mining H3 → Wallet H4 and supplement → Services H5 from matching source and artifacts when admission or release parameters change. Keep a separate record of public-profile exercises and any scenarios still restricted to the pilot.
 
 ## 7. Qualification and launch
 
