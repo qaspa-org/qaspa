@@ -176,7 +176,8 @@ test "$(cat "$here/../../source.txt")" = "$NEW_COMMIT"  # harness B was independ
 python3 - "$QASPA_HOME/bundle/release-manifest.json" "$here/../../release-manifest.json" <<'PY_IDENTITY'
 import json, sys
 old, new = (json.load(open(path)) for path in sys.argv[1:])
-assert old["source"]["commit"] != new["source"]["commit"]
+import os
+assert old["source"]["commit"] != new["source"]["commit"] or os.environ.get("PILOT_FRESH_ONLY")   # fresh: A is B
 assert (old["profile"]["genesis_hash"], old["profile"]["chain_id"]) == (new["profile"]["genesis_hash"], new["profile"]["chain_id"])
 # same schema: every db_schema field A declares is B's too; B may add fields A predates (supported_from, migration
 # metadata of upgrade plan 3.2) without changing the schema
