@@ -53,6 +53,20 @@
         </article>
     </section>
 
+    <section data-qa="doctor-section">
+        <h2>Diagnose</h2>
+        <p>
+            <button type="button" data-qa="diagnose">Diagnose</button>
+            <span data-qa="doctor-verdict" class="badge">-</span>
+            <span data-qa="doctor-message" class="muted">One verdict with the next action of every check
+                (qaspa-operator doctor, read-only, at most 15 s). A limited session sees fewer checks.</span>
+        </p>
+        <table class="settings doctor">
+            <thead><tr><th>Check</th><th>Status</th><th>What was seen</th><th>Next action</th></tr></thead>
+            <tbody data-qa="doctor-checks"></tbody>
+        </table>
+    </section>
+
     <section>
         <h2>Settings</h2>
         <p class="muted">
