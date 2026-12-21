@@ -120,7 +120,7 @@ impl PqRoot {
     /// Accepts exactly 24 lowercase English BIP39 words with a valid checksum, separated by any run of ASCII
     /// whitespace (leading and trailing whitespace ignored). Uppercase, other characters and 12-word phrases refuse.
     pub fn from_words(words: &str) -> Result<Self> {
-        let canonical = Zeroizing::new(canonical_words(words)?);
+        let canonical = canonical_words(words)?;
         let mnemonic = Mnemonic::new(canonical.as_str(), Language::English).map_err(|_| PqRootError::InvalidWords)?;
         Self::from_entropy(mnemonic.entropy())
     }
@@ -175,8 +175,9 @@ impl PqRootSession {
     }
 }
 
-fn canonical_words(words: &str) -> Result<String> {
-    let mut canonical = String::with_capacity(words.len());
+/// Built inside a zeroizing buffer from the first word on, so a refusal after 23 correct words wipes them too.
+fn canonical_words(words: &str) -> Result<Zeroizing<String>> {
+    let mut canonical = Zeroizing::new(String::with_capacity(words.len()));
     let mut count = 0;
     for word in words.split_ascii_whitespace() {
         if !word.bytes().all(|b| b.is_ascii_lowercase()) {
