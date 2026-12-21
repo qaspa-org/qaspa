@@ -13,11 +13,14 @@ miner_image="qaspa/miner-agent:$sha"
 
 saved=$(mktemp -d)
 cp .env kaspad.toml "$saved/"
-node_id=$(docker image inspect -f '{{.Id}}' "$node_image")
+# Keep the real node image under a second tag while the cases replace "$node_image": an untagged image may be
+# removed at once (containerd image store), so restoring by image id is not enough.
+keep="qaspa/kaspad:preflight-test-original"
+docker tag "$node_image" "$keep"
 restore_files() { cp "$saved/.env" "$saved/kaspad.toml" "$here/"; }
 restore_all() {
     restore_files
-    docker tag "$node_id" "$node_image"
+    docker tag "$keep" "$node_image" && docker rmi "$keep" >/dev/null
     rm -rf "$saved"
 }
 trap restore_all EXIT
@@ -78,10 +81,10 @@ fakes=()
 fake() { local id; id=$(docker build -q -t "$node_image" - <<<"$1"); fakes+=("$id"); }
 fake "$(printf 'FROM %s\nLABEL org.opencontainers.image.revision=%s\n' "$node_image" 0000000000000000000000000000000000000000)"
 expect_fail "image labelled with another revision" "is labelled revision"
-docker tag "$node_id" "$node_image"
+docker tag "$keep" "$node_image"
 fake "$(printf 'FROM %s AS other\nFROM %s\nCOPY --from=other /etc/os-release /app/kaspad\n' "$node_image" "$node_image")"
 expect_fail "kaspad not built from the commit" "does not embed commit"
-docker tag "$node_id" "$node_image"
+docker tag "$keep" "$node_image"
 docker rmi "${fakes[@]}" >/dev/null 2>&1 || true
 
 echo "TEST PASS: $passed negative cases"
