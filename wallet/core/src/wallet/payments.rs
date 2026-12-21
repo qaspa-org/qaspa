@@ -488,8 +488,15 @@ impl Wallet {
         self.pq_update(secret, |inventory| inventory.restore_root(words, &chain)).await
     }
 
-    /// Confirms the root from re-entered words and the user's custody statement; then it issues fresh addresses.
-    pub async fn pq_confirm_root(&self, secret: &Secret, words: &str, statement: &str) -> Result<()> {
+    /// Confirms the root from re-entered words and the user's custody statement and returns its resulting mode: a normal
+    /// root then issues fresh addresses, a recovery-mode one reuses its recovery addresses (tell the user before, see
+    /// `PaymentRoot::confirmation_acknowledges_reuse`).
+    pub async fn pq_confirm_root(
+        &self,
+        secret: &Secret,
+        words: &str,
+        statement: &str,
+    ) -> Result<crate::storage::payment_root::RootMode> {
         self.pq_update(secret, |inventory| inventory.confirm_root(words, statement, now_ms())).await
     }
 
@@ -963,6 +970,8 @@ impl Wallet {
         from: Option<&[(TransactionId, u32)]>,
     ) -> Result<PaymentOperation> {
         check_pq_destination(destination, self.pq_profile()?)?;
+        // before any balance answer, as in pq_send_all
+        self.pq_inventory(secret).await?.check_recovery_acknowledged()?;
         let to = destination.to_string();
         self.pq_check_new_intent(secret, &to, Some(amount), false, separate, |txid, chain| self.pq_read_operation_chain(txid, chain))
             .await?;
@@ -1019,6 +1028,9 @@ impl Wallet {
     /// splitting) or when an unresolved send-all to the same destination exists, unless `separate`.
     pub async fn pq_send_all(&self, secret: &Secret, destination: &Address, max_fee: u64, separate: bool) -> Result<PaymentOperation> {
         check_pq_destination(destination, self.pq_profile()?)?;
+        // before any balance or input-count answer: a recovered root pays only after the reuse acknowledgement (begin_sweep
+        // checks it again when the operation is recorded)
+        self.pq_inventory(secret).await?.check_recovery_acknowledged()?;
         let to = destination.to_string();
         self.pq_check_new_intent(secret, &to, None, true, separate, |txid, chain| self.pq_read_operation_chain(txid, chain)).await?;
         let balance = self.pq_balance(secret).await?;
@@ -2004,6 +2016,38 @@ mod tests {
             .await
             .unwrap();
         (wallet, secret)
+    }
+
+    /// Review of #165: the reuse acknowledgement is asked for before the node, the balance or the input count is
+    /// consulted. This wallet has no node: reaching any later step would panic instead of answering.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_recovered_root_asks_for_the_acknowledgement_before_anything_else() {
+        use crate::storage::interface::{CreateArgs, Interface};
+        use crate::storage::local::interface::LocalStore;
+        futures::executor::block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let secret = Secret::from("gate");
+            let store = LocalStore::at_folder(dir.path().to_str().unwrap());
+            let args = CreateArgs::new(Some("gate".into()), Some("gate".into()), EncryptionKind::XChaCha20Poly1305, None, false);
+            store.create(&secret, args).await.unwrap();
+            let wallet = Wallet::try_with_rpc(None, Arc::new(store), Some(params().net)).unwrap();
+            // public disposable test root
+            let root = kaspa_wallet_keys::pq_payment_derivation::PqRoot::from_entropy(&[0x5a; 32]).unwrap();
+            let words = root.words().unwrap();
+            wallet.pq_restore_root(&secret, &words).await.unwrap();
+            let to = Address::new(params().prefix(), kaspa_addresses::Version::PubKeyMLDSAHash, &[0x11; 32]);
+            for err in [
+                wallet.pq_send(&secret, &to, 100, 1000, false, None).await.expect_err("send"),
+                wallet.pq_send_all(&secret, &to, 1000, false).await.expect_err("send-all"),
+            ] {
+                assert!(err.to_string().contains("pq root confirm"), "{err}");
+            }
+            assert!(wallet.pq_inventory(&secret).await.unwrap().operations().is_empty(), "nothing recorded");
+            let mode = wallet.pq_confirm_root(&secret, &words, "reuse acknowledged").await.unwrap();
+            assert_eq!(mode, crate::storage::payment_root::RootMode::Recovery);
+            wallet.pq_inventory(&secret).await.unwrap().check_recovery_acknowledged().expect("acknowledged");
+        });
     }
 
     #[test]

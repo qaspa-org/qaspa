@@ -641,6 +641,14 @@ impl PaymentKeyInventory {
         self.root.as_ref().is_some_and(|root| root.mode == RootMode::Recovery && root.coverage.is_some())
     }
 
+    /// Refuses a new payment from a recovery-mode root whose reuse is not acknowledged yet; every other wallet passes.
+    pub fn check_recovery_acknowledged(&self) -> Result<()> {
+        match &self.root {
+            Some(root) if root.mode == RootMode::Recovery && !self.recovery_ready() => Err(self.exhausted(KeyRole::Change)),
+            _ => Ok(()),
+        }
+    }
+
     /// The retained key of the recovery slot designated for `role` (0 receive, 1 change, 2 payout).
     fn recovery_key(&self, role: KeyRole) -> Result<usize> {
         use kaspa_wallet_keys::pq_payment_derivation::*;
@@ -740,9 +748,11 @@ impl PaymentKeyInventory {
         self.set_root(PaymentRoot::new(root, &context, RootMode::Normal))
     }
 
-    /// The user re-entered the recovery words and stated where they are kept: the root becomes covered and issues
-    /// fresh slots. Words of another root, a recovery-mode root or an empty statement refuse without changes.
-    pub(crate) fn confirm_root(&mut self, words: &str, statement: &str, now_ms: u64) -> Result<()> {
+    /// The user re-entered the recovery words and stated where they are kept. A normal root becomes covered and issues
+    /// fresh slots; for a recovery-mode or exhausted root ([`PaymentRoot::confirmation_acknowledges_reuse`]) it
+    /// acknowledges reusing the recovery addresses. Returns the resulting mode. Words of another root or an empty
+    /// statement refuse without changes.
+    pub(crate) fn confirm_root(&mut self, words: &str, statement: &str, now_ms: u64) -> Result<RootMode> {
         if statement.trim().is_empty() {
             return Err(Error::custom("a custody statement is required"));
         }
@@ -756,10 +766,7 @@ impl PaymentKeyInventory {
         }
         // a covered normal root with every ordinary slot issued continues the same way (A6.3): it enters recovery mode,
         // keeps every known key and operation, retains its recovery slots and reuses them after this acknowledgement
-        let exhausted = root.mode == RootMode::Normal
-            && root.coverage.is_some()
-            && root.next_slot >= kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_SLOT_COUNT;
-        if exhausted {
+        if root.is_exhausted() {
             root.mode = RootMode::Recovery;
             root.coverage = None;
             self.materialize_root_range()?;
@@ -769,7 +776,7 @@ impl PaymentKeyInventory {
             root.coverage =
                 Some(RootCoverage { confirmed_at_ms: now_ms, custody: Custody { statement: statement.to_string(), at_ms: now_ms } });
         }
-        Ok(())
+        Ok(root.mode)
     }
 
     /// After restoring from a backup: every key the backup lists as fresh may have been handed out after the backup
@@ -1905,11 +1912,8 @@ impl PaymentKeyInventory {
     pub fn begin_sweep(&mut self, id: &str, chain: &[u8; 32], destination: &str, total: u64, max_fee: u64) -> Result<()> {
         self.ensure_chain(chain)?;
         // a new payment from a recovered root, send-all included, follows the explicit reuse acknowledgement (A6.3)
-        if !self.operations.iter().any(|o| o.id == id)
-            && self.root.as_ref().is_some_and(|root| root.mode == RootMode::Recovery)
-            && !self.recovery_ready()
-        {
-            return Err(self.exhausted(KeyRole::Change));
+        if !self.operations.iter().any(|o| o.id == id) {
+            self.check_recovery_acknowledged()?;
         }
         match self.operations.iter().find(|o| o.id == id) {
             Some(op)
