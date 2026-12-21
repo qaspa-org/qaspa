@@ -656,11 +656,29 @@ jobs:
           verified="$RUNNER_TEMP/verified-bundle"
           verify_bundle "$NEW_BUNDLE_TAR" "$verified" "$NEW_SEAL" "$NEW_COMMIT"
           verify_bundle "$QASPA_BUNDLE_TAR" "$RUNNER_TEMP/verified-predecessor" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"
+          # Admission contract 2 (PR 93) refuses contract-1 node directories, so an installed update from a predecessor
+          # of another contract is unsupported: the candidate is then qualified by a fresh pilot of its own consistent
+          # binaries and the A-to-B update is NOT_RUN. Read from the verified trees; manifests before the field serve 1.
+          contract() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["profile"].get("admission_contract", 1))' "$1/release-manifest.json"; }
+          old_contract="$(contract "$RUNNER_TEMP/verified-predecessor")" new_contract="$(contract "$verified")"
+          echo "predecessor admission contract $old_contract, candidate $new_contract"
+          PILOT_FRESH_ONLY=""
+          [ "$old_contract" = "$new_contract" ] || export PILOT_FRESH_ONLY=1
+          title="Installed A to B pilot: PASS (commit \`$QASPA_EXPECT_COMMIT\` -> \`$NEW_COMMIT\`)"
+          if [ -n "$PILOT_FRESH_ONLY" ]; then
+            # the predecessor stays verified above; the pilot runs the candidate alone (A is B, PILOT_FRESH_ONLY)
+            title="Fresh pilot of the candidate: PASS (\`$NEW_COMMIT\`); installed A to B: NOT_RUN (admission contract $old_contract -> $new_contract)"
+            export QASPA_BUNDLE_TAR="$NEW_BUNDLE_TAR" QASPA_EXPECT_COMMIT="$NEW_COMMIT" QASPA_EXPECT_SEAL="$NEW_SEAL"
+          fi
           bash "$verified/services/release-bundle/pilot_rehearse.sh" 2>&1 | tee "$RUNNER_TEMP/pilot-rehearsal.log"
-          grep -Fx '== PILOT_INSTALLED_UPDATE_PASS' "$RUNNER_TEMP/pilot-rehearsal.log"
+          if [ -n "$PILOT_FRESH_ONLY" ]; then
+            grep -F '== PILOT_INSTALLED_UPDATE=NOT_RUN' "$RUNNER_TEMP/pilot-rehearsal.log"
+          else
+            grep -Fx '== PILOT_INSTALLED_UPDATE_PASS' "$RUNNER_TEMP/pilot-rehearsal.log"
+          fi
           grep -Fx '== PILOT REHEARSAL PASS' "$RUNNER_TEMP/pilot-rehearsal.log"
           {
-            echo "### Installed A to B pilot: PASS (commit \`$QASPA_EXPECT_COMMIT\` -> \`$NEW_COMMIT\`)"
+            echo "### $title"
             echo '```'
             cat "$EVIDENCE_DIR/steps.tsv"
             cat "$EVIDENCE_DIR/pilot-measurements.json"
