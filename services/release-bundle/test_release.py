@@ -324,7 +324,7 @@ class VerifyTest(Fixture):
         self.rejects("compiled storage report differs from source owners", repo=self.repo)
 
     def test_wallet_reader_covers_writer_and_pq_range(self):
-        self.edit_report("wallet_format", lambda r: r["format"].update(pq_payload_read_min=4))
+        self.edit_report("wallet_format", lambda r: r["format"].update(pq_payload_read_min=r["format"]["payload_write"] + 1))
         self.rejects("compiled wallet reader cannot read its PQ writer")
 
     def test_node_db_and_directory_reports_are_not_interchangeable(self):
