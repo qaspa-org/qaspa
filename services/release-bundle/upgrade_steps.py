@@ -267,6 +267,8 @@ def swap_back(service, database, op, prev_oid, properties):
             raise Refused(f"{database} has oid {live_oid}, not the oid {properties['oid']} recorded before the migration; "
                           "nothing renamed")
         execute(service, "ALTER DATABASE %I RENAME TO %I", database, failed)
+        oid = database_oid(service, failed)
+        execute(service, "COMMENT ON DATABASE %I IS %L", failed, f"qaspa-upgrade {op} migrated {database} oid {oid}")
         execute(service, "ALTER DATABASE %I RENAME TO %I", copy_name(database, op, "prev"), database)
         execute(service, "ALTER DATABASE %I ALLOW_CONNECTIONS true", database)
         execute(service, "REVOKE ALL ON DATABASE %I FROM PUBLIC", database)
@@ -297,7 +299,9 @@ def drop_copy(service, database, op, kind, s0_live_oid, before_migration=False, 
     """Plan 4.11: drops <database>__<kind>_<op> only if its name, oid and comment are this operation's. Never FORCE.
     `copy_oid` is the oid the journal recorded for the copy: given, any other oid refuses. `before_migration` admits a
     __prev_ copy without its comment (S3 interrupted before COMMENT) only when that recorded oid proves it is the
-    copy; without one it is kept for inspection, since an unmarked database of that name may predate the operation."""
+    copy; without one it is kept for inspection, since an unmarked database of that name may predate the operation.
+    __failed_<op> is the database that was live in S0, migrated and swapped out: its oid must be the S0 oid, and not
+    the live one."""
     if kind not in ("prev", "failed"):
         raise Refused(f"no {kind} copy is ever dropped")
     name = copy_name(database, op, kind)
@@ -305,8 +309,10 @@ def drop_copy(service, database, op, kind, s0_live_oid, before_migration=False, 
     if not rows:
         return "absent"
     oid, comment = rows[0]
-    if oid in (s0_live_oid, database_oid(service, database)):
+    if oid == database_oid(service, database) or (kind == "prev" and oid == s0_live_oid):
         raise Refused(f"{name} has the oid of the live database; not dropped")
+    if kind == "failed" and oid != s0_live_oid:
+        raise Refused(f"{name} is not the database that was live when operation {op} began; not dropped")
     if copy_oid is not None and oid != copy_oid:
         raise Refused(f"{name} has oid {oid}, not the copy {copy_oid} the journal recorded; not dropped")
     if not (comment and comment.startswith(f"qaspa-upgrade {op} ")):

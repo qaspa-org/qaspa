@@ -87,7 +87,8 @@ class Rules(unittest.TestCase):
         self.assertEqual(upgrade.names_check("q" * 29, [])["status"], "ok")
         self.assertIn("at most 29", upgrade.names_check("q" * 30, [])["message"])
         self.assertIn("at most 29", upgrade.names_check("ü" * 15, [])["message"])   # bytes, not characters
-        self.assertIn("--cleanup", upgrade.names_check("qaspa", ["qaspa__prev_x"])["message"])
+        self.assertIn("upgrades/x/tool/upgrade.py cleanup --home $QASPA_HOME x",
+                      upgrade.names_check("qaspa", ["qaspa__prev_x"])["message"])
 
     def test_space_terms_add_up_on_a_shared_file_system(self):
         apart = {"T": (1, 40 * GB, 100 * GB), "W": (2, 30 * GB, 100 * GB), "K": (3, 20 * GB, 100 * GB)}

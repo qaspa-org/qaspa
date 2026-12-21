@@ -1,5 +1,6 @@
-"""upgrade.py apply and recover (upgrade_run.py): S1-S7 on a real database, real directories and a real lock holder,
-with the Services and the node replaced by FakeHost; and the kill matrix of plan 8.2 over every journal point."""
+"""upgrade.py apply, recover, rollback and cleanup (upgrade_run.py): S1-S7 on a real database, real directories and a
+real lock holder, with the Services and the node replaced by FakeHost; the kill matrix of plan 8.2 over every journal
+point; the rollback window of plan 4.3 and the DROP guard of plan 4.11."""
 import ctypes.util
 import fcntl
 import hashlib
@@ -9,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -61,15 +63,15 @@ class FakeHost:
     def service_states(self):
         return {s: "stopped" for s in ("indexer", "api", "socket", "explorer")}
 
-    def pilot(self, command, op=None, log=None):
-        self.log(call=command, op=op)
+    def pilot(self, command, op=None, log=None, env=None):
+        self.log(call=command, op=op, catchup=(env or {}).get("PILOT_CATCHUP_SECONDS"))
         return int(os.environ.get(f"FAKE_{command.upper()}_RC", "0"))
 
     def block_daa(self, block):
         return int(os.environ.get("FAKE_PRUNING_DAA", "0")) if block == "pruning" else 5_000_000
 
     def dag(self):
-        return 5_000_100, "pruning"
+        return int(os.environ.get("FAKE_VIRTUAL_DAA", "5000100")), "pruning"
 
 
 DRIVER = (
@@ -80,7 +82,7 @@ DRIVER = (
     "st.offline_venv = lambda path, *a: (path.mkdir(), (path / 'which').write_text('B'))\n"
     "upgrade.space_check = lambda *a: {'status': 'ok', 'message': ''}\n"
     "st.WATCH_FLOOR_BYTES = st.WATCH_FLOOR_SHARE = 0\n"
-    "sys.exit(upgrade.main([sys.argv[1], '--home', sys.argv[2], sys.argv[3]]))\n")
+    "sys.exit(upgrade.main([sys.argv[1], '--home', sys.argv[2], *sys.argv[3:]]))\n")
 
 
 def seal(text):
@@ -169,8 +171,9 @@ class ApplyAndRecover(unittest.TestCase):
         except (OSError, ValueError, st.Refused):
             pass
 
-    def run_tool(self, command, **env):
-        return subprocess.run([sys.executable, "-B", "-c", DRIVER, command, str(self.home), OP], cwd=self.directory / "tool",
+    def run_tool(self, command, *options, **env):
+        return subprocess.run([sys.executable, "-B", "-c", DRIVER, command, str(self.home), *options, OP],
+                              cwd=self.directory / "tool",
                               capture_output=True, text=True, timeout=300,
                               env={**os.environ, "TEST_DIR": str(HERE), **env})
 
@@ -228,6 +231,10 @@ class ApplyAndRecover(unittest.TestCase):
         self.assertEqual(self.calls()[1]["op"], OP)
         self.assertTrue(self.lock_free())
         self.assertTrue((self.directory / "fingerprint-S2.json").exists() and (self.directory / "fingerprint-S4.json").exists())
+        state = self.state()
+        self.assertGreater(state["catchup_rate"], 0)
+        self.assertLessEqual(state["window_end"], state["done_at"] + 24 * 3600)
+        self.assertIn("rollback possible until", r.stdout)
 
     def test_apply_and_recover_wait_for_another_upgrade_command(self):
         lock = open(self.home / "upgrades/.lock", "a")   # a prepare (or another command) in flight
@@ -361,6 +368,195 @@ class ApplyAndRecover(unittest.TestCase):
         self.assertEqual(self.state()["state"], "RESTORED_STOPPED", r.stdout + r.stderr)
         self.assertIn("RESTORED_STOPPED", (self.directory / "RECOVERY.txt").read_text())
         self.assertEqual([c["call"] for c in self.calls()][-2:], ["start", "stop"])
+
+    # --- rollback after DONE and cleanup (PR-5) ---------------------------------------------------------------------
+
+    def done(self, **changes):
+        r = self.run_tool("apply")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with pgconn.Connection(self.url) as conn:   # the candidate's indexer writes after S6
+            conn.query("INSERT INTO outputs SELECT g, g FROM generate_series(301, 350) g")
+        if changes:
+            record = self.state()
+            for key, value in changes.items():
+                if value is None:
+                    record.pop(key, None)
+                else:
+                    record[key] = value
+            (self.directory / "state.json").write_text(json.dumps(record))
+
+    def assert_still_done(self, r, reason):
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn(reason, r.stderr)
+        self.assertEqual(self.state()["state"], "DONE")
+        self.assertTrue(self.lock_free())
+        self.assertEqual(st.seal_of(self.home / "bundle"), self.to_seal)
+        with pgconn.Connection(self.url, dbname="postgres") as service:
+            self.assertEqual(st.database_oid(service, DB), self.live_oid)   # nothing renamed
+
+    def test_rollback_after_done_returns_and_cleanup_removes_the_migrated_database(self):
+        self.done()
+        r = self.run_tool("rollback")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.state()["state"], "RESTORED")
+        self.assert_previous_release(migrated=True)   # the S2 fingerprint: the candidate's rows are gone
+        self.assertEqual([c["call"] for c in self.calls()][-3:], ["stop", "start", "status"])
+        self.assertEqual(self.calls()[-2]["bundle"], self.from_seal)
+        h = self.home
+        self.assertTrue((h / f"bundle.failed-{OP}").is_dir() and (h / f"explorer.failed-{OP}").is_dir())
+        r = self.run_tool("cleanup")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for name in (f"bundle.failed-{OP}", f"bundle.failed-{OP}.installed", f"explorer.failed-{OP}",
+                     f"venv-indexer.failed-{OP}", f"venv-socket.failed-{OP}", f"upgrades/{OP}/wheels"):
+            self.assertFalse((h / name).exists(), name)
+        with pgconn.Connection(self.url, dbname="postgres") as service:
+            self.assertIsNone(st.database_oid(service, st.copy_name(DB, OP, "failed")))
+        self.assertEqual(st.seal_of(h / "bundle"), self.from_seal)
+        self.assertEqual(self.run_tool("cleanup").returncode, 0)   # idempotent
+
+    def test_rollback_refuses_outside_the_window_before_anything_changes(self):
+        self.done(done_at=time.time() - 25 * 3600)
+        self.assert_still_done(self.run_tool("rollback"), "window is closed")
+        self.setUp()
+        self.done()
+        self.assert_still_done(self.run_tool("rollback", FAKE_PRUNING_DAA="4999000"), "only the forward path remains")
+        os.rename(self.home / f"explorer.prev-{OP}", self.home / "explorer.aside")
+        self.assert_still_done(self.run_tool("rollback"), "files are not in place")
+        os.rename(self.home / "explorer.aside", self.home / f"explorer.prev-{OP}")
+        with pgconn.Connection(self.url) as reader:   # an external reader on the database: refused after the stop
+            reader.query("SET application_name = 'admin'")
+            r = self.run_tool("rollback")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("stop those readers", r.stderr)
+        self.assertEqual(self.state()["state"], "ROLLBACK")
+        self.assertFalse(self.lock_free())
+        r = self.run_tool("recover")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assert_previous_release(migrated=True)
+
+    def test_rollback_checks_the_catch_up_time(self):
+        self.done(catchup_rate=None)
+        self.assert_still_done(self.run_tool("rollback"), "--catchup-seconds")
+        self.setUp()
+        self.done(catchup_rate=0.01)   # 100 DAA behind at 0.01 DAA/s: 10000 s > 1800 s
+        self.assert_still_done(self.run_tool("rollback"), "about 10000 s to catch up")
+        self.assert_still_done(self.run_tool("rollback", "--catchup-seconds", "600000"), "only the forward path")
+        with (self.home / "pilot.env").open("a") as f:
+            f.write("PILOT_CATCHUP_SECONDS=1800\n")
+        self.assert_still_done(self.run_tool("rollback", "--catchup-seconds", "20000"), "change it there")
+        (self.home / "pilot.env").write_text((self.home / "pilot.env").read_text().replace("PILOT_CATCHUP_SECONDS=1800\n", ""))
+        r = self.run_tool("rollback", "--catchup-seconds", "20000")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.state()["state"], "RESTORED")
+        self.assertEqual((self.calls()[-2]["call"], self.calls()[-2]["catchup"]), ("start", "20000"))
+
+    def test_a_killed_rollback_is_finished_by_recover(self):
+        for point in ("rollback:intent", "return:intent", "return:done"):
+            with self.subTest(point=point):
+                if point != "rollback:intent":
+                    self.setUp()
+                self.done()
+                killed = self.run_tool("rollback", QASPA_UPGRADE_KILL_AT=point)
+                self.assertEqual(killed.returncode, -9, killed.stdout + killed.stderr)
+                self.assertEqual(self.state()["state"], "ROLLBACK")
+                self.assertFalse(self.lock_free(), "the holder outlives the killed tool")
+                r = self.run_tool("recover")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(self.state()["state"], "RESTORED")
+                self.assert_previous_release(migrated=True)
+                self.release_holder()
+
+    def test_a_killed_rollback_outside_the_window_stays_done(self):
+        self.done()
+        self.assertEqual(self.run_tool("rollback", QASPA_UPGRADE_KILL_AT="rollback:intent").returncode, -9)
+        self.assert_still_done(self.run_tool("recover", FAKE_PRUNING_DAA="4999000"), "stays DONE")
+
+    def test_cleanup_after_done_waits_for_the_window_or_a_confirmation(self):
+        self.done()
+        old, new = self.home / "backups/old.dump", self.home / "backups/new.dump"
+        old.parent.mkdir()
+        old.write_text("x")
+        os.utime(old, (time.time() - 31 * 86400,) * 2)
+        record = self.state()
+        record["dump"] = {"path": str(old)}
+        (self.directory / "state.json").write_text(json.dumps(record))
+        r = self.run_tool("cleanup")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("window is open", r.stderr)
+        self.assertTrue(old.exists())
+        r = self.run_tool("cleanup", "--no-rollback")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("no longer possible", r.stdout)
+        h = self.home
+        for name in (f"bundle.prev-{OP}", f"bundle.prev-{OP}.installed", f"explorer.prev-{OP}",
+                     f"venv-indexer.prev-{OP}", f"venv-socket.prev-{OP}", str(old)):
+            self.assertFalse((h / name).exists(), name)
+        with pgconn.Connection(self.url, dbname="postgres") as service:
+            self.assertIsNone(st.database_oid(service, st.copy_name(DB, OP, "prev")))
+            self.assertEqual(st.database_oid(service, DB), self.live_oid)
+        with pgconn.Connection(self.url) as conn:
+            self.assertEqual(st.table_columns(conn)["outputs"], ["id", "amount", "spent"])
+        self.assertEqual(st.seal_of(h / "bundle"), self.to_seal)
+        self.assert_still_done(self.run_tool("rollback"), "cleaned up")
+        new.write_text("x")   # a recent dump is kept
+        record = self.state()
+        record["dump"] = {"path": str(new)}
+        (self.directory / "state.json").write_text(json.dumps(record))
+        r = self.run_tool("cleanup")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(new.exists())
+        self.assertIn("is kept until", r.stdout)
+
+    def test_cleanup_and_rollback_exclude_each_other(self):
+        self.done()
+        lock = os.open(self.home / "pilot.lock", os.O_WRONLY | os.O_CREAT)
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)   # a cleanup (or pilot.sh) in flight
+        try:
+            r = self.run_tool("rollback")
+        finally:
+            os.close(lock)
+        self.assert_still_done(r, "another pilot.sh holds the instance lock")
+        killed = self.run_tool("rollback", QASPA_UPGRADE_KILL_AT="rollback:intent")
+        self.assertEqual(killed.returncode, -9, killed.stdout + killed.stderr)
+        r = self.run_tool("cleanup", "--no-rollback")   # the killed rollback's holder keeps cleanup out
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("pilot.lock is held", r.stderr)
+        self.assertEqual(self.state()["state"], "ROLLBACK")
+        self.assertTrue((self.home / f"bundle.prev-{OP}").is_dir())
+        self.assertEqual(self.run_tool("recover").returncode, 0)
+        self.assert_previous_release(migrated=True)
+        for _ in range(3):   # both at once: one of them, never a mix
+            self.setUp()
+            self.done()
+            env = {**os.environ, "TEST_DIR": str(HERE)}
+            run = lambda *a: subprocess.Popen([sys.executable, "-B", "-c", DRIVER, a[0], str(self.home), *a[1:], OP],
+                                              cwd=self.directory / "tool", env=env, text=True,
+                                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            cleaning, rolling = run("cleanup", "--no-rollback"), run("rollback")
+            (c_out, c_err), (r_out, r_err) = cleaning.communicate(timeout=300), rolling.communicate(timeout=300)
+            record = self.state()
+            if record["state"] == "RESTORED":
+                self.assertEqual(rolling.returncode, 0, r_out + r_err)
+                if cleaning.returncode == 0:   # cleanup came after the rollback: the failed copy is gone too
+                    self.assertTrue(record.get("cleaned"))
+                    self.assertEqual(st.seal_of(self.home / "bundle"), self.from_seal)
+                else:
+                    self.assert_previous_release(migrated=True)
+            else:
+                self.assertEqual((record["state"], rolling.returncode), ("DONE", 2), r_out + r_err)
+                self.assertEqual(cleaning.returncode, 0, c_out + c_err)
+                self.assertTrue(record.get("cleaned"))
+                self.assertEqual(st.seal_of(self.home / "bundle"), self.to_seal)
+                with pgconn.Connection(self.url, dbname="postgres") as service:
+                    self.assertEqual(st.database_oid(service, DB), self.live_oid)
+                    self.assertIsNone(st.database_oid(service, st.copy_name(DB, OP, "prev")))
+            self.assertTrue(self.lock_free())
+
+    def test_cleanup_refuses_an_unfinished_operation(self):
+        r = self.run_tool("cleanup")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("run recover", r.stderr)
+        self.assertTrue((self.home / "bundle.next").exists())
 
 
 @unittest.skipUnless(LINUX, "Linux /proc required")

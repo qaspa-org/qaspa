@@ -278,8 +278,13 @@ class Database(unittest.TestCase):
                          [("false",)])
         with self.assertRaisesRegex(pgconn.Refused, "not currently accepting connections"):
             pgconn.Connection(self.url, dbname=failed)
-        # another database under the failed name (the original removed): refused, its datallowconn untouched
-        self.service.query(f'DROP DATABASE "{failed}"')
+        self.assertTrue(self.service.query("SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = $1",
+                                           (failed,))[0][0].startswith(f"qaspa-upgrade {OP} migrated "))
+        with self.assertRaisesRegex(steps.Refused, "not the database that was live"):
+            steps.drop_copy(self.service, self.DB, OP, "failed", prev_oid)
+        self.assertEqual(steps.drop_copy(self.service, self.DB, OP, "failed", recorded["oid"]), "dropped")
+        self.assertIsNone(steps.database_oid(self.service, failed))
+        # another database under the failed name (the original dropped above): refused, its datallowconn untouched
         self.service.query(f'CREATE DATABASE "{failed}"')
         self.addCleanup(self.service.query, f'DROP DATABASE IF EXISTS "{failed}"')
         with self.assertRaisesRegex(steps.Refused, "not the migrated database"):
