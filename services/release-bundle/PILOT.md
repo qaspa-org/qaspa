@@ -326,7 +326,7 @@ never run an older bundle against a newer schema: a schema downgrade is unsuppor
 
 **Upgrade across a schema change: the check.** A candidate with a newer `db_schema.version` cannot use the update
 above. It needs the upgrade (docs/product/execution/SERVICES_UPGRADE_TECH_PLAN.md) in three steps: `check`, `prepare`,
-`apply`. Rollback after DONE (`--rollback`) and removal of the kept copies (`--cleanup`) are not available yet. The
+`apply`; then `rollback` or `cleanup` (below). The
 first step, `upgrade.py check`, judges every condition the upgrade checks before it stops anything (plan §4.1 S0),
 and it changes nothing. Run it ahead of a maintenance window, as the services user. It verifies the candidate with the
 installed bundle's `verify_bundle` and runs the candidate's own `upgrade.py` from that verified extraction, then
@@ -448,6 +448,9 @@ external readers first; they must return to binaries for the previous schema.
 - A database is dropped only under its exact name, with this operation's mark and the expected oid (plan §4.11), never
   with `FORCE`.
 - The next `upgrade.py check` refuses while a `__prev_` copy is left.
+- `rollback` and `cleanup` exclude each other through `pilot.lock`, as does any `pilot.sh`. Each takes it before
+  reading the journal. `cleanup` refuses while it is held, including by the holder of a rollback cut short;
+  `recover` first.
 
 <!-- step: upgrade-rollback -->
 ```bash

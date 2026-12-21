@@ -2,6 +2,7 @@
 real lock holder, with the Services and the node replaced by FakeHost; the kill matrix of plan 8.2 over every journal
 point; the rollback window of plan 4.3 and the DROP guard of plan 4.11."""
 import ctypes.util
+import fcntl
 import hashlib
 import json
 import os
@@ -425,6 +426,51 @@ class ApplyAndRecover(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(new.exists())
         self.assertIn("is kept until", r.stdout)
+
+    def test_cleanup_and_rollback_exclude_each_other(self):
+        self.done()
+        lock = os.open(self.home / "pilot.lock", os.O_WRONLY | os.O_CREAT)
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)   # a cleanup (or pilot.sh) in flight
+        try:
+            r = self.run_tool("rollback")
+        finally:
+            os.close(lock)
+        self.assert_still_done(r, "another pilot.sh holds the instance lock")
+        killed = self.run_tool("rollback", QASPA_UPGRADE_KILL_AT="rollback:intent")
+        self.assertEqual(killed.returncode, -9, killed.stdout + killed.stderr)
+        r = self.run_tool("cleanup", "--no-rollback")   # the killed rollback's holder keeps cleanup out
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("pilot.lock is held", r.stderr)
+        self.assertEqual(self.state()["state"], "ROLLBACK")
+        self.assertTrue((self.home / f"bundle.prev-{OP}").is_dir())
+        self.assertEqual(self.run_tool("recover").returncode, 0)
+        self.assert_previous_release(migrated=True)
+        for _ in range(3):   # both at once: one of them, never a mix
+            self.setUp()
+            self.done()
+            env = {**os.environ, "TEST_DIR": str(HERE)}
+            run = lambda *a: subprocess.Popen([sys.executable, "-B", "-c", DRIVER, a[0], str(self.home), *a[1:], OP],
+                                              cwd=self.directory / "tool", env=env, text=True,
+                                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            cleaning, rolling = run("cleanup", "--no-rollback"), run("rollback")
+            (c_out, c_err), (r_out, r_err) = cleaning.communicate(timeout=300), rolling.communicate(timeout=300)
+            record = self.state()
+            if record["state"] == "RESTORED":
+                self.assertEqual(rolling.returncode, 0, r_out + r_err)
+                if cleaning.returncode == 0:   # cleanup came after the rollback: the failed copy is gone too
+                    self.assertTrue(record.get("cleaned"))
+                    self.assertEqual(st.seal_of(self.home / "bundle"), self.from_seal)
+                else:
+                    self.assert_previous_release(migrated=True)
+            else:
+                self.assertEqual((record["state"], rolling.returncode), ("DONE", 2), r_out + r_err)
+                self.assertEqual(cleaning.returncode, 0, c_out + c_err)
+                self.assertTrue(record.get("cleaned"))
+                self.assertEqual(st.seal_of(self.home / "bundle"), self.to_seal)
+                with pgconn.Connection(self.url, dbname="postgres") as service:
+                    self.assertEqual(st.database_oid(service, DB), self.live_oid)
+                    self.assertIsNone(st.database_oid(service, st.copy_name(DB, OP, "prev")))
+            self.assertTrue(self.lock_free())
 
     def test_cleanup_refuses_an_unfinished_operation(self):
         r = self.run_tool("cleanup")
