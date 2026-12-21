@@ -28,7 +28,7 @@ REPO = HERE.parents[1]
 BUILD, VERIFY = HERE / "build-node-role.py", HERE / "verify-node-role.sh"
 PROFILE_SOURCES = ("testing/fixtures/pq_genesis_reference.py", "consensus/core/src/config/genesis.rs",
                    "consensus/core/src/config/params.rs", "kaspad/src/daemon.rs", "kaspad/src/args.rs")
-COPIED = ("Cargo.lock", "consensus/src/consensus/factory.rs", "crypto/muhash/src/lib.rs") + PROFILE_SOURCES
+COPIED = ("Cargo.lock", "consensus/src/consensus/factory.rs", "consensus/core/src/constants.rs", "crypto/muhash/src/lib.rs") + PROFILE_SOURCES
 SYNTHETIC = {
     "operator/cockpit/qaspa/index.html": "<!doctype html><title>qaspa</title>\n",
     "operator/cockpit/qaspa/manifest.json": '{"version": 0}\n',

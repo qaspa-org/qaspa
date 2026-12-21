@@ -29,7 +29,7 @@ TARGET, PLATFORM = "x86_64-unknown-linux-gnu", {"os": "linux", "arch": "x86_64"}
 PROFILE_SOURCES = ("testing/fixtures/pq_genesis_reference.py", "consensus/core/src/config/genesis.rs",
                    "consensus/core/src/config/params.rs", "kaspad/src/daemon.rs", "kaspad/src/args.rs")
 FACTORY = "consensus/src/consensus/factory.rs"
-SOURCE_INPUTS = ("Cargo.lock",) + PROFILE_SOURCES + (FACTORY,)
+SOURCE_INPUTS = ("Cargo.lock",) + PROFILE_SOURCES + (FACTORY, "consensus/core/src/constants.rs")   # constants: admission contract
 BINARIES = ("kaspad", "kaspa-cli", "qaspa-operator", "stratum-bridge")
 CARGO = "cargo build --release --locked -p kaspad -p kaspa-cli -p qaspa-operator -p kaspa-stratum-bridge " \
         "--bin kaspad --bin kaspa-cli --bin qaspa-operator --bin stratum-bridge"
