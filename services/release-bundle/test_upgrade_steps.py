@@ -270,6 +270,13 @@ class Database(unittest.TestCase):
             steps.drop_copy(self.service, self.DB, OP, "failed", prev_oid)
         self.assertEqual(steps.drop_copy(self.service, self.DB, OP, "failed", recorded["oid"]), "dropped")
         self.assertIsNone(steps.database_oid(self.service, failed))
+        # another database under the failed name (the original dropped above): refused, its datallowconn untouched
+        self.service.query(f'CREATE DATABASE "{failed}"')
+        self.addCleanup(self.service.query, f'DROP DATABASE IF EXISTS "{failed}"')
+        with self.assertRaisesRegex(steps.Refused, "not the migrated database"):
+            steps.swap_back(self.service, self.DB, OP, prev_oid, recorded)
+        self.assertEqual(self.service.query("SELECT datallowconn::text FROM pg_database WHERE datname = $1", (failed,)),
+                         [("true",)])
 
     def test_drop_refuses_anything_but_this_operations_copy(self):
         live_oid = steps.database_oid(self.service, self.DB)
