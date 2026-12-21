@@ -592,6 +592,13 @@ impl PaymentKeyInventory {
         if operation.is_empty() {
             return Err(Error::custom("an operation id is required"));
         }
+        // an acknowledged recovery's payout is always the designated recovery payout (slot 2); a payout key configured
+        // before (e.g. kept in a backup) stays owned and watched, but is not what `pq payout` hands out any more
+        if role == KeyRole::Payout && self.recovery_ready() {
+            let index = self.recovery_key(role)?;
+            self.keys[index].reconstruct()?;
+            return Ok(&self.keys[index]);
+        }
         let held = KeyState::Allocated(operation.to_string());
         let index = match self.keys.iter().position(|k| k.role == role && k.state == held) {
             Some(index) => index,
@@ -670,7 +677,7 @@ impl PaymentKeyInventory {
         if slot >= kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_SLOT_COUNT {
             return Err(Error::custom(format!(
                 "every ordinary slot of this wallet's root has been issued (slots {}..{}); existing keys and funds stay \
-                 spendable, and the reusable recovery slots are the supported continuation",
+                 spendable: `pq root confirm` continues with the reusable recovery addresses",
                 kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_FIRST_FRESH_SLOT,
                 kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_SLOT_COUNT - 1
             )));
@@ -701,6 +708,11 @@ impl PaymentKeyInventory {
             }
         }
         Ok(missing.len())
+    }
+
+    /// [`Self::materialize_root_range`] for a recovery-mode root; nothing for any other inventory.
+    pub(crate) fn materialize_root_range_if_recovery(&mut self) -> Result<usize> {
+        if self.root.as_ref().is_some_and(|root| root.mode == RootMode::Recovery) { self.materialize_root_range() } else { Ok(0) }
     }
 
     /// Words-only recovery into an empty wallet: the root in recovery mode, its whole range retained (no slot fresh).
@@ -742,6 +754,17 @@ impl PaymentKeyInventory {
         if !root.matches(&entered) {
             return Err(Error::custom("the entered words are not this wallet's root; nothing changed"));
         }
+        // a covered normal root with every ordinary slot issued continues the same way (A6.3): it enters recovery mode,
+        // keeps every known key and operation, retains its recovery slots and reuses them after this acknowledgement
+        let exhausted = root.mode == RootMode::Normal
+            && root.coverage.is_some()
+            && root.next_slot >= kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_SLOT_COUNT;
+        if exhausted {
+            root.mode = RootMode::Recovery;
+            root.coverage = None;
+            self.materialize_root_range()?;
+        }
+        let root = self.root.as_mut().expect("checked above");
         if root.coverage.is_none() {
             root.coverage =
                 Some(RootCoverage { confirmed_at_ms: now_ms, custody: Custody { statement: statement.to_string(), at_ms: now_ms } });
@@ -1881,6 +1904,13 @@ impl PaymentKeyInventory {
     /// Starts (or finds) the send-all `id` of `total` sompi of selected outputs to `destination`. It has no change.
     pub fn begin_sweep(&mut self, id: &str, chain: &[u8; 32], destination: &str, total: u64, max_fee: u64) -> Result<()> {
         self.ensure_chain(chain)?;
+        // a new payment from a recovered root, send-all included, follows the explicit reuse acknowledgement (A6.3)
+        if !self.operations.iter().any(|o| o.id == id)
+            && self.root.as_ref().is_some_and(|root| root.mode == RootMode::Recovery)
+            && !self.recovery_ready()
+        {
+            return Err(self.exhausted(KeyRole::Change));
+        }
         match self.operations.iter().find(|o| o.id == id) {
             Some(op)
                 if (&op.chain, op.destination.as_str(), op.amount, op.max_fee, op.sweep)
