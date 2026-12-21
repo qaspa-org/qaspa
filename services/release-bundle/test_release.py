@@ -539,11 +539,26 @@ class MigrationMetadataTest(unittest.TestCase):
         self.assertEqual(self.meta({**header, "supported_from": 4})["supported_from"], 4)
         for bad in (6, 0, "5", True):
             self.rejected("supported_from", {**header, "supported_from": bad})
-        older = {6: f"-- +goose Up\n-- qaspa-migration: {json.dumps({**header, 'supported_from': 5})}\n-- +goose Down\n",
-                 7: f"-- +goose Up\n-- qaspa-migration: {json.dumps(header)}\n-- +goose Down\n"}
+
+
+    def test_a_released_supported_from_stays_when_a_newer_migration_follows(self):
+        """006 declares supported_from and is released; 007 is added later with 006 byte for byte: the newest one's
+        declaration (or its default) applies, and 006's stays valid."""
+        header = {"rebuilds": [], "changes": [], "measured": None}
+        m006 = f"-- +goose Up\n-- qaspa-migration: {json.dumps({**header, 'supported_from': 4})}\nSELECT 6;\n-- +goose Down\n"
+        self.assertEqual(release.migrations_metadata({**self.BASE, 6: m006})["supported_from"], 4)
+        m007 = f"-- +goose Up\n-- qaspa-migration: {json.dumps(header)}\nSELECT 7;\n-- +goose Down\n"
+        texts = {**self.BASE, 6: m006, 7: m007}
+        meta = release.migrations_metadata(texts)
+        self.assertEqual(meta["supported_from"], 6)
+        self.assertEqual([e["version"] for e in meta["migration_metadata"]], [5, 6, 7])
+        self.assertEqual(texts[6], m006)
+        m007 = f"-- +goose Up\n-- qaspa-migration: {json.dumps({**header, 'supported_from': 5})}\nSELECT 7;\n-- +goose Down\n"
+        self.assertEqual(release.migrations_metadata({**self.BASE, 6: m006, 7: m007})["supported_from"], 5)
+        bad = m006.replace('"supported_from": 4', '"supported_from": 6')   # an older declaration is still checked
         with self.assertRaises(release.Rejected) as caught:
-            release.migrations_metadata({**self.BASE, **older})
-        self.assertIn("only the newest migration declares supported_from", str(caught.exception))
+            release.migrations_metadata({**self.BASE, 6: bad, 7: m007})
+        self.assertIn("migration 6: supported_from 6", str(caught.exception))
 
     def test_frozen_migrations_carry_no_header(self):
         with self.assertRaises(release.Rejected) as caught:
