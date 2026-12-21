@@ -380,6 +380,7 @@ mod tests {
             bridge_node_oracle: None,
             stats_host: std::net::Ipv4Addr::LOCALHOST.into(),
             stats_port: 0,
+            check_payout: false,
         };
         let miner = Arc::new(Miner::new(config.clone()).await.unwrap());
         let running = tokio::spawn({
