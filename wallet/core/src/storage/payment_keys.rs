@@ -385,6 +385,11 @@ impl PaymentKeyInventory {
         mut generate: impl FnMut() -> Result<PaymentKey>,
     ) -> Result<u32> {
         self.ensure_chain(chain)?;
+        if self.root.is_some() {
+            return Err(Error::custom(
+                "this wallet derives its payment keys from its root; independent random keys are not added to it",
+            ));
+        }
         let count: usize = roles.iter().map(|(_, n)| n).sum();
         if count == 0 || count > MAX_BATCH_KEYS {
             return Err(Error::custom(format!("a payment key batch holds 1 to {MAX_BATCH_KEYS} keys, not {count}")));
@@ -460,7 +465,6 @@ impl PaymentKeyInventory {
     }
 
     /// Binds a root to an inventory that has none, on the root's own chain. Nothing is derived or exposed.
-    #[cfg_attr(not(test), allow(dead_code))] // A4 creates roots, A5 imports them
     pub(crate) fn set_root(&mut self, root: PaymentRoot) -> Result<()> {
         if self.root.is_some() {
             return Err(Error::custom("this wallet already has a payment root"));
@@ -475,7 +479,6 @@ impl PaymentKeyInventory {
     /// association. A slot already retained, a recovery slot with another role or a slot outside the range refuses
     /// before anything changes. An ordinary slot at or past the counter moves it past that slot (it never decreases).
     /// The keys are not usable until the root's coverage allows it (A4).
-    #[cfg_attr(not(test), allow(dead_code))] // A4 allocates slots, A5 materializes a restore
     pub(crate) fn materialize_root_slots(&mut self, slots: &[(u32, KeyRole)]) -> Result<u32> {
         let root = self.root.as_ref().ok_or_else(|| Error::custom("this wallet has no payment root"))?;
         if slots.is_empty() || slots.len() > MAX_BATCH_KEYS {
@@ -591,17 +594,92 @@ impl PaymentKeyInventory {
             Some(index) => index,
             None => {
                 let covered: Vec<u32> = self.batches.iter().filter(|b| b.is_covered()).map(|b| b.id).collect();
-                let index = self
-                    .keys
-                    .iter()
-                    .position(|k| k.role == role && k.state == KeyState::Fresh && covered.contains(&k.batch))
-                    .ok_or(Error::PaymentKeysExhausted(role))?;
+                let issuing = self.root.as_ref().is_some_and(|root| root.issues_fresh_slots());
+                let ordinary = if issuing { self.ordinary_root_keys() } else { Default::default() };
+                let index = match self.keys.iter().position(|k| {
+                    k.role == role && k.state == KeyState::Fresh && (covered.contains(&k.batch) || ordinary.contains(&k.commitment))
+                }) {
+                    Some(index) => index,
+                    // a covered root derives the next ordinary slot for this role, in the same durable update
+                    None if issuing => self.derive_next_root_key(role)?,
+                    None => return Err(self.exhausted(role)),
+                };
                 self.keys[index].reconstruct()?;
                 self.keys[index].state = held;
                 index
             }
         };
         Ok(&self.keys[index])
+    }
+
+    /// Commitments of root keys in ordinary slots: their eligibility is the root's coverage, not a file artifact. The
+    /// reusable recovery slots 0, 1 and 2 are never ordinary fresh addresses.
+    fn ordinary_root_keys(&self) -> std::collections::HashSet<[u8; 32]> {
+        let first = kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_FIRST_FRESH_SLOT;
+        self.root.iter().flat_map(|root| root.slots.iter()).filter(|a| a.slot >= first).map(|a| a.commitment).collect()
+    }
+
+    fn exhausted(&self, role: KeyRole) -> Error {
+        match &self.root {
+            Some(root) if root.mode == RootMode::Recovery => Error::custom(
+                "this wallet's root is in recovery mode: which of its slots were issued after this copy is unknown, so \
+                 no fresh address is derived; its funds stay spendable",
+            ),
+            Some(root) if root.coverage.is_none() => {
+                Error::custom("this wallet's root is not confirmed yet: confirm the recovery words before any address is issued")
+            }
+            _ => Error::PaymentKeysExhausted(role),
+        }
+    }
+
+    /// Derives the next ordinary root slot as a one-key batch with `role` and returns its index in `keys`.
+    fn derive_next_root_key(&mut self, role: KeyRole) -> Result<usize> {
+        let slot = self.root.as_ref().map(|root| root.next_slot).unwrap_or_default();
+        if slot >= kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_SLOT_COUNT {
+            return Err(Error::custom(format!(
+                "every ordinary slot of this wallet's root has been issued (slots {}..{}); existing keys and funds stay \
+                 spendable, and the reusable recovery slots are the supported continuation",
+                kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_FIRST_FRESH_SLOT,
+                kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_SLOT_COUNT - 1
+            )));
+        }
+        self.materialize_root_slots(&[(slot, role)])?;
+        Ok(self.keys.len() - 1)
+    }
+
+    /// A new root for this wallet: only on an inventory with no key, batch, operation or root. Not covered yet:
+    /// nothing is derived or exposed until [`Self::confirm_root`].
+    pub(crate) fn create_root(&mut self, root: &kaspa_wallet_keys::pq_payment_derivation::PqRoot, chain: &[u8; 32]) -> Result<()> {
+        if !self.is_empty() {
+            return Err(Error::custom(
+                "a root is created only in an empty wallet; this one already holds payment keys or operations, which stay \
+                 as they are (create a new wallet for a root)",
+            ));
+        }
+        let context = crate::wallet::payments::pq_root_context_for_chain(chain)?;
+        self.set_root(PaymentRoot::new(root, &context, RootMode::Normal))
+    }
+
+    /// The user re-entered the recovery words and stated where they are kept: the root becomes covered and issues
+    /// fresh slots. Words of another root, a recovery-mode root or an empty statement refuse without changes.
+    pub(crate) fn confirm_root(&mut self, words: &str, statement: &str, now_ms: u64) -> Result<()> {
+        if statement.trim().is_empty() {
+            return Err(Error::custom("a custody statement is required"));
+        }
+        let entered = kaspa_wallet_keys::pq_payment_derivation::PqRoot::from_words(words)
+            .map_err(|e| Error::custom(format!("payment root: {e}")))?;
+        let root = self.root.as_mut().ok_or_else(|| Error::custom("this wallet has no payment root"))?;
+        if root.mode != RootMode::Normal {
+            return Err(Error::custom("a recovery-mode root is not confirmed for fresh issuance"));
+        }
+        if !root.matches(&entered) {
+            return Err(Error::custom("the entered words are not this wallet's root; nothing changed"));
+        }
+        if root.coverage.is_none() {
+            root.coverage =
+                Some(RootCoverage { confirmed_at_ms: now_ms, custody: Custody { statement: statement.to_string(), at_ms: now_ms } });
+        }
+        Ok(())
     }
 
     /// After restoring from a backup: every key the backup lists as fresh may have been handed out after the backup

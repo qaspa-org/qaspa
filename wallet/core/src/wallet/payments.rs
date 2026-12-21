@@ -347,6 +347,11 @@ fn profile_chain_id(profile: PqProfile) -> Result<[u8; 32]> {
 
 /// The checked context of root derivation version 1 for a known profile (docs/product/execution/PQ_ROOT_WALLET_PLAN.md
 /// A1.3): the profile's own Chain ID and the payment suite. Candidate only; no wallet path derives root keys yet.
+pub fn pq_root_context_for_chain(chain: &[u8; 32]) -> Result<PqRootContext> {
+    let profile = PqProfile::from_chain_id(chain).ok_or_else(|| Error::custom("unsupported PQ chain for a payment root"))?;
+    pq_root_context(profile)
+}
+
 pub fn pq_root_context(profile: PqProfile) -> Result<PqRootContext> {
     PqRootContext::new(PQ_ROOT_DERIVATION_VERSION, profile_chain_id(profile)?, kaspa_mldsa::PAYMENT_SUITE)
         .map_err(|e| Error::custom(e.to_string()))
@@ -456,6 +461,29 @@ impl Wallet {
     pub async fn pq_receive_address(&self, secret: &Secret, operation: &str) -> Result<Address> {
         let chain = self.pq_chain_id()?;
         self.pq_update(secret, |inventory| inventory.reserve(KeyRole::Receive, &format!("receive:{operation}"))?.address(&chain)).await
+    }
+
+    // ~~~ PQ root (root wallet plan A4; candidate derivation v1, docs/product/details/WALLET_PQ_ROOT_V1.md)
+
+    /// Creates the root of an empty wallet from fresh OS randomness and returns its 24 words for one display, only
+    /// after the root is durably saved. No address exists until [`Self::pq_confirm_root`].
+    pub async fn pq_create_root(&self, secret: &Secret) -> Result<zeroize::Zeroizing<String>> {
+        let chain = self.pq_chain_id()?;
+        let root = kaspa_wallet_keys::pq_payment_derivation::PqRoot::generate().map_err(|e| Error::custom(e.to_string()))?;
+        let words = root.words().map_err(|e| Error::custom(e.to_string()))?;
+        self.pq_update(secret, |inventory| inventory.create_root(&root, &chain)).await?;
+        Ok(words)
+    }
+
+    /// The words of this wallet's root while it awaits confirmation (e.g. after an interrupted creation); refused after.
+    pub async fn pq_pending_root_words(&self, secret: &Secret) -> Result<zeroize::Zeroizing<String>> {
+        let inventory = self.pq_inventory(secret).await?;
+        inventory.root().ok_or_else(|| Error::custom("this wallet has no payment root"))?.pending_words()
+    }
+
+    /// Confirms the root from re-entered words and the user's custody statement; then it issues fresh addresses.
+    pub async fn pq_confirm_root(&self, secret: &Secret, words: &str, statement: &str) -> Result<()> {
+        self.pq_update(secret, |inventory| inventory.confirm_root(words, statement, now_ms())).await
     }
 
     /// The wallet's configured covered payout destination; it may receive many rewards.
