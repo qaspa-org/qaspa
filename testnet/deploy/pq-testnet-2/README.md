@@ -33,19 +33,17 @@ Bring up a network only from a merged candidate commit. A change to the transact
    cp kaspad.toml.example kaspad.toml  # externalip, addpeer; on archive hosts keep archival = true
    ```
 
-2. **Build the images** (about 20–40 min on a small server; or build once and `docker save | ssh host docker load`):
+2. **Build the images** (one Rust build for both; about 20–40 min on a small server, or build once per CPU architecture and `docker save | ssh host docker load`):
 
    ```sh
    docker compose build                       # node
    docker compose --profile mining build      # mining hosts: node + miner
    ```
 
-3. **Prepare the data directory.** The container runs as an unprivileged user. Give it the directory:
+3. **Prepare the data directory.** The node runs as the distroless `nonroot` user, uid/gid 65532:
 
    ```sh
-   uid=$(docker run --rm --entrypoint id qaspa/kaspad:$(git rev-parse HEAD) -u)
-   gid=$(docker run --rm --entrypoint id qaspa/kaspad:$(git rev-parse HEAD) -g)
-   sudo mkdir -p /srv/qaspa/pq-testnet-2 && sudo chown "$uid:$gid" /srv/qaspa/pq-testnet-2
+   sudo mkdir -p /srv/qaspa/pq-testnet-2 && sudo chown 65532:65532 /srv/qaspa/pq-testnet-2
    ```
 
 4. **Run the preflight.** It checks the commit, the image's compiled identity against `testing/fixtures/pq_address_profiles_v1.json` of the same checkout, leftover example values, `yes`/`unsaferpc`, and that RPC listens on `0.0.0.0` at the ports compose expects (a container-loopback listener would cut off the miner and nginx):
@@ -104,5 +102,5 @@ A reset is a new network, announced in advance. Stop everything, move the old da
 
 ## Known limits
 
-- `docker/Dockerfile.kaspad` and `testnet/docker/Dockerfile.miner_agent` use a floating `rust:alpine` base. The image tag names the source commit but the build is not reproducible. The release bundle is the reproducible path.
+- The images (`Dockerfile`) are distroless: no shell inside, so `docker compose exec node sh` does not work; read `docker compose logs`. Base images and Rust 1.93.0 are pinned by digest, apt build packages are not, so the build is narrowed but not reproducible. The release bundle is the reproducible path.
 - `addpeer` lists only our hosts; there are no DNS seeds for `pq-testnet-2` yet. That is enough for our nodes, not for public bootstrap.

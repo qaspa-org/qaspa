@@ -15,7 +15,8 @@ services:
   node:
     build:
       context: ../../..
-      dockerfile: docker/Dockerfile.kaspad
+      dockerfile: testnet/deploy/pq-testnet-2/Dockerfile
+      target: node
     image: qaspa/kaspad:${QASPA_SOURCE_SHA:?set QASPA_SOURCE_SHA in .env to the checked-out commit}
     container_name: qaspa-pq-testnet-node
     command: ["/app/kaspad", "--configfile=/etc/qaspa/kaspad.toml"]
@@ -41,7 +42,8 @@ services:
     profiles: ["mining"]
     build:
       context: ../../..
-      dockerfile: testnet/docker/Dockerfile.miner_agent
+      dockerfile: testnet/deploy/pq-testnet-2/Dockerfile
+      target: miner
     image: qaspa/miner-agent:${QASPA_SOURCE_SHA:?set QASPA_SOURCE_SHA in .env to the checked-out commit}
     container_name: qaspa-pq-testnet-miner
     environment:
