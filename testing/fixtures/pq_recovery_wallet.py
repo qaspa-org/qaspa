@@ -87,7 +87,7 @@ def prepare(args):
     cli = required_path("QASPA_RECOVERY_CLI_BIN")
     wallet_format = json.loads(subprocess.check_output([str(cli), "--print-pq-wallet-format"], text=True, timeout=30))
     assert wallet_format["schema"] == "qaspa.pq-wallet-format.v1"
-    assert wallet_format["format"]["container_write"] == 0 and wallet_format["format"]["payload_write"] == 3
+    assert wallet_format["format"]["container_write"] == 0 and wallet_format["format"]["payload_write"] == 4
     origin = work / "origin"
     assert not origin.exists()
     exported = work / "original.wallet"

@@ -199,7 +199,7 @@ jobs:
               assert actual['timing_and_consensus']['effective_bps_at_genesis'] == 10
           wallet = json.loads(Path('wallet-evidence/wallet-format.json').read_text())
           assert wallet['schema'] == 'qaspa.pq-wallet-format.v1'
-          assert wallet['format']['container_write'] == 0 and wallet['format']['payload_write'] == 3
+          assert wallet['format']['container_write'] == 0 and wallet['format']['payload_write'] == 4
           assert wallet['capacity']['max_inventory_keys'] == wallet['capacity']['max_payment_records'] == 2048
           PYCODE
           sha256sum wallet-evidence/built-cli/* wallet-evidence/wallet-format.json wallet-evidence/pq-devnet.json wallet-evidence/pq-testnet.json > wallet-evidence/compiled-inputs.sha256
