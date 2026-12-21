@@ -245,6 +245,20 @@ class Database(unittest.TestCase):
         with self.live() as conn:   # "migration" of the live database
             conn.query("ALTER TABLE outputs ADD COLUMN spent boolean")
             conn.query("UPDATE outputs SET amount = 0")
+        # another database recreated under the live name before the first swap: refused, nothing renamed or closed
+        aside = self.DB + "_aside"
+        self.service.query(f'ALTER DATABASE "{self.DB}" RENAME TO "{aside}"')
+        self.service.query(f'CREATE DATABASE "{self.DB}"')
+        replacement = steps.database_oid(self.service, self.DB)
+        with self.assertRaisesRegex(steps.Refused, "recorded before the migration; nothing renamed"):
+            steps.swap_back(self.service, self.DB, OP, prev_oid, recorded)
+        self.assertEqual(steps.database_oid(self.service, self.DB), replacement)
+        self.assertEqual(steps.database_oid(self.service, prev), prev_oid)
+        self.assertIsNone(steps.database_oid(self.service, steps.copy_name(self.DB, OP, "failed")))
+        self.assertEqual(self.service.query("SELECT datallowconn::text FROM pg_database WHERE datname = $1", (self.DB,)),
+                         [("true",)])
+        self.service.query(f'DROP DATABASE "{self.DB}"')
+        self.service.query(f'ALTER DATABASE "{aside}" RENAME TO "{self.DB}"')
         self.assertEqual(steps.swap_back(self.service, self.DB, OP, prev_oid, recorded), "swapped")
         self.assertEqual(steps.swap_back(self.service, self.DB, OP, prev_oid, recorded), "already swapped")
         restored = steps.database_properties(self.service, self.DB)
