@@ -449,6 +449,24 @@ update --artifact "$fix_tar" --expect-seal "$fix_seal" --expect-commit "$B_COMMI
 expect_refused_unchanged lower-db "$B_COMMIT" "unsupported DB transition" "$before"
 pass "3) a B declaring node DB v$((a_db - 1)) over data v$a_db is refused as an unsupported DB transition; A unchanged"
 
+# --- 3b. admission contract transition (PR 93) ------------------------------------------------------------
+# B of another admission contract refuses A's node directory by design, so the helper must refuse the update before
+# anything stops. The rest of this file is a same-contract update and is then NOT_RUN (no B can start on A's data).
+a_contract=$(sudo -n cat "$INSTANCE" | field artifact.admission_contract)
+a_contract=${a_contract:-1}   # records before the field: contract 1
+b_contract=$(python3 -I -c 'import json, sys, tarfile
+with tarfile.open(sys.argv[1]) as t:
+    m = next(x for x in t.getmembers() if x.name.endswith("release-manifest.json"))
+    print(json.load(t.extractfile(m)).get("admission_contract", 1))' "$B_TAR")
+if [ "$a_contract" != "$b_contract" ]; then
+    before=$(fingerprint)
+    update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$(new_id)"
+    expect_refused_unchanged admission-transition "$B_COMMIT" "unsupported admission transition" "$before"
+    pass "3b) B (admission contract $b_contract) over A and its data (contract $a_contract) is refused before anything stops; A unchanged"
+    log "NOT_RUN 4-11: the same-contract update scenarios need a B of A's admission contract $a_contract"
+    exit 0
+fi
+
 # --- 4. SYNTHETIC failing B (kaspad = /usr/bin/false), same node DB: A restored -------------------------
 synthetic=$(printf 'qaspa-fit-failing-b' | sha1sum | cut -c1-40)
 resealed synthetic-failing-b failing-kaspad "$synthetic"

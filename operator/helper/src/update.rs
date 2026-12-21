@@ -218,6 +218,18 @@ pub async fn update(config: &Config, tar: &Path, expect_seal: &str, expect_commi
             format!("unsupported DB transition: B supports node DB v{} but the data is v{data_db}; A unchanged", art.db_version);
         return run.finish("final", Some("refused"), message);
     }
+    // The data directory belongs to the installed A's admission contract (records before the field: 1). B of another
+    // contract refuses that directory by design (PR 93), so the update would switch to a node that cannot start.
+    let data_contract = record["artifact"]["admission_contract"].as_u64().unwrap_or(1);
+    if art.admission_contract != data_contract {
+        remove_own_staging(&staging);
+        let message = format!(
+            "unsupported admission transition: B serves admission contract {} but A and its data serve {data_contract}; \
+             install B on a new data directory instead; A unchanged",
+            art.admission_contract
+        );
+        return run.finish("final", Some("refused"), message);
+    }
     // A verified B whose publication failed earlier: finish the publication without restarting a healthy B.
     if record["update"]["stage"] == "finalizing" && record["update"]["to"] == expect_commit {
         let chain = observe::chain_view(&config.rpc_url, &config.profile).await;

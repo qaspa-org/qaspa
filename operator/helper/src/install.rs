@@ -44,6 +44,8 @@ pub struct Artifact {
     pub commit: String,
     pub seal: String,
     pub db_version: u64,
+    /// the node admission contract it serves; artifacts before the field serve 1 (PR 93)
+    pub admission_contract: u64,
     pub sums: BTreeMap<String, String>,
 }
 
@@ -121,12 +123,16 @@ pub fn check_artifact(dir: &Path, expect_seal: &str, expect_commit: &str, profil
         return Err(format!("unsupported platform {} on {}", manifest["platform"], std::env::consts::ARCH));
     }
     let db_version = manifest["node_db_version"].as_u64().ok_or("manifest lacks node_db_version")?;
+    let admission_contract = match &manifest["admission_contract"] {
+        Value::Null => 1,
+        v => v.as_u64().filter(|c| *c > 0).ok_or("invalid admission_contract")?,
+    };
     for (_, path) in NODE_BIN_FILES {
         if !sums.contains_key(path) {
             return Err(format!("the seal does not list {path}"));
         }
     }
-    Ok(Artifact { dir: dir.to_owned(), commit: expect_commit.into(), seal: expect_seal.into(), db_version, sums })
+    Ok(Artifact { dir: dir.to_owned(), commit: expect_commit.into(), seal: expect_seal.into(), db_version, admission_contract, sums })
 }
 
 pub fn record_path(state_dir: &Path) -> PathBuf {
@@ -1068,7 +1074,8 @@ fn service_readable_dir(dir: &Path) -> Result<(), String> {
 }
 
 fn artifact_json(art: &Artifact, node_bin: &Path) -> Value {
-    json!({ "commit": art.commit, "seal": art.seal, "node_bin": node_bin, "node_db_version": art.db_version })
+    json!({ "commit": art.commit, "seal": art.seal, "node_bin": node_bin, "node_db_version": art.db_version,
+            "admission_contract": art.admission_contract })
 }
 
 /// Review 4907402004: the durability step `write_atomic` ends with (fsync of the record file and of the state
@@ -1375,7 +1382,7 @@ mod tests {
     #[test]
     fn node_bin_sums_use_the_pilot_format() {
         let sums = NODE_BIN_FILES.iter().map(|(_, p)| (p.to_string(), "a".repeat(64))).collect();
-        let art = Artifact { dir: PathBuf::new(), commit: "c".repeat(40), seal: "s".into(), db_version: 6, sums };
+        let art = Artifact { dir: PathBuf::new(), commit: "c".repeat(40), seal: "s".into(), db_version: 6, admission_contract: 2, sums };
         let text = node_bin_sums(&art);
         assert_eq!(text.lines().count(), 6);
         assert!(text.lines().all(|l| l.len() > 66 && &l[64..66] == "  " && !l[66..].contains('/')));
@@ -1481,6 +1488,7 @@ mod tests {
             commit: commit.to_string().repeat(40),
             seal: seal.to_string().repeat(64),
             db_version: db,
+            admission_contract: 2,
             sums: BTreeMap::new(),
         }
     }
