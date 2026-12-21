@@ -247,7 +247,7 @@ async fn seed(
         // A separate early reward funds the ordinary archival test payment;
         // do not spend or replace the original recovery owner's reward.
         let history_key = PaymentKey::generate().unwrap();
-        let history_owner = address(&history_key);
+        let history_owner = address(profile, &history_key);
         let history_script = pay_to_address_script(&history_owner).unwrap();
         let history_signer = PqPaymentSigner::new(params.pq_chain_id.unwrap(), vec![history_key]).unwrap();
         let history_payment_height = 4 + params.coinbase_maturity() + 2;
