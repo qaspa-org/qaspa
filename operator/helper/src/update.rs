@@ -661,7 +661,7 @@ fn complete(
             ),
         );
     }
-    advance_record(&mut next, &record, art, Path::new(&node_bin));
+    advance_record(&mut next, record, art, Path::new(&node_bin));
     next.as_object_mut().map(|m| m.remove("update"));
     if let Err(e) = install::save_record(config, &mut next, "final") {
         return run.finish("uncertain", None, format!("B is running but the instance record could not be written: {e}"));
