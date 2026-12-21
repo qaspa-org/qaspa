@@ -71,6 +71,43 @@ sys.exit(1)
 PY
 }
 
+# upgrade_notes: one line per upgrade operation that still keeps something (upgrade plan 4.3, 4.11): a DONE operation's
+# rollback window and __prev_ copy, a returned one's __failed_ database, an unfinished one. Information only; pilot.sh
+# status prints it. Operations already cleaned up, ABORTED ones and unreadable journals print nothing more than a line.
+upgrade_notes() {
+    [ -d "$QASPA_HOME/upgrades" ] || return 0
+    python3.11 -I - "$QASPA_HOME" <<'PY'
+import json, sys, time
+from pathlib import Path
+home = Path(sys.argv[1])
+utc = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+for path in sorted((home / "upgrades").glob("*/state.json")):
+    op = path.parent.name
+    tool = f"python3.11 -I -B {home}/upgrades/{op}/tool/upgrade.py"
+    try:
+        r = json.loads(path.read_text())
+        state = r["state"]
+    except (OSError, ValueError, KeyError):
+        print(f"  WARNING: upgrade {op}: unreadable journal {path}")
+        continue
+    if r.get("cleaned") or state == "ABORTED":
+        continue
+    if state == "DONE":
+        end = r.get("window_end") or r.get("done_at", 0) + 24 * 3600
+        if time.time() < end:
+            print(f"  upgrade {op} DONE: rollback possible until {utc(end)}; then only forward "
+                  f"({tool} rollback|cleanup --home {home} {op})")
+        else:
+            print(f"  WARNING: upgrade {op}: the rollback window ended at {utc(end)}, its __prev_ copy and *.prev-{op} "
+                  f"files still use space: {tool} cleanup --home {home} {op}")
+    elif state in ("RESTORED", "RESTORED_STOPPED"):
+        print(f"  upgrade {op} {state}: __failed_{op} and *.failed-{op} kept for inspection; remove them with "
+              f"{tool} cleanup --home {home} {op}")
+    else:
+        print(f"  WARNING: upgrade {op} is {state}, not finished: {tool} recover --home {home} {op}")
+PY
+}
+
 # pg <program> [args]: a PostgreSQL client (psql, pg_dump, pg_restore) with the connection from DATABASE_URL (or the
 # variable QASPA_PG_URL_ENV names) in libpq's environment variables, never in argv, where the password would show in
 # /proc/<pid>/cmdline. pgconn.py parses the URL with libpq and refuses one that a client cannot take from the

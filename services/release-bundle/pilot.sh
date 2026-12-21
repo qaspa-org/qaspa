@@ -259,6 +259,7 @@ cmd_stop() {
 cmd_status() {
     local report rc=0
     echo "instance $PILOT_INSTANCE (QASPA_HOME $QASPA_HOME)"
+    upgrade_notes || true   # what an upgrade operation still keeps (PILOT.md)
     # one observer (ops.sh services_report), printed as before; doctor judges the same report
     report=$(services_report "$PILOT_NODE1_RPC" "$PILOT_NODE2_RPC" "$PILOT_NODE3_RPC") \
         || { echo "  the services report failed"; echo "STATUS=DEGRADED $PILOT_INSTANCE"; return 1; }
