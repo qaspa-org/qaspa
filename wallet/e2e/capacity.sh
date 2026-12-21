@@ -246,7 +246,9 @@ steps += [[f'pq send {sys.argv[3]} 11000000 1000000', 'payment records.*new paym
 json.dump(steps, open(sys.argv[2], 'w'))
 opening = steps[:3]
 assert opening[-1][0] == 'pq open a'
-opening[-1][1] = 'opened a|the wallet holds at most 1024 payment keys'
+# an older reader may open the file, refuse its capacity, or (payload 4, root wallet A3) refuse its newer
+# payload version before reading it; each refusal must leave the file unchanged
+opening[-1][1] = 'opened a|the wallet holds at most 1024 payment keys|data has a newer version than the current version'
 json.dump(opening, open(sys.argv[4], 'w'))
 PY
 # Measure the actual reaped historical CLI. The source-specific helper records owned timeout cleanup
