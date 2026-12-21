@@ -26,6 +26,9 @@ pub enum Error {
     #[error("ML-DSA -> {0}")]
     MlDsa(#[from] MlDsaError),
 
+    #[error(transparent)]
+    Address(#[from] kaspa_addresses::AddressError),
+
     #[error("Poison error -> {0}")]
     PoisonError(String),
 

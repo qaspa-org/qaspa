@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	sqlcdb "github.com/qaspa-org/qaspa/services/api/internal/db/sqlc"
@@ -69,5 +70,42 @@ func TestGetTransactions_OneRowPerTransaction_Integration(t *testing.T) {
 	}
 	if len(paged) != 4 || paged[0] != "bb" || paged[1] != "cc" || paged[2] != "dd" || paged[3] != "aa" {
 		t.Fatalf("pages %v", paged)
+	}
+}
+
+// Addresses with equal balances in the top list are ordered by address, so the cut at the limit is stable.
+func TestGetTopAddresses_TieOrder_Integration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	db := testutil.NewTestDB(t)
+	defer db.Close(t)
+	ctx := context.Background()
+	for i, r := range []struct {
+		address string
+		amount  int64
+	}{
+		{"qaspa-dev1c", 50}, {"qaspa-dev1a", 50}, {"qaspa-dev1z", 90}, {"qaspa-dev1b", 50},
+	} {
+		if _, err := db.Pool.Exec(ctx, `INSERT INTO utxos(transaction_id, output_index, address, amount,
+			script_public_key, script_type, block_daa_score) VALUES ($1, 0, $2, $3, '\x00', 'pubkey', 1)`,
+			fmt.Sprintf("tx%d", i), r.address, r.amount); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo := NewRepository(sqlcdb.New(db.Pool))
+
+	top, err := repo.GetTopAddresses(ctx, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []TopAddress{{"qaspa-dev1z", 90}, {"qaspa-dev1a", 50}, {"qaspa-dev1b", 50}}
+	if len(top) != len(want) {
+		t.Fatalf("got %+v", top)
+	}
+	for i := range want {
+		if top[i] != want[i] {
+			t.Fatalf("row %d: got %+v want %+v", i, top[i], want[i])
+		}
 	}
 }

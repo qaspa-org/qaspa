@@ -1,8 +1,12 @@
 # Qaspa — current project status
 
-**Snapshot:** 9 December 2026, checked at 16:49 EET (14:49 UTC). Master source snapshot `f294ded87468b69edb025a2bca72f7e541f284b6` already includes Mining #34 (`d0412f4e`), Wallet #37 (`8956a469`) and Services #35 (`3504f693`). Sync #29 and Core #33 are merged. All follow-ups use master; never re-merge the original feature branches after squash. This is a dated snapshot, not a live dashboard. See [Remaining Work & Acceptance Ledger](REMAINING_WORK_LEDGER.md).
+**21 December 2026 · Public Testnet.** [#90](https://github.com/qaspa-org/qaspa/pull/90) merged. The MuHash candidate exists. [#93](https://github.com/qaspa-org/qaspa/pull/93) still needs [integration with the node and Services](PRELAUNCH_IMPLEMENTATION_PLAN.md#integrating-pr-93-after-pr-90). See [remaining launch work](LAUNCH_READINESS_CHECKLIST.md#work-remaining-after-pr-90) and the [final Testnet decision](LAUNCH_READINESS_CHECKLIST.md#final-testnet-decision). [#96](https://github.com/qaspa-org/qaspa/pull/96) delivered the [wallet plan](execution/PQ_ROOT_WALLET_PLAN.md#40-first-delivery-and-review-order). Its implementation and [emission review](execution/MAINNET_SLOW_START_PLAN.md) belong to Mainnet.
 
-**Latest C/N update:** see the [closed shared pilot integration receipt](#closed-shared-pilot--integration-receipt). Older dated tables below retain their original source and time boundaries.
+**Earlier source snapshot.** 9 December 2026, 16:49 EET (14:49 UTC). Master `f294ded87468b69edb025a2bca72f7e541f284b6` already includes Mining #34 (`d0412f4e`), Wallet #37 (`8956a469`) and Services #35 (`3504f693`). Sync #29 and Core #33 are merged. All follow-ups use master. Never re-merge the original feature branches after squash. See [Remaining Work & Acceptance Ledger](REMAINING_WORK_LEDGER.md).
+
+**20 December 2026 update.** See the [launch decisions](OPEN_DECISIONS.md#launch-decisions-of-20-december-2026) and [Testnet evidence from #90](#testnet-evidence-from-pr-90). The [pilot receipt](#closed-shared-pilot--integration-receipt) and older tables retain their original dates and profiles.
+
+**PR #90 implementation update, 20 December.** The [current plan](PRELAUNCH_IMPLEMENTATION_PLAN.md) replaces both T32 candidates with an independent MuHash qualification profile, `pq-testnet-2`. The pilot remains unchanged. Check the current head, exact tests, combined recovery and real deployment evidence separately. Earlier results apply only to their recorded profiles.
 
 **Authority order:** [Product MVP](QASPA_MVP.md) and [Decision Register](DECISION_REGISTER.md) define accepted scope and decisions; [Launch Readiness Checklist](LAUNCH_READINESS_CHECKLIST.md) rolls up testnet/mainnet evidence; [Research Library](research/README.md) contains non-normative research. A research recommendation never overrides the accepted plan by itself.
 
@@ -20,17 +24,54 @@ evidence remain separate from all historical receipts below.
 | Area | Current accepted direction | Boundary / not yet approved |
 |---|---|---|
 | Release sequence | Stage B: transparent PQ payments, wallet recovery, mining rewards and services. Stage A: optional receiver unlinkability later on the same chain. | Stage A does not change released B consensus or relay. |
-| PQ spending | ML-DSA-44 is the current implementation candidate and is used by Core #33. | Final public protocol, RNG/security review and release qualification remain G0/D03–D05. |
+| PQ spending | First operational Testnet uses ML-DSA-44 per input. Mainnet targets ML-DSA-87 per input. [Groups deferred after MVP (#122)](https://github.com/qaspa-org/qaspa/blob/599f9300a203504e8d596cfb6d10815f7289bc50/docs/product/research/AUTHORIZATION_MODEL_AND_DEFAULT_SUITE_2026-12-18.md#owner-decision--20-december-2026--signature-groups-deferred), closing #137's group-timing question. | Groups are required for neither Testnet nor first monetary Mainnet; no activation or future delivery commitment. Freeze and qualify the per-input format. |
 | PoW / network | Independent Qaspa network using the inherited kHeavyHash/GHOSTDAG direction. | No new PoW, merge-mining, checkpointing or permissioned mining is approved. |
-| Fair launch | Open participation, reproducible public genesis, no hidden premine or privileged allocation. | Equal hashrate distribution is not guaranteed. Slow-start and whitelisting are not selected. |
+| Fair launch | Open participation, reproducible genesis and no premine or privileged allocation. The working monetary baseline is recorded in [D07](DECISION_REGISTER.md#d07--monetary-parameters-and-all-reward-paths). | Review and qualification before freeze remain open. No permanent minimum issuance. Testnet emission is unchanged. Equal hashrate is not guaranteed and whitelisting is not selected. |
 | Mining mode | Solo-first for Stage B; pool accounting follows qualification of the PQ reward path (existing option C in OPEN_DECISIONS §6). | This is not yet a decision that public Mainnet should be solo-only. RQ-18 informs the D07/D17/G9 owner decision on mining/pool architecture; RQ-19 informs the existing network-readiness evidence. |
-| UTXO commitment | Existing MuHash remains the current source/consensus baseline. | Hash-queue is the leading research candidate, not selected or integrated. Native comparison favours MuHash for measured RocksDB cost; independent crypto review and D19 remain open. |
-| Wallet keys | Covered, independently backed random-key batches are the current implementation direction. | Deterministic/HD derivation is research only. Current 1,024-key inventory limit must be addressed or explicitly bounded before a public lifetime promise. |
+| UTXO commitment | First operational Testnet uses MuHash with a limited state assurance claim. T32 is research only. | QuHash is the preferred candidate for evaluation. Mainnet selection and D19 remain open. |
+| Wallet keys | Use covered random key batches for Testnet. Qualify [24-word root recovery](execution/PQ_ROOT_WALLET_PLAN.md) before Mainnet. | Keep older random keys and backups usable. Bound and measure recovery and operation capacity. |
 | Stage A / optional work | Invoice privacy, sponsorship, ZK and broader scripting remain deferred or future research. | No new opcode, general activation framework or second wallet authority is approved. |
 
 ## 2. Current implementation and follow-up snapshot
 
 **Owner-directed handoff:** Artem (`artemrootman`) continues Wallet in #58 and Services in #55. The merged PRs remain the accepted implementation baseline; remaining qualification is listed separately.
+
+### Testnet evidence from PR 90
+
+The [merge source](https://github.com/qaspa-org/qaspa/commit/d3bfb8c6597569d40de74561051723d3ad2cb947) is `d3bfb8c6597569d40de74561051723d3ad2cb947`. On 21 December, 35/35 checks were successful on that revision. The [current source reviewed for planning](https://github.com/qaspa-org/qaspa/commit/10a601ebca1e42fdcd059fd3842141367a61e621) also includes #140, #142 and #143. Keep the receipts below attributed to the merge source.
+
+| Evidence on the merged revision | Remaining boundary |
+|---|---|
+| [Public candidate PoW, maturity, peer relay and persisted spend](https://github.com/qaspa-org/qaspa/actions/runs/50642651839/job/156285976912) on MuHash `pq-testnet-2` | Check final mining capacity, genesis parameters, public seeds, independent operators, wrong-network rejection and routes. |
+| [Full-depth recovery](https://github.com/qaspa-org/qaspa/actions/runs/50642651839/job/156285976909) and [36,000-payment workload](https://github.com/qaspa-org/qaspa/actions/runs/50642651839/job/156285976889) | Controlled profile and direct-signer load. The public deployment, full native history and actual recovery still require evidence. |
+| [Mining H3](https://github.com/qaspa-org/qaspa/actions/runs/50642651839) → [Wallet H4 and supplement](https://github.com/qaspa-org/qaspa/actions/runs/50642651903/job/156266086877) → [Services H5](https://github.com/qaspa-org/qaspa/actions/runs/50642651847/job/156561625643) on the same source. H5 passed on attempt 2 after a producer wait timed out. | Requalify the changed admission contract and public release configuration together. |
+| [Bundle, clean install and pilot upgrade](https://github.com/qaspa-org/qaspa/actions/runs/50642651843) | Prepare the actual Testnet package and non-author runbook rehearsal. |
+
+**Historical draft evidence.** The next table predates the MuHash integration. Its T32, profile and pending combined-run notes apply only to the old draft.
+
+On 20 December 2026, [draft #90](https://github.com/qaspa-org/qaspa/pull/90) at `2985c982ce27937e74a0f509d73a0b0e0cab8a5b` had 44 successful checks out of 44 and conflicted with master `fc86494d8010ef9609e541f8e27a442bf041043a`. The evidence spans different profiles. The earlier [combined run on master](research/README.md) covered a different revision. Keep these results and rerun the affected scenarios on the integrated MuHash release candidate.
+
+| Area | Implemented and exercised | Remaining release work |
+|---|---|---|
+| G0/G1 identity | The [unfunded genesis and Chain ID](https://github.com/qaspa-org/qaspa/blob/2985c982ce27937e74a0f509d73a0b0e0cab8a5b/consensus/core/src/config/genesis.rs#L100-L144) have [independent vectors](https://github.com/qaspa-org/qaspa/blob/2985c982ce27937e74a0f509d73a0b0e0cab8a5b/testing/fixtures/pq_genesis_reference.py#L31-L35). The [profile](https://github.com/qaspa-org/qaspa/blob/2985c982ce27937e74a0f509d73a0b0e0cab8a5b/consensus/core/src/config/params.rs#L887-L902) uses 10 BPS and no inherited DNS seeds. | The genesis root and `pq-testnet-1` rules both use T32. Reuse the profile machinery under P0-03, bind the MuHash manifest and regenerate and verify its vectors across consumers. Avoid reinterpreting an existing identity or database. |
+| G1/G7 peers | The [handshake name](https://github.com/qaspa-org/qaspa/blob/2985c982ce27937e74a0f509d73a0b0e0cab8a5b/consensus/core/src/config/params.rs#L436-L441) includes the full Chain ID and genesis hash. [Peers must match it](https://github.com/qaspa-org/qaspa/blob/2985c982ce27937e74a0f509d73a0b0e0cab8a5b/protocol/flows/src/flow_context.rs#L733-L736). The [wire test](https://github.com/qaspa-org/qaspa/blob/2985c982ce27937e74a0f509d73a0b0e0cab8a5b/testing/integration/src/pq_identity_tests.rs#L101-L175) [passed](https://github.com/qaspa-org/qaspa/actions/runs/49453384955/job/152232192228) on controlled devnet for mismatches, inherited network names and valid reconnect. | The seed list is empty. Qualify Qaspa discovery, bidirectional rejection against the other networks before gossip, IBD or relay, and independent operators and routes. |
+| G4/G5 payments | [Public-rule test](https://github.com/qaspa-org/qaspa/actions/runs/49453384955/job/152265960390) passed at 1,006 blocks with 1,000 DAA maturity, relay, reopen and two payments. [Wallet](https://github.com/qaspa-org/qaspa/actions/runs/49453384977/job/152232193126) spent a mature reward, resumed original bytes, restored a stale backup and spent again. | Exercise these on the operational profile with the approved payload and archive scope. Keep physical ASIC qualification separate. |
+| G7 recovery and load | Separate full-depth runs passed on [MuHash devnet](https://github.com/qaspa-org/qaspa/actions/runs/49453384955/job/152265960498) and [T32 devnet](https://github.com/qaspa-org/qaspa/actions/runs/49453384955/job/152265960413), including fresh-node sync, restart and spend. The [36,000-payment hour](https://github.com/qaspa-org/qaspa/actions/runs/49453384955/job/152265960465) used T32 with a direct signer. | Qualify the selected profile, independently hosted archives and actual network paths. Keep node load separate from wallet throughput. |
+| G8/G9 integration | [Integrated recovery](https://github.com/qaspa-org/qaspa/actions/runs/49453384943/job/152232192570), [clean install](https://github.com/qaspa-org/qaspa/actions/runs/49453384841/job/152239672252) and [pilot upgrade](https://github.com/qaspa-org/qaspa/actions/runs/49453384841/job/152239672403) passed. The wallet H4 and [Services H5](https://github.com/qaspa-org/qaspa/actions/runs/49453384943/job/152232191922) handoffs used sibling mode. | H4 used Mining run `48224576042`. H5 used H4 run `48307677962`. Complete H3 → H4 with supplement → H5 on a single release revision and profile. The [operator rehearsal](https://github.com/qaspa-org/qaspa/blob/1cbc0f207fa3e6c06b437e596c4c39428b1132ed/services/release-bundle/RUNBOOK_PASS.md#L93-L103) used another bundle and recorded defects. A non-author must execute the release runbook. |
+
+### Operator and services diagnostics — 20 December 2026
+
+Plan: [doctor command](execution/DOCTOR_COMMAND_TECH_PLAN.md). Contract `qaspa.doctor.v1`: [schema and shared fixtures](contracts/doctor.v1/README.md).
+
+| Stage | State | What it gives the operator |
+|---|---|---|
+| D0a | merged, [#135](https://github.com/qaspa-org/qaspa/pull/135) | A failed or stuck `systemctl` or port read is unknown, never "absent": install and `bridge setup` refuse instead of proceeding. |
+| D0 | merged, [#136](https://github.com/qaspa-org/qaspa/pull/136) | `qaspa-operator doctor`: node checks, one verdict and exit code (0/10/11/12), a next action with its runbook section; `status` and `doctor` share one collector bounded to 15 s. |
+| D1 | merged, [#139](https://github.com/qaspa-org/qaspa/pull/139) | Node + Bridge checks; installed fit scenarios: Bridge not set up, foreign unit, with and without sudo, stopped Bridge, node killed and restarted. |
+| D2 | open, [#141](https://github.com/qaspa-org/qaspa/pull/141) | `pilot.sh doctor` and the RUNBOOK `doctor` step on the one services report that `pilot.sh status` prints. |
+| D3 | merged, [#142](https://github.com/qaspa-org/qaspa/pull/142) | The Diagnose button on the Cockpit page shows the helper's result. |
+
+NOT RUN: the manual acceptance by an operator who did not write the code (plan §6, `operator/fit/DOCTOR_ACCEPTANCE.md`), and the disk-full and foreign-chain scenarios on an installed host (unit tests only).
 
 ### Closed shared pilot — integration receipt
 

@@ -181,7 +181,7 @@ impl PubkeyDerivationManagerV0 {
 
     pub fn create_address(key: &secp256k1::PublicKey, prefix: AddressPrefix, _ecdsa: bool) -> Result<Address> {
         let payload = &key.to_bytes()[1..];
-        let address = Address::new(prefix, AddressVersion::PubKey, payload);
+        let address = Address::try_new(prefix, AddressVersion::PubKey, payload)?;
 
         Ok(address)
     }

@@ -1,4 +1,4 @@
-//! Bounded standard Bech32m codec for the disposable PQ development profile.
+//! Bounded standard Bech32m codec for the fixed independent PQ profiles.
 //! The data bytes are address version 3 followed by the 32-byte commitment.
 
 use ::bech32::{Bech32m, Hrp, primitives::decode::CheckedHrpstring};
@@ -10,28 +10,35 @@ use alloc::{
 use crate::{Address, AddressError, Prefix, Version};
 
 const ENCODED_LENGTH: usize = 70;
+const EXTENDED_ENCODED_LENGTH: usize = 71;
 
 pub(crate) fn encode(address: &Address) -> String {
     let bytes = [[address.version as u8].as_slice(), address.payload.as_slice()].concat();
-    ::bech32::encode::<Bech32m>(Hrp::parse("qaspa-dev1").expect("fixed valid HRP"), &bytes).expect("fixed bounded PQ address")
+    ::bech32::encode::<Bech32m>(Hrp::parse(address.prefix.as_str()).expect("fixed valid HRP"), &bytes)
+        .expect("fixed bounded PQ address")
 }
 
 pub(crate) fn decode(text: &str) -> Result<Address, AddressError> {
     // Bound before decoding/allocation. Bech32m has a 90-character ceiling;
-    // this one supported profile has exactly 70 characters.
-    if text.len() != ENCODED_LENGTH || !text.is_ascii() {
+    // the supported profiles have exactly 70 or 71 characters.
+    if !matches!(text.len(), ENCODED_LENGTH | EXTENDED_ENCODED_LENGTH) || !text.is_ascii() {
         return Err(AddressError::BadPayload);
     }
     let checked = CheckedHrpstring::new::<Bech32m>(text).map_err(|_| AddressError::BadChecksum)?;
-    if !checked.hrp().to_string().eq_ignore_ascii_case("qaspa-dev1") {
-        return Err(AddressError::InvalidPrefix(checked.hrp().to_string()));
+    let hrp = checked.hrp().to_string().to_ascii_lowercase();
+    let prefix = Prefix::try_from(hrp.as_str())?;
+    if !prefix.is_compact_pq() {
+        return Err(AddressError::InvalidPrefix(hrp));
+    }
+    if text.len() != prefix.as_str().len() + 60 {
+        return Err(AddressError::BadPayload);
     }
     let bytes: Vec<u8> = checked.byte_iter().collect();
     let (&version, payload) = bytes.split_first().ok_or(AddressError::BadPayload)?;
     if version != Version::PubKeyMLDSAHash as u8 {
         return Err(AddressError::InvalidVersion(version));
     }
-    let address = Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, payload)?;
+    let address = Address::try_new(prefix, Version::PubKeyMLDSAHash, payload)?;
     // Reject nonzero padding and additional base32 symbols. Uniform uppercase
     // is accepted and normalized; mixed case is rejected by the checksum parser.
     if encode(&address) != text.to_ascii_lowercase() {
@@ -61,6 +68,21 @@ mod tests {
     }
 
     #[test]
+    fn public_testnet_address_keeps_its_distinct_standard_encoding() {
+        let address = Address::try_new(Prefix::PqTestnet, Version::PubKeyMLDSAHash, &[7; 32]).unwrap();
+        let text = address.to_string();
+        assert_eq!(text, "qaspa-test21qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qursw9nc5xy");
+        assert_eq!(text.len(), EXTENDED_ENCODED_LENGTH);
+        assert_eq!(Address::try_from(text.as_str()).unwrap(), address);
+        assert_eq!(Address::try_from(text.to_ascii_uppercase().as_str()).unwrap(), address);
+        assert_eq!(Address::decode_payload(Prefix::PqTestnet, &address.encode_payload()).unwrap(), address);
+        assert_eq!(address.to_string_qaspa(), text);
+        assert!(address.short_qaspa(4).starts_with("qaspa-test21"));
+        assert!(Address::try_new(Prefix::PqTestnet, Version::PubKey, &[7; 32]).is_err());
+        assert!(Address::decode_payload(Prefix::PqDevnet, &address.encode_payload()).is_err());
+    }
+
+    #[test]
     fn compact_constructor_rejects_malformed_combinations_in_release_too() {
         for length in [0, 31, 33, 64, 1312] {
             assert!(Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &alloc::vec![0; length]).is_err());
@@ -73,8 +95,10 @@ mod tests {
     #[test]
     fn compact_parser_rejects_wrong_network_version_checksum_case_and_length() {
         let bytes = [[3u8].as_slice(), &[7u8; 32]].concat();
-        let wrong_network = ::bech32::encode::<Bech32m>(Hrp::parse("qaspa-dev2").unwrap(), &bytes).unwrap();
-        assert!(Address::try_from(wrong_network.as_str()).is_err());
+        for retired in ["qaspa-dev2", "qaspa-t32d1", "qaspa-test1"] {
+            let wrong_network = ::bech32::encode::<Bech32m>(Hrp::parse(retired).unwrap(), &bytes).unwrap();
+            assert!(Address::try_from(wrong_network.as_str()).is_err());
+        }
         let old_checksum = ::bech32::encode::<::bech32::Bech32>(Hrp::parse("qaspa-dev1").unwrap(), &bytes).unwrap();
         assert!(Address::try_from(old_checksum.as_str()).is_err());
         for version in [0, 2, 4, 255] {
@@ -109,8 +133,12 @@ mod tests {
             (Prefix::StealthMainnet, 4),
             (Prefix::StealthTestnet, 5),
             (Prefix::PqDevnet, 6),
+            (Prefix::PqTestnet, 9),
         ] {
             assert_eq!(borsh::to_vec(&prefix).unwrap(), [byte]);
+        }
+        for retired in [7u8, 8] {
+            assert!(borsh::from_slice::<Prefix>(&[retired]).is_err());
         }
         let original = Address::new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[7; 32]);
         let encoded = borsh::to_vec(&original).unwrap();

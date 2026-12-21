@@ -20,7 +20,10 @@ pub struct Payload {
 
 impl Payload {
     const STORAGE_MAGIC: u32 = 0x41544144;
-    const STORAGE_VERSION: u32 = 3;
+    /// Current writer and maximum readable payload version. Unsigned versions 0 through this value are readable;
+    /// older legacy payloads below FIRST_PAYMENT_KEYS_VERSION contain no PQ inventory.
+    pub const STORAGE_VERSION: u32 = 3;
+    pub const FIRST_PAYMENT_KEYS_VERSION: u32 = 2;
 
     pub fn new(prv_key_data: Vec<PrvKeyData>, accounts: Vec<AccountStorage>, address_book: Vec<AddressBookEntry>) -> Self {
         Self { prv_key_data, accounts, address_book, encrypt_transactions: None, payment_keys: Default::default() }
@@ -83,8 +86,10 @@ impl BorshDeserialize for Payload {
         let address_book = BorshDeserialize::deserialize_reader(reader)?;
         let encrypt_transactions = if version >= 1 { BorshDeserialize::deserialize_reader(reader)? } else { None };
         let payment_keys: PaymentKeyInventory = match version {
-            0 | 1 => Default::default(),
-            2 => crate::storage::payment_keys::PaymentKeyInventoryV2::deserialize_reader(reader)?.into(),
+            version if version < Self::FIRST_PAYMENT_KEYS_VERSION => Default::default(),
+            Self::FIRST_PAYMENT_KEYS_VERSION => {
+                crate::storage::payment_keys::PaymentKeyInventoryV2::deserialize_reader(reader)?.into()
+            }
             _ => BorshDeserialize::deserialize_reader(reader)?,
         };
 
@@ -96,6 +101,55 @@ impl BorshDeserialize for Payload {
 mod tests {
     use super::*;
     use crate::tests::*;
+
+    #[test]
+    fn reported_versions_match_real_readers_and_writers() -> Result<()> {
+        use crate::storage::local::WalletStorage;
+        let format = WalletStorage::format();
+        let mut payload = Payload::new(vec![], vec![], vec![]);
+        payload.payment_keys = crate::storage::payment_keys::capacity_fixture(1, 1);
+        for version in 0..=format.payload_read_max {
+            let mut bytes = vec![];
+            StorageHeader::new(Payload::STORAGE_MAGIC, version).serialize(&mut bytes)?;
+            BorshSerialize::serialize(&payload.prv_key_data, &mut bytes)?;
+            BorshSerialize::serialize(&payload.accounts, &mut bytes)?;
+            BorshSerialize::serialize(&payload.address_book, &mut bytes)?;
+            if version >= 1 {
+                BorshSerialize::serialize(&payload.encrypt_transactions, &mut bytes)?;
+            }
+            if version == Payload::FIRST_PAYMENT_KEYS_VERSION {
+                let inv = &payload.payment_keys;
+                borsh::to_writer(&mut bytes, &(&inv.batches, &inv.keys, &inv.operations, inv.retry_scope, inv.next_operation))?;
+            } else if version > Payload::FIRST_PAYMENT_KEYS_VERSION {
+                BorshSerialize::serialize(&payload.payment_keys, &mut bytes)?;
+            }
+            let decoded = Payload::try_from_slice(&bytes)?;
+            let has_pq = version >= format.pq_payload_read_min;
+            assert_eq!(decoded.payment_keys.keys().len(), usize::from(has_pq));
+            assert_eq!(decoded.payment_keys.operations().len(), usize::from(has_pq));
+            if has_pq {
+                let key = &decoded.payment_keys.keys()[0];
+                assert_eq!(
+                    (key.material, key.version, key.suite),
+                    (format.payment_material_kind, format.payment_material_version, format.payment_suite)
+                );
+                assert_eq!(key.reconstruct()?.seed().len(), format.payment_seed_bytes);
+                assert_eq!(decoded.payment_keys.operations()[0].full_hash(), payload.payment_keys.operations()[0].full_hash());
+            }
+        }
+        let mut bytes = borsh::to_vec(&payload)?;
+        assert_eq!(bytes[4..8], format.payload_write.to_le_bytes());
+        bytes[4..8].copy_from_slice(&(format.payload_read_max + 1).to_le_bytes());
+        assert!(Payload::try_from_slice(&bytes).is_err());
+        let wallet =
+            WalletStorage::try_new(None, None, &Secret::from("public-test"), EncryptionKind::XChaCha20Poly1305, payload, vec![])?;
+        let mut outer = borsh::to_vec(&wallet)?;
+        assert_eq!(outer[4..8], format.container_write.to_le_bytes());
+        WalletStorage::try_from_slice(&outer)?.payload(&Secret::from("public-test"))?;
+        outer[4..8].copy_from_slice(&(format.container_read_max + 1).to_le_bytes());
+        assert!(WalletStorage::try_from_slice(&outer).is_err());
+        Ok(())
+    }
 
     #[test]
     fn test_storage_wallet_payload() -> Result<()> {

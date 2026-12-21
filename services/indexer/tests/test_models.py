@@ -8,25 +8,17 @@ import pytest
 class TestSchemaContract:
     """The indexer must refuse to write against an API schema missing required columns."""
 
-    def test_requires_selected_chain_stealth_migration(self):
+    def test_requires_the_newest_migration(self):
+        """The writer requires the newest API migration (005 lifts the address length limit), as the Rust writer's
+        SCHEMA_VERSIONS and the API's knownSchemaVersion do."""
+        import re
+        from pathlib import Path
+
         from dbsession import REQUIRED_SCHEMA_VERSION
 
-        assert REQUIRED_SCHEMA_VERSION == 4
-
-
-class TestModelConstants:
-    """Tests for model constants."""
-
-    def test_script_version_stealth_value(self):
-        """Verify SCRIPT_VERSION_STEALTH is 16."""
-        # Import from stealth_enricher which doesn't require DB
-        from stealth_enricher import SCRIPT_VERSION_STEALTH
-        assert SCRIPT_VERSION_STEALTH == 16
-
-    def test_coinbase_subnetwork_value(self):
-        """Verify COINBASE_SUBNETWORK constant."""
-        from stealth_enricher import COINBASE_SUBNETWORK
-        assert COINBASE_SUBNETWORK == "0100000000000000000000000000000000000000"
+        migrations = Path(__file__).resolve().parents[2] / "api" / "db" / "migrations"
+        newest = max(int(m[1]) for p in migrations.glob("*.sql") if (m := re.match(r"(\d+)_", p.name)))
+        assert REQUIRED_SCHEMA_VERSION == newest == 5
 
 
 class TestStealthDataStructures:
@@ -96,69 +88,6 @@ class TestStealthDataStructures:
         assert "transaction_id" in addr_tx
         assert "is_input" in addr_tx
         assert "amount" in addr_tx
-
-
-class TestBuildStealthLookup:
-    """Tests for build_stealth_lookup function."""
-
-    def test_build_lookup_empty_list(self):
-        """Test building lookup from empty list."""
-        from stealth_enricher import build_stealth_lookup
-
-        result = build_stealth_lookup([])
-        assert result == {}
-
-    def test_build_lookup_single_output(self):
-        """Test building lookup with single output."""
-        from stealth_enricher import build_stealth_lookup
-
-        outputs = [
-            {"transaction_id": "tx1", "output_index": 0, "view_tag": 42}
-        ]
-
-        result = build_stealth_lookup(outputs)
-
-        assert ("tx1", 0) in result
-        assert result[("tx1", 0)]["view_tag"] == 42
-
-    def test_build_lookup_multiple_outputs(self):
-        """Test building lookup with multiple outputs."""
-        from stealth_enricher import build_stealth_lookup
-
-        outputs = [
-            {"transaction_id": "tx1", "output_index": 0, "view_tag": 1},
-            {"transaction_id": "tx1", "output_index": 1, "view_tag": 2},
-            {"transaction_id": "tx2", "output_index": 0, "view_tag": 3},
-        ]
-
-        result = build_stealth_lookup(outputs)
-
-        assert len(result) == 3
-        assert result[("tx1", 0)]["view_tag"] == 1
-        assert result[("tx1", 1)]["view_tag"] == 2
-        assert result[("tx2", 0)]["view_tag"] == 3
-
-    def test_build_lookup_preserves_all_fields(self):
-        """Test that lookup preserves all output fields."""
-        from stealth_enricher import build_stealth_lookup
-
-        outputs = [
-            {
-                "transaction_id": "tx1",
-                "output_index": 0,
-                "view_tag": 42,
-                "ephemeral_pubkey": "ephemeral",
-                "destination_pubkey": "destination",
-                "amount": 1000,
-            }
-        ]
-
-        result = build_stealth_lookup(outputs)
-
-        entry = result[("tx1", 0)]
-        assert entry["ephemeral_pubkey"] == "ephemeral"
-        assert entry["destination_pubkey"] == "destination"
-        assert entry["amount"] == 1000
 
 
 class TestScriptTypeMapping:

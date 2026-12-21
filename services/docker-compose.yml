@@ -7,6 +7,10 @@ services:
   postgres:
     image: postgres:15-alpine
     container_name: qaspa-postgres
+    # TCP keepalive ends a session whose client vanished without closing it. Recreating qaspad removes the network
+    # namespace its callers share, so no FIN/RST reaches PostgreSQL; without keepalive the indexer's writer-lock
+    # session would hold the lock for the kernel default (about 2 h) and the restarted indexer would be refused.
+    command: ["postgres", "-c", "tcp_keepalives_idle=10", "-c", "tcp_keepalives_interval=5", "-c", "tcp_keepalives_count=3"]
     environment:
       POSTGRES_USER: qaspa
       POSTGRES_PASSWORD: qaspa
@@ -24,7 +28,13 @@ services:
       - qaspa-network
 
   # ============================================================
-  # Qaspad Node (for local testing)
+  # Qaspad Node (for local testing): the pq-devnet-1 profile, the flags of the live-chain harness
+  # (services/e2e-tests/live-chain run.sh/integrated.sh). kaspad refuses a pq-devnet-1 node whose RPC, wRPC or P2P
+  # listener is not loopback (kaspad/src/args.rs), as on the release bundle's single host. So the services that call
+  # the node (db-filler, rest-api, socket-server, miner) share this container's network namespace and reach it at 127.0.0.1, and
+  # the namespace publishes their ports; the node's own RPC is not published. A fresh pq-devnet-1 chain has only
+  # Genesis: the indexer waits ("lagging") until a miner makes the newest block recent. Start the opt-in `miner`
+  # service for that: docker compose --profile mining up
   # ============================================================
   qaspad:
     build:
@@ -32,15 +42,21 @@ services:
       dockerfile: docker/Dockerfile.kaspad
     container_name: qaspa-node
     command:
+      - /app/kaspad  # the image's ENTRYPOINT is tini; the command names the daemon
+      - --pq-devnet
       - --utxoindex
-      - --rpclisten=0.0.0.0:16110
-      - --testnet
+      - --enable-unsynced-mining
+      - --nodnsseed
+      - --disable-upnp
+      - --appdir=/app/data
+      - --rpclisten=127.0.0.1:16110
+      - --listen=127.0.0.1:16111
+      - --rpclisten-borsh=127.0.0.1:17110
     volumes:
       - qaspad_data:/app/data
     ports:
-      - "16110:16110"  # gRPC
-      - "16111:16111"  # P2P
-      - "17110:17110"  # wRPC (Borsh)
+      - "8080:8080"  # rest-api, which runs in this network namespace
+      - "8081:8081"  # socket-server, which runs in this network namespace
     networks:
       - qaspa-network
 
@@ -62,29 +78,54 @@ services:
       - qaspa-network
 
   # ============================================================
-  # Database Indexer (fills PostgreSQL from qaspad)
+  # Miner (opt-in: docker compose --profile mining up): the harness's miner-agent in the node's network namespace.
+  # PAYOUT_ADDRESS defaults to the public test corpus key 0 address (test funds only, never a real wallet).
+  # ============================================================
+  miner:
+    profiles: ["mining"]
+    build:
+      context: ..
+      dockerfile: services/docker/Dockerfile.miner
+    container_name: qaspa-miner
+    network_mode: "service:qaspad"
+    command:
+      - --node-url=grpc://127.0.0.1:16110
+      - --payout-address=${PAYOUT_ADDRESS:-qaspa-dev11qvqcut7vj7e6ff2c4rk0xd03l37lhggd7mzq75qyeffavwfd8m6tkj8u7j3}
+      - --threads=2
+      - --target-bps=1
+      - --stats-port=0
+    depends_on:
+      qaspad:
+        condition: service_started
+    restart: unless-stopped
+
+  # ============================================================
+  # Database Indexer (fills PostgreSQL from qaspad): the Rust writer (services/indexer/rust), the same executable as
+  # the live-chain harness and the release bundle (services/bin/qaspa-indexer)
   # ============================================================
   db-filler:
     build:
-      context: ./indexer
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: services/indexer/rust/docker/Dockerfile
     container_name: qaspa-db-filler
+    # the node's loopback RPC (see qaspad); PostgreSQL by its service name on qaspa-network
+    network_mode: "service:qaspad"
     environment:
-      KASPAD_HOST_1: qaspad:16110
+      KASPAD_HOST_1: 127.0.0.1:16110
       DATABASE_URL: postgresql://qaspa:qaspa@postgres:5432/qaspa
-      ENABLE_STEALTH_INDEXING: "true"
+      ADDRESS_PROFILE: pq-devnet-1
+      # the indexer refuses to start without it: the pq-devnet-1 Genesis hash (it must be the profile's)
+      EXPECTED_GENESIS_HASH: ${EXPECTED_GENESIS_HASH:?set EXPECTED_GENESIS_HASH to the qaspad network Genesis hash (64 lowercase hex)}
+      # the Rust writer refuses stealth indexing (D3); the UTXO and address tables are always written
+      ENABLE_STEALTH_INDEXING: "false"
       ENABLE_UTXO_TABLE: "true"
       ENABLE_ADDRESS_TX: "true"
-      BATCH_SIZE: "100"
-      LOG_LEVEL: info
     depends_on:
       migrate:
         condition: service_completed_successfully
       qaspad:
         condition: service_started
     restart: unless-stopped
-    networks:
-      - qaspa-network
 
   # ============================================================
   # Go REST API
@@ -94,26 +135,31 @@ services:
       context: ./api
       dockerfile: Dockerfile
     container_name: qaspa-rest-api
+    # the node's loopback RPC for /ready's node check, as in the live-chain harness; port 8080 is published by qaspad
+    network_mode: "service:qaspad"
     environment:
       DATABASE_URL: postgresql://qaspa:qaspa@postgres:5432/qaspa
+      EXPECTED_GENESIS_HASH: ${EXPECTED_GENESIS_HASH:?set EXPECTED_GENESIS_HASH to the qaspad network Genesis hash (64 lowercase hex)}
+      # pq-devnet-1 Bech32m addresses, as the live-chain harness and the release bundle configure the API
+      ADDRESS_PROFILE: pq-devnet-1
+      KASPAD_ENABLED: "true"
+      KASPAD_RPC_ADDRESS: 127.0.0.1:16110
       PORT: "8080"
       LOG_LEVEL: debug
       CORS_ALLOWED_ORIGINS: "http://localhost:3000,http://127.0.0.1:3000"
       RATE_LIMIT_RPS: "100"
       RATE_LIMIT_BURST: "200"
-    ports:
-      - "8080:8080"
     depends_on:
       migrate:
         condition: service_completed_successfully
+      qaspad:
+        condition: service_started
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/ping"]
       interval: 10s
       timeout: 5s
       retries: 3
     restart: unless-stopped
-    networks:
-      - qaspa-network
 
   # ============================================================
   # Socket.IO Server (realtime events)
@@ -123,20 +169,20 @@ services:
       context: ./socket
       dockerfile: Dockerfile
     container_name: qaspa-socket-server
+    # the node's loopback RPC (see qaspad); port 8081 is published by qaspad
+    network_mode: "service:qaspad"
     environment:
-      KASPAD_HOST_1: qaspad:16110
+      KASPAD_HOST_1: 127.0.0.1:16110
+      # the pq-devnet-1 node: the block stream is verified against the configured Genesis, as in the live-chain harness
+      EXPECTED_GENESIS_HASH: ${EXPECTED_GENESIS_HASH:?set EXPECTED_GENESIS_HASH to the qaspad network Genesis hash (64 lowercase hex)}
       HOST: "0.0.0.0"
       PORT: "8081"
       CORS_ORIGINS: "http://localhost:3000,http://127.0.0.1:3000"
       EMIT_STEALTH_STATS: "true"
-    ports:
-      - "8081:8081"
     depends_on:
       qaspad:
         condition: service_started
     restart: unless-stopped
-    networks:
-      - qaspa-network
 
   # ============================================================
   # Frontend Explorer
@@ -146,12 +192,10 @@ services:
       context: ./explorer
       dockerfile: Dockerfile
       args:
+        # only the endpoints, as the live-chain harness and the release bundle build it (network id, address prefix
+        # and the Stage A stealth UI keep their defaults; the Rust writer stores no stealth rows)
         VITE_API_BASE: http://localhost:8080
         VITE_SOCKET_URL: http://localhost:8081
-        VITE_NETWORK_ID: qaspa-testnet
-        VITE_ADDRESS_PREFIX: kaspatest
-        VITE_ENABLE_STEALTH: "true"
-        VITE_ENABLE_MLDSA: "true"
     container_name: qaspa-explorer
     ports:
       - "3000:3000"

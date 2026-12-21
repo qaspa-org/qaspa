@@ -101,13 +101,10 @@ func main() {
 		zap.Bool("kaspad_enabled", cfg.Kaspad.Enabled),
 	)
 
-	switch cfg.Readiness.AddressProfile {
-	case "":
-	case "pq-devnet-1":
-		addrApp.PQOnly = true
-	default:
-		logger.Fatal("unsupported ADDRESS_PROFILE", zap.String("value", cfg.Readiness.AddressProfile))
+	if err := cfg.Readiness.ValidateAddressProfile(); err != nil {
+		logger.Fatal("invalid address profile binding", zap.Error(err))
 	}
+	addrApp.PQProfile = cfg.Readiness.AddressProfile
 
 	// Connect to database
 	ctx := context.Background()
@@ -217,8 +214,7 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 
 	// Readiness: the indexed view is current for the expected chain (/health and /ping only report liveness)
 	nodeDAACache := &daaCache{ttl: 2 * time.Second, now: time.Now}
-	r.Get("/ready", func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
+	checkReadiness := func(ctx context.Context) (readiness, int) {
 		dbErr := database.Health(ctx)
 		var st indexState
 		if dbErr == nil {
@@ -228,7 +224,7 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 		if dbErr == nil && kaspadClient != nil {
 			if epoch := kaspadClient.ConnectionEpoch(); epoch != 0 {
 				key := daaCacheKey{network: st.NetworkName, genesis: cfg.Readiness.ExpectedGenesisHash, epoch: epoch}
-				nodeDAA = nodeDAACache.get(ctx, key, func(ctx context.Context) (uint64, error) {
+				nodeDAA = nodeDAACache.getAtLeast(ctx, key, st.CursorDAAScore, func(ctx context.Context) (uint64, error) {
 					if key.genesis == "" {
 						// Legacy unconfigured test networks may observe lag but never report ready.
 						return kaspadClient.GetVirtualDAAScore(ctx)
@@ -240,7 +236,10 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 				}
 			}
 		}
-		body, code := evaluateReadiness(dbErr, st, cfg.Readiness.ExpectedGenesisHash, nodeDAA, cfg.Readiness.MaxDAALag)
+		return evaluateReadiness(dbErr, st, cfg.Readiness.ExpectedGenesisHash, nodeDAA, cfg.Readiness.MaxDAALag)
+	}
+	r.Get("/ready", func(w http.ResponseWriter, r *http.Request) {
+		body, code := checkReadiness(r.Context())
 		httpserver.JSON(w, code, body)
 	})
 
@@ -313,7 +312,7 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 
 	// Wire up Info feature
 	// Pass fee estimator for real mempool-based fee estimation (nil if kaspad not connected)
-	infoRepository := infoRepo.NewRepository(queries)
+	infoRepository := infoRepo.NewRepository(database.Pool)
 	getBlockDAGUC := infoApp.NewGetBlockDAGUseCase(infoRepository)
 	getCoinSupplyUC := infoApp.NewGetCoinSupplyUseCase(infoRepository)
 	getNetworkUC := infoApp.NewGetNetworkUseCase(infoRepository)
@@ -333,12 +332,28 @@ func registerRoutes(server *httpserver.Server, database *db.PostgresDB, cfg *con
 
 	infoHandler := infoHttp.NewHandler(getBlockDAGUC, getCoinSupplyUC, getNetworkUC, getHashRateUC, feeEstimator, logger.Named("info-handler"))
 	infoHandler.RegisterRoutes(r)
+	// Any PQ profile the startup check accepted; the projection follows the network the index is bound to.
+	if cfg.Readiness.AddressProfile != "" && validDAGHash(cfg.Readiness.ExpectedGenesisHash) {
+		// Same node estimator used by the Info feature; avoid a rate cached
+		// across a connection epoch for this identity-verified projection.
+		var readRate landingMetricReader
+		epoch := func() uint64 { return 0 }
+		if kaspadClient != nil {
+			epoch = kaspadClient.ConnectionEpoch
+			readRate = func(ctx context.Context, network string) (uint64, error) {
+				return kaspadClient.GetVerifiedNetworkHashRate(ctx, network, cfg.Readiness.ExpectedGenesisHash, infoApp.DefaultHashRateWindowSize)
+			}
+		}
+		r.Get("/api/landing-dag", newLandingDAGHandler(database.Pool, cfg.Readiness.ExpectedGenesisHash, checkReadiness,
+			epoch, readRate, logger.Named("landing-dag")))
+	}
 
 	// Wire up Search feature
 	searchUC := searchApp.NewSearchUseCase(
 		&blockSearcherAdapter{repo: blocksRepository},
 		&txSearcherAdapter{repo: txRepository},
 		&addressSearcherAdapter{repo: addrRepository},
+		cfg.Readiness.AddressProfile,
 	)
 	searchHandler := searchHttp.NewHandler(searchUC, logger.Named("search-handler"))
 	searchHandler.RegisterRoutes(r)

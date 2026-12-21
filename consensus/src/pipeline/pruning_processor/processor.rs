@@ -252,7 +252,10 @@ impl PruningProcessor {
             return false;
         }
 
-        for chain_block in self.reachability_service.forward_chain_iterator(utxoset_position, new_pruning_point, true).skip(1) {
+        let started = Instant::now();
+        for (index, chain_block) in
+            self.reachability_service.forward_chain_iterator(utxoset_position, new_pruning_point, true).skip(1).enumerate()
+        {
             if self.is_consensus_exiting.load(Ordering::Relaxed) {
                 return false;
             }
@@ -270,6 +273,15 @@ impl PruningProcessor {
             pruning_meta_write.set_utxoset_position(&mut batch, chain_block).unwrap();
             self.db.write(batch).unwrap();
             drop(pruning_meta_write);
+            if (index + 1).is_multiple_of(10_000) || chain_block == new_pruning_point {
+                info!(
+                    "Pruning UTXO progress: applied {} chain blocks in {:?}, position {}, target {}",
+                    index + 1,
+                    started.elapsed(),
+                    chain_block,
+                    new_pruning_point
+                );
+            }
         }
 
         if self.config.enable_sanity_checks {

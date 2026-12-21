@@ -2,6 +2,7 @@ import { index, route, type RouteConfig } from "@react-router/dev/routes";
 
 export default [
   index("routes/home.tsx"),
+  route("dag", "./routes/dag.tsx"),
   route("blocks", "./routes/blocks.tsx"),
   route("blocks/:blockId", "./routes/blockdetails.tsx"),
   route("blocks/:blockId/stealth", "./routes/blockstealth.tsx"),
@@ -10,14 +11,13 @@ export default [
   route("addresses", "./routes/addresses.tsx"),
   route("addresses/:address", "./routes/addressdetails.tsx"),
 
-  // Stealth routes
+  // Stage A stealth routes: each answers 404 unless STAGE_A_PRIVACY (utils/qaspa.ts)
   route("stealth", "./routes/stealth.tsx"),
   route("stealth/scan", "./routes/stealthscan.tsx"),
 
   // Mempool route
   route("mempool", "./routes/mempool.tsx"),
 
-  route("donate", "./routes/donate.tsx"),
   route("analytics", "./routes/analytics.tsx"),
 
   route("*", "./routes/notfound.tsx"),

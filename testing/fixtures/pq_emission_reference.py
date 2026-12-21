@@ -9,6 +9,9 @@ import json
 from pathlib import Path
 import re
 
+if not __debug__:
+    raise SystemExit("Run without -O: source and golden checks use assertions")
+
 ROOT = Path(__file__).resolve().parents[2]
 COINBASE = (ROOT / "consensus/src/processes/coinbase.rs").read_text()
 PARAMS = (ROOT / "consensus/core/src/config/params.rs").read_text()
@@ -71,6 +74,30 @@ assert first_zero_daa == 11_176_650_000
 assert total == 2_061_644_244_967_998_000
 assert rounding_delta == 5_172_816_600
 
+# Finite, independently calculated boundary witnesses for comparison with the
+# actual selected-profile CoinbaseManager. DAA counts are not wall-clock time.
+# Keep terminal and u64-boundary samples: no unbounded per-block supply loop.
+boundary_scores = sorted({
+    0, 1,
+    month_daa - 1, month_daa, month_daa + 1,
+    12 * month_daa - 1, 12 * month_daa,
+    last_positive_month * month_daa - 1, last_positive_month * month_daa,
+    first_zero_daa - 1, first_zero_daa, first_zero_daa + 1,
+    (1 << 64) - 1,
+})
+boundary_samples = [{
+    "daa_score": str(score),
+    "subsidy_atoms": str(per_block[min(score // month_daa, len(per_block) - 1)]),
+} for score in boundary_scores]
+assert boundary_samples[3] == {"daa_score": "26298000", "subsidy_atoms": "4153046976"}
+assert boundary_samples[-4:] == [
+    {"daa_score": "11176649999", "subsidy_atoms": "1"},
+    {"daa_score": "11176650000", "subsidy_atoms": "0"},
+    {"daa_score": "11176650001", "subsidy_atoms": "0"},
+    {"daa_score": "18446744073709551615", "subsidy_atoms": "0"},
+]
+assert 0 <= total <= (1 << 64) - 1, "nominal sum must fit the declared atomic representation"
+
 print(json.dumps({
     "profile": "pq-devnet-1",
     "source": "literal SUBSIDY_BY_MONTH_TABLE; independent integer arithmetic",
@@ -85,5 +112,7 @@ print(json.dumps({
     "nominal_schedule_sum_atoms": total,
     "one_bps_scaled_sum_atoms": one_bps_total,
     "ceil_rounding_delta_atoms": rounding_delta,
+    "boundary_samples": boundary_samples,
+    "boundary_integer_encoding": "decimal strings for exact interchange; unsigned 64-bit DAA input",
     "scope": "nominal table-slot arithmetic only; not accepted/spendable supply, DAG rewards, or public emission policy",
 }, indent=2, sort_keys=True))

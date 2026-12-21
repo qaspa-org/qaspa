@@ -2,11 +2,11 @@ package app
 
 import (
 	"context"
-	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 	"regexp"
 	"strings"
 
 	"github.com/qaspa-org/qaspa/services/api/internal/features/addresses/domain"
+	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 )
 
 // addressRegex validates basic address format (prefix + bech32 chars)
@@ -42,24 +42,25 @@ func (uc *GetBalanceUseCase) Execute(ctx context.Context, input GetBalanceInput)
 	return balance, nil
 }
 
-// PQOnly is set at startup for a pq-devnet-1 deployment (ADDRESS_PROFILE=pq-devnet-1): only that profile's
-// addresses are accepted, so a legacy-prefix address is rejected instead of answering with an unverifiable zero.
-var PQOnly bool
+// PQProfile is set once at startup from the validated ADDRESS_PROFILE. An exact
+// named profile rejects foreign and legacy addresses before a repository read.
+// Empty preserves the existing generic Services address behavior.
+var PQProfile string
 
-// canonicalAddress validates an address and returns the form stored by the indexer. A pq-devnet-1 address is decoded
-// strictly (Core corpus rules); legacy prefixes keep their previous handling on other profiles.
+// canonicalAddress validates an address and returns the form stored by the indexer.
+// Compact PQ addresses use the strict codec and the configured identity together.
 func canonicalAddress(raw string) (string, error) {
 	if strings.HasPrefix(raw, "qs:") || strings.HasPrefix(raw, "qstest:") {
 		return "", domain.ErrStealthAddress
 	}
 	if types.IsPQAddressCandidate(raw) {
-		canonical, _, err := types.ParsePQAddress(raw)
+		canonical, _, err := types.ParsePQAddressForProfile(raw, PQProfile)
 		if err != nil {
 			return "", domain.ErrInvalidAddress
 		}
 		return canonical, nil
 	}
-	if PQOnly || !addressRegex.MatchString(raw) {
+	if PQProfile != "" || !addressRegex.MatchString(raw) {
 		return "", domain.ErrInvalidAddress
 	}
 	address := normalizeAddress(raw)

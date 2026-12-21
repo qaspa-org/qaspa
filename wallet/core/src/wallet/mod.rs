@@ -15,7 +15,7 @@ pub mod maps;
 pub mod payments;
 pub use args::*;
 
-use crate::account::delegation::{DelegationId, DelegationRecordV1, DelegationStatus, delegation_message_hash};
+use crate::account::delegation::{DelegationId, DelegationRecordV1, DelegationStatus, delegation_message_hash, is_unrevoked_active};
 use crate::account::delegation_watch::DelegationExpiryWatcher;
 use crate::account::variants::mldsa_master::{MasterStatus, MldsaMasterAccount, MldsaMasterAccountPayloadV1};
 use crate::account::{Account, AccountKind, ScanNotifier};
@@ -426,6 +426,10 @@ impl Wallet {
             }
         }
 
+        // Serialized with rotation, issuance and revocation (#76): the master resolved here is the one that signs.
+        let guard_handle = self.guard();
+        let _guard = guard_handle.lock().await;
+
         let anchor = MasterAnchor::new(request.master_anchor);
         let master = self.find_active_master_by_anchor(&anchor).ok_or_else(|| Error::Custom("master anchor not found".to_string()))?;
 
@@ -562,6 +566,10 @@ impl Wallet {
             }
         }
 
+        // Held from resolving the master until the commit, so a rotation cannot change the anchor in between (#76).
+        let guard_handle = self.guard();
+        let guard = guard_handle.lock().await;
+
         let anchor = MasterAnchor::new(response.master_anchor);
         let master = self.find_active_master_by_anchor(&anchor).ok_or_else(|| Error::Custom("master anchor not found".to_string()))?;
         if master.level() as u8 != response.master_level {
@@ -584,8 +592,6 @@ impl Wallet {
             expected_keys.insert(key);
         }
 
-        let guard_handle = self.guard();
-        let guard = guard_handle.lock().await;
         let account_store = self.inner.store.clone().as_account_store()?;
 
         let mut applied = 0usize;
@@ -712,10 +718,10 @@ impl Wallet {
 
             applied += 1;
         }
-        drop(guard);
 
         self.save_delegations(wallet_secret).await?;
         self.inner.store.commit(wallet_secret).await?;
+        drop(guard);
 
         Ok(MasterDelegationApplyResponse { applied, skipped, missing_accounts })
     }
@@ -1051,9 +1057,13 @@ impl Wallet {
         }
     }
 
+    /// Stops the given accounts, or every active account when `ids` is `None`. The caller holds the wallet guard and
+    /// passes it as proof; it is not taken again here because the mutex is not reentrant (#113).
+    ///
+    /// The accounts are stopped concurrently, so when one `stop()` fails the others have already stopped. The
+    /// `AccountDeactivation` event then names exactly the accounts that are no longer active, and the first error is
+    /// returned (#128).
     pub async fn deactivate_accounts(self: &Arc<Wallet>, ids: Option<&[AccountId]>, _guard: &WalletGuard<'_>) -> Result<()> {
-        let _guard = self.inner.guard.lock().await;
-
         let (ids, futures) = if let Some(ids) = ids {
             let accounts =
                 ids.iter().map(|id| self.active_accounts().get(id).ok_or(Error::AccountNotFound(*id))).collect::<Result<Vec<_>>>()?;
@@ -1062,10 +1072,18 @@ impl Wallet {
             self.active_accounts().collect().iter().map(|account| (account.id(), account.clone().stop())).unzip()
         };
 
-        join_all(futures).await.into_iter().collect::<Result<Vec<_>>>()?;
-        self.notify(Events::AccountDeactivation { ids }).await?;
+        let Some(err) = join_all(futures).await.into_iter().find_map(Result::err) else {
+            self.notify(Events::AccountDeactivation { ids }).await?;
+            return Ok(());
+        };
 
-        Ok(())
+        let stopped = ids.into_iter().filter(|id| self.active_accounts().get(id).is_none()).collect::<Vec<_>>();
+        if !stopped.is_empty()
+            && let Err(notify_err) = self.notify(Events::AccountDeactivation { ids: stopped }).await
+        {
+            log_error!("deactivate_accounts: the AccountDeactivation event for the stopped accounts was not sent: {notify_err}");
+        }
+        Err(err)
     }
 
     pub async fn account_descriptors(self: Arc<Self>, _guard: &WalletGuard<'_>) -> Result<Vec<AccountDescriptor>> {
@@ -1244,6 +1262,15 @@ impl Wallet {
         Ok(self.network_id()?.into())
     }
 
+    /// Ordinary accounts do not implement the compact PQ payment contract.
+    /// Refuse before key derivation or storage mutation; PQ inventory commands have their own path.
+    pub(crate) fn ensure_ordinary_account_profile(&self) -> Result<()> {
+        if self.address_prefix().is_ok_and(|prefix| prefix.is_compact_pq()) {
+            return Err(Error::custom("ordinary accounts are not supported on this compact PQ profile; use pq inventory payments"));
+        }
+        Ok(())
+    }
+
     pub fn default_port(&self) -> Result<Option<u16>> {
         let network_type = self.network_id()?;
         if let Some(wrpc_client) = self.try_wrpc_client() {
@@ -1264,6 +1291,7 @@ impl Wallet {
         notify: bool,
         _guard: &WalletGuard<'_>,
     ) -> Result<Arc<dyn Account>> {
+        self.ensure_ordinary_account_profile()?;
         let account = match account_create_args {
             AccountCreateArgs::Bip32 { prv_key_data_args, account_args } => {
                 let PrvKeyDataArgs { prv_key_data_id, payment_secret } = prv_key_data_args;
@@ -1305,6 +1333,7 @@ impl Wallet {
         account_name: Option<String>,
         minimum_signatures: u16,
     ) -> Result<Arc<dyn Account>> {
+        self.ensure_ordinary_account_profile()?;
         let account_store = self.inner.store.clone().as_account_store()?;
 
         let account: Arc<dyn Account> = if prv_key_data_args.is_not_empty() {
@@ -1380,6 +1409,7 @@ impl Wallet {
         payment_secret: Option<&Secret>,
         account_args: AccountCreateArgsBip32,
     ) -> Result<Arc<dyn Account>> {
+        self.ensure_ordinary_account_profile()?;
         let account_store = self.inner.store.clone().as_account_store()?;
 
         let prv_key_data = self
@@ -1432,6 +1462,7 @@ impl Wallet {
         account_name: Option<String>,
         account_index: Option<u64>,
     ) -> Result<Arc<dyn Account>> {
+        self.ensure_ordinary_account_profile()?;
         let account_store = self.inner.store.clone().as_account_store()?;
 
         let prv_key_data = self
@@ -1501,6 +1532,7 @@ impl Wallet {
         wallet_secret: &Secret,
         account_args: AccountCreateArgsBip32Watch,
     ) -> Result<Arc<dyn Account>> {
+        self.ensure_ordinary_account_profile()?;
         let account_store = self.inner.store.clone().as_account_store()?;
 
         let AccountCreateArgsBip32Watch { account_name, xpub_keys } = account_args;
@@ -1532,6 +1564,7 @@ impl Wallet {
         prv_key_data_id: PrvKeyDataId,
         account_name: Option<String>,
     ) -> Result<Arc<dyn Account>> {
+        self.ensure_ordinary_account_profile()?;
         let account_store = self.inner.store.clone().as_account_store()?;
 
         let prv_key_data = self
@@ -1568,6 +1601,7 @@ impl Wallet {
         account_name: Option<String>,
         ecdsa: bool,
     ) -> Result<Arc<dyn Account>> {
+        self.ensure_ordinary_account_profile()?;
         let account_store = self.inner.store.clone().as_account_store()?;
 
         let prv_key_data = self
@@ -1606,6 +1640,7 @@ impl Wallet {
         level: MlDsaLevel,
         account_name: Option<String>,
     ) -> Result<Arc<dyn Account>> {
+        self.ensure_ordinary_account_profile()?;
         let account_store = self.inner.store.clone().as_account_store()?;
 
         let prv_key_data = self
@@ -1697,6 +1732,11 @@ impl Wallet {
             .find_map(|acc| acc.clone().downcast_arc::<MldsaMasterAccount>().ok().filter(|m| m.anchor() == anchor))
     }
 
+    /// [`live_delegations`] under `anchor`, judged against the node's current DAA score.
+    fn live_delegations_for_anchor(&self, anchor: &[u8; 32]) -> LiveDelegations {
+        live_delegations(self.delegation_store().by_anchor(anchor), self.current_daa_score())
+    }
+
     pub async fn rotate_master_account(
         self: &Arc<Wallet>,
         wallet_secret: &Secret,
@@ -1707,6 +1747,11 @@ impl Wallet {
         use crate::encryption::encrypt_xchacha20poly1305;
         use crate::storage::keydata::PrvKeyData;
         use crate::storage::keydata::data::{MlDsaMasterPayload, PrvKeyDataPayload};
+
+        // The same guard as issuance, offline signing, apply and revocation (#76): none of them can resolve the old
+        // master while its key material is being replaced.
+        let guard_handle = self.guard();
+        let _guard = guard_handle.lock().await;
 
         let account_store = self.inner.store.clone().as_account_store()?;
         let (stored_account, _meta) = account_store.load_single(account_id).await?.ok_or(Error::AccountNotFound(*account_id))?;
@@ -1736,6 +1781,23 @@ impl Wallet {
         };
 
         let (pair, new_anchor) = MlDsaKeypair::from_master_seed(&master_seed, level)?;
+
+        // The old seed and public key are overwritten below and not kept, so after this point nothing can sign a
+        // revocation for a delegation under the old anchor. Refuse while any of them may still be in force (#76).
+        if *new_anchor.as_bytes() != old_anchor {
+            let LiveDelegations { live, revoke } = self.live_delegations_for_anchor(&old_anchor);
+            if !live.is_empty() {
+                let list = |ids: &[DelegationId]| ids.iter().map(|id| id.0.to_string()).collect::<Vec<_>>().join(", ");
+                return Err(Error::Custom(format!(
+                    "master rotation refused: {} delegation(s) under the current master anchor may still be in force (ids {}); \
+                     revoke the newest delegation of each of their accounts (ids {}), or wait until every one of them has \
+                     passed its valid_until_daa with the wallet connected to a node, then rotate",
+                    live.len(),
+                    list(&live),
+                    list(&revoke)
+                )));
+            }
+        }
 
         let seed_cipher = if new_master_seed.is_some() {
             encrypt_xchacha20poly1305(master_seed.as_bytes(), wallet_secret)?
@@ -1770,9 +1832,52 @@ impl Wallet {
             account_payload,
         )?;
 
+        // An object in memory keeps the old anchor, public key and possibly an unlocked keypair. It can be running (in
+        // `active_accounts`) or only selected: a selected account that was stopped is no longer in `active_accounts` but
+        // still reachable through the selection. Lock every such object before the key material changes, and stop the
+        // running one, so neither can sign again.
+        let running = self.active_accounts().get(account_id);
+        let selected = self.inner.selected_account.lock().unwrap().clone().filter(|account| account.id() == account_id);
+        for old in running.iter().chain(selected.iter()) {
+            if let Ok(old_master) = old.clone().downcast_arc::<MldsaMasterAccount>() {
+                old_master.lock().await;
+            }
+        }
+        if let Some(old) = &running {
+            old.clone().stop().await?;
+        }
+
         prv_store.store(wallet_secret, prv_key_data).await?;
         account_store.store_single(&updated_account_storage, None).await?;
         self.inner.store.commit(wallet_secret).await?;
+
+        // Replace it with an object loaded from the committed record, in the same state: running, selected, both or
+        // neither. A selected master that was stopped stays stopped. If that fails the old objects stay locked (and
+        // stopped); the rotation is committed and a reopen loads it.
+        if running.is_some() || selected.is_some() {
+            let replaced = async {
+                let (stored, meta) = account_store.load_single(account_id).await?.ok_or(Error::AccountNotFound(*account_id))?;
+                let replacement = try_load_account(self, stored, meta).await?;
+                match (running.is_some(), selected.is_some()) {
+                    (true, true) => self.select(Some(&replacement)).await,
+                    (true, false) => replacement.start().await,
+                    _ => {
+                        *self.inner.selected_account.lock().unwrap() = Some(replacement);
+                        Ok(())
+                    }
+                }
+            }
+            .await;
+            if let Err(err) = replaced {
+                if selected.is_some() {
+                    *self.inner.selected_account.lock().unwrap() = None;
+                }
+                return Err(Error::Custom(format!(
+                    "master rotation is committed, but the account could not be reloaded with the new key ({err}); \
+                     the old in-memory account is locked and stopped: reopen the wallet"
+                )));
+            }
+        }
 
         self.notify(Events::MasterAccountRotated { account_id: *account_id, old_anchor, new_anchor: *new_anchor.as_bytes() }).await?;
 
@@ -1900,6 +2005,10 @@ impl Wallet {
     }
 
     pub async fn revoke_delegation(self: &Arc<Self>, wallet_secret: &Secret, delegation_id: DelegationId) -> Result<()> {
+        // One guard from reading the record to the commit: rotation cannot replace the signing master in between (#76).
+        let guard_handle = self.guard();
+        let guard = guard_handle.lock().await;
+
         let record = self.delegation_store().by_id(delegation_id).ok_or(Error::Custom("delegation not found".to_string()))?;
         let anchor = MasterAnchor::new(record.anchor);
         let master = self.find_active_master_by_anchor(&anchor).ok_or_else(|| Error::Custom("master anchor not found".to_string()))?;
@@ -1923,8 +2032,6 @@ impl Wallet {
         );
 
         // Очистить ссылку на делегацию в самом stealth-аккаунте, чтобы UI/метаданные не оставались активными.
-        let guard_handle = self.guard();
-        let guard = guard_handle.lock().await;
         if let Some(account) = self.get_account_by_id(&record.account_id, &guard).await? {
             let stealth = account.as_stealth_account()?;
             stealth.set_delegation(record.anchor, None);
@@ -2102,6 +2209,7 @@ impl Wallet {
         mnemonic_phrase_word_count: WordCount,
         payment_secret: Option<Secret>,
     ) -> Result<(WalletDescriptor, StorageDescriptor, Mnemonic, Arc<dyn Account>)> {
+        self.ensure_ordinary_account_profile()?;
         self.close().await?;
 
         let encryption_kind = wallet_args.encryption_kind;
@@ -2236,7 +2344,10 @@ impl Wallet {
             *slot = Some(watcher.clone());
         }
         let watcher_events = self.multiplexer().channel();
-        let watcher_task_ctl = task_ctl_receiver.clone();
+        // The watcher has its own stop request; cloned receivers compete for messages.
+        let watcher_ctl = DuplexChannel::oneshot();
+        let watcher_task_ctl = watcher_ctl.request.receiver.clone();
+        let watcher_task_done = watcher_ctl.response.sender.clone();
         spawn(async move {
             loop {
                 select! {
@@ -2257,6 +2368,7 @@ impl Wallet {
                     }
                 }
             }
+            let _ = watcher_task_done.send(()).await;
         });
 
         // let this_clone = self.clone();
@@ -2305,6 +2417,9 @@ impl Wallet {
                 }
             }
 
+            // Join the watcher before acknowledging that all wallet tasks stopped.
+            let _ = watcher_ctl.signal(()).await;
+            *this.inner.delegation_watcher.lock().unwrap() = None;
             let _ = task_ctl_sender.send(()).await;
         });
         Ok(())
@@ -3145,6 +3260,52 @@ fn ensure_response_versions(response: &MasterDelegationResponseBodyV1) -> Result
     Ok(())
 }
 
+/// Delegations of one master anchor that may still be accepted, and what to revoke to end them.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct LiveDelegations {
+    /// Every `Active` record that may still be in force, sorted by id.
+    pub live: Vec<DelegationId>,
+    /// The newest record of each account with a live record, sorted by id: revoking it writes a `Revoked` record with a
+    /// higher nonce than all of that account's records (revoking an older one is refused as a stale nonce).
+    pub revoke: Vec<DelegationId>,
+}
+
+/// Which delegations of one master anchor may still be accepted (#76), by the rule the consumers use
+/// (`select_active`, the stealth account's delegation selection). A newer `Active` record does not retire an older
+/// one: a consumer falls back to the older grant when the newer one expires. An `Active` record ends only when
+/// - it is at or below its account's revocation boundary ([`crate::account::delegation::revocation_boundary`]: a `Revoked` record of the same
+///   anchor/account has a higher nonce), or
+/// - its `valid_until_daa` is known to have passed: judged only against a known current DAA score, so without one a
+///   finite delegation still counts.
+///
+/// Nothing in the wallet moves records to `Expired`.
+pub(crate) fn live_delegations(records: Vec<(DelegationId, DelegationRecordV1)>, current_daa: Option<u64>) -> LiveDelegations {
+    let mut by_account: HashMap<AccountId, Vec<(DelegationId, DelegationRecordV1)>> = HashMap::new();
+    for (id, record) in records {
+        by_account.entry(record.account_id).or_default().push((id, record));
+    }
+    let mut result = LiveDelegations::default();
+    for records in by_account.into_values() {
+        let live = records
+            .iter()
+            .filter(|(_, record)| is_unrevoked_active(record, records.iter().map(|(_, r)| r)))
+            .filter(|(_, record)| match (record.valid_until_daa, current_daa) {
+                (Some(until), Some(now)) => now <= until,
+                _ => true,
+            })
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        if !live.is_empty() {
+            result.live.extend(live);
+            let (newest, _) = records.iter().max_by_key(|(_, record)| record.nonce).expect("an account with a live record");
+            result.revoke.push(*newest);
+        }
+    }
+    result.live.sort_by_key(|id| id.0);
+    result.revoke.sort_by_key(|id| id.0);
+    result
+}
+
 // fn decrypt_mnemonic<T: AsRef<[u8]>>(
 //     num_threads: u32,
 //     EncryptedMnemonic { cipher, salt }: EncryptedMnemonic<T>,
@@ -3165,6 +3326,33 @@ fn ensure_response_versions(response: &MasterDelegationResponseBodyV1) -> Result
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod test {
+    use super::Wallet;
+    use crate::imports::{Arc, NetworkId, NetworkType};
+    use crate::result::Result;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn wallet_task_shutdown_joins_watcher_and_releases_wallet() -> Result<()> {
+        let network_id = NetworkId::with_suffix(NetworkType::Testnet, 10);
+        let wallet = Arc::new(Wallet::try_with_rpc(None, Wallet::resident_store()?, Some(network_id))?);
+        let weak = Arc::downgrade(&wallet);
+        for _ in 0..2 {
+            wallet.start_task().await?;
+            tokio::task::yield_now().await;
+            tokio::time::timeout(Duration::from_secs(2), wallet.stop_task()).await.expect("wallet task shutdown must finish")?;
+            assert!(wallet.inner.delegation_watcher.lock().unwrap().is_none());
+        }
+        drop(wallet);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while weak.upgrade().is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("wallet tasks and watcher must release ownership");
+        Ok(())
+    }
+
     // use hex_literal::hex;
 
     // use super::*;

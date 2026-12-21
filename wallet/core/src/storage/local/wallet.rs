@@ -10,6 +10,21 @@ use crate::storage::local::Storage;
 use crate::storage::{AccountMetadata, Decrypted, Encrypted, Hint, PrvKeyData, PrvKeyDataId};
 use workflow_store::fs;
 
+/// Formats supported by this executable, not a claim about the version or resource cost of a particular file.
+/// Readable container/payload versions start at zero. Only payloads in the PQ range can contain payment keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct WalletStorageFormat {
+    pub container_read_max: u32,
+    pub container_write: u32,
+    pub payload_read_max: u32,
+    pub payload_write: u32,
+    pub pq_payload_read_min: u32,
+    pub payment_material_kind: u8,
+    pub payment_material_version: u8,
+    pub payment_suite: u8,
+    pub payment_seed_bytes: usize,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct WalletStorage {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -26,6 +41,22 @@ pub struct WalletStorage {
 impl WalletStorage {
     pub const STORAGE_MAGIC: u32 = 0x5753414b;
     pub const STORAGE_VERSION: u32 = 0;
+
+    /// Derived from the same constants used by serialization and payment-key reconstruction. Adding support here
+    /// must not infer a storage migration, another signing platform or capacity beyond the measured release scope.
+    pub const fn format() -> WalletStorageFormat {
+        WalletStorageFormat {
+            container_read_max: Self::STORAGE_VERSION,
+            container_write: Self::STORAGE_VERSION,
+            payload_read_max: Payload::STORAGE_VERSION,
+            payload_write: Payload::STORAGE_VERSION,
+            pq_payload_read_min: Payload::FIRST_PAYMENT_KEYS_VERSION,
+            payment_material_kind: crate::storage::payment_keys::MATERIAL_ML_DSA_SEED,
+            payment_material_version: kaspa_mldsa::PAYMENT_SEED_VERSION,
+            payment_suite: kaspa_mldsa::PAYMENT_SUITE,
+            payment_seed_bytes: kaspa_mldsa::PAYMENT_SEED_LEN,
+        }
+    }
 
     pub fn try_new(
         title: Option<String>,

@@ -76,6 +76,7 @@ const SearchBox = (props: Props) => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (
         (event.key === "#" || event.key === "/" || event.key === "-") &&
+        inputFieldRef.current?.getClientRects().length &&
         document.activeElement !== inputFieldRef.current
       ) {
         event.preventDefault();
@@ -105,17 +106,17 @@ const SearchBox = (props: Props) => {
       }}
     >
       <Search
-        className="mx-2 w-5 fill-gray-500"
+        className="mx-1 w-5 shrink-0 fill-gray-500 sm:mx-2"
         onClick={() => {
           inputFieldRef.current?.focus();
         }}
       />
-      <form onSubmit={handleSubmit} className="grow">
+      <form onSubmit={handleSubmit} className="min-w-0 grow">
         <input
           type="text"
           ref={inputFieldRef}
           className={`${invalidInput ? "text-error" : ""} w-full pe-2 outline-none md:lg:text-lg group bg-transparent dark:text-gray-100 dark:placeholder:text-gray-400`}
-          placeholder="Search for blocks, addresses and transactions"
+          placeholder="Search by address, transaction ID or block hash"
           onChange={(e) => {
             setInvalidInput(false);
             return props.onChange(e.target.value);
@@ -124,7 +125,7 @@ const SearchBox = (props: Props) => {
         />
       </form>
       <div
-        className="ms-auto flex w-6 h-6 items-center justify-center rounded-sm bg-white dark:bg-slate-600 text-gray-500 dark:text-gray-400
+        className="ms-auto hidden w-6 h-6 items-center justify-center rounded-sm bg-white dark:bg-slate-600 text-gray-500 dark:text-gray-400 sm:flex
        group-focus-within:hidden group-active:hidden"
       >
         {invalidInput ? (

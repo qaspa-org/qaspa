@@ -43,6 +43,10 @@ pub mod airgap_mldsa;
 pub mod mldsa_transactions_e2e;
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[path = "../../fixtures/pq_profile.rs"]
+mod profile_evidence;
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod pq_payment_tests;
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]

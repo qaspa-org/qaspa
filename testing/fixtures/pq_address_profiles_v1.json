@@ -1,0 +1,89 @@
+{
+  "address_version": 3,
+  "commitment_bytes": 32,
+  "profiles": [
+    {
+      "addresses": [
+        {
+          "address": "qaspa-dev11qvqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqz7h6lh",
+          "commitment_hex": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "address": "qaspa-dev11qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswsnz4mz",
+          "commitment_hex": "0707070707070707070707070707070707070707070707070707070707070707"
+        },
+        {
+          "address": "qaspa-dev11q0llllllllllllllllllllllllllllllllllllllllllllllllll7k5rda5",
+          "commitment_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        }
+      ],
+      "chain_id": "3962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d",
+      "genesis_hash": "1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8",
+      "hrp": "qaspa-dev1",
+      "network_id": "devnet",
+      "prefix_discriminant": 6,
+      "profile": "pq-devnet-1"
+    },
+    {
+      "addresses": [
+        {
+          "address": "qaspa-test21qvqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqh7dmz3",
+          "commitment_hex": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "address": "qaspa-test21qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qursw9nc5xy",
+          "commitment_hex": "0707070707070707070707070707070707070707070707070707070707070707"
+        },
+        {
+          "address": "qaspa-test21q0llllllllllllllllllllllllllllllllllllllllllllllllll7r5evqj",
+          "commitment_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        }
+      ],
+      "chain_id": "d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d7",
+      "genesis_hash": "b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4",
+      "hrp": "qaspa-test2",
+      "network_id": "testnet-2",
+      "prefix_discriminant": 9,
+      "profile": "pq-testnet-2"
+    }
+  ],
+  "reject": [
+    {
+      "reason": "retired testnet instance",
+      "text": "qaspa-test11qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswx7nkne"
+    },
+    {
+      "reason": "retired T32 instance",
+      "text": "qaspa-t32d11qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswqj94hq"
+    },
+    {
+      "reason": "unsupported future instance",
+      "text": "qaspa-test31qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswy0xdj0"
+    },
+    {
+      "reason": "wrong version",
+      "text": "qaspa-test21qgrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswlvdt9n"
+    },
+    {
+      "reason": "old checksum",
+      "text": "qaspa-test21qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qursws0gcrx"
+    },
+    {
+      "reason": "nonzero padding",
+      "text": "qaspa-test21qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurs0c9vpmk"
+    },
+    {
+      "reason": "mixed case",
+      "text": "Qaspa-test21qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qursw9nc5xy"
+    },
+    {
+      "reason": "extra symbol",
+      "text": "qaspa-test21qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qursw9nc5xyq"
+    },
+    {
+      "reason": "colon lookalike",
+      "text": "qaspa-test2:qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qursw9nc5xy"
+    }
+  ],
+  "revision": "pq-address-profiles-v1-r1"
+}

@@ -1,0 +1,7 @@
+{
+  "comment": "Texts of host.clock, the one check both doctor implementations run. Each artifact reads them from here; its tests compare.",
+  "next_action": {
+    "check_ntp": "The host clock is not synchronised: enable time synchronisation (timedatectl set-ntp true) and check that NTP is reachable.",
+    "check_clock_source": "The clock state could not be read: check that timedatectl works on this host."
+  }
+}

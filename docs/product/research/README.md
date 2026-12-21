@@ -1,10 +1,18 @@
 # Qaspa Research Library
 
-**Updated:** 12 December 2026 (strategic research index; implementation evidence remains pinned below). **Implementation-status baseline:** master `fc4da52ad2c1c1f696de4edec970ddd76a36c84c`, including merged Wallet #58 and the current Mining/Core/Services baselines. Earlier source audits retain their exact cited revisions. **Status:** non-normative research and evidence archive. This library does not approve consensus bytes, activate features, add release gates or replace the MVP/Decision Register.
+**Updated 20 December 2026.** See the current owner decisions and profile-specific evidence below. **Retained combined-qualification baseline:** master `fc4da52ad2c1c1f696de4edec970ddd76a36c84c`, including merged Wallet #58 and the identified Mining/Core/Services baselines. Earlier source audits retain their exact cited revisions. **Status:** non-normative research and evidence archive. This library does not approve consensus bytes, activate features, add release gates or replace the MVP/Decision Register.
 
 **Combined qualification:** the retained master baseline `fc4da52a` has a same-SHA H3→H4→H5 PASS: Mining run [48602394072](https://github.com/qaspa-org/qaspa/actions/runs/48602394072), Wallet H4 run [48602393953](https://github.com/qaspa-org/qaspa/actions/runs/48602393953), Services H5 run [48602393764](https://github.com/qaspa-org/qaspa/actions/runs/48602393764). H4 supplement passed; H5 verified the exact node/SQL/REST/browser money checkpoint and restart, with 7 browser tests passed and no skips/failures/flakes. All three retained artifacts identify the same source SHA. The separate full-depth pruning job was skipped by its path gate, so this is not a new full-depth qualification. The [critical synthesis §2](CRITICAL_RESEARCH_SYNTHESIS_2026-12-08.md) retains historical results; this baseline receipt supersedes its dated combined-mode status, not its source-specific findings.
 
 ## Read this first
+
+**Mainnet issuance, 20 December.** [Issuance and launch mining](MAINNET_ISSUANCE_AND_SLOW_START_2026-12-20.md) records the owner’s priority to limit absolute early farm earnings and preference for a six-month ramp. Starting rate, duration and compensation remain open. Earlier one-month scenarios remain available as controls. Testnet rules are unchanged.
+
+**20 December.** Start with the [launch decisions](../OPEN_DECISIONS.md#launch-decisions-of-20-december-2026) and [evidence by profile](../STATUS.md#testnet-evidence-from-pr-90). The [13 December review](TESTNET_CHOICES_AND_MAINNET_REVIEW_2026-12-13.md) preserves the earlier alternatives. T32 is archived. The Testnet uses ML-DSA-44 per input and Mainnet targets ML-DSA-87.
+
+Before repeating a measurement, check the [existing signature measurements](https://github.com/qaspa-org/qaspa/blob/5c29ce96e91d9eab9472a5e1b776c2279368db52/docs/product/research/fixtures/pq_signature_native_results.csv), [transaction size estimates](https://github.com/qaspa-org/qaspa/blob/5c29ce96e91d9eab9472a5e1b776c2279368db52/docs/product/research/SIGNATURE_GROUPS_AND_TRANSACTION_SHAPE_2026-12-18.md#L35-L60), [authorization options](https://github.com/qaspa-org/qaspa/blob/5c29ce96e91d9eab9472a5e1b776c2279368db52/docs/product/research/AUTHORIZATION_MODEL_AND_DEFAULT_SUITE_2026-12-18.md#L81-L107) and retained CI results. Identify the missing workload, profile or platform. Primitive timings cannot establish whether a wallet can spend several mature rewards in one relayed payment.
+
+Track new upstream facts in the [synchronization journal](../execution/UPSTREAM_SYNC_HISTORY.md). Distinguish a proposal, a prototype, node integration, trials, release and actual activation. Adoption is a separate decision.
 
 1. [Current project status](../STATUS.md) — exact active PR heads/checks and accepted-vs-open directions.
 2. [Testnet/Mainnet readiness checklist](../LAUNCH_READINESS_CHECKLIST.md) — concrete implementation and release evidence.
@@ -17,6 +25,10 @@
 ## Strategic research — legacy-chain PQ migration and monetary continuity
 
 - [Legacy L1 post-quantum transition debt and monetary continuity (11 Dec 2026)](LEGACY_L1_PQ_TRANSITION_ECONOMICS_2026-12-11.md) — owner thesis, comparative evidence from BTC, ETH, BNB, XRP and SOL, with NEAR as an additional production comparator. Covers legacy ownership/rescue, freeze and recirculation, community dissent, measured migration costs, monetary/security-budget scenarios, **forced migration under threat of lockout as a major structural risk to financial sovereignty**, governance neutrality versus independent enforcement, the right to remain offline, counterarguments and Qaspa's clean-genesis differentiation. The [public ownership-first vision](../../../README.md#ownership-first-why-start-with-a-pq-genesis) records the owner's strategic position; the dossier separates that position from source evidence and retains the same product boundaries. This is a strategic evidence dossier, not a prediction of incumbent failure, an empirical exposure census, a new RQ/D-item, a protocol decision or a release gate.
+
+## Decision memo — Qaspa-specific monetization
+
+- **Start here:** [Qaspa monetization decision memo (13 Dec 2026)](QASPA_MONETIZATION_DECISION_MEMO_2026-12-13.md) — concise ranking of the most actionable routes for Qaspa: paid PQ integration pilot, local financing, institutional PQ sponsorship/research, and open-source milestones. Separates pre-mainnet revenue from post-mainnet adoption, sets practical next steps and explicitly lists exclusions. This does not approve external commitments or change fair launch.
 
 ## Strategic research — fair-launch funding and ecosystem economics
 
@@ -226,6 +238,7 @@ These lanes can collect sources in parallel. Publish source-backed observations 
 
 ### Mining, launch and economics
 
+- [Node and miner hosting price/policy snapshot (20 Dec 2026)](NODE_AND_MINER_HOSTING_2026-12-20.md) — VPS and dedicated candidates, ASIC purchase/rental, provider restrictions, example test budget and explicit compatibility/launch limits. Vendor prices and policies require rechecking; no deployment decision.
 - [RQ-18 mining launch distribution and pool source collection v10](MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) — fair launch, ASIC supply, rented hash, pool architecture, production/prototype case studies, Qaspa blue/red/non-DAA reward semantics, DAA maturity, miner incentives, security budget, attack literature and conditional solo-variance model.
 - [Cross-component impact and handoffs](MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) — D07/D17/D18 timing and C/W/N/S ownership.
 - [Phase 2 mining/network implementation](../phases/PHASE_2_MINING_NETWORK.md) — existing accepted solo/ASIC/reward scope.

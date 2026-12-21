@@ -139,6 +139,11 @@ message KaspadMessage {
     GetMempoolEntriesByAddressesResponseMessage getMempoolEntriesByAddressesResponse = 1085;
     GetCoinSupplyRequestMessage getCoinSupplyRequest = 1086;
     GetCoinSupplyResponseMessage getCoinSupplyResponse= 1087;
+    GetBlockViewTagsRequestMessage getBlockViewTagsRequest = 1116;
+    GetBlockViewTagsResponseMessage getBlockViewTagsResponse = 1117;
+    // Explicit node identity (rpc/grpc/core/proto/messages.proto); survives pruning, unlike fetching the Genesis block.
+    GetServerInfoRequestMessage getServerInfoRequest = 1092;
+    GetServerInfoResponseMessage getServerInfoResponse = 1093;
   }
 }
 

@@ -331,6 +331,34 @@ mod tests {
     };
 
     #[test]
+    fn pq_nominal_subsidy_matches_independent_boundary_samples() {
+        let params = kaspa_consensus_core::config::params::pq_devnet_params();
+        let manager = create_manager(&params).with_pq_chain_id(params.pq_chain_id);
+        // Independent integer reference: testing/fixtures/pq_emission_reference.py.
+        // Literal expectations include the first ceiling-rounded monthly change,
+        // the last positive slot, the first zero slot and the unsigned DAA limit.
+        // These are nominal subsidies, not accepted rewards or circulating supply.
+        let samples = [
+            (0, 4_400_000_000),
+            (1, 4_400_000_000),
+            (26_297_999, 4_400_000_000),
+            (26_298_000, 4_153_046_976),
+            (26_298_001, 4_153_046_976),
+            (315_575_999, 2_330_818_808),
+            (315_576_000, 2_200_000_000),
+            (11_150_351_999, 1),
+            (11_150_352_000, 1),
+            (11_176_649_999, 1),
+            (11_176_650_000, 0),
+            (11_176_650_001, 0),
+            (u64::MAX, 0),
+        ];
+        for (daa_score, expected) in samples {
+            assert_eq!(manager.calc_block_subsidy(daa_score), expected, "PQ nominal subsidy at DAA {daa_score}");
+        }
+    }
+
+    #[test]
     fn calc_high_bps_total_rewards_delta() {
         let legacy_cbm = create_legacy_manager();
         let pre_deflationary_rewards = legacy_cbm.pre_deflationary_phase_base_subsidy * legacy_cbm.deflationary_phase_daa_score;

@@ -132,8 +132,9 @@ func (r *Repository) ListAfterHash(ctx context.Context, lowHash string, limit in
 	}
 
 	rows, err := r.q.ListBlocksAfterDAAScore(ctx, sqlcdb.ListBlocksAfterDAAScoreParams{
-		DaaScore: lowDAAScore,
-		Limit:    int32(limit),
+		LowDaaScore: lowDAAScore,
+		LowHash:     lowHash,
+		RowLimit:    int32(limit),
 	})
 	if err != nil {
 		return nil, err

@@ -23,6 +23,8 @@ Qaspa is an independent proof-of-work BlockDAG L1 based on the Rusty Kaspa codeb
 
 **Ownership-first strategic rationale (owner direction, 11 December 2026).** The [public vision](../../README.md#ownership-first-why-start-with-a-pq-genesis) and [legacy-chain transition evidence dossier](research/LEGACY_L1_PQ_TRANSITION_ECONOMICS_2026-12-11.md) explain why the product starts with a fresh strict-PQ monetary history rather than importing historical classical balances. A compulsory migration backed by possible permanent loss of spendability is a major structural failure of the self-custody promise, even when the rules are enforced by independent nodes. An immutable balance is not enough: legitimate owners must be able to exercise control. We reuse an established codebase, not an inherited monetary distribution or a snapshot of classical claims. The initial absence of that migration debt is a primary competitive advantage, not a secondary marketing feature. We want long-term holders to retain practical control without privileged approvals or an initial classical-key migration obligation; absence from the network is not abandonment. Preserve the accepted B-to-A compatibility contract and fair-launch direction. Prefer transparent, owner-controlled evolution and accessible recovery over discretionary historical-balance intervention. This is a product-value statement and rationale for existing scope, not a new consensus restriction, release gate, guarantee against every future emergency, or approval of a new recovery mechanism. Any future cryptographic transition requires separate review and an explicit owner decision under the existing process.
 
+**Fair distribution across centuries (owner direction, 20 December 2026).** Aim to preserve open opportunities to earn newly issued coins across many generations, without premine or privileged allocation, while protecting the control of inactive owners. The owner-selected working Mainnet baseline and remaining review are recorded in [D07](DECISION_REGISTER.md#d07--monetary-parameters-and-all-reward-paths). Testnet emission remains unchanged. The early 16-year example is a comparison case, not an approved schedule or a guarantee of broad ownership.
+
 The product goals for Genesis v1 are:
 
 1. Independent Qaspa network identity and a reproducible genesis.
@@ -37,6 +39,11 @@ Performance is a product objective, not a claim. Publish measured throughput, la
 
 ## 2. MVP boundary
 
+**20 December 2026.** The [launch decisions](OPEN_DECISIONS.md#launch-decisions-of-20-december-2026) retain MuHash and ML-DSA-44 per input for the first operational Testnet. Keep T32 on its research branch. Rehearse ML-DSA-87 per input before Mainnet and assess QuHash separately before choosing the monetary state commitment. The [20 December owner decision in #122](https://github.com/qaspa-org/qaspa/blob/599f9300a203504e8d596cfb6d10815f7289bc50/docs/product/research/AUTHORIZATION_MODEL_AND_DEFAULT_SUITE_2026-12-18.md#owner-decision--20-december-2026--signature-groups-deferred) closes the group-timing question recorded in #137: groups are deferred until after MVP and required for neither the operational Testnet nor the first monetary Mainnet. Keep ML-DSA-44 per input on Testnet and ML-DSA-87 per input as the Mainnet default. No group implementation, activation or future delivery commitment is approved.
+
+**Owner amendment, 13 December 2026:** qualify native 24-word PQ root recovery before monetary Mainnet; keep current Testnet/#90 independent and old random keys/backups usable. [PQ root wallet plan](execution/PQ_ROOT_WALLET_PLAN.md) refines existing D08–D10/RQ-13/G4. No consensus change or automatic Stage A expansion. Older random-only wording applies to the existing foundation/legacy profiles.
+
+
 ### Release sequence accepted on 5 December 2026
 
 | Stage | Product scope | Release boundary |
@@ -49,6 +56,8 @@ The stage letters refer to the privacy alternatives in decision 9; they are not 
 **PQ system-safety claim boundary (research open; [deeper authenticated-state threat model](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md)):** B's ML-DSA money-authority design alone does not establish a quantum-resistant **UTXO state commitment**: current Qaspa consensus still uses inherited MuHash. [RQ-01 and RQ-09](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) require competing hash-only designs, a clear adversary/property statement, selected-parent/reorg/pruning/snapshot tests and independent review before representing the *whole L1* as PQ-safe. This does not mandate Kaspa's proposed hash queue, change Stage A to a consensus upgrade, or automatically prevent independent wallet/mining/services development. The outcome and any proposed consensus code must be separately approved under D19/P0-15.
 
 The priority labels P0/P1/P2 below describe product scope. They are separate from the numbered implementation Phases 0–4 in the execution map; the implementation phases may overlap where their dependencies permit.
+
+**Fair participation over decades.** The owner wants people who discover Qaspa years after launch to have a meaningful opportunity to earn newly issued coins. Publish the rules and mining access fairly, start without a premine and preserve the control of long-term owners. Compare distribution across decades alongside miner participation and security. The [six-priority plan](PRELAUNCH_IMPLEMENTATION_PLAN.md#distribution-over-decades) compares options under D07. No Mainnet schedule is selected.
 
 ### P0 — required before the Stage B public Genesis v1 launch
 
@@ -163,11 +172,11 @@ G0 has two boundaries: an **implementation-ready candidate** with exact determin
 | G4 — Wallet money path | PQ signer, UTXO selection, send/change, durable keys, covered backup and restore | G2, G3 and minimal valid dev reward funding from P2-03; no need to wait for physical-ASIC qualification. P2-03 itself needs P1-04's minimal covered payout-key creation, so P1-04 (not only P1-01/02) is on the critical path to the first funded payment |
 | G5 — Mining reward path | Compact PQ coinbase, maturity, reward spend and Stratum payout integration | G1, G2, G3 for construction; actual reward spend uses the G4 signer path (P1-02), so G5 PASS follows the G4 money path |
 | G6 — Stage A privacy lifecycle | One-time invoice issue, pay, scan, consume/warn, restore, spend and B-to-A migration | Released B artifacts/contract; reviewed A workflow and unchanged-node proof |
-| G7 — Multi-node qualification | Payment and reward scenarios across nodes, restart, reorg, wrong-network and negative tests | G1–G4 and local reward path; G5 hardware remains a separate B release requirement; repeat affected A scenarios |
+| G7 — Multi-node qualification | Payment and reward scenarios across nodes, restart, reorg, wrong-network and negative tests | G1–G4 and local reward path; G5 hardware remains required for ASIC-support claims and Mainnet; the first software-only Public Testnet may leave hardware qualification open; repeat affected A scenarios |
 | G8 — Explorer/operator qualification | Indexer/API/Explorer reflect canonical node state and recover after reorg/restart | G1, G7 |
 | G9 — Launch rehearsal | Clean install, hardware, monitoring, backup, supply audit, public parameters and runbook | G0–G5, G7, G8 for B; include G6 and upgrade rehearsal for A |
 
-G6 is explicitly outside Stage B scope, not a skipped test counted as PASS. Public B requires final G0 plus G1–G5 and G7–G9. Before A, requalify affected wallet/service behavior and prove compatibility against unchanged B consensus, relay and mining; no automatic node/miner rollout is introduced. Local/demo/hardware/public-release evidence stays distinct as specified in [Phase 3](phases/PHASE_3_SERVICES_RELEASE.md).
+G6 is explicitly outside Stage B scope, not a skipped test counted as PASS. The owner permits a first software-only Public Testnet with physical ASIC qualification explicitly open, subject to the [launch checklist](LAUNCH_READINESS_CHECKLIST.md#2-before-a-public-testnet); this does not qualify ASIC support or waive Mainnet hardware gates. Public B requires final G0 plus G1–G5 and G7–G9. Before A, requalify affected wallet/service behavior and prove compatibility against unchanged B consensus, relay and mining; no automatic node/miner rollout is introduced. Local/demo/hardware/public-release evidence stays distinct as specified in [Phase 3](phases/PHASE_3_SERVICES_RELEASE.md).
 
 Upstream synchronization is a separate workstream. This MVP plan consumes an explicitly selected, reviewed upstream baseline; it does not require completing every upstream commit before product work can proceed. The other agent owns PR #18 and its migration ledger.
 

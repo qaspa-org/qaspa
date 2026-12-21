@@ -1,0 +1,24 @@
+{
+  "repository": "kaspa-live/kaspa-graph-inspector",
+  "commit": "85da9f7227a49a34fa856cc02acaf79cb31dec87",
+  "sourceRoot": "web/src",
+  "files": {
+    "dag/TimelineContainer.ts": "7fecbc457b5f46656eb16742f1aa408af75ce345",
+    "dag/BlockSprite.ts": "7288e6684647e37f085375a4b45a32e71163df5e",
+    "dag/EdgeSprite.ts": "b634012093a7861d017e45d9c3e6bf273e481922",
+    "dag/HeightSprite.ts": "916a4e8e07d4a4e4f6bfc7aaa3ea8366ae39bc41",
+    "dag/Theme.ts": "6ed9b658513cb830e4f74c6e50484d4de8836049",
+    "model/Block.ts": "393cf446b20b01a25bb31427d93de08c1645126a",
+    "model/Edge.ts": "60fc83123b5ccb323fd9c7f2348fdf7600aad80a",
+    "model/HeightGroup.ts": "3c41a8a5c61abc74f6c2a24b121ecb17f277eac2",
+    "model/BlockColor.ts": "939681d883ab9ac138ab43313a6302940c6674fc",
+    "model/BlocksAndEdgesAndHeightGroups.ts": "e15a11a8713588af81c7724da70d5168a38037ed",
+    "model/ThemeType.ts": "93ce080fb1ee8c47040c32d39484fc1d77017dd2",
+    "common/tools.ts": "42a04cbd77e744343b4aec46f9828d0f4b8cbbe8",
+    "types/Base.ts": "d090ecd13af375b358f35ae2c2b8d5cefb30eddc",
+    "createjs.d.ts": "6397c7985685681301ed0278a38e26bd99104e66",
+    "tweenjs.d.ts": "e08ab6080f4b99ed6c91c6c5f41ea86899c5dba3"
+  },
+  "dependencySource": "web/package-lock.json",
+  "dependencyClosure": 60
+}
