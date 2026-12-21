@@ -7,6 +7,7 @@ The journal only supplies names, oids and identities. Everything outside Postgre
 starting the Services, their status, the node) goes through `Host`, so tests can run the same steps against a real
 database with stand-in services.
 """
+import functools
 import json
 import os
 import re
@@ -172,8 +173,24 @@ def space_recheck(conn, paths, rebuilds, with_copy):
     return size
 
 
+def locked(command):
+    """upgrades/.lock (upgrade.command_lock) around a command, taken before it reads the journal: one prepare, apply,
+    recover, rollback or cleanup of an installation at a time; a command called from another reuses it."""
+    @functools.wraps(command)
+    def run(home, op, *args, **kwargs):
+        import upgrade
+        with upgrade.command_lock(Path(home)) as held:
+            if not held:
+                print(f"upgrade.py: another upgrade command of this installation is running; {op}: nothing changed",
+                      file=sys.stderr)
+                return 2
+            return command(home, op, *args, **kwargs)
+    return run
+
+
 # --- forward ------------------------------------------------------------------------------------------------------
 
+@locked
 def apply(home, op):
     import upgrade
     home = Path(home)
@@ -347,6 +364,7 @@ def window(home, journal, host, service):
         print(f"   window: {virtual - record['cursor_daa']} DAA to catch up; pruning point DAA {pruning_daa}")
 
 
+@locked
 def recover(home, op):
     """Any state from S1 to S7, RETURNED included, back to the previous release (plan 4.2 table)."""
     import upgrade
