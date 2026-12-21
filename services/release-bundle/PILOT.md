@@ -70,11 +70,18 @@ $P start      # PostgreSQL -> nodes identity-checked (preflight) -> migrate -> i
               # /ready -> Socket.IO -> Explorer; already running services are left alone
 $P status     # processes, the 3 nodes, /ready checks + coverage, cursor vs node-1 sink, socket.io handshake, Explorer
 $P logs       # the tail of every log; `$P logs indexer 500` for one
+$P doctor     # one verdict with the next action of every check (read-only; --json for the qaspa.doctor.v1 document)
 $P stop       # Explorer, Socket.IO, API, indexer; the nodes keep running
 ```
 
 `status` exits 0 only with `STATUS=OK`: every service runs, `/ready` is `ready`, Socket.IO answers a handshake and
-the Explorer serves.
+the Explorer serves. `status`, `logs` and `doctor` create nothing in `$QASPA_HOME`.
+
+`doctor` judges the same report as `status` and is never better: `STATUS=DEGRADED` is never `ok`. Exit 0 ok, 10 warn,
+11 fail, 12 incomplete (something could not be observed). It runs as the owner of `$QASPA_HOME` (it refuses root) and
+reads no credentials, so the database's own volume is not checked (`services.db_disk` is `not_applicable`). The
+pilot's miners are checked only when `PILOT_LAUNCHER` and `PILOT_LAUNCHER_HOME` in `pilot.env` name the C/N
+launcher's `pilot.py` and its home on this host.
 
 While the miner runs, the cursor trails node 1's sink by a few chain blocks. `/ready` stays `ready` within the lag
 bound (`READY_MAX_DAA_LAG`, 600 DAA by default).
@@ -323,6 +330,149 @@ bash "$B/services/release-bundle/pilot.sh" start
 If the service database itself is in doubt, restore the dump this update wrote (`backups/latest.dump`) into an
 isolated database (RUNBOOK.md §7) and make it the live one (RUNBOOK.md §8). Never restore over the live database and
 never run an older bundle against a newer schema: a schema downgrade is unsupported (RUNBOOK.md §15).
+
+**Upgrade across a schema change: the check.** A candidate with a newer `db_schema.version` cannot use the update
+above. It needs the upgrade (docs/product/execution/SERVICES_UPGRADE_TECH_PLAN.md) in three steps: `check`, `prepare`,
+`apply`; then `rollback` or `cleanup` (below). The
+first step, `upgrade.py check`, judges every condition the upgrade checks before it stops anything (plan §4.1 S0),
+and it changes nothing. Run it ahead of a maintenance window, as the services user. It verifies the candidate with the
+installed bundle's `verify_bundle` and runs the candidate's own `upgrade.py` from that verified extraction, then
+removes the extraction. Each line is `OK`, `WARN` or `FAIL`, followed by `UPGRADE_CHECK=OK` or `UPGRADE_CHECK=FAIL`.
+
+- `installed`: the installed bundle is exactly its release, by `bundle.installed`. For an installation from before
+  that record, set `INSTALLED_SEAL` and `INSTALLED_COMMIT` of the installed release.
+- `identity`, `schema`: the same chain, and plan rule 3.1. The installed bundle's schema is the live one, the applied
+  migrations are the bundle's, the live schema is within the candidate's `supported_from`, and no applied migration
+  differs.
+- `connection`: `DATABASE_URL` names a server on this host and sets no `sslpassword`, `options` or `application_name`.
+- `role`, `service_db`, `db_properties`: the services role has `CREATEDB` and owns the database, it can connect to the
+  `postgres` database of the same cluster (`pg_hba.conf`), and the owner can restore every database setting. A
+  failure names the command a superuser runs. The rights are granted on the host by its owner.
+- `names`, `wal`, `space`: `<database>__failed_<op>` fits in 63 bytes and no `__prev_` copy of an earlier operation
+  is left. WAL is neither archived nor held by an inactive slot. Every file system keeps `max(5 GB, 15 %)` free after
+  the copy, the rebuilt relations, their WAL and the dump. The check needs `UPGRADE_PG_DATA_FS` and
+  `UPGRADE_PG_WAL_FS` in `pilot.env`.
+- `readers`: every external reader of the database is declared in `$QASPA_HOME/upgrade.readers` with the schema range
+  of the binary that will run after the upgrade, for example
+  `{"readers": [{"name": "production api", "stop": "systemctl stop api", "schema": [3, 6]}]}`. Use `{"readers": []}`
+  if there is none. `"unknown"` fails.
+- `sessions` (`WARN` only here): the foreign sessions now open on the database. The upgrade itself will refuse while
+  any remains, so stop those readers first.
+- `marker`, `pg_tools`, `rename_exchange`: no unfinished upgrade operation, `pg_dump`/`pg_restore` of the server's
+  major version, and a `$QASPA_HOME` file system that exchanges two directories in one `renameat2` call.
+
+<!-- step: upgrade-check -->
+```bash
+( set -euo pipefail
+. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+mkdir -p "$QASPA_HOME/upgrades"
+check=$QASPA_HOME/upgrades/check-$(date -u +%Y%m%dT%H%M%SZ)
+trap 'chmod -R u+w "$check" 2>/dev/null; rm -rf "$check"' EXIT
+verify_bundle "$NEW_BUNDLE_TAR" "$check" "$NEW_SEAL" "$NEW_COMMIT"
+python3.11 -I -B "$check/services/release-bundle/upgrade.py" check --home "$QASPA_HOME" --candidate "$check" )
+```
+
+**Upgrade: prepare (S0) and recover.** `upgrade.py prepare` runs the same checks, but a foreign session on the
+database now refuses too. It then writes the operation; the Services keep running throughout. The operation id is
+`YYYYmmddTHHMMSSZ-<8 hex>`. It writes:
+- `upgrades/<op>/state.json`, the journal: each step as intent and done, the processes it started;
+- `upgrades/<op>/tool/`, the files recovery needs, checked against the candidate's seal list;
+- the hot dump `backups/qaspa-<instance>-pre-upgrade-<op>.dump`. Its chain and history identity rows are compared
+  to the live database; the cursor is not, since the indexer moves it on after the snapshot. The journal records the
+  snapshot's cursor and the dump's SHA-256;
+- the wheels of both venvs, the only network step;
+- `explorer.next`, prepared with `npm ci`.
+
+It ends in `PREPARED`. Until the operation is finished or recovered, `pilot.sh configure/start/stop/reset` and
+preflight refuse and print the command that closes it. `recover` of a `PREPARED` operation gives `ABORTED`: it removes
+`bundle.next`, `explorer.next` and the wheels and keeps the dump and the journal. `prepare`, `apply`, `recover`,
+`rollback` and `cleanup` take `upgrades/.lock` before reading the journal; while one runs, another refuses and changes
+nothing. Exit codes of `prepare`:
+- `1`: refused before anything was written; the step then removes `bundle.next`;
+- `3`: failed with an open operation; run the printed `recover`.
+
+<!-- step: upgrade-prepare -->
+```bash
+( set -euo pipefail
+. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+verify_bundle "$NEW_BUNDLE_TAR" "$QASPA_HOME/bundle.next" "$NEW_SEAL" "$NEW_COMMIT"
+rc=0
+python3.11 -I -B "$QASPA_HOME/bundle.next/services/release-bundle/upgrade.py" prepare --home "$QASPA_HOME" \
+    --candidate "$QASPA_HOME/bundle.next" || rc=$?
+if [ "$rc" = 1 ]; then chmod -R u+w "$QASPA_HOME/bundle.next"; rm -rf "$QASPA_HOME/bundle.next"; fi
+exit "$rc" )
+```
+
+**Upgrade: apply.** Stop the external readers declared in `upgrade.readers` first. `upgrade.py apply <op>` then runs
+S1 to S7 of plan §4.1, journaling each step. Nodes and miners keep running.
+- S1: a lock holder takes `pilot.lock`, so no `pilot.sh` of any version can start, stop or reset the instance; the
+  Services stop; no other session may remain on the database.
+- S2: fingerprint, properties, identity and cursor of the database.
+- S3: a closed, marked copy `<database>__prev_<op>`.
+- S4: the candidate's `api migrate` on the live database, holding the writer lock, with `lock_timeout` 10 s and
+  `statement_timeout` from the migration's measurement. Then the applied migrations and the fingerprint are checked.
+- S5: bundle, Explorer and venvs exchanged (`*.prev-<op>` kept), and `bundle.installed`.
+- S6, S7: the candidate's `pilot.sh start`, its status, the same identity and a cursor at or past S2's. Then `DONE`.
+
+Any failure before `DONE` returns by itself to the previous release (`recover`), and so does running `recover` after a
+crash or a reboot. `recover` restores the copy as the live database with its recorded properties, keeping the
+migrated one as `__failed_<op>`, switches the files back and starts the previous release. The result is `RESTORED`,
+`RESTORED_STOPPED` (database and files restored, start not ready; see `upgrades/<op>/RECOVERY.txt`) or
+`RESTORE_INCOMPLETE` (something would not stop; the lock stays; run `recover` again). Once the migration has begun,
+`recover` first checks that the nodes still hold the history after the copy's cursor. If they do not, it refuses
+before renaming anything: only the forward path remains (plan §4.3). After `DONE`, start the external readers with
+binaries that support the new schema.
+
+<!-- step: upgrade-apply -->
+```bash
+python3.11 -I -B "$QASPA_HOME/upgrades/$UPGRADE_OP/tool/upgrade.py" apply --home "$QASPA_HOME" "$UPGRADE_OP"
+```
+
+<!-- step: upgrade-recover -->
+```bash
+python3.11 -I -B "$QASPA_HOME/upgrades/$UPGRADE_OP/tool/upgrade.py" recover --home "$QASPA_HOME" "$UPGRADE_OP"
+```
+
+**Upgrade: rollback after DONE and cleanup.** `DONE` prints until when the rollback is possible (plan §4.3): the
+earliest of 24 hours, the nodes pruning the history after the copy's cursor, and the previous indexer's catch-up
+passing `PILOT_CATCHUP_SECONDS`. Inside that window `upgrade.py rollback <op>` takes the operation back. Stop the
+external readers first; they must return to binaries for the previous schema.
+- Before changing anything, it checks the window: `__prev_<op>` closed and marked, `bundle.prev-<op>`,
+  `explorer.prev-<op>` and `venv-*.prev-<op>` in place, the nodes' pruning point and the catch-up time.
+- The catch-up time is estimated from the candidate's own catch-up in S6. If the estimate exceeds the limit (or was not
+  measured), it refuses and asks for `--catchup-seconds <s>`, which the previous `pilot.sh start` then uses. The API
+  starts only after the catch-up, so the downtime grows with it. With `PILOT_CATCHUP_SECONDS` set in `pilot.env`,
+  change it there instead.
+- Then the same steps as `recover`, with the same results (`RESTORED`, `RESTORED_STOPPED`, `RESTORE_INCOMPLETE`). The
+  migrated database stays as `__failed_<op>`, with everything the candidate's indexer wrote since S6. The previous
+  indexer derives those blocks again from the nodes; until it catches up, the API and the Explorer show the S2 state.
+- If it is cut short, `recover <op>` finishes it, or leaves the operation `DONE` if the window closed before anything
+  stopped.
+- Outside the window it refuses: only the forward path remains (a fixed candidate through `upgrade` again).
+
+`upgrade.py cleanup <op>` removes what a finished operation keeps.
+- After `DONE`: `__prev_<op>` and the previous release's `*.prev-<op>` files. This happens only once the window has
+  ended, or earlier with `--no-rollback`, which ends the rollback for good.
+- After a return: `__failed_<op>` and the candidate's `*.failed-<op>` files.
+- Always the wheels; the pre-upgrade dump only after 30 days.
+- A database is dropped only under its exact name, with this operation's mark and the expected oid (plan §4.11), never
+  with `FORCE`.
+- The next `upgrade.py check` refuses while a `__prev_` copy is left.
+- `pilot.sh status` names every operation that still keeps something: the end of a `DONE` operation's window (a
+  warning once it has passed), the `__failed_` database of a returned one, an unfinished one.
+- `rollback` and `cleanup` exclude each other through `pilot.lock`, as does any `pilot.sh`. Each takes it before
+  reading the journal. `cleanup` refuses while it is held, including by the holder of a rollback cut short;
+  `recover` first.
+
+<!-- step: upgrade-rollback -->
+```bash
+python3.11 -I -B "$QASPA_HOME/upgrades/$UPGRADE_OP/tool/upgrade.py" rollback --home "$QASPA_HOME" "$UPGRADE_OP"
+```
+
+<!-- step: upgrade-cleanup -->
+```bash
+python3.11 -I -B "$QASPA_HOME/upgrades/$UPGRADE_OP/tool/upgrade.py" cleanup --home "$QASPA_HOME" "$UPGRADE_OP"
+```
 
 ## 4. Reset
 

@@ -47,6 +47,19 @@ phase() { printf '%s\t%s\n' "$1" "$(($(date +%s) - t_start))" | tee -a "$ev/step
 env_of() { QASPA_HOME=$1; . "$1/bundle/services/release-bundle/ops.sh"; . "$1/pilot.env"; }  # call in a subshell
 P() { QASPA_HOME=${HOME_OF:-$QASPA_HOME} bash "$QASPA_HOME/bundle/services/release-bundle/pilot.sh" "$@" 2>&1 | sed 's/^/   /'; }
 H() { bash "$here/pilot_harness.sh" "$@"; }
+D() { # EXPECTED LABEL: `pilot.sh doctor --json` at a known state must give that verdict (doctor plan §6)
+    local out code verdict
+    set +e; out=$(bash "$QASPA_HOME/bundle/services/release-bundle/pilot.sh" doctor --json); code=$?; set -e
+    printf '%s\n' "$out" >"$ev/doctor-$2.json"
+    verdict=$(python3 -c 'import json, sys; print(json.loads(sys.stdin.read())["verdict"])' <<<"$out")
+    echo "   doctor $2: $verdict (exit $code)"
+    [ "$verdict" = "$1" ] && return 0
+    python3 -c 'import json, sys
+for c in json.loads(sys.stdin.read())["checks"]:
+    if c["status"] != "ok": print("   ", c["id"], c["status"], c["reason"])' <<<"$out" >&2
+    echo "doctor $2: expected $1, got $verdict" >&2
+    return 1
+}
 blocks() { (env_of "$QASPA_HOME"; NODE_RPC=$PILOT_NODE1_RPC; node_dag | awk '{print $2}'); }
 wallet() {
     (env_of "$QASPA_HOME"; load_services_env
@@ -414,11 +427,14 @@ assert sum(int(s.get("tests", 0)) for s in suites) == 5
 assert all(int(s.get(key, 0)) == 0 for s in suites for key in ("errors", "failures", "skipped"))
 PY_TESTS
 status_clean
+# doctor runs from B: A may predate `pilot.sh doctor` (doctor plan §6)
+D ok after-update   # every check passes (services.db_disk and services.miners not_applicable)
 # Exercise the actual launcher's control after update; retained external binaries and chain directories survive.
 H nodes-restart
 H wait-synced 300
 wait_sink "$QASPA_HOME"
 H status >"$ev/pilot-status-after-controlled-restart.json"
+D ok after-controlled-restart
 wallet confirm p4
 python3 - "$ev" "$QASPA_EXPECT_COMMIT" "$QASPA_EXPECT_SEAL" "$NEW_COMMIT" "$NEW_SEAL" <<'PY_RECEIPT'
 import json, sys
@@ -451,6 +467,188 @@ else
     phase update-not-run
 fi
 
+echo "== upgrade check (PILOT.md upgrade-check, literally) with B as its own candidate: read-only, refuses the same schema"
+extract_step upgrade-check "$here/PILOT.md" "$ev/step-upgrade-check.sh"
+upgrade_rc=0
+NEW_BUNDLE_TAR=$QASPA_BUNDLE_TAR NEW_SEAL=$QASPA_EXPECT_SEAL NEW_COMMIT=$QASPA_EXPECT_COMMIT \
+    bash -euo pipefail "$ev/step-upgrade-check.sh" >"$ev/upgrade-check.txt" 2>&1 || upgrade_rc=$?
+sed 's/^/   /' "$ev/upgrade-check.txt"
+test "$upgrade_rc" = 1
+for line in '^OK +installed ' '^OK +identity ' '^FAIL +schema .*compatible update' '^OK +connection ' '^OK +role ' \
+            '^OK +service_db ' '^FAIL +readers .*upgrade.readers' '^OK +marker ' '^OK +pg_tools ' '^OK +rename_exchange ' \
+            '^UPGRADE_CHECK=FAIL'; do
+    grep -Eq "$line" "$ev/upgrade-check.txt" || { echo "upgrade check: no line matching $line" >&2; exit 1; }
+done
+test ! -e "$QASPA_HOME/bundle.next" && [ -z "$(find "$QASPA_HOME/upgrades" -mindepth 1 -maxdepth 1)" ]
+if grep -qF "$MAIN_URL" "$ev/upgrade-check.txt"; then echo "upgrade check printed the database URL" >&2; exit 1; fi
+phase upgrade-check-read-only
+
+echo "== services upgrade across a schema change, real services (PILOT.md upgrade-prepare/apply/recover/cleanup, literally)"
+echo "   candidate C = B plus a synthetic migration 006, re-sealed here; B's binaries refuse schema 6, so C never reaches"
+echo "   DONE: the rehearsal covers S0-S5, a kill and its recover, and S6 failing into the automatic return"
+cdir=$(mktemp -d)
+cp -a "$QASPA_HOME/bundle" "$cdir/tree"
+chmod -R u+w "$cdir/tree"
+python3.11 -I -B - "$cdir/tree" "$QASPA_EXPECT_COMMIT" <<'PY'
+import json, re, sys
+from pathlib import Path
+tree, commit = Path(sys.argv[1]), sys.argv[2]
+sys.path.insert(0, str(tree / "services/release-bundle"))
+import release
+name = "006_upgrade_rehearsal.sql"
+(tree / "services/migrations" / name).write_text(
+    '-- qaspa-migration: {"rebuilds": [], "changes": [], "measured": null}\n'
+    "-- +goose Up\nCREATE TABLE upgrade_rehearsal (id integer);\n-- +goose Down\nDROP TABLE upgrade_rehearsal;\n")
+inputs = release.read_sums(tree / "source-inputs.sha256")
+inputs[f"{release.MIGRATIONS}/{name}"] = release.sha256(tree / "services/migrations" / name)
+(tree / "source-inputs.sha256").write_text("".join(f"{d}  {p}\n" for p, d in sorted(inputs.items())))
+manifest = json.loads((tree / release.MANIFEST).read_text())
+schema = manifest["db_schema"]
+texts = {int(re.match(r"(\d+)_", p.name)[1]): p.read_text() for p in (tree / "services/migrations").glob("*.sql")}
+# synthetic: the declared ranges admit 6 so that the bundle verifies; the binaries still accept only 5
+schema.update(version=6, migrations=len(texts), indexer_writer_max=6, api_reader_max=6, **release.migrations_metadata(texts))
+for c in manifest["components"]:
+    if c["path"] == "services/migrations":
+        c["files"] = sorted(c["files"] + [f"services/migrations/{name}"])
+(tree / release.MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n")
+release.write_sums(tree / release.SEAL, tree, [n for n in release.bundle_files(tree) if n != release.SEAL])
+release.verify(tree, expect_commit=commit)
+PY
+tar -C "$cdir/tree" --sort=name --owner=0 --group=0 --numeric-owner -cf "$cdir/c.tar" .
+c_seal=$(sha256sum <"$cdir/tree/artifact-inputs.sha256" | cut -d' ' -f1)
+echo "   candidate C: seal $c_seal, schema 6, the same commit and Genesis as B"
+printf '{"readers": []}\n' >"$QASPA_HOME/upgrade.readers"
+printf 'UPGRADE_PG_DATA_FS=/\nUPGRADE_PG_WAL_FS=/\n' >>"$QASPA_HOME/pilot.env"   # the postgres service's data is on /
+live_db=${MAIN_URL##*/}
+sql() { psql "$MAIN_URL" -v ON_ERROR_STOP=1 -tAc "$1"; }
+identity_before=$(sql "SELECT string_agg(key || '=' || value, ' ' ORDER BY key) FROM vars
+    WHERE key IN ('network_name', 'history_start_hash', 'history_from_genesis')")
+blocks_before=$(sql 'SELECT count(*) FROM blocks')
+upgrade_step() { # name [VAR=value...]: a literal PILOT.md upgrade step; prints its exit code
+    local name=$1 rc=0
+    shift
+    local log
+    log=$ev/upgrade-$name-$(date +%s%N).txt
+    extract_step "upgrade-$name" "$here/PILOT.md" "$ev/step-upgrade-$name.sh"
+    env QASPA_REHEARSAL_UPGRADE=1 NEW_BUNDLE_TAR="$cdir/c.tar" NEW_SEAL="$c_seal" NEW_COMMIT="$QASPA_EXPECT_COMMIT" "$@" \
+        bash -euo pipefail "$ev/step-upgrade-$name.sh" >"$log" 2>&1 || rc=$?
+    echo "   upgrade-$name $* -> exit $rc" >&2
+    tail -8 "$log" | sed 's/^/     /' >&2
+    echo "$rc"
+}
+op_state() { python3.11 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["state"])' "$QASPA_HOME/upgrades/$1/state.json"; }
+the_op() { find "$QASPA_HOME/upgrades" -mindepth 1 -maxdepth 1 -name '2*' -newer "$1" -printf '%f\n'; }
+db_exists() { [ "$(sql "SELECT count(*) FROM pg_database WHERE datname = '$1'")" = 1 ]; }
+previous_release() { # op: B, schema 5 and the indexed chain back; the migrated database kept as __failed_<op>
+    test "$(op_state "$1")" = RESTORED
+    grep -qx "seal=$QASPA_EXPECT_SEAL" "$QASPA_HOME/bundle.installed"
+    test "$(sha256sum <"$QASPA_HOME/bundle/artifact-inputs.sha256" | cut -d' ' -f1)" = "$QASPA_EXPECT_SEAL"
+    test ! -e "$QASPA_HOME/bundle.next"
+    test ! -e "$QASPA_HOME/explorer.next"
+    test "$(sql 'SELECT max(version_id) FROM goose_db_version WHERE is_applied')" = 5
+    test "$(sql "SELECT to_regclass('public.upgrade_rehearsal') IS NULL")" = t
+    test "$(sql "SELECT string_agg(key || '=' || value, ' ' ORDER BY key) FROM vars
+        WHERE key IN ('network_name', 'history_start_hash', 'history_from_genesis')")" = "$identity_before"
+    test "$(sql 'SELECT count(*) FROM blocks')" -ge "$blocks_before"
+    db_exists "${live_db}__failed_$1"
+    if db_exists "${live_db}__prev_$1"; then echo "${live_db}__prev_$1 is left" >&2; return 1; fi
+    status_clean
+    (env_of "$QASPA_HOME"; curl -fsS "$API_URL/ready") >/dev/null
+}
+marker_refuses() { # op pattern: a pilot.sh start of the instance while the operation is open
+    local out
+    if out=$(bash "$QASPA_HOME/bundle/services/release-bundle/pilot.sh" start 2>&1); then
+        echo "pilot.sh start ran during an open upgrade operation" >&2; return 1
+    fi
+    grep -Eq "$2" <<<"$out" || { echo "$out" >&2; return 1; }
+    echo "   REFUSED: pilot.sh start while $1 is $(op_state "$1")"
+}
+# no connection string or password in the argv of any process an upgrade step started, the Services it started
+# included (plan 8.2): they carry QASPA_REHEARSAL_UPGRADE=1 in their environment. The sampler gets the URL from its
+# environment, never its own argv.
+secrets=$ev/upgrade-argv-leaks.txt
+W_URL=$MAIN_URL python3.11 -I - "$secrets" <<'PY' &
+import os, sys, time, urllib.parse
+out, me = sys.argv[1], str(os.getpid())
+password = urllib.parse.unquote(urllib.parse.urlsplit(os.environ["W_URL"]).password or "") or None
+needles = [n.encode() for n in ("postgresql://", "postgres://", password) if n]
+seen, marked = set(), set()
+with open(out, "w") as f:
+    while not os.path.exists(out + ".stop"):
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit() or pid == me:
+                continue
+            try:
+                if b"QASPA_REHEARSAL_UPGRADE=1" not in open(f"/proc/{pid}/environ", "rb").read().split(b"\0"):
+                    continue
+                argv = open(f"/proc/{pid}/cmdline", "rb").read()
+                comm = open(f"/proc/{pid}/comm").read().strip()
+            except OSError:
+                continue
+            args = argv.split(b"\0")
+            script = next((os.path.basename(a.decode(errors="replace")) for a in args[1:] if a.endswith(b".py")), "")
+            marked.add((pid, f"{comm} {script}".strip()))
+            hit = [i for i, n in enumerate(needles) if n in argv]
+            if hit and (pid, comm) not in seen:
+                seen.add((pid, comm))
+                f.write(f"pid {pid} {comm}: argv holds needle(s) {hit}\n")   # never the argv itself
+                f.flush()
+        time.sleep(0.05)
+open(out + ".seen", "w").write("".join(f"{c}\n" for _, c in sorted(marked)))
+PY
+sampler=$!
+P stop   # prepare refuses foreign sessions; behind the service container's port proxy, the Services' cannot be matched
+echo "-- operation 1: prepare, apply killed in S5, marker, recover, cleanup"
+touch "$cdir/t1"
+test "$(upgrade_step prepare)" = 0
+op1=$(the_op "$cdir/t1")
+test "$(op_state "$op1")" = PREPARED
+marker_refuses "$op1" "upgrade operation $op1 is PREPARED, not finished"
+test "$(upgrade_step apply UPGRADE_OP="$op1" QASPA_UPGRADE_KILL_AT=S5:explorer:intent)" = 137
+test "$(op_state "$op1")" = S5
+marker_refuses "$op1" "another pilot.sh .* is running"   # the operation's lock holder outlived the killed tool
+test "$(upgrade_step recover UPGRADE_OP="$op1")" = 0
+previous_release "$op1"
+grep -F "upgrade $op1 RESTORED: __failed_" "$ev/status.txt" >/dev/null   # pilot.sh status notes what it keeps
+echo "   RESTORED after kill -9 in S5: B, schema 5, the same chain identity, ready"
+test "$(upgrade_step cleanup UPGRADE_OP="$op1")" = 0
+if db_exists "${live_db}__failed_$op1"; then echo "cleanup left ${live_db}__failed_$op1" >&2; exit 1; fi
+test ! -e "$QASPA_HOME/bundle.failed-$op1"
+test ! -e "$QASPA_HOME/upgrades/$op1/wheels"
+status_clean >"$ev/status-after-cleanup.txt"
+if grep -F "upgrade $op1" "$ev/status-after-cleanup.txt"; then echo "status still notes $op1" >&2; exit 1; fi
+echo "-- operation 2: apply fails in S6 (B's indexer refuses schema 6) and returns by itself"
+P stop
+touch "$cdir/t2"
+test "$(upgrade_step prepare)" = 0
+op2=$(the_op "$cdir/t2")
+test "$(upgrade_step apply UPGRADE_OP="$op2")" = 10
+grep -q 'pilot.sh start of the candidate failed' "$QASPA_HOME/upgrades/$op2/state.json"
+previous_release "$op2"
+echo "   RESTORED automatically after S6 failed"
+test "$(upgrade_step cleanup UPGRADE_OP="$op2")" = 0
+if db_exists "${live_db}__failed_$op2"; then echo "cleanup left ${live_db}__failed_$op2" >&2; exit 1; fi
+touch "$secrets.stop"
+wait "$sampler"
+if [ -s "$secrets" ]; then cat "$secrets" >&2; echo "a connection string or password appeared in a process's argv" >&2; exit 1; fi
+# the sampler must have seen the operation's own programs, or it proves nothing
+for program in holder.py upgrade.py pg_dump api qaspa-indexer; do
+    grep -q "$program" "$secrets.seen" || { echo "the argv sampler never saw $program" >&2; sort "$secrets.seen" | uniq -c >&2; exit 1; }
+done
+echo "   argv sampled: $(wc -l <"$secrets.seen") processes ($(sort -u "$secrets.seen" | tr '\n' ' '))"
+if W_URL=$MAIN_URL python3.11 -I - "$QASPA_HOME/upgrades" <<'PY'
+import os, sys, urllib.parse
+from pathlib import Path
+password = urllib.parse.unquote(urllib.parse.urlsplit(os.environ["W_URL"]).password or "")
+hits = [str(p) for p in Path(sys.argv[1]).rglob("*") if p.is_file() and password and password.encode() in p.read_bytes()]
+print("\n".join(hits))
+sys.exit(0 if hits else 1)
+PY
+then echo "the database password appears in the files above" >&2; exit 1; fi
+echo "   SECRETS: no URL or password in any argv sampled during the operations, none in upgrades/"
+rm -rf "$cdir"
+phase upgrade-recover-real-services
+
 echo "== reset, on a copy of the instance (same nodes; a restored copy of the service database)"
 settle
 fingerprint "$MAIN_URL" >"$ev/fingerprint-final.txt"
@@ -458,6 +656,7 @@ wallet snapshot "$ev/balances-final.json"
 backup_hashes >"$ev/wallet-backups.sha256"
 sed 's/^/   /' "$ev/wallet-backups.sha256"
 P stop
+D fail services-stopped   # the nodes run, Services are stopped: services.processes fails
 copy_url=${MAIN_URL%/*}/qaspa_pilot_copy
 (. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"; pg_tools_match "$MAIN_URL")
 psql "$MAIN_URL" -v ON_ERROR_STOP=1 -qc 'CREATE DATABASE qaspa_pilot_copy'

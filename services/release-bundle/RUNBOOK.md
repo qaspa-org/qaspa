@@ -243,7 +243,7 @@ node_dag
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
 load_services_env
 MIGRATIONS_DIR="$B/services/migrations" "$B/services/bin/api" migrate
-psql "$DATABASE_URL" -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied'
+pg psql -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied'
 ```
 
 <!-- step: start-indexer -->
@@ -356,7 +356,7 @@ load_services_env
 umask 077
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 pg_tools_match "$DATABASE_URL" || exit 1   # pg_dump/pg_restore of the server's major version; nothing written
-pg_dump --format=custom --file="$BACKUPS/qaspa-$stamp.dump" "$DATABASE_URL"
+pg pg_dump --format=custom --file="$BACKUPS/qaspa-$stamp.dump"
 cp "$QASPA_HOME/services.env" "$BACKUPS/services-$stamp.env"
 curl -sS "$API_URL/ready" >"$BACKUPS/ready-$stamp.json" || true
 pg_restore --data-only --table=vars --file=- "$BACKUPS/qaspa-$stamp.dump" | awk -F'\t' '
@@ -379,14 +379,16 @@ checked by the same preflight (schema, chain identity, the node knows its cursor
 ```bash
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
 load_services_env
-# the database name of the URL: the path without its ?options, percent-decoded (as libpq reads it)
-restore_db=$(python3.11 -I -c 'import sys, urllib.parse as u; print(u.unquote(u.urlsplit(sys.argv[1]).path[1:]))' \
-    "$QASPA_RESTORE_DATABASE_URL")
+# the database name of the URL, as libpq reads it; the URL goes through the environment, not argv
+restore_db=$(QASPA_PG_URL_ENV=QASPA_RESTORE_DATABASE_URL pg_dbname) || exit 1
 [ -n "$restore_db" ] || { echo "QASPA_RESTORE_DATABASE_URL names no database; nothing created" >&2; exit 1; }
 pg_tools_match "$DATABASE_URL" || exit 1   # the restore target's server; nothing created
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -v restore_db="$restore_db" <<<'CREATE DATABASE :"restore_db"'
-pg_restore --exit-on-error --no-owner --dbname="$QASPA_RESTORE_DATABASE_URL" "$BACKUPS/latest.dump"
-psql "$QASPA_RESTORE_DATABASE_URL" -tAc "SELECT key || '=' || value FROM vars WHERE key IN
+pg psql -X -v ON_ERROR_STOP=1 -v restore_db="$restore_db" <<<'CREATE DATABASE :"restore_db"'
+# pg_restore needs --dbname to restore rather than print SQL; a conninfo without dbname takes every connection field,
+# the database included, from the environment pg built from QASPA_RESTORE_DATABASE_URL
+QASPA_PG_URL_ENV=QASPA_RESTORE_DATABASE_URL pg pg_restore --exit-on-error --no-owner \
+    --dbname=application_name=qaspa-restore "$BACKUPS/latest.dump"
+QASPA_PG_URL_ENV=QASPA_RESTORE_DATABASE_URL pg psql -tAc "SELECT key || '=' || value FROM vars WHERE key IN
     ('network_name', 'history_start_hash', 'history_from_genesis', 'vspc_last_start_hash') AND value IS NOT NULL" \
     | LC_ALL=C sort | diff - "$BACKUPS/latest-identity.txt"
 umask 077
@@ -446,9 +448,19 @@ themselves. Run `wait-indexed` and `check` afterwards.
 | indexer `not on the indexed chain`, preflight `5: index belongs to network` | the database was built for another network | use the right database, or rebuild into an empty one |
 | preflight `10: source history starts at ...` / `/ready` `incomplete_history` | the node is pruned past Genesis; a full-history view is impossible from it | use an archive node that retains Genesis, or accept that this view is not served |
 | preflight `5: source does not know the index cursor` | the node lacks the block the index stopped at | let it sync further, or use another same-chain node, or rebuild |
-| preflight `4: PostgreSQL schema N is not M` | the database is older/newer than this bundle | older: back up, then `migrate`; newer: use the matching bundle |
+| preflight `4: PostgreSQL schema N is not M` | the database is older/newer than this bundle | older: the upgrade (PILOT.md: check, prepare, apply; while an operation is open, its `recover`); newer: use the matching bundle |
 
 ## 11. Diagnose stale API/Socket/Explorer views
+
+Start with `doctor`: one verdict, and for every check that is not ok what was seen, the next action and the section
+of this runbook. It runs as the owner of `QASPA_HOME` (it refuses root), reads no credentials and changes nothing.
+Exit 0 ok, 10 warn, 11 fail, 12 incomplete (something could not be observed).
+
+<!-- step: doctor -->
+```bash
+. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+python3.11 -I -B "$B/services/release-bundle/doctor.py" --home "$QASPA_HOME" --layout runbook -- "$NODE_RPC"
+```
 
 1. `check` step. `not_ready` with `freshness: stale` -> the indexer lags: inspect `$LOGS/indexer.log`, then
    `wait-indexed`. `node_chain: unverified` -> the API cannot verify its node. `index_progress` -> the indexer has
@@ -491,8 +503,14 @@ service is not declared restored. (Automated equivalent: the integrated scenario
 
 ## 15. Unsupported recovery cases and escalation
 
-Unsupported here: automatic node failover, a pruned node as the source of a full-history index, restoring a dump
-into the live database, editing `vars`, schema downgrades, multi-host layouts, public RPC exposure, mixing bundles of
-different commits. Record every deviation and missing step with the time, the exact command and output, and the
-bundle commit, and escalate to the Services owner (the Network Recovery release-goal owner listed in
-`docs/product/execution/NETWORK_RECOVERY_RELEASE_GOAL.md` §4). A step that had to be improvised is a runbook defect.
+Unsupported here: automatic node failover, a pruned node as the source of a full-history index, restoring a dump into
+the live database, editing `vars`, schema downgrades other than an upgrade's own rollback, multi-host layouts, public
+RPC exposure, mixing bundles of different commits. A services upgrade across a schema change (PILOT.md, upgrade) is
+taken back only by its own tool, `$QASPA_HOME/upgrades/<op>/tool/upgrade.py`, whatever bundle is installed: `recover
+<op>` before `DONE`, `rollback <op>` after it while its window is open (the earliest of 24 hours, the nodes keeping the
+history after the copy's cursor, and the previous indexer's catch-up). Outside the window there is only the forward
+path: a fixed candidate, upgraded again. Restoring the pre-upgrade dump does not help there: the nodes no longer serve
+the history after it. Never rename or drop the `__prev_`/`__failed_` databases by hand. Record every deviation and
+missing step with the time, the exact command and output, and the bundle commit, and escalate to the Services owner (the
+Network Recovery release-goal owner listed in `docs/product/execution/NETWORK_RECOVERY_RELEASE_GOAL.md` §4). A step that
+had to be improvised is a runbook defect.
