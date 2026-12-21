@@ -369,15 +369,17 @@ database now refuses too. It then writes the operation; the Services keep runnin
 `YYYYmmddTHHMMSSZ-<8 hex>`. It writes:
 - `upgrades/<op>/state.json`, the journal: each step as intent and done, the processes it started;
 - `upgrades/<op>/tool/`, the files recovery needs, checked against the candidate's seal list;
-- the hot dump `backups/qaspa-<instance>-pre-upgrade-<op>.dump`, with its identity rows compared to the live database
-  and its SHA-256 in the journal;
+- the hot dump `backups/qaspa-<instance>-pre-upgrade-<op>.dump`. Its chain and history identity rows are compared
+  to the live database; the cursor is not, since the indexer moves it on after the snapshot. The journal records the
+  snapshot's cursor and the dump's SHA-256;
 - the wheels of both venvs, the only network step;
 - `explorer.next`, prepared with `npm ci`.
 
 It ends in `PREPARED`. This release does not stop, copy, migrate or switch anything (plan S1-S7). Until the operation
 is closed, `pilot.sh configure/start/stop/reset` and preflight refuse and print the command that closes it. Closing it
 with `recover` gives `ABORTED`: it removes `bundle.next`, `explorer.next` and the wheels and keeps the dump and the
-journal. Exit codes of `prepare`:
+journal. `prepare` and `recover` take `upgrades/.lock` before reading the journal; while one runs, the other refuses
+and changes nothing. Exit codes of `prepare`:
 - `1`: refused before anything was written; the step then removes `bundle.next`;
 - `3`: failed with an open operation; run the printed `recover`.
 

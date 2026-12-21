@@ -14,6 +14,7 @@ This release carries S0 (plan 4.1) and nothing after it:
     python3.11 -I -B <candidate>/services/release-bundle/upgrade.py check --home "$QASPA_HOME" --candidate <candidate>
 """
 import argparse
+import contextlib
 import ctypes
 import ctypes.util
 import json
@@ -28,6 +29,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import pgconn  # noqa: E402  (the candidate's own module, next to this file)
+sys.modules.setdefault("upgrade", sys.modules[__name__])   # run as a script: `import upgrade` is this module
 
 FINAL = {"DONE", "ABORTED", "RESTORED", "RESTORED_STOPPED"}
 OP_ID_LENGTH = 25            # YYYYmmddTHHMMSSZ-<8 hex> (plan 4.11)
@@ -400,7 +402,35 @@ def run_check(home, candidate, strict=False, facts=None):
 S0_STATES = {"S0", "PREPARED"}   # PREPARED: S0 done; S1-S7 (stop, copy, migrate, switch) are not in this release
 TOOL_FILES = ("upgrade.py", "pgconn.py", "ops.sh")
 IDENTITY_KEYS = ("network_name", "history_start_hash", "history_from_genesis", "vspc_last_start_hash")
+CHAIN_KEYS = IDENTITY_KEYS[:3]   # fixed for a database; vspc_last_start_hash is the cursor, which moves on
 EXIT_REFUSED, EXIT_OPEN = 1, 3   # refused before anything was written; failed with an open operation (run recover)
+
+
+_command_locks = {}
+
+
+@contextlib.contextmanager
+def command_lock(home):
+    """upgrades/.lock: one upgrade command that changes anything (prepare, recover, and the later steps) per
+    installation. Taken before the journal is read and held to the end; a killed command frees it. Yields False when
+    another process holds it; a command that calls another in the same process holds it already."""
+    key = os.path.realpath(home)
+    if key in _command_locks:
+        yield True
+        return
+    import fcntl
+    (Path(key) / "upgrades").mkdir(exist_ok=True)
+    with open(Path(key) / "upgrades/.lock", "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        _command_locks[key] = f
+        try:
+            yield True
+        finally:
+            del _command_locks[key]
 
 
 def new_op_id():
@@ -529,12 +559,16 @@ def take_dump(journal, home, url, instance, op):
     finally:
         os.umask(old)
     subprocess.run(["pg_restore", "--list", str(path)], capture_output=True, check=True)
+    dumped = dump_identity(path)
+    # the indexer keeps running in S0: the dump's snapshot cursor is older than any later read of the live one, so only
+    # the chain and history identity is compared; the snapshot's cursor is kept in the receipt
     with pgconn.Connection(url) as conn:
         live = {k: v for k, v in conn.query("SELECT key, value FROM vars WHERE key = ANY($1::text[]) AND value IS NOT NULL",
-                                            ("{" + ",".join(IDENTITY_KEYS) + "}",))}
-    if not live or dump_identity(path) != live:
-        raise StepFailed("dump: the identity rows of the dump differ from the live database's")
-    return {"path": str(path), "sha256": sha256_file(path), "bytes": path.stat().st_size}
+                                            ("{" + ",".join(CHAIN_KEYS) + "}",))}
+    if not live or {k: v for k, v in dumped.items() if k in CHAIN_KEYS} != live:
+        raise StepFailed("dump: the chain and history identity rows of the dump differ from the live database's")
+    return {"path": str(path), "sha256": sha256_file(path), "bytes": path.stat().st_size,
+            "cursor": dumped.get("vspc_last_start_hash")}
 
 
 def prepare(home, candidate):
@@ -545,14 +579,14 @@ def prepare(home, candidate):
     if any(r["status"] in ("fail", "not_run") for r in results):
         print("UPGRADE_PREPARE=REFUSED: nothing was written")
         return EXIT_REFUSED
-    import fcntl
-    (home / "upgrades").mkdir(exist_ok=True)
-    lock = open(home / "upgrades/.lock", "a")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        print("UPGRADE_PREPARE=REFUSED: another upgrade command of this installation is running")
-        return EXIT_REFUSED
+    with command_lock(home) as held:
+        if not held:
+            print("UPGRADE_PREPARE=REFUSED: another upgrade command of this installation is running")
+            return EXIT_REFUSED
+        return prepare_locked(home, candidate, facts)
+
+
+def prepare_locked(home, candidate, facts):
     if marker_check(operation_states(home))["status"] != "ok":   # again, under the lock
         print("UPGRADE_PREPARE=REFUSED: an unfinished operation appeared")
         return EXIT_REFUSED
@@ -636,6 +670,15 @@ def recover(home, op):
     if not re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f]{8}", op):
         print(f"upgrade.py: {op!r} is not an operation id", file=sys.stderr)
         return 2
+    with command_lock(home) as held:
+        if not held:   # before the journal is read: a prepare in flight finishes, or this changes nothing
+            print("upgrade.py: another upgrade command of this installation is running; nothing changed",
+                  file=sys.stderr)
+            return 2
+        return recover_locked(home, op)
+
+
+def recover_locked(home, op):
     directory = home / "upgrades" / op
     try:
         journal = Journal.load(directory)
