@@ -83,8 +83,12 @@ pub(crate) fn slot_subsidy(slot_index: u64, slots_per_month: u64) -> Option<u64>
     range_subsidy(slot_index, slot_index.checked_add(1)?, slots_per_month)
 }
 
-/// Nominal amount of slots `[start, end)`: `B(end) - B(start)`.
+/// Nominal amount of slots `[start, end)`: `B(end) - B(start)`. A reversed range is refused even where both
+/// rounded budgets are equal (the subtraction alone would then return zero).
 pub(crate) fn range_subsidy(start: u64, end: u64, slots_per_month: u64) -> Option<u64> {
+    if start > end {
+        return None;
+    }
     cumulative_budget(end, slots_per_month)?.checked_sub(cumulative_budget(start, slots_per_month)?)
 }
 
@@ -138,6 +142,10 @@ mod tests {
         assert_eq!(cumulative_budget(1, 0), None);
         assert_eq!(slot_subsidy(u64::MAX, 1), None);
         assert_eq!(range_subsidy(2, 1, 1), None);
+        // equal rounded budgets: B(1) = B(2) = 0 when one slot is a negligible fraction of a month
+        assert_eq!(cumulative_budget(2, u64::MAX), Some(0));
+        assert_eq!(range_subsidy(2, 1, u64::MAX), None);
+        assert_eq!(range_subsidy(1, 1, u64::MAX), Some(0));
         for t in [1, 7, 26_298_000, u64::MAX] {
             let max = cumulative_budget(u64::MAX, t).unwrap();
             assert!(max < SLOW_START_CAP);
