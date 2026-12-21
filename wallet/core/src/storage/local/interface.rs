@@ -169,8 +169,15 @@ impl LocalStoreInner {
         let lock = if held.is_none() { Some(ProfileLock::try_acquire(storage.filename())?) } else { None };
 
         let wallet = WalletStorage::try_load(&storage).await?;
-        let cache = Cache::from_wallet(wallet, wallet_secret)?;
-        cache.payment_keys.decrypt::<PaymentKeyInventory>(wallet_secret)?.validate()?;
+        let mut cache = Cache::from_wallet(wallet, wallet_secret)?;
+        let mut payment_keys = cache.payment_keys.decrypt::<PaymentKeyInventory>(wallet_secret)?;
+        payment_keys.validate()?;
+        // a recovery-mode copy opened in place of a wallet (not imported) may predate later issuance: watch the whole
+        // supported range from the first scan; the next durable update writes it (root wallet plan A5)
+        if payment_keys.materialize_root_range_if_recovery()? > 0 {
+            payment_keys.validate()?;
+            cache.payment_keys.replace(payment_keys.encrypt(wallet_secret, cache.encryption_kind)?);
+        }
         let cache = Arc::new(RwLock::new(cache));
 
         let transactions: Arc<dyn TransactionRecordStore> = if !is_web() {
@@ -218,9 +225,8 @@ impl LocalStoreInner {
         payment_keys.validate()?;
         payment_keys.retire_fresh_keys();
         payment_keys.restore_operations(rand::random::<u64>() | 1);
-        if payment_keys.root().is_some() {
+        if payment_keys.materialize_root_range_if_recovery()? > 0 {
             // a root backup may predate later issuance: retain its whole supported range (root wallet plan A5)
-            payment_keys.materialize_root_range()?;
             payment_keys.validate()?;
         }
         cache.payment_keys.replace(payment_keys.encrypt(wallet_secret, cache.encryption_kind)?);
@@ -392,6 +398,8 @@ impl LocalStoreInner {
         let mut payload = wallet.payload(wallet_secret)?;
         payload.payment_keys.retire_fresh_keys();
         payload.payment_keys.restore_operations(0); // each copy draws its scope at its first new operation
+        // the copy is a recovery-mode root: it carries the whole supported range, whoever opens it (plan A5)
+        payload.payment_keys.materialize_root_range_if_recovery()?;
         wallet.payload = payload.encrypt(wallet_secret, wallet.encryption_kind)?;
         Ok(borsh::to_vec(&wallet)?)
     }
@@ -2155,6 +2163,49 @@ mod tests {
                 assert_eq!(inventory.root().unwrap().next_slot(), 4);
                 inventory.validate()?;
                 store.close().await?;
+                Ok(())
+            })
+        }
+
+        /// Review of #161: a root copy opened in place of the wallet file (never imported) still watches the whole
+        /// range: the export carries it, and a recovery inventory loaded without it is completed on open.
+        #[test]
+        fn a_root_copy_opened_in_place_watches_the_whole_range() -> Result<()> {
+            use kaspa_wallet_keys::pq_payment_derivation::{PQ_ROOT_SLOT_COUNT, PqRoot};
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+                let root = PqRoot::from_entropy(&[0x5a; 32]).unwrap(); // public disposable test root
+                let words = root.words().unwrap();
+                store.inner()?.update_payment_keys(&pw("a"), |inv| inv.create_root(&root, &devnet())).await?;
+                store.inner()?.update_payment_keys(&pw("a"), |inv| inv.confirm_root(&words, "test", 1)).await?;
+                for op in ["receive:a", "receive:b"] {
+                    store.inner()?.update_payment_keys(&pw("a"), |inv| inv.reserve(KeyRole::Receive, op).map(|_| ())).await?;
+                }
+                let artifact = store.wallet_export(&pw("a"), WalletExportOptions { include_transactions: false }).await?;
+                let exported = WalletStorage::try_from_slice(&artifact)?.payload(&pw("a"))?.unwrap().payment_keys.clone();
+                assert_eq!(exported.root().unwrap().slots().len(), PQ_ROOT_SLOT_COUNT as usize, "the export carries the range");
+                // an older copy without the range: the live wallet itself turned into a recovery copy with 2 slots
+                store
+                    .inner()?
+                    .update_payment_keys(&pw("a"), |inv| {
+                        inv.retire_fresh_keys();
+                        Ok(())
+                    })
+                    .await?;
+                assert_eq!(disk_inventory(dir.path(), &pw("a")).await?.root().unwrap().slots().len(), 2);
+                store.close().await?;
+                let reopened = open(dir.path(), &pw("a")).await?;
+                let inventory = reopened.inner()?.payment_keys(&pw("a"))?;
+                assert_eq!(inventory.root().unwrap().slots().len(), PQ_ROOT_SLOT_COUNT as usize, "completed on open");
+                assert_eq!(inventory.addresses()?.len(), PQ_ROOT_SLOT_COUNT as usize);
+                reopened.close().await?;
+                // the exported file copied in place of a wallet, opened directly
+                let elsewhere = tempfile::tempdir().unwrap();
+                std::fs::write(wallet_path(elsewhere.path()), &artifact)?;
+                let copied = open(elsewhere.path(), &pw("a")).await?;
+                assert_eq!(copied.inner()?.payment_keys(&pw("a"))?.root().unwrap().slots().len(), PQ_ROOT_SLOT_COUNT as usize);
+                copied.close().await?;
                 Ok(())
             })
         }
