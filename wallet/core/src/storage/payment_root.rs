@@ -571,6 +571,69 @@ mod tests {
         inventory.validate().unwrap();
     }
 
+    /// Review of #162: a send-all is a new payment too and needs the acknowledgement first.
+    #[test]
+    fn a_recovered_send_all_waits_for_the_acknowledgement() {
+        let words = test_root().words().unwrap();
+        let mut inventory = PaymentKeyInventory::default();
+        inventory.restore_root(&words, &chain()).unwrap();
+        let err = inventory.begin_sweep("s1", &chain(), "qaspa:dest", 1000, 10).err().unwrap().to_string();
+        assert!(err.contains("pq root confirm"), "{err}");
+        assert!(inventory.operations().is_empty(), "nothing recorded");
+        inventory.confirm_root(&words, "reuse acknowledged", 1).unwrap();
+        inventory.begin_sweep("s1", &chain(), "qaspa:dest", 1000, 10).unwrap();
+    }
+
+    /// Review of #162: an exhausted normal root continues through the acknowledged recovery slots, keeping its keys
+    /// and operations, and pays with change at slot 1.
+    #[test]
+    fn an_exhausted_normal_root_continues_through_its_recovery_slots() {
+        use kaspa_consensus_core::{subnets::SUBNETWORK_ID_NATIVE, tx::*};
+        let words = test_root().words().unwrap();
+        let mut inventory = created();
+        inventory.confirm_root(&words, "kept offline", 1).unwrap();
+        let received = inventory.reserve(KeyRole::Receive, "receive:a").unwrap().commitment;
+        inventory.begin_operation("p0", &chain(), "qaspa:dest", 100, 10).unwrap();
+        inventory.root.as_mut().unwrap().next_slot = PQ_ROOT_SLOT_COUNT; // every ordinary slot issued
+        let err = inventory.reserve(KeyRole::Receive, "receive:z").err().unwrap().to_string();
+        assert!(err.contains("pq root confirm"), "{err}");
+        inventory.confirm_root(&words, "reuse acknowledged", 2).unwrap();
+        let root = inventory.root().unwrap();
+        assert_eq!((root.mode(), root.slots().len()), (RootMode::Recovery, PQ_ROOT_SLOT_COUNT as usize));
+        assert!(inventory.recovery_ready());
+        assert_eq!(inventory.find_key(&received).unwrap().state(), &KeyState::Allocated("receive:a".into()), "kept");
+        assert!(inventory.operation("p0").is_ok(), "the journal is kept");
+        let slots = inventory.root().unwrap().slots().to_vec();
+        let at = |slot: u32| slots.iter().find(|a| a.slot == slot).unwrap().commitment;
+        let change = inventory.begin_operation("p1", &chain(), "qaspa:dest", 100, 10).unwrap();
+        assert_eq!(change.payload.as_slice(), at(1).as_slice());
+        let input = TransactionInput::new(TransactionOutpoint::new(kaspa_hashes::Hash::from_bytes([9; 32]), 0), vec![], 0, 1);
+        let tx = Transaction::new(0, vec![input], vec![], 0, SUBNETWORK_ID_NATIVE, 0, vec![]);
+        let reserved =
+            crate::storage::payment_keys::ReservedInput { transaction_id: [9; 32], index: 0, amount: 1000, commitment: received };
+        inventory.attach_signed("p1", vec![reserved], Some((at(1), 5)), 1, tx).unwrap();
+        inventory.validate().unwrap();
+    }
+
+    /// Review of #162: after the acknowledgement `pq payout` is the designated recovery payout; a payout configured
+    /// earlier (kept in a backup) stays owned and watched but is not handed out.
+    #[test]
+    fn an_acknowledged_recovery_hands_out_its_recovery_payout() {
+        let words = test_root().words().unwrap();
+        let mut inventory = created();
+        inventory.confirm_root(&words, "kept offline", 1).unwrap();
+        let earlier = inventory.reserve(KeyRole::Payout, "payout").unwrap().commitment;
+        inventory.retire_fresh_keys(); // what an export copy / import does
+        inventory.materialize_root_range_if_recovery().unwrap();
+        inventory.confirm_root(&words, "reuse acknowledged", 2).unwrap();
+        let slots = inventory.root().unwrap().slots().to_vec();
+        let designated = slots.iter().find(|a| a.slot == 2).unwrap().commitment;
+        assert_ne!(earlier, designated);
+        assert_eq!(inventory.reserve(KeyRole::Payout, "payout").unwrap().commitment, designated);
+        assert_eq!(inventory.find_key(&earlier).unwrap().state(), &KeyState::Allocated("payout".into()), "still owned");
+        assert!(inventory.addresses().unwrap().iter().any(|(_, k)| k.commitment == earlier), "still watched");
+    }
+
     #[test]
     fn debug_output_names_no_secret() {
         let inventory = rooted(&standard_slots());
