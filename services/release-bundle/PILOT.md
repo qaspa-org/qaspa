@@ -70,11 +70,18 @@ $P start      # PostgreSQL -> nodes identity-checked (preflight) -> migrate -> i
               # /ready -> Socket.IO -> Explorer; already running services are left alone
 $P status     # processes, the 3 nodes, /ready checks + coverage, cursor vs node-1 sink, socket.io handshake, Explorer
 $P logs       # the tail of every log; `$P logs indexer 500` for one
+$P doctor     # one verdict with the next action of every check (read-only; --json for the qaspa.doctor.v1 document)
 $P stop       # Explorer, Socket.IO, API, indexer; the nodes keep running
 ```
 
 `status` exits 0 only with `STATUS=OK`: every service runs, `/ready` is `ready`, Socket.IO answers a handshake and
-the Explorer serves.
+the Explorer serves. `status`, `logs` and `doctor` create nothing in `$QASPA_HOME`.
+
+`doctor` judges the same report as `status` and is never better: `STATUS=DEGRADED` is never `ok`. Exit 0 ok, 10 warn,
+11 fail, 12 incomplete (something could not be observed). It runs as the owner of `$QASPA_HOME` (it refuses root) and
+reads no credentials, so the database's own volume is not checked (`services.db_disk` is `not_applicable`). The
+pilot's miners are checked only when `PILOT_LAUNCHER` and `PILOT_LAUNCHER_HOME` in `pilot.env` name the C/N
+launcher's `pilot.py` and its home on this host.
 
 While the miner runs, the cursor trails node 1's sink by a few chain blocks. `/ready` stays `ready` within the lag
 bound (`READY_MAX_DAA_LAG`, 600 DAA by default).

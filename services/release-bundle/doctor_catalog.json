@@ -1,0 +1,120 @@
+{
+  "comment": "The next actions of the services doctor (doctor plan §4): one text per key and layout, with the section of the document installed with this bundle. The host.clock texts (check_ntp, check_clock_source) equal docs/product/contracts/doctor.v1/host_clock.json (tested).",
+  "docs": {
+    "pilot": "services/release-bundle/PILOT.md",
+    "runbook": "services/release-bundle/RUNBOOK.md"
+  },
+  "actions": {
+    "check_report": {
+      "text": {"pilot": "The services report did not complete in time: run pilot.sh status for details.",
+               "runbook": "The services report did not complete in time: check the processes and endpoints of RUNBOOK.md §4 one by one."},
+      "doc": {"pilot": "§3", "runbook": "§4"}
+    },
+    "start_services": {
+      "text": {"pilot": "Start the Services: pilot.sh start (it starts only what is stopped).",
+               "runbook": "Start the stopped Services in the order of RUNBOOK.md §4."},
+      "doc": {"pilot": "§3", "runbook": "§4"}
+    },
+    "unverified_process": {
+      "text": {"pilot": "A pid file names a process this installation cannot verify: identify it (ps -fp <pid>) and stop it, then pilot.sh start.",
+               "runbook": "A pid file names a process this installation cannot verify: identify it (ps -fp <pid>) and stop it before starting the Service again."},
+      "doc": {"pilot": "§3", "runbook": "§4"}
+    },
+    "check_proc": {
+      "text": "The Services' processes could not be inspected in /proc: run doctor as the owner of QASPA_HOME.",
+      "doc": {"pilot": "§3", "runbook": "§4"}
+    },
+    "verify_installed_bundle": {
+      "text": "A Service runs from another place than the installed bundle, or the bundle disagrees with its manifest: stop the Services and run verify_installed (ops.sh) before starting them again.",
+      "doc": {"pilot": "§3", "runbook": "§1"}
+    },
+    "move_out_of_bundle": {
+      "text": {"pilot": "A process other than the Services runs from inside the bundle: move the node's binary_dir to node-bin before the next update.",
+               "runbook": "A process other than the Services runs from inside the bundle: stop it and run it from outside the bundle before the next update."},
+      "doc": {"pilot": "§3", "runbook": "§15"}
+    },
+    "check_bundle": {
+      "text": "The installed bundle could not be read: check $QASPA_HOME/bundle and run verify_installed (ops.sh).",
+      "doc": {"pilot": "§3", "runbook": "§1"}
+    },
+    "pilot_node_down": {
+      "text": {"pilot": "A pilot node does not answer on its RPC port: the nodes belong to the C/N launcher; ask its operator to check them (pilot.py status).",
+               "runbook": "The node does not answer on NODE_RPC: start it as RUNBOOK.md §4.1 describes."},
+      "doc": {"pilot": "§3", "runbook": "§4"}
+    },
+    "wrong_chain": {
+      "text": "A node or the API serves another chain than this bundle: do not index or pay against it; check the node's profile and services.env.",
+      "doc": {"pilot": "§3", "runbook": "§10"}
+    },
+    "wait_for_sync": {
+      "text": "A node is still syncing; wait until it reports synced before relying on the Services.",
+      "doc": {"pilot": "§3", "runbook": "§4"}
+    },
+    "api_unreachable": {
+      "text": {"pilot": "The API does not answer /ready: check that it runs (pilot.sh status) and read pilot.sh logs api.",
+               "runbook": "The API does not answer /ready: check that it runs and read $QASPA_HOME/logs/api.log."},
+      "doc": {"pilot": "§3", "runbook": "§11"}
+    },
+    "ready_not_ready": {
+      "text": {"pilot": "The API is not ready: the failing check is named in the reason; run pilot.sh status for the details.",
+               "runbook": "The API is not ready: the failing check is named in the reason; see RUNBOOK.md §11."},
+      "doc": {"pilot": "§3", "runbook": "§11"}
+    },
+    "configure_chain": {
+      "text": {"pilot": "The API has no expected chain configured: run pilot.sh configure, then pilot.sh start.",
+               "runbook": "The API has no expected chain configured: configure services.env as RUNBOOK.md §3 describes."},
+      "doc": {"pilot": "§2", "runbook": "§3"}
+    },
+    "check_chain_source": {
+      "text": "The API could not verify the chain of the index or of its node yet: check the node RPC source, then run doctor again.",
+      "doc": {"pilot": "§3", "runbook": "§9"}
+    },
+    "indexer_behind": {
+      "text": {"pilot": "The index is behind the node by more than READY_MAX_DAA_LAG: read pilot.sh logs indexer and start the indexer if it stopped (pilot.sh start).",
+               "runbook": "The index is behind the node by more than READY_MAX_DAA_LAG: read the indexer log and resume it as RUNBOOK.md §8 describes."},
+      "doc": {"pilot": "§3", "runbook": "§8"}
+    },
+    "check_node_behind_index": {
+      "text": "The node is behind the index: check that the node is synced and is the RPC source the index was built from.",
+      "doc": {"pilot": "§3", "runbook": "§9"}
+    },
+    "schema_mismatch": {
+      "text": "The database schema is not this bundle's: an older schema needs the supported upgrade path, a newer one cannot be opened by this bundle; do not migrate by hand.",
+      "doc": {"pilot": "§3", "runbook": "§15"}
+    },
+    "check_database": {
+      "text": "The API could not read the database schema: check that PostgreSQL runs and that services.env points to it.",
+      "doc": {"pilot": "§2", "runbook": "§3"}
+    },
+    "socket_down": {
+      "text": {"pilot": "Socket.IO does not answer, or has no node subscription: read pilot.sh logs socket, then pilot.sh stop and pilot.sh start.",
+               "runbook": "Socket.IO does not answer, or has no node subscription: read its log and restart it as RUNBOOK.md §4.3 describes."},
+      "doc": {"pilot": "§3", "runbook": "§11"}
+    },
+    "explorer_down": {
+      "text": {"pilot": "The Explorer does not answer: read pilot.sh logs explorer, then pilot.sh stop and pilot.sh start.",
+               "runbook": "The Explorer does not answer: read its log and restart it as RUNBOOK.md §4.3 describes."},
+      "doc": {"pilot": "§3", "runbook": "§11"}
+    },
+    "free_disk": {
+      "text": "Free space on this volume (QASPA_HOME, backups or logs): keep at least 5 % of the volume and 1 GiB free.",
+      "doc": {"pilot": "§3", "runbook": "§6"}
+    },
+    "check_disk": {
+      "text": "The free space of a directory could not be read: check that QASPA_HOME, backups and logs exist.",
+      "doc": {"pilot": "§3", "runbook": "§6"}
+    },
+    "check_ntp": {
+      "text": "The host clock is not synchronised: enable time synchronisation (timedatectl set-ntp true) and check that NTP is reachable.",
+      "doc": {"pilot": "§3", "runbook": "§0"}
+    },
+    "check_clock_source": {
+      "text": "The clock state could not be read: check that timedatectl works on this host.",
+      "doc": {"pilot": "§3", "runbook": "§0"}
+    },
+    "check_launcher": {
+      "text": "The C/N launcher did not answer pilot.py status --json: check PILOT_LAUNCHER and PILOT_LAUNCHER_HOME in pilot.env, or ask its operator.",
+      "doc": {"pilot": "§3", "runbook": "§4"}
+    }
+  }
+}
