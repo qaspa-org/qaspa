@@ -1,10 +1,13 @@
 import { readFile, mkdir, writeFile, rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const site = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repo = path.resolve(site, "../..");
 const destination = path.join(site, "reference/generated");
+const revision = execFileSync("git", ["rev-parse", "--verify", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+if (!/^[a-f\d]{40}$/.test(revision)) throw new Error("Cannot identify the documentation source revision");
 const sources = [
   "operator/RUNBOOK.md",
   "operator/README.md",
@@ -29,7 +32,7 @@ function rewriteLink(target, source) {
   if (resolved === ".." || resolved.startsWith("../")) return target;
   const existing = selected.get(resolved.toLowerCase());
   if (existing) return `${routeFor(existing)}${match[2] || ""}`;
-  return `https://github.com/qaspa-org/qaspa/blob/master/${resolved}${match[2] || ""}`;
+  return `https://github.com/qaspa-org/qaspa/blob/${revision}/${resolved}${match[2] || ""}`;
 }
 
 await rm(destination, { recursive: true, force: true });
@@ -44,5 +47,6 @@ for (const source of sources) {
   });
   const output = path.join(destination, source.toLowerCase());
   await mkdir(path.dirname(output), { recursive: true });
-  await writeFile(output, `<!-- Generated from ${source}; edit that source, not this file. -->\n\n${lines.join("\n")}`);
+  const sourceUrl = `https://github.com/qaspa-org/qaspa/blob/${revision}/${source}`;
+  await writeFile(output, `<!-- Generated from ${source}; edit that source, not this file. -->\n\n> Source snapshot: [${source}](${sourceUrl}) at commit \`${revision.slice(0, 12)}\`. Check the repository for later changes.\n\n${lines.join("\n")}`);
 }
