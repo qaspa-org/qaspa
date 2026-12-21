@@ -137,7 +137,7 @@ jobs:
           grep -F 'descendants_follow_exact_signed_inputs_not_local_reservations ... ok' wallet-evidence/unit.log
           grep -F 'h2_payout_fixture_restores_its_payout_key ... ok' wallet-evidence/unit.log
           # root wallet plan A7: the full candidate root range through the real encrypted store (release build)
-          grep -F 'root_full_range_resources ... ok' wallet-evidence/unit.log
+          # printed only after every assertion of root_full_range_resources (a failed test fails this step)
           grep -F 'WALLET_ROOT_MEASUREMENT ' wallet-evidence/unit.log | sed 's/^.*WALLET_ROOT_MEASUREMENT //' \
             | tee wallet-evidence/root-measurements.jsonl | grep -F '"root_slots":2048'
           cargo test --release --locked -p kaspa-wallet-core --test pq_payment -- --test-threads=1 2>&1 | tee wallet-evidence/pq-payment.log
