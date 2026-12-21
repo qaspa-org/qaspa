@@ -4,7 +4,9 @@
 #   ./preflight.sh            node-only host (archive, edge)
 #   ./preflight.sh --mining   mining host: also the miner image and PAYOUT_ADDRESS
 #
-# 1. The checkout is the commit named in .env, without changes to tracked files.
+# 1. The values Compose resolves (`docker compose config`: image tags, build revision, data directory, external
+#    address, config mount) agree with each other and with the checkout, which has no changes to tracked files. A
+#    variable exported in the shell that would override .env with another value is refused.
 # 2. The images were built from that commit: their revision label, and the commit hash compiled into kaspad.
 # 3. The node's effective profile: `docker compose run node` with the mounted kaspad.toml and the Compose environment,
 #    i.e. exactly what `docker compose up` would start, printed by `kaspad --print-pq-profile` and compared with the
@@ -23,16 +25,64 @@ fail() { echo "PREFLIGHT FAIL: $*" >&2; exit 1; }
 ok() { echo "ok: $*"; }
 compose() { docker compose --project-directory "$here" -f "$here/docker-compose.yml" "$@"; }
 
-# 1. Checkout
+scratch=$(mktemp -d)
+cid=""
+cleanup() { [ -n "$cid" ] && docker rm -f "$cid" >/dev/null 2>&1; rm -rf "$scratch"; }
+trap cleanup EXIT
+
+# 1. Effective Compose values and checkout
 [ -f "$here/.env" ] || fail "no .env (copy .env.example)"
 [ -f "$here/kaspad.toml" ] || fail "no kaspad.toml (copy kaspad.toml.example)"
-env_value() { sed -n "s/^$1=//p" "$here/.env" | tail -1; }
-sha=$(env_value QASPA_SOURCE_SHA)
-[[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail "QASPA_SOURCE_SHA in .env is not a full commit hash"
+# A variable exported in the shell overrides .env for Compose. Refuse a different value: `docker compose up` from
+# another shell would start something other than what was checked here.
+for var in QASPA_SOURCE_SHA QASPA_DATA_DIR EXTERNAL_IP PAYOUT_ADDRESS MINER_THREADS MINER_EXTRA_DATA MINER_LOG \
+           EDGE_HTTP_BIND EDGE_HTTP_PORT; do
+    if shell_value=$(printenv "$var"); then
+        file_value=$(sed -n "s/^$var=//p" "$here/.env" | tail -1)
+        [ "$shell_value" = "$file_value" ] \
+            || fail "$var is exported in the shell ('$shell_value') and overrides .env ('$file_value'): unset it or put it in .env"
+    fi
+done
+# Every value below is what Compose itself resolves, not a re-reading of .env.
+profiles=()
+if $mining; then profiles=(--profile mining); fi
+compose ${profiles[@]+"${profiles[@]}"} config --format json >"$scratch/compose.json" 2>"$scratch/compose.err" \
+    || fail "docker compose config: $(tail -2 "$scratch/compose.err" | tr '\n' ' ')"
+python3 -I - "$scratch/compose.json" "$mining" >"$scratch/effective" <<'PY2'
+import json, sys
+services = json.load(open(sys.argv[1]))["services"]
+node = services["node"]
+mounts = {v["target"]: v.get("source", "") for v in node.get("volumes", [])}
+values = {
+    "sha": node.get("build", {}).get("args", {}).get("QASPA_SOURCE_SHA", ""),
+    "node_image": node.get("image", ""),
+    "data_dir": mounts.get("/app/data", ""),
+    "toml_source": mounts.get("/etc/qaspa/kaspad.toml", ""),
+    "external": node.get("environment", {}).get("KASPAD_EXTERNALIP", ""),
+}
+if sys.argv[2] == "true":
+    miner = services["miner"]
+    values["miner_sha"] = miner.get("build", {}).get("args", {}).get("QASPA_SOURCE_SHA", "")
+    values["miner_image"] = miner.get("image", "")
+for key, value in values.items():
+    assert "\n" not in str(value)
+    print(f"{key}={value}")
+PY2
+effective() { sed -n "s/^$1=//p" "$scratch/effective"; }
+sha=$(effective sha)
+[[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail "QASPA_SOURCE_SHA resolved by Compose is not a full commit hash"
 head=$(git -C "$root" rev-parse HEAD)
-[ "$sha" = "$head" ] || fail "QASPA_SOURCE_SHA=$sha but the checkout is $head"
+[ "$sha" = "$head" ] || fail "Compose builds QASPA_SOURCE_SHA=$sha but the checkout is $head"
+[ "$(effective node_image)" = "qaspa/kaspad:$sha" ] || fail "Compose node image is '$(effective node_image)', expected qaspa/kaspad:$sha"
+if $mining; then
+    [ "$(effective miner_sha)" = "$sha" ] || fail "Compose builds the miner from '$(effective miner_sha)', expected $sha"
+    [ "$(effective miner_image)" = "qaspa/miner-agent:$sha" ] || fail "Compose miner image is '$(effective miner_image)', expected qaspa/miner-agent:$sha"
+fi
+realpath_of() { python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+[ "$(realpath_of "$(effective toml_source)")" = "$(realpath_of "$here/kaspad.toml")" ] \
+    || fail "Compose mounts '$(effective toml_source)' as the node config, expected $here/kaspad.toml"
 [ -z "$(git -C "$root" status --porcelain --untracked-files=no)" ] || fail "tracked files differ from $head"
-ok "checkout $sha"
+ok "checkout and Compose configuration at $sha"
 
 # 4. Static configuration (before anything is run)
 toml="$here/kaspad.toml"
@@ -51,11 +101,11 @@ for pair in rpclisten:16210 rpclisten-borsh:17210; do
 done
 json=$(rpc_value rpclisten-json)
 [ -z "$json" ] || [ "$json" = "0.0.0.0:18210" ] || fail "kaspad.toml rpclisten-json is '$json', expected \"0.0.0.0:18210\" or unset"
-external=$(env_value EXTERNAL_IP)
-[[ "$external" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:16411$ ]] || fail "EXTERNAL_IP in .env is '${external:-unset}', expected <public IPv4>:16411"
+external=$(effective external)
+[[ "$external" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:16411$ ]] || fail "EXTERNAL_IP resolved by Compose is '${external:-unset}', expected <public IPv4>:16411"
 [[ "$external" == 203.0.113.* ]] && fail "EXTERNAL_IP is still the example address"
-data_dir=$(env_value QASPA_DATA_DIR)
-[ -n "$data_dir" ] && [ -d "$data_dir" ] || fail "QASPA_DATA_DIR '${data_dir:-unset}' does not exist (create it and chown 65532:65532)"
+data_dir=$(effective data_dir)
+[ -n "$data_dir" ] && [ -d "$data_dir" ] || fail "data directory '${data_dir:-unset}' (QASPA_DATA_DIR) does not exist (create it and chown 65532:65532)"
 if owner=$(stat -c %u:%g "$data_dir" 2>/dev/null); then
     [ "$owner" = 65532:65532 ] || fail "QASPA_DATA_DIR is owned by $owner, expected 65532:65532 (the node's user)"
 else
@@ -71,10 +121,6 @@ for image in "${images[@]}"; do
     label=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
     [ "$label" = "$sha" ] || fail "image $image is labelled revision '${label:-none}', expected $sha"
 done
-scratch=$(mktemp -d)
-cid=""
-cleanup() { [ -n "$cid" ] && docker rm -f "$cid" >/dev/null 2>&1; rm -rf "$scratch"; }
-trap cleanup EXIT
 cid=$(docker create "qaspa/kaspad:$sha")
 docker cp "$cid:/app/kaspad" "$scratch/kaspad" >/dev/null
 docker rm -f "$cid" >/dev/null; cid=""

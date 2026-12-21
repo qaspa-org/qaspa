@@ -53,13 +53,13 @@ Bring up a network only from a merged candidate commit. A change to the transact
    ./preflight.sh --mining   # mining host, after step 5
    ```
 
-   - the checkout is `QASPA_SOURCE_SHA` with no changes to tracked files;
+   - what Compose itself resolves (`docker compose config`: image tags, build revision, data directory, `KASPAD_EXTERNALIP`, config mount) agrees with the checkout, which has no changes to tracked files. Compose prefers a variable exported in the shell over `.env`; preflight refuses one that differs from `.env`, so keep all values in `.env`;
    - the images were built from that commit: their `org.opencontainers.image.revision` label, and the commit hash compiled into `kaspad`;
    - the **effective** network: `docker compose run node` with the mounted `kaspad.toml` and the Compose environment prints `kaspad --print-pq-profile`, which must match the `pq-testnet-2` entry of `testing/fixtures/pq_address_profiles_v1.json` from the same checkout (profile, network, genesis, Chain ID, address prefix, no premine, proof of work, no test build features), and, once the source defines one, the admission contract version;
    - `kaspad.toml`: RPC on `0.0.0.0` at the Compose ports, no `externalip`, `yes` or `unsaferpc`; `EXTERNAL_IP` and `QASPA_DATA_DIR` (owned by 65532:65532) in `.env`;
    - with `--mining`: `docker compose run miner miner-agent --check-payout` decodes `PAYOUT_ADDRESS` with the standard address decoder and requires a `pq-testnet-2` PQ reward address.
 
-   `./test-preflight.sh` checks the checks: on a host where `./preflight.sh --mining` passes, it breaks one thing at a time (another network in `kaspad.toml`, no network, unknown key, `unsaferpc`, `yes`, `externalip`, loopback RPC, example `EXTERNAL_IP`, bad payout checksum, payout of another profile, wrong image label, a `kaspad` not built from the commit) and requires preflight to refuse each, restoring files and image tags afterwards.
+   `./test-preflight.sh` checks the checks: on a host where `./preflight.sh --mining` passes, it breaks one thing at a time (`QASPA_SOURCE_SHA`, `QASPA_DATA_DIR`, `EXTERNAL_IP` or `PAYOUT_ADDRESS` overridden from the shell, another revision in `.env`, another network in `kaspad.toml`, no network, unknown key, `unsaferpc`, `yes`, `externalip`, loopback RPC, example `EXTERNAL_IP`, bad payout checksum, payout of another profile, wrong image label, a `kaspad` not built from the commit) and requires preflight to refuse each, restoring files and image tags afterwards.
 
 5. **Get a payout address** (mining hosts). Create a PQ wallet with `kaspa-cli` on the `testnet-2` network, export and verify its backup, then take `pq payout` (`qaspa-test2...`) and put it in `.env` as `PAYOUT_ADDRESS`. Keep the wallet and backup off the server. A reward is evidence only when that wallet spends it after maturity (1,000 DAA).
 

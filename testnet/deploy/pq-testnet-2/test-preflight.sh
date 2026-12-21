@@ -26,11 +26,12 @@ restore_all() {
 trap restore_all EXIT
 
 passed=0
-expect_fail() { # name, expected message fragment
-    local out
-    if out=$(./preflight.sh --mining 2>&1); then fail "$1: preflight passed"; fi
-    grep -qF -- "$2" <<<"$out" || fail "$1: expected '$2', got: $(grep 'PREFLIGHT FAIL' <<<"$out" || tail -2 <<<"$out")"
-    echo "ok: $1"
+expect_fail() { # name, expected message fragment, [VAR=value ... exported to preflight]
+    local name=$1 expected=$2 out
+    shift 2
+    if out=$(env "$@" ./preflight.sh --mining 2>&1); then fail "$name: preflight passed"; fi
+    grep -qF -- "$expected" <<<"$out" || fail "$name: expected '$expected', got: $(grep 'PREFLIGHT FAIL' <<<"$out" || tail -2 <<<"$out")"
+    echo "ok: $name"
     passed=$((passed + 1))
     restore_files
 }
@@ -58,6 +59,17 @@ PY
 
 ./preflight.sh --mining >/dev/null || fail "baseline: preflight does not pass with the current .env and kaspad.toml"
 echo "ok: baseline passes"
+QASPA_SOURCE_SHA="$sha" ./preflight.sh --mining >/dev/null || fail "baseline: an exported value equal to .env is refused"
+echo "ok: an exported value equal to .env is accepted"
+
+# Compose takes exported shell variables over .env: preflight must judge what Compose would use.
+other_sha=$(printf '%040d' 0)
+expect_fail "shell overrides QASPA_SOURCE_SHA" "QASPA_SOURCE_SHA is exported in the shell" QASPA_SOURCE_SHA="$other_sha"
+expect_fail "shell overrides QASPA_DATA_DIR" "QASPA_DATA_DIR is exported in the shell" QASPA_DATA_DIR=/nonexistent/qaspa
+expect_fail "shell overrides EXTERNAL_IP" "EXTERNAL_IP is exported in the shell" EXTERNAL_IP=198.51.100.99:16411
+expect_fail "shell overrides PAYOUT_ADDRESS" "PAYOUT_ADDRESS is exported in the shell" PAYOUT_ADDRESS="$(fixture_address pq-devnet-1)"
+# The same override written into .env reaches the Compose-resolved checks.
+set_env QASPA_SOURCE_SHA "$other_sha";                         expect_fail "Compose builds another revision" "but the checkout is"
 
 # The effective network comes from the mounted kaspad.toml, not from a flag preflight adds.
 set_toml '^pq-testnet = true$' 'pq-devnet = true';            expect_fail "toml selects pq-devnet" "kaspad refused the configuration"
