@@ -43,6 +43,12 @@ lifecycle_lock() {
     command -v flock >/dev/null || die "flock (util-linux) is required"
     exec 9>>"$QASPA_HOME/pilot.lock"
     flock -n 9 || die "another pilot.sh configure/start/stop/reset of $PILOT_INSTANCE is running; nothing changed"
+    # an unfinished upgrade operation owns the instance until it is recovered (upgrade plan 4.8)
+    local open
+    if open=$(upgrade_open); then
+        die "upgrade operation ${open% *} is ${open#* }, not finished; nothing changed. Close it first:" \
+            "python3.11 -I -B $QASPA_HOME/upgrades/${open% *}/tool/upgrade.py recover --home $QASPA_HOME ${open% *}"
+    fi
 }
 # require_stopped: every service of this instance is verifiably stopped (an unverified pid file also refuses)
 require_stopped() {

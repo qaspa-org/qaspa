@@ -1,14 +1,20 @@
 #!/usr/bin/env python3.11
 """Services upgrade across a schema change (docs/product/execution/SERVICES_UPGRADE_TECH_PLAN.md).
 
-This part is `check`: every S0 condition that can be judged without writing anything (plan 4.1 S0). It runs from the
-candidate's verified extraction, reads the installed instance and its live database, and prints one line per check.
-Nothing is stopped, created or changed; the only file it writes is a probe pair for RENAME_EXCHANGE (plan 4.7), which it
-removes. Exit 0: every check passed; 1: a check failed; 2: invalid use.
+This release carries S0 (plan 4.1) and nothing after it:
+- `check`: every S0 condition that can be judged without writing anything, one line per check. Nothing is stopped,
+  created or changed; the only file it writes is a probe pair for RENAME_EXCHANGE (plan 4.7), which it removes.
+  Exit 0: every check passed; 1: a check failed; 2: invalid use.
+- `prepare`: the same checks (a foreign session now refuses), then the operation's journal upgrades/<op>/state.json,
+  the tool copy, a hot dump, the wheels of both venvs and explorer.next. The services keep running. It ends in
+  PREPARED; S1-S7 (stop, copy, migrate, switch) come with a later release. Exit 1: refused, nothing written; 3: failed
+  with an open operation.
+- `recover <op>`: closes an operation that ended in S0 (plan 4.2): ABORTED, the dump and the journal kept.
 
     python3.11 -I -B <candidate>/services/release-bundle/upgrade.py check --home "$QASPA_HOME" --candidate <candidate>
 """
 import argparse
+import contextlib
 import ctypes
 import ctypes.util
 import json
@@ -23,6 +29,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import pgconn  # noqa: E402  (the candidate's own module, next to this file)
+sys.modules.setdefault("upgrade", sys.modules[__name__])   # run as a script: `import upgrade` is this module
 
 FINAL = {"DONE", "ABORTED", "RESTORED", "RESTORED_STOPPED"}
 OP_ID_LENGTH = 25            # YYYYmmddTHHMMSSZ-<8 hex> (plan 4.11)
@@ -43,8 +50,8 @@ def marker_check(states):
     """states: {op: state}. An operation not in a final state blocks every new one (plan 4.8)."""
     open_ops = sorted(op for op, state in states.items() if state not in FINAL)
     if open_ops:
-        return check("marker", "fail", f"operation {open_ops[0]} is {states[open_ops[0]]}, not finished; "
-                                       f"run upgrade --recover {open_ops[0]} first")
+        return check("marker", "fail", f"operation {open_ops[0]} is {states[open_ops[0]]}, not finished; run "
+                                       f"upgrades/{open_ops[0]}/tool/upgrade.py recover {open_ops[0]} first")
     return check("marker", "ok", "no unfinished upgrade operation")
 
 
@@ -276,7 +283,7 @@ def own_backend_ports(run):
     return ports
 
 
-def database_checks(url, home, pilot_env, installed, candidate):
+def database_checks(url, home, pilot_env, installed, candidate, strict=False, facts=None):
     out = []
     with pgconn.Connection(url, connect_timeout=10) as conn:
         (database, role, oid, started, createdb, owner, tablespace, archive_mode,
@@ -286,8 +293,12 @@ def database_checks(url, home, pilot_env, installed, candidate):
             "pg_size_bytes(current_setting('max_wal_size')), pg_size_bytes(current_setting('wal_keep_size')), "
             "pg_database_size(d.oid) FROM pg_database d JOIN pg_roles r ON r.rolname = current_user "
             "JOIN pg_tablespace t ON t.oid = d.dattablespace WHERE d.datname = current_database()")[0]
+        if facts is not None:
+            facts.update(database=database, oid=oid, schema=None)
         applied = {int(v) for (v,) in conn.query("SELECT version_id FROM goose_db_version WHERE is_applied AND version_id > 0")}
         out.append(schema_check(max(applied, default=0), applied, installed, candidate))
+        if facts is not None:
+            facts["schema"] = max(applied, default=0)
         missing = [what for ok, what in ((createdb == "t", f"ALTER ROLE {role} CREATEDB"),
                                          (owner == "t", f"ALTER DATABASE {database} OWNER TO {role}")) if not ok]
         out.append(check("role", "fail", "the services role lacks rights; as a superuser run: " + "; ".join(missing))
@@ -347,12 +358,16 @@ def database_checks(url, home, pilot_env, installed, candidate):
     ports = own_backend_ports(home / "run")
     others = [f"pid {pid} {user}@{addr}:{port} {app or '-'}" for pid, user, addr, port, app in foreign
               if not (addr in ("127.0.0.1", "::1") and int(port) in ports)]
-    out.append(check("sessions", "warn", "foreign sessions now (the upgrade refuses while any remains): "
-                     + "; ".join(others)) if others else check("sessions", "ok", "no foreign session"))
+    if others:
+        out.append(check("sessions", "fail" if strict else "warn",
+                         ("foreign sessions; stop them first: " if strict else
+                          "foreign sessions now (the upgrade refuses while any remains): ") + "; ".join(others)))
+    else:
+        out.append(check("sessions", "ok", "no foreign session"))
     return out
 
 
-def run_check(home, candidate):
+def run_check(home, candidate, strict=False, facts=None):
     installed = manifest(home / "bundle")
     cand = manifest(candidate)
     out = [marker_check(operation_states(home)), installed_check(home, candidate), identity_check(installed, cand)]
@@ -367,7 +382,7 @@ def run_check(home, candidate):
         out.append(check("connection", "fail", f"DATABASE_URL: {e}"))
     if out[-1]["status"] == "ok":
         try:
-            out += database_checks(url, home, pilot_env, installed, cand)
+            out += database_checks(url, home, pilot_env, installed, cand, strict, facts)
         except pgconn.Refused as e:
             out.append(check("database", "fail", str(e)))
     else:
@@ -382,6 +397,314 @@ def run_check(home, candidate):
     return [{**c, "message": pgconn.redact(c["message"], url)} for c in out]
 
 
+# --- S0 with writes: prepare, and recovery of an operation that ended in S0 (plan 4.1, 4.2, 4.9, 4.10, 5, 6) -------
+
+S0_STATES = {"S0", "PREPARED"}   # PREPARED: S0 done; S1-S7 (stop, copy, migrate, switch) are not in this release
+TOOL_FILES = ("upgrade.py", "pgconn.py", "ops.sh")
+IDENTITY_KEYS = ("network_name", "history_start_hash", "history_from_genesis", "vspc_last_start_hash")
+CHAIN_KEYS = IDENTITY_KEYS[:3]   # fixed for a database; vspc_last_start_hash is the cursor, which moves on
+EXIT_REFUSED, EXIT_OPEN = 1, 3   # refused before anything was written; failed with an open operation (run recover)
+
+
+_command_locks = {}
+
+
+@contextlib.contextmanager
+def command_lock(home):
+    """upgrades/.lock: one upgrade command that changes anything (prepare, recover, and the later steps) per
+    installation. Taken before the journal is read and held to the end; a killed command frees it. Yields False when
+    another process holds it; a command that calls another in the same process holds it already."""
+    key = os.path.realpath(home)
+    if key in _command_locks:
+        yield True
+        return
+    import fcntl
+    (Path(key) / "upgrades").mkdir(exist_ok=True)
+    with open(Path(key) / "upgrades/.lock", "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        _command_locks[key] = f
+        try:
+            yield True
+        finally:
+            del _command_locks[key]
+
+
+def new_op_id():
+    import time
+    return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + os.urandom(4).hex()
+
+
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def proc_start(pid):
+    """Start time of a process in clock ticks since boot (field 22 of /proc/<pid>/stat), or None if it is gone."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return None
+
+
+class Journal:
+    """upgrades/<op>/state.json, replaced atomically: temporary file, fsync, rename, fsync of the directory (plan 6).
+    Every step is written as intent before it runs and done after it."""
+
+    def __init__(self, directory, record):
+        self.dir, self.path, self.record = Path(directory), Path(directory) / "state.json", record
+
+    @classmethod
+    def load(cls, directory):
+        return cls(directory, json.loads((Path(directory) / "state.json").read_text()))
+
+    def write(self):
+        temporary = self.path.with_suffix(".tmp")
+        with open(temporary, "w") as f:
+            json.dump(self.record, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporary, self.path)
+        fsync_dir(self.dir)
+
+    def mark(self, step, status, **detail):
+        import time
+        self.record.setdefault("steps", []).append({"step": step, "status": status, "time": time.time(), **detail})
+        self.write()
+        if os.environ.get("QASPA_UPGRADE_KILL_AT") == f"{step}:{status}":   # fault injection (plan 8.2)
+            os.kill(os.getpid(), 9)
+
+    def state(self, state):
+        self.record["state"] = state
+        self.write()
+
+    def child(self, step, argv, env=None, cwd=None, output=None):
+        """A client program in its own process group, recorded before it is waited for (plan 4.12)."""
+        log = open(output or os.devnull, "ab")
+        try:
+            child = subprocess.Popen(argv, env=env, cwd=cwd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        finally:
+            log.close()
+        self.record.setdefault("children", []).append({"step": step, "pid": child.pid, "start": proc_start(child.pid)})
+        self.write()
+        if child.wait() != 0:
+            raise StepFailed(f"{step}: {Path(argv[0]).name} exited {child.returncode}" + (f" (log {output})" if output else ""))
+
+
+class StepFailed(Exception):
+    pass
+
+
+def sha256_file(path):
+    import hashlib
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def copy_tool(candidate, target):
+    """Plan 4.10: the files recovery needs, each checked against the candidate's seal list after an fsync."""
+    listed = dict(reversed(line.split("  ", 1)) for line in (candidate / "artifact-inputs.sha256").read_text().splitlines()
+                  if "  " in line)
+    target.mkdir(mode=0o700)
+    for name in TOOL_FILES:
+        source = f"services/release-bundle/{name}"
+        data = (candidate / source).read_bytes()
+        with open(target / name, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if sha256_file(target / name) != listed.get(source):
+            raise StepFailed(f"tool: {name} does not match the candidate's artifact-inputs.sha256")
+    fsync_dir(target)
+
+
+def dump_identity(dump):
+    """The identity rows of `vars` in a custom-format dump, as RUNBOOK §6 backup extracts them."""
+    out = subprocess.run(["pg_restore", "--data-only", "--table=vars", "--file=-", str(dump)],
+                         capture_output=True, text=True, check=True).stdout
+    rows, inside = {}, False
+    for line in out.splitlines():
+        if re.match(r"^COPY \S*vars \(key, value\) FROM stdin;$", line):
+            inside = True
+        elif inside and line == "\\.":
+            inside = False
+        elif inside:
+            key, _, value = line.partition("\t")
+            if key in IDENTITY_KEYS and value != "\\N":
+                rows[key] = value
+    return rows
+
+
+def take_dump(journal, home, url, instance, op):
+    """Plan 5: a hot pg_dump through libpq's environment (no URL in argv), listed, its identity equal to the live one."""
+    path = home / "backups" / f"qaspa-{instance}-pre-upgrade-{op}.dump"
+    env = pgconn.child_env(url)
+    for name in [k for k, v in env.items() if v == url]:
+        del env[name]
+    env["PGAPPNAME"] = f"qaspa-upgrade-{op}-dump"
+    old = os.umask(0o077)
+    try:
+        journal.child("dump", ["pg_dump", "--format=custom", f"--file={path}"], env=env,
+                      output=journal.dir / "dump.log")
+    finally:
+        os.umask(old)
+    subprocess.run(["pg_restore", "--list", str(path)], capture_output=True, check=True)
+    dumped = dump_identity(path)
+    # the indexer keeps running in S0: the dump's snapshot cursor is older than any later read of the live one, so only
+    # the chain and history identity is compared; the snapshot's cursor is kept in the receipt
+    with pgconn.Connection(url) as conn:
+        live = {k: v for k, v in conn.query("SELECT key, value FROM vars WHERE key = ANY($1::text[]) AND value IS NOT NULL",
+                                            ("{" + ",".join(CHAIN_KEYS) + "}",))}
+    if not live or {k: v for k, v in dumped.items() if k in CHAIN_KEYS} != live:
+        raise StepFailed("dump: the chain and history identity rows of the dump differ from the live database's")
+    return {"path": str(path), "sha256": sha256_file(path), "bytes": path.stat().st_size,
+            "cursor": dumped.get("vspc_last_start_hash")}
+
+
+def prepare(home, candidate):
+    facts = {}
+    results = run_check(home, candidate, strict=True, facts=facts)
+    for r in results:
+        print(f"{r['status'].upper():8} {r['check']:16} {r['message']}")
+    if any(r["status"] in ("fail", "not_run") for r in results):
+        print("UPGRADE_PREPARE=REFUSED: nothing was written")
+        return EXIT_REFUSED
+    with command_lock(home) as held:
+        if not held:
+            print("UPGRADE_PREPARE=REFUSED: another upgrade command of this installation is running")
+            return EXIT_REFUSED
+        return prepare_locked(home, candidate, facts)
+
+
+def prepare_locked(home, candidate, facts):
+    if marker_check(operation_states(home))["status"] != "ok":   # again, under the lock
+        print("UPGRADE_PREPARE=REFUSED: an unfinished operation appeared")
+        return EXIT_REFUSED
+    op = new_op_id()
+    installed, cand = manifest(home / "bundle"), manifest(candidate)
+    record = home / "bundle.installed"
+    recorded = dict(l.split("=", 1) for l in record.read_text().splitlines() if "=" in l) if record.exists() else {
+        "seal": os.environ.get("INSTALLED_SEAL", ""), "commit": os.environ.get("INSTALLED_COMMIT", "")}
+    directory = home / "upgrades" / op
+    directory.mkdir(mode=0o700)
+    journal = Journal(directory, {
+        "schema": "qaspa.services.upgrade.v1", "op": op, "state": "S0",
+        "from": {"seal": recorded.get("seal"), "commit": recorded.get("commit"), "schema": facts["schema"]},
+        "to": {"seal": sha256_file(candidate / "artifact-inputs.sha256"), "commit": cand["manifest"]["source"]["commit"],
+               "schema": cand["version"]},
+        "database": {"name": facts["database"], "oid": facts["oid"]},
+        "candidate": str(candidate), "explorer_next": str(home / "explorer.next")})
+    journal.write()
+    fsync_dir(home / "upgrades")
+    env = read_env_file(home / "services.env")
+    pilot_env = read_env_file(home / "pilot.env") if (home / "pilot.env").exists() else {}
+    url = env["DATABASE_URL"]
+    try:
+        journal.mark("tool", "intent")
+        copy_tool(candidate, directory / "tool")
+        journal.mark("tool", "done")
+        journal.mark("dump", "intent")
+        journal.record["dump"] = take_dump(journal, home, url, pilot_env.get("PILOT_INSTANCE", "pilot"), op)
+        journal.mark("dump", "done")
+        journal.mark("wheels", "intent")   # plan 4.9: every network fetch happens here, before anything stops
+        wheels = directory / "wheels"
+        journal.child("wheels", [str(home / "venv-indexer/bin/pip"), "download", "--quiet", "--no-cache-dir",
+                                 "--dest", str(wheels / "indexer"), "-r", str(candidate / "services/indexer/requirements.txt")],
+                      output=directory / "wheels.log")
+        journal.child("wheels", [str(home / "venv-socket/bin/pip"), "download", "--quiet", "--no-cache-dir", "--require-hashes",
+                                 "--dest", str(wheels / "socket"), "-r", str(candidate / "services/socket/requirements.txt")],
+                      output=directory / "wheels.log")
+        journal.mark("wheels", "done")
+        journal.mark("explorer", "intent")
+        explorer = home / "explorer.next"
+        if explorer.exists():
+            raise StepFailed(f"explorer: {explorer} already exists; remove it first")
+        shutil.copytree(candidate / "services/explorer", explorer)
+        subprocess.run(["chmod", "-R", "u+w", str(explorer)], check=True)
+        journal.child("explorer", ["npm", "ci", "--omit=dev", "--no-audit", "--no-fund"], cwd=explorer,
+                      output=directory / "explorer.log")
+        journal.mark("explorer", "done")
+    except (StepFailed, OSError, subprocess.CalledProcessError, pgconn.Refused) as e:
+        journal.record["failure"] = pgconn.redact(str(e), url)
+        journal.write()
+        tool = directory / "tool/upgrade.py"
+        print(f"UPGRADE_PREPARE=FAILED {op}: {journal.record['failure']}; run: python3.11 -I -B "
+              f"{tool if tool.exists() else Path(__file__).resolve()} recover --home {home} {op}")
+        return EXIT_OPEN
+    journal.state("PREPARED")
+    print(f"UPGRADE_PREPARE=DONE {op}: dump {journal.record['dump']['path']}; wheels and explorer.next ready. Stopping, "
+          "the database copy and the migration (S1-S7) are not in this release: close the operation with "
+          f"python3.11 -I -B {directory}/tool/upgrade.py recover --home {home} {op}")
+    return 0
+
+
+def kill_children(journal):
+    import signal
+    for c in journal.record.get("children", []):
+        if c.get("start") and proc_start(c["pid"]) == c["start"]:
+            try:
+                os.killpg(c["pid"], signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def remove_tree(path):
+    if path.exists() or path.is_symlink():
+        subprocess.run(["chmod", "-R", "u+w", str(path)], check=False)
+        shutil.rmtree(path)
+
+
+def recover(home, op):
+    """Plan 4.2, row S0: services were never stopped. Kill the recorded children, remove bundle.next, explorer.next
+    and the wheels; the dump and the journal stay. ABORTED."""
+    if not re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f]{8}", op):
+        print(f"upgrade.py: {op!r} is not an operation id", file=sys.stderr)
+        return 2
+    with command_lock(home) as held:
+        if not held:   # before the journal is read: a prepare in flight finishes, or this changes nothing
+            print("upgrade.py: another upgrade command of this installation is running; nothing changed",
+                  file=sys.stderr)
+            return 2
+        return recover_locked(home, op)
+
+
+def recover_locked(home, op):
+    directory = home / "upgrades" / op
+    try:
+        journal = Journal.load(directory)
+    except (OSError, ValueError) as e:
+        print(f"upgrade.py: cannot read {directory}/state.json: {e}", file=sys.stderr)
+        return 2
+    state = journal.record.get("state")
+    if state in FINAL:
+        print(f"UPGRADE_RECOVER={state} {op}: already final; nothing changed")
+        return 0
+    if state not in S0_STATES:
+        print(f"upgrade.py: operation {op} is {state}; recovery after S0 is not in this release", file=sys.stderr)
+        return 2
+    kill_children(journal)
+    journal.mark("recover", "intent")
+    for path in (home / "bundle.next", home / "explorer.next", directory / "wheels"):
+        remove_tree(path)
+    fsync_dir(home)
+    journal.mark("recover", "done")
+    journal.state("ABORTED")
+    dump = journal.record.get("dump", {}).get("path")
+    print(f"UPGRADE_RECOVER=ABORTED {op}: nothing was stopped; bundle.next and explorer.next removed"
+          + (f"; dump {dump} kept" if dump else ""))
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="upgrade.py")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -389,10 +712,20 @@ def main(argv=None):
     c.add_argument("--home", required=True, type=Path)
     c.add_argument("--candidate", required=True, type=Path, help="the candidate's verified extraction")
     c.add_argument("--json", action="store_true")
+    p = sub.add_parser("prepare", help="S0: the checks (foreign sessions refuse), then journal, dump, wheels, explorer.next")
+    p.add_argument("--home", required=True, type=Path)
+    p.add_argument("--candidate", required=True, type=Path, help="$QASPA_HOME/bundle.next, verified")
+    r = sub.add_parser("recover", help="close an operation that ended in S0 (ABORTED)")
+    r.add_argument("--home", required=True, type=Path)
+    r.add_argument("op")
     args = parser.parse_args(argv)
     if os.geteuid() == 0:
         print("upgrade.py: run as the services user, not root", file=sys.stderr)
         return 2
+    if args.command == "prepare":
+        return prepare(args.home.resolve(), args.candidate.resolve())
+    if args.command == "recover":
+        return recover(args.home.resolve(), args.op)
     results = run_check(args.home.resolve(), args.candidate.resolve())
     failed = [r for r in results if r["status"] == "fail"]
     if args.json:
@@ -402,7 +735,6 @@ def main(argv=None):
             print(f"{r['status'].upper():8} {r['check']:16} {r['message']}")
         print(f"UPGRADE_CHECK={'FAIL' if failed else 'OK'}" + (f" ({len(failed)} failed)" if failed else ""))
     return 1 if failed else 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

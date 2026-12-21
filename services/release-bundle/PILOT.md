@@ -371,6 +371,42 @@ verify_bundle "$NEW_BUNDLE_TAR" "$check" "$NEW_SEAL" "$NEW_COMMIT"
 python3.11 -I -B "$check/services/release-bundle/upgrade.py" check --home "$QASPA_HOME" --candidate "$check" )
 ```
 
+**Upgrade: prepare (S0) and recover.** `upgrade.py prepare` runs the same checks, but a foreign session on the
+database now refuses too. It then writes the operation; the Services keep running throughout. The operation id is
+`YYYYmmddTHHMMSSZ-<8 hex>`. It writes:
+- `upgrades/<op>/state.json`, the journal: each step as intent and done, the processes it started;
+- `upgrades/<op>/tool/`, the files recovery needs, checked against the candidate's seal list;
+- the hot dump `backups/qaspa-<instance>-pre-upgrade-<op>.dump`. Its chain and history identity rows are compared
+  to the live database; the cursor is not, since the indexer moves it on after the snapshot. The journal records the
+  snapshot's cursor and the dump's SHA-256;
+- the wheels of both venvs, the only network step;
+- `explorer.next`, prepared with `npm ci`.
+
+It ends in `PREPARED`. This release does not stop, copy, migrate or switch anything (plan S1-S7). Until the operation
+is closed, `pilot.sh configure/start/stop/reset` and preflight refuse and print the command that closes it. Closing it
+with `recover` gives `ABORTED`: it removes `bundle.next`, `explorer.next` and the wheels and keeps the dump and the
+journal. `prepare` and `recover` take `upgrades/.lock` before reading the journal; while one runs, the other refuses
+and changes nothing. Exit codes of `prepare`:
+- `1`: refused before anything was written; the step then removes `bundle.next`;
+- `3`: failed with an open operation; run the printed `recover`.
+
+<!-- step: upgrade-prepare -->
+```bash
+( set -euo pipefail
+. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+verify_bundle "$NEW_BUNDLE_TAR" "$QASPA_HOME/bundle.next" "$NEW_SEAL" "$NEW_COMMIT"
+rc=0
+python3.11 -I -B "$QASPA_HOME/bundle.next/services/release-bundle/upgrade.py" prepare --home "$QASPA_HOME" \
+    --candidate "$QASPA_HOME/bundle.next" || rc=$?
+if [ "$rc" = 1 ]; then chmod -R u+w "$QASPA_HOME/bundle.next"; rm -rf "$QASPA_HOME/bundle.next"; fi
+exit "$rc" )
+```
+
+<!-- step: upgrade-recover -->
+```bash
+python3.11 -I -B "$QASPA_HOME/upgrades/$UPGRADE_OP/tool/upgrade.py" recover --home "$QASPA_HOME" "$UPGRADE_OP"
+```
+
 ## 4. Reset
 
 `configure`, `start`, `stop` and `reset` of one instance hold one lifecycle lock (`$QASPA_HOME/pilot.lock`, `flock`).
