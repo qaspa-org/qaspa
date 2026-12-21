@@ -458,6 +458,22 @@ export QASPA_EXPECT_COMMIT=$NEW_COMMIT QASPA_EXPECT_SEAL=$NEW_SEAL QASPA_BUNDLE_
 echo "== PILOT_INSTALLED_UPDATE_PASS"
 phase update-real-launcher-kept
 
+echo "== upgrade check (PILOT.md upgrade-check, literally) with B as its own candidate: read-only, refuses the same schema"
+extract_step upgrade-check "$here/PILOT.md" "$ev/step-upgrade-check.sh"
+upgrade_rc=0
+NEW_BUNDLE_TAR=$QASPA_BUNDLE_TAR NEW_SEAL=$QASPA_EXPECT_SEAL NEW_COMMIT=$QASPA_EXPECT_COMMIT \
+    bash -euo pipefail "$ev/step-upgrade-check.sh" >"$ev/upgrade-check.txt" 2>&1 || upgrade_rc=$?
+sed 's/^/   /' "$ev/upgrade-check.txt"
+test "$upgrade_rc" = 1
+for line in '^OK +installed ' '^OK +identity ' '^FAIL +schema .*compatible update' '^OK +connection ' '^OK +role ' \
+            '^OK +service_db ' '^FAIL +readers .*upgrade.readers' '^OK +marker ' '^OK +pg_tools ' '^OK +rename_exchange ' \
+            '^UPGRADE_CHECK=FAIL'; do
+    grep -Eq "$line" "$ev/upgrade-check.txt" || { echo "upgrade check: no line matching $line" >&2; exit 1; }
+done
+test ! -e "$QASPA_HOME/bundle.next" && [ -z "$(find "$QASPA_HOME/upgrades" -mindepth 1 -maxdepth 1)" ]
+if grep -qF "$MAIN_URL" "$ev/upgrade-check.txt"; then echo "upgrade check printed the database URL" >&2; exit 1; fi
+phase upgrade-check-read-only
+
 echo "== reset, on a copy of the instance (same nodes; a restored copy of the service database)"
 settle
 fingerprint "$MAIN_URL" >"$ev/fingerprint-final.txt"
