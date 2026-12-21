@@ -1654,6 +1654,70 @@ mod tests {
             })
         }
 
+        /// Root wallet plan A7: the full candidate range (2,048 root-derived keys, words-only recovery) through the real
+        /// encrypted store. Prints WALLET_ROOT_MEASUREMENT for the Wallet Stage B evidence; release builds measure, the
+        /// assertions only bound the file and check the round trips. Public disposable test root.
+        #[test]
+        fn root_full_range_resources() -> Result<()> {
+            use kaspa_wallet_keys::pq_payment_derivation::{PQ_ROOT_SLOT_COUNT, PqRoot};
+            use std::time::Instant;
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+                let secret = pw("a");
+                let words = PqRoot::from_entropy(&[0x5a; 32]).unwrap().words().unwrap();
+                let start = Instant::now();
+                let retained = store.inner()?.update_payment_keys(&secret, |inv| inv.restore_root(&words, &devnet())).await?;
+                let restore_ms = start.elapsed().as_millis();
+                assert_eq!(retained, PQ_ROOT_SLOT_COUNT as usize);
+                let file_bytes = std::fs::metadata(wallet_path(dir.path()))?.len();
+                assert!(file_bytes < 64 * 1024 * 1024, "encrypted full-range root wallet: {file_bytes} bytes");
+                let start = Instant::now();
+                store.inner()?.update_payment_keys(&secret, |inv| inv.confirm_root(&words, "measurement", 1)).await?;
+                let update_ms = start.elapsed().as_millis();
+                store.close().await?;
+                let start = Instant::now();
+                let store = open(dir.path(), &secret).await?;
+                let reopen_ms = start.elapsed().as_millis();
+                let start = Instant::now();
+                let addresses = store.payment_keys(&secret).await?.addresses()?.len();
+                let addresses_ms = start.elapsed().as_millis();
+                assert_eq!(addresses, PQ_ROOT_SLOT_COUNT as usize);
+                let start = Instant::now();
+                let artifact = store.wallet_export(&secret, WalletExportOptions { include_transactions: false }).await?;
+                let export_ms = start.elapsed().as_millis();
+                store.close().await?;
+                let restore_dir = tempfile::tempdir().unwrap();
+                let restored = store_at(restore_dir.path());
+                let start = Instant::now();
+                let descriptor = restored.wallet_import(&secret, &artifact).await?;
+                restored.open(&secret, OpenArgs::new(Some(descriptor.filename))).await?;
+                let import_open_ms = start.elapsed().as_millis();
+                let recovered = restored.payment_keys(&secret).await?;
+                assert_eq!(recovered.root().unwrap().slots().len(), PQ_ROOT_SLOT_COUNT as usize);
+                assert!(recovered.root().unwrap().coverage().is_none(), "the copy is acknowledged anew");
+                drop(recovered);
+                restored.close().await?;
+                let peak_rss_kib = std::fs::read_to_string("/proc/self/status").ok().and_then(|status| {
+                    status
+                        .lines()
+                        .find(|line| line.starts_with("VmHWM:"))
+                        .and_then(|line| line.split_whitespace().nth(1)?.parse::<u64>().ok())
+                });
+                println!(
+                    "WALLET_ROOT_MEASUREMENT {}",
+                    serde_json::json!({
+                        "root_slots": retained, "full_wallet_bytes": file_bytes, "export_bytes": artifact.len(),
+                        "words_restore_ms": restore_ms, "update_ms": update_ms, "reopen_ms": reopen_ms,
+                        "addresses_ms": addresses_ms, "export_ms": export_ms, "import_open_ms": import_open_ms,
+                        "process_peak_rss_kib": peak_rss_kib, "build": if cfg!(debug_assertions) { "debug" } else { "release" },
+                        "format": WalletStorage::format()
+                    })
+                );
+                Ok(())
+            })
+        }
+
         #[test]
         fn unsupported_wallet_formats_leave_existing_file_unchanged() -> Result<()> {
             futures::executor::block_on(async {
