@@ -64,17 +64,32 @@ def read_env(path):
 
 
 def upgrade_marker_errors(home):
-    """11. an upgrade operation not in a final state owns the instance until it is recovered (upgrade plan 4.8)."""
+    """11. an upgrade operation not in a final state owns the instance until it is recovered (upgrade plan 4.8). The
+    operation's own start (QASPA_UPGRADE_OP, its holder alive or the previous release RETURNED) is not refused."""
+    own = os.environ.get("QASPA_UPGRADE_OP", "")
     for path in sorted(Path(home, "upgrades").glob("*/state.json")):
         try:
-            state = json.loads(path.read_text()).get("state")
+            record = json.loads(path.read_text())
+            state = record.get("state")
         except (OSError, ValueError):
-            state = "unreadable"
-        if state not in ("DONE", "ABORTED", "RESTORED", "RESTORED_STOPPED"):
-            op = path.parent.name
-            return [f"11: upgrade operation {op} is {state}, not finished; close it first: python3.11 -I -B "
-                    f"{path.parent}/tool/upgrade.py recover --home {home} {op}"]
+            record, state = {}, "unreadable"
+        if state in ("DONE", "ABORTED", "RESTORED", "RESTORED_STOPPED"):
+            continue
+        if own and path.parent.name == own and (state == "RETURNED" or holder_alive(record.get("holder") or {})):
+            continue
+        op = path.parent.name
+        return [f"11: upgrade operation {op} is {state}, not finished; close it first: python3.11 -I -B "
+                f"{path.parent}/tool/upgrade.py recover --home {home} {op}"]
     return []
+
+
+def holder_alive(holder):
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        fields = Path(f"/proc/{holder['pid']}/stat").read_text().rsplit(")", 1)[1].split()
+        return fields[0] != "Z" and holder.get("boot") == boot and holder.get("start") == fields[19]
+    except (OSError, KeyError, IndexError, TypeError):
+        return False
 
 
 def parse_node(args):
@@ -236,7 +251,7 @@ def check_schema(manifest, version):
     """4. exact schema: absent (fresh install, `api migrate` comes later in the install order) or the bundle's."""
     expected = manifest["db_schema"]["version"]
     if version is not None and version != expected:
-        direction = "newer than this bundle can open" if version > expected else "older; back up, then run api migrate"
+        direction = "newer than this bundle can open" if version > expected else "older; upgrade it (PILOT.md upgrade)"
         raise Failed(f"4: PostgreSQL schema {version} is not {expected} ({direction})")
 
 

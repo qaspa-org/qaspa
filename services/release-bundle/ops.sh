@@ -40,19 +40,33 @@ with_database_url() {
 }
 
 # upgrade_open: "<op> <state>" of the first upgrade operation of $QASPA_HOME that is not in a final state (upgrade plan
-# 4.8 marker); exit 1 when there is none. An unreadable state file counts as open.
+# 4.8 marker); exit 1 when there is none. An unreadable state file counts as open. The operation that runs this very
+# command does not count: QASPA_UPGRADE_OP names it, and its lock holder is alive (the same pid, start time and boot)
+# or the operation has RETURNED the previous release and starts it (4.6 step 7).
 upgrade_open() {
-    python3.11 -I - "$QASPA_HOME" <<'PY'
+    python3.11 -I - "$QASPA_HOME" "${QASPA_UPGRADE_OP:-}" <<'PY'
 import json, sys
 from pathlib import Path
-for path in sorted(Path(sys.argv[1], "upgrades").glob("*/state.json")):
+home, own = sys.argv[1:]
+def alive(h):
     try:
-        state = json.loads(path.read_text()).get("state")
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        fields = Path(f"/proc/{h['pid']}/stat").read_text().rsplit(")", 1)[1].split()
+        return fields[0] != "Z" and h.get("boot") == boot and h.get("start") == fields[19]
+    except (OSError, KeyError, IndexError, TypeError):
+        return False
+for path in sorted(Path(home, "upgrades").glob("*/state.json")):
+    try:
+        record = json.loads(path.read_text())
+        state = record.get("state")
     except (OSError, ValueError):
-        state = "unreadable"
-    if state not in ("DONE", "ABORTED", "RESTORED", "RESTORED_STOPPED"):
-        print(path.parent.name, state)
-        sys.exit(0)
+        record, state = {}, "unreadable"
+    if state in ("DONE", "ABORTED", "RESTORED", "RESTORED_STOPPED"):
+        continue
+    if own and path.parent.name == own and (state == "RETURNED" or alive(record.get("holder") or {})):
+        continue
+    print(path.parent.name, state)
+    sys.exit(0)
 sys.exit(1)
 PY
 }
