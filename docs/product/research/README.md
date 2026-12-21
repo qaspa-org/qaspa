@@ -56,6 +56,7 @@
 
 Non-normative research evidence for the owner's TypeScript wallet direction. None of these reports creates a D-item, package, CI gate or implementation branch.
 
+- [Universal UI for the TS wallet and future apps (21 Dec 2026)](QASPA_TS_WALLET_UNIVERSAL_UI_HISTORY_2026-12-21.md) - Tamagui v3 recommendation, alternatives, shared component contracts, design tokens and measured SSR, CSP, accessibility and Electron limits.
 - [TS wallet: recorded owner direction and findings summary (19 Dec 2026)](QASPA_TS_WALLET_DIRECTION_2026-12-19.md) - owner direction recorded as context, summary of the findings below and open questions for the owner.
 - [T3 Code architecture and code sharing (19 Dec 2026)](QASPA_TS_WALLET_T3_CODE_ARCHITECTURE_2026-12-19.md) - how T3 Code and create-t3-turbo share code across web, mobile and desktop.
 - [Cross-platform sharing for web, mobile and desktop (19 Dec 2026)](QASPA_TS_WALLET_CROSS_PLATFORM_SHARING_2026-12-19.md) - framework and real-team comparison; architecture options.
