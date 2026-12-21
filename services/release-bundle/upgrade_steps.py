@@ -274,9 +274,11 @@ def swap_back(service, database, op, prev_oid, properties):
     return "swapped"
 
 
-def drop_copy(service, database, op, kind, s0_live_oid, before_migration=False):
+def drop_copy(service, database, op, kind, s0_live_oid, before_migration=False, copy_oid=None):
     """Plan 4.11: drops <database>__<kind>_<op> only if its name, oid and comment are this operation's. Never FORCE.
-    `before_migration` admits a __prev_ copy without its comment (S3 interrupted before COMMENT)."""
+    `copy_oid` is the oid the journal recorded for the copy: given, any other oid refuses. `before_migration` admits a
+    __prev_ copy without its comment (S3 interrupted before COMMENT) only when that recorded oid proves it is the
+    copy; without one it is kept for inspection, since an unmarked database of that name may predate the operation."""
     if kind not in ("prev", "failed"):
         raise Refused(f"no {kind} copy is ever dropped")
     name = copy_name(database, op, kind)
@@ -286,8 +288,14 @@ def drop_copy(service, database, op, kind, s0_live_oid, before_migration=False):
     oid, comment = rows[0]
     if oid in (s0_live_oid, database_oid(service, database)):
         raise Refused(f"{name} has the oid of the live database; not dropped")
-    if not (comment and comment.startswith(f"qaspa-upgrade {op} ")) and not (kind == "prev" and before_migration and comment is None):
-        raise Refused(f"{name} is not marked as operation {op}'s copy; not dropped")
+    if copy_oid is not None and oid != copy_oid:
+        raise Refused(f"{name} has oid {oid}, not the copy {copy_oid} the journal recorded; not dropped")
+    if not (comment and comment.startswith(f"qaspa-upgrade {op} ")):
+        if not (kind == "prev" and before_migration and comment is None):
+            raise Refused(f"{name} is not marked as operation {op}'s copy; not dropped")
+        if copy_oid is None:
+            return (f"kept: {name} is unmarked and no recorded oid proves it is this operation's copy; inspect it and "
+                    "drop it by hand if it is")
     execute(service, "DROP DATABASE %I", name)
     return "dropped"
 
