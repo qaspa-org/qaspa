@@ -5,6 +5,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -424,6 +425,54 @@ class Prepare(unittest.TestCase):
         self.assertIn("identity rows of the dump differ", r.stdout)
         self.assertEqual(self.operation()[1]["state"], "S0")
 
+
+    def test_recover_waits_for_an_active_prepare(self):
+        real = shutil.which("pg_dump")
+        started, go = self.home / "dump.started", self.home / "dump.go"
+        stub(self.bin / "pg_dump", f'touch "{started}"; while [ ! -e "{go}" ]; do sleep 0.1; done; exec "{real}" "$@"\n')
+        import subprocess
+        preparing = subprocess.Popen([sys.executable, "-B", "-c", self.DRIVER, str(self.home), str(self.candidate)],
+                                     cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
+        try:
+            for _ in range(600):
+                if started.exists() or preparing.poll() is not None:
+                    break
+                time.sleep(0.1)
+            self.assertTrue(started.exists(), "prepare never reached the dump")
+            directory, record = self.operation()
+            self.assertEqual(record["state"], "S0")
+            r = subprocess.run([sys.executable, "-I", "-B", str(directory / "tool/upgrade.py"), "recover",
+                                "--home", str(self.home), directory.name], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("another upgrade command", r.stderr)
+            self.assertEqual(self.operation()[1]["state"], "S0")
+            self.assertTrue((self.home / "bundle.next").exists())
+        finally:
+            go.touch()
+            out, err = preparing.communicate(timeout=300)
+        self.assertEqual(preparing.returncode, 0, out + err)
+        self.assertEqual(self.operation()[1]["state"], "PREPARED")
+        self.assertEqual(upgrade.recover(self.home, directory.name), 0)   # afterwards it proceeds
+        self.assertEqual(self.operation()[1]["state"], "ABORTED")
+
+    def test_the_cursor_moving_on_during_the_dump_is_not_a_different_identity(self):
+        with pgconn.Connection(self.url) as conn:
+            conn.query("UPDATE vars SET value = 'c1' WHERE key = 'vspc_last_start_hash'")
+        def reset():
+            with pgconn.Connection(self.url) as conn:
+                conn.query("UPDATE vars SET value = NULL WHERE key = 'vspc_last_start_hash'")
+        self.addCleanup(reset)
+        # the indexer accepts a block after the dump's snapshot and before the comparison
+        stub(self.bin / "pg_dump", f'"{shutil.which("pg_dump")}" "$@" || exit\n'
+                                   f'exec "{shutil.which("psql")}" -qAt -c "UPDATE vars SET value = \'c2\' '
+                                   "WHERE key = 'vspc_last_start_hash'\"\n")
+        r = self.run_prepare()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        record = self.operation()[1]
+        self.assertEqual((record["state"], record["dump"]["cursor"]), ("PREPARED", "c1"))
+        with pgconn.Connection(self.url) as conn:
+            self.assertEqual(conn.query("SELECT value FROM vars WHERE key = 'vspc_last_start_hash'"), [("c2",)])
+        self.assertEqual(upgrade.recover(self.home, self.operation()[0].name), 0)
 
 if __name__ == "__main__":
     unittest.main()

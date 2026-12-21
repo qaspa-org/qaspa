@@ -255,6 +255,15 @@ class Database(unittest.TestCase):
             self.assertEqual(conn.query("SHOW search_path"), [('"$user", public',)])
         with self.assertRaisesRegex(pgconn.Refused, "not currently accepting connections"):
             pgconn.Connection(self.url, dbname=steps.copy_name(self.DB, OP, "failed"))
+        # a run stopped after the rename COMMIT but before closing __failed_ (the order before the fix): the retry closes it
+        failed = steps.copy_name(self.DB, OP, "failed")
+        self.service.query(f'ALTER DATABASE "{failed}" ALLOW_CONNECTIONS true')
+        pgconn.Connection(self.url, dbname=failed).close()
+        self.assertEqual(steps.swap_back(self.service, self.DB, OP, prev_oid, recorded), "already swapped")
+        self.assertEqual(self.service.query("SELECT datallowconn::text FROM pg_database WHERE datname = $1", (failed,)),
+                         [("false",)])
+        with self.assertRaisesRegex(pgconn.Refused, "not currently accepting connections"):
+            pgconn.Connection(self.url, dbname=failed)
 
     def test_drop_refuses_anything_but_this_operations_copy(self):
         live_oid = steps.database_oid(self.service, self.DB)
