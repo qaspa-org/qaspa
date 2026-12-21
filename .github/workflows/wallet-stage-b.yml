@@ -4,6 +4,10 @@ on:
   pull_request:
     paths:
       - 'wallet/core/src/**'
+      - 'wallet/core/tests/pq_payment.rs'
+      - 'wallet/keys/src/pq_payment_derivation.rs'
+      - 'wallet/keys/src/pq_payment_derivation/**'
+      - 'testing/fixtures/pq_root_wallet_v1.*'
       - 'wallet/e2e/**'
       - 'cli/src/modules/mod.rs'
       - 'cli/src/modules/pq.rs'
@@ -49,6 +53,10 @@ on:
       - 'services/e2e-tests/live-chain/**'
       - 'services/e2e-tests/explorer/**'
       - 'wallet/core/src/**'
+      - 'wallet/core/tests/pq_payment.rs'
+      - 'wallet/keys/src/pq_payment_derivation.rs'
+      - 'wallet/keys/src/pq_payment_derivation/**'
+      - 'testing/fixtures/pq_root_wallet_v1.*'
       - 'wallet/e2e/**'
       - 'cli/src/modules/mod.rs'
       - 'cli/src/modules/pq.rs'
@@ -130,6 +138,19 @@ jobs:
           grep -F 'h2_payout_fixture_restores_its_payout_key ... ok' wallet-evidence/unit.log
           cargo test --release --locked -p kaspa-wallet-core --test pq_payment -- --test-threads=1 2>&1 | tee wallet-evidence/pq-payment.log
           grep -E 'test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' wallet-evidence/pq-payment.log
+          grep -F 'root_derived_children_are_ordinary_keys_of_their_profile ... ok' wallet-evidence/pq-payment.log
+      - name: Candidate PQ root derivation against its independent reference (root wallet plan A1/A2)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 testing/fixtures/pq_root_wallet_v1.py --check | tee wallet-evidence/pq-root-reference.log
+          cargo test --release --locked -p kaspa-wallet-keys --lib pq_payment_derivation -- --test-threads=1 2>&1 | tee wallet-evidence/pq-root.log
+          for name in bip39_codec_agrees_with_the_published_vectors child_seeds_agree_with_the_independent_reference \
+              child_keys_are_ordinary_payment_keys_with_the_recorded_commitments contexts_and_slots_separate_children \
+              unsupported_context_and_range_refuse_before_derivation words_refuse_without_secret_output \
+              generation_fails_closed the_fixture_chains_are_the_compiled_profile_chain_ids; do
+            grep -F "pq_payment_derivation::tests::$name ... ok" wallet-evidence/pq-root.log
+          done
       - name: Build exact wallet, node and software miner
         shell: bash
         run: |

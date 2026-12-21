@@ -1,0 +1,268 @@
+{
+ "_about": "Candidate PQ root wallet derivation v1 (docs/product/details/WALLET_PQ_ROOT_V1.md). Public disposable test inputs only. bip39_trezor_vectors, chains and roots are computed by pq_root_wallet_v1.py (standard library); implementation_commitments come from the pinned Rust ML-DSA dependency (implementation agreement, not independent ML-DSA).",
+ "bip39_trezor_vectors": [
+  {
+   "entropy": "0000000000000000000000000000000000000000000000000000000000000000",
+   "words": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+   "seed_trezor": "bda85446c68413707090a52022edd26a1c9462295029f2e60cd7c4f2bbd3097170af7a4d73245cafa9c3cca8d561a7c3de6f5d4a10be8ed2a5e608d68f92fcc8"
+  },
+  {
+   "entropy": "7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f",
+   "words": "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title",
+   "seed_trezor": "bc09fca1804f7e69da93c2f2028eb238c227f2e9dda30cd63699232578480a4021b146ad717fbb7e451ce9eb835f43620bf5c514db0f8add49f5d121449d3e87"
+  },
+  {
+   "entropy": "8080808080808080808080808080808080808080808080808080808080808080",
+   "words": "letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic bless",
+   "seed_trezor": "c0c519bd0e91a2ed54357d9d1ebef6f5af218a153624cf4f2da911a0ed8f7a09e2ef61af0aca007096df430022f7a2b6fb91661a9589097069720d015e4e982f"
+  },
+  {
+   "entropy": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+   "words": "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo vote",
+   "seed_trezor": "dd48c104698c30cfe2b6142103248622fb7bb0ff692eebb00089b32d22484e1613912f0a5b694407be899ffd31ed3992c456cdf60f5d4564b8ba3f05a69890ad"
+  },
+  {
+   "entropy": "68a79eaca2324873eacc50cb9c6eca8cc68ea5d936f98787c60c7ebc74e6ce7c",
+   "words": "hamster diagram private dutch cause delay private meat slide toddler razor book happy fancy gospel tennis maple dilemma loan word shrug inflict delay length",
+   "seed_trezor": "64c87cde7e12ecf6704ab95bb1408bef047c22db4cc7491c4271d170a1b213d20b385bc1588d9c7b38f1b39d415665b8a9030c9ec653d75e65f847d8fc1fc440"
+  }
+ ],
+ "chains": {
+  "pq-devnet-1": "3962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d",
+  "pq-testnet-2": "d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d7"
+ },
+ "roots": [
+  {
+   "entropy": "0000000000000000000000000000000000000000000000000000000000000000",
+   "words": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+   "bip39_seed_empty_passphrase": "408b285c123836004f4b8842c89324c1f01382450c0d439af345ba7fc49acf705489c6fc77dbd4e3dc1dd8cc6bc9f043db8ada1e243c4a0eafb290d399480840",
+   "children": [
+    {
+     "chain": "pq-devnet-1",
+     "slot": 0,
+     "info": "51617370612f57616c6c657450514368696c642f76313962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d0100000000",
+     "child_seed": "86a39e13fa6e6989191c25c5db074aa9a63d0722834e1d20e74e27e530961e87"
+    },
+    {
+     "chain": "pq-devnet-1",
+     "slot": 1,
+     "info": "51617370612f57616c6c657450514368696c642f76313962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d0100000001",
+     "child_seed": "1fc0aa33c7515da1611eae4600c7608b8a6b7fe17b9f4d38605970be512a863b"
+    },
+    {
+     "chain": "pq-devnet-1",
+     "slot": 2,
+     "info": "51617370612f57616c6c657450514368696c642f76313962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d0100000002",
+     "child_seed": "ffeca81df2ab55c16f1d31eaa67573351d08abef04c7521c2be321b47a13fd4a"
+    },
+    {
+     "chain": "pq-devnet-1",
+     "slot": 3,
+     "info": "51617370612f57616c6c657450514368696c642f76313962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d0100000003",
+     "child_seed": "00aef0a4779682fccc7a01e301c63f192a737f2af4cf3383e7950d98af8dae65"
+    },
+    {
+     "chain": "pq-devnet-1",
+     "slot": 1024,
+     "info": "51617370612f57616c6c657450514368696c642f76313962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d0100000400",
+     "child_seed": "7d11090e07c8f8083d9145fa6dd47d8e67f6bf66ca97320afc604c035292c214"
+    },
+    {
+     "chain": "pq-devnet-1",
+     "slot": 2047,
+     "info": "51617370612f57616c6c657450514368696c642f76313962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d01000007ff",
+     "child_seed": "5f482d5d7ac24a8e19d58086345508690e97b68aef2e1d3a81055a7a527b3bcd"
+    },
+    {
+     "chain": "pq-testnet-2",
+     "slot": 0,
+     "info": "51617370612f57616c6c657450514368696c642f7631d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d70100000000",
+     "child_seed": "919c72119ceffee4de7e227d10953b52a1099574a5b41b2e0099807073a1d0fe"
+    },
+    {
+     "chain": "pq-testnet-2",
+     "slot": 1,
+     "info": "51617370612f57616c6c657450514368696c642f7631d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d70100000001",
+     "child_seed": "63d9f4fdfdd2fde8ccaebb28fbfc9ea29579295c690e735772b71eb4e9561dba"
+    },
+    {
+     "chain": "pq-testnet-2",
+     "slot": 2,
+     "info": "51617370612f57616c6c657450514368696c642f7631d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d70100000002",
+     "child_seed": "fbc12a07df67b90699921a1586035c77341b18e318892c22f96444f8ddc219ca"
+    },
+    {
+     "chain": "pq-testnet-2",
+     "slot": 3,
+     "info": "51617370612f57616c6c657450514368696c642f7631d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d70100000003",
+     "child_seed": "1e176c7d5d2bad64ee8a06407b88e91bd716eb1ff1227d49fe5e6425f9bd9d62"
+    },
+    {
+     "chain": "pq-testnet-2",
+     "slot": 1024,
+     "info": "51617370612f57616c6c657450514368696c642f7631d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d70100000400",
+     "child_seed": "e4757dd2cb146470bfeb7e96a341109813df5f838e7a177ae08d60b9f8b54106"
+    },
+    {
+     "chain": "pq-testnet-2",
+     "slot": 2047,
+     "info": "51617370612f57616c6c657450514368696c642f7631d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d701000007ff",
+     "child_seed": "0e7906922c8931d1990bb2c3f43fdb597fc1a5b1275a39af8a6523f737551707"
+    }
+   ]
+  },
+  {
+   "entropy": "68a79eaca2324873eacc50cb9c6eca8cc68ea5d936f98787c60c7ebc74e6ce7c",
+   "words": "hamster diagram private dutch cause delay private meat slide toddler razor book happy fancy gospel tennis maple dilemma loan word shrug inflict delay length",
+   "bip39_seed_empty_passphrase": "17e4b5661796eeff8904550f8572289317ece7c1cc1316469f8f4c986c1ffd7b9f4c3aeac3e1713ffc21fa33707d09d57a2ece358d72111ef7c7658e7b33f2d5",
+   "children": [
+    {
+     "chain": "pq-devnet-1",
+     "slot": 0,
+     "info": "51617370612f57616c6c657450514368696c642f76313962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d0100000000",
+     "child_seed": "b87368fbdc74698319739f2e5133903ed2d684b9d07a0b34dd76131cea6e6397"
+    },
+    {
+     "chain": "pq-devnet-1",
+     "slot": 1,
+     "info": "51617370612f57616c6c657450514368696c642f76313962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d0100000001",
+     "child_seed": "85a63c93695cafcee516024f31aae75d2e26a38c28048e3a0b58692febd7309a"
+    },
+    {
+     "chain": "pq-devnet-1",
+     "slot": 2,
+     "info": "51617370612f57616c6c657450514368696c642f76313962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d0100000002",
+     "child_seed": "c41d1085b6ef6455898e31ffa4bb3bf43bf9cdd4e90e02bf42da800820679363"
+    },
+    {
+     "chain": "pq-devnet-1",
+     "slot": 3,
+     "info": "51617370612f57616c6c657450514368696c642f76313962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d0100000003",
+     "child_seed": "1ad5a1e685d3ab000a7a705db578131da7dbf2e2f9a6d41b7280a095ab6f7bc1"
+    },
+    {
+     "chain": "pq-devnet-1",
+     "slot": 1024,
+     "info": "51617370612f57616c6c657450514368696c642f76313962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d0100000400",
+     "child_seed": "0a90159ee75d83c414679189b00f49c47c682bbc5ac7671fdaeab43399f77d90"
+    },
+    {
+     "chain": "pq-devnet-1",
+     "slot": 2047,
+     "info": "51617370612f57616c6c657450514368696c642f76313962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d01000007ff",
+     "child_seed": "2e5fbcd4fb28cebec4cc24c00bb1ae678c7ad6044ba9ee71837de25deeb8548c"
+    },
+    {
+     "chain": "pq-testnet-2",
+     "slot": 0,
+     "info": "51617370612f57616c6c657450514368696c642f7631d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d70100000000",
+     "child_seed": "770196cd93b72438dc872ac64a0fec9b4b5ae156f45076d9bcbdf0f1b7bf0a96"
+    },
+    {
+     "chain": "pq-testnet-2",
+     "slot": 1,
+     "info": "51617370612f57616c6c657450514368696c642f7631d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d70100000001",
+     "child_seed": "696b04e4f549aae9dd93d89f19bb06794d07ad4cfc088bcaaf45c222c93ab9ea"
+    },
+    {
+     "chain": "pq-testnet-2",
+     "slot": 2,
+     "info": "51617370612f57616c6c657450514368696c642f7631d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d70100000002",
+     "child_seed": "71393cfe4f11333fac74bd621cf9cc1ca4d0427e3446ae54443a3e66db07ea8e"
+    },
+    {
+     "chain": "pq-testnet-2",
+     "slot": 3,
+     "info": "51617370612f57616c6c657450514368696c642f7631d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d70100000003",
+     "child_seed": "b74bca7790e95aca74b733b007cadc2d6bec49da942d5fdd76846419aac642fc"
+    },
+    {
+     "chain": "pq-testnet-2",
+     "slot": 1024,
+     "info": "51617370612f57616c6c657450514368696c642f7631d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d70100000400",
+     "child_seed": "36fa671628d79e131549f1340292e207b033a657afd1828466828f1747b9ccda"
+    },
+    {
+     "chain": "pq-testnet-2",
+     "slot": 2047,
+     "info": "51617370612f57616c6c657450514368696c642f7631d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d701000007ff",
+     "child_seed": "37a575ea9c4f58187344889aa6b8d72cc48f25af6ffd5b6fa041707f39269c13"
+    }
+   ]
+  }
+ ],
+ "implementation_commitments": [
+  {
+   "entropy": "0000000000000000000000000000000000000000000000000000000000000000",
+   "chain": "pq-devnet-1",
+   "slot": 0,
+   "commitment": "38b588fcae45e1c10c107d6cb862537251038cb841f3ecc1a2c0ffcd09d4c4ed"
+  },
+  {
+   "entropy": "0000000000000000000000000000000000000000000000000000000000000000",
+   "chain": "pq-devnet-1",
+   "slot": 3,
+   "commitment": "3e38ea240c998b73b907bcfeca9ca8ef6a3d8c52a06e506780572c5ae1ce8aad"
+  },
+  {
+   "entropy": "0000000000000000000000000000000000000000000000000000000000000000",
+   "chain": "pq-devnet-1",
+   "slot": 2047,
+   "commitment": "1e7ece3abead8b905d0acf87e37d70f616731924456edaa6a96dde1f875aed16"
+  },
+  {
+   "entropy": "0000000000000000000000000000000000000000000000000000000000000000",
+   "chain": "pq-testnet-2",
+   "slot": 0,
+   "commitment": "5360974db25ce9c2d19fd7c2f661640f4526602df85118227e9ae6d3a0b2b346"
+  },
+  {
+   "entropy": "0000000000000000000000000000000000000000000000000000000000000000",
+   "chain": "pq-testnet-2",
+   "slot": 3,
+   "commitment": "066b8326de8d45572cc580eaa85ac0af91088ef38f961009ae01228ea1aaff36"
+  },
+  {
+   "entropy": "0000000000000000000000000000000000000000000000000000000000000000",
+   "chain": "pq-testnet-2",
+   "slot": 2047,
+   "commitment": "0e55848bb93f9ec6ba40a0a8ce677a0b65819d04f31b884f2e22ebf16dfe018d"
+  },
+  {
+   "entropy": "68a79eaca2324873eacc50cb9c6eca8cc68ea5d936f98787c60c7ebc74e6ce7c",
+   "chain": "pq-devnet-1",
+   "slot": 0,
+   "commitment": "f6c0a3b0c493cf1a44546a4da412e513d20da2719f50eeeda6a2c28bbc6098bc"
+  },
+  {
+   "entropy": "68a79eaca2324873eacc50cb9c6eca8cc68ea5d936f98787c60c7ebc74e6ce7c",
+   "chain": "pq-devnet-1",
+   "slot": 3,
+   "commitment": "ed15713c81e8e671f1449f7a8b7e216e3d19fecca6c2740c43787593387c8812"
+  },
+  {
+   "entropy": "68a79eaca2324873eacc50cb9c6eca8cc68ea5d936f98787c60c7ebc74e6ce7c",
+   "chain": "pq-devnet-1",
+   "slot": 2047,
+   "commitment": "8577aef736c6fcb4a2332425febc7a1c68d78ee3beb92e82b58bb9ce51732d7c"
+  },
+  {
+   "entropy": "68a79eaca2324873eacc50cb9c6eca8cc68ea5d936f98787c60c7ebc74e6ce7c",
+   "chain": "pq-testnet-2",
+   "slot": 0,
+   "commitment": "dceda41895274dac7a1777ca7ae17fd40af39977055f3a99299313112499ef75"
+  },
+  {
+   "entropy": "68a79eaca2324873eacc50cb9c6eca8cc68ea5d936f98787c60c7ebc74e6ce7c",
+   "chain": "pq-testnet-2",
+   "slot": 3,
+   "commitment": "824718c0d37afbadf585f802d4e377ba3f388a650c0aff17da7ee9ec2909bd56"
+  },
+  {
+   "entropy": "68a79eaca2324873eacc50cb9c6eca8cc68ea5d936f98787c60c7ebc74e6ce7c",
+   "chain": "pq-testnet-2",
+   "slot": 2047,
+   "commitment": "d2ef237b50482cc86913fb49e3d55c725f9865d4439044502bf31ba8d96982d5"
+  }
+ ]
+}

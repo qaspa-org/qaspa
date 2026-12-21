@@ -14,6 +14,7 @@ pub mod keypair_mldsa;
 pub mod prelude;
 pub mod privatekey;
 pub mod privkeygen;
+pub mod pq_payment_derivation;
 pub mod pubkeygen;
 pub mod publickey;
 pub mod result;
