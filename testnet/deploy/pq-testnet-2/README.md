@@ -48,7 +48,7 @@ Bring up a network only from a merged candidate commit. A change to the transact
    sudo mkdir -p /srv/qaspa/pq-testnet-2 && sudo chown "$uid:$gid" /srv/qaspa/pq-testnet-2
    ```
 
-4. **Run the preflight.** It checks the commit, the image's compiled identity against `testing/fixtures/pq_address_profiles_v1.json` of the same checkout, and leftover example values:
+4. **Run the preflight.** It checks the commit, the image's compiled identity against `testing/fixtures/pq_address_profiles_v1.json` of the same checkout, leftover example values, `yes`/`unsaferpc`, and that RPC listens on `0.0.0.0` at the ports compose expects (a container-loopback listener would cut off the miner and nginx):
 
    ```sh
    ./preflight.sh            # node-only host

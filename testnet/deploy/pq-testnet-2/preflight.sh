@@ -23,6 +23,18 @@ grep -q '203\.0\.113\.' "$here/kaspad.toml" && fail "kaspad.toml still has examp
 grep -Eq '^[[:space:]]*yes[[:space:]]*=' "$here/kaspad.toml" && fail "kaspad.toml sets yes: it would approve deleting archived data"
 grep -Eq '^[[:space:]]*unsaferpc[[:space:]]*=[[:space:]]*true' "$here/kaspad.toml" && fail "kaspad.toml sets unsaferpc: never on a node with public or shared RPC"
 
+# RPC must listen on the container's interfaces at the ports docker-compose.yml expects: the miner and nginx reach
+# the node over the compose network, which a container-loopback listener refuses (miner fails, edge returns 502).
+# Exposure is decided by the compose port publishing (host loopback), not by this address.
+rpc_value() { sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"([^\"]*)\".*/\1/p" "$here/kaspad.toml"; }
+for pair in rpclisten:16210 rpclisten-borsh:17210; do
+    key=${pair%%:*} port=${pair#*:}
+    value=$(rpc_value "$key")
+    [ "$value" = "0.0.0.0:$port" ] || fail "kaspad.toml $key is '${value:-unset}', expected \"0.0.0.0:$port\""
+done
+json=$(rpc_value rpclisten-json)
+[ -z "$json" ] || [ "$json" = "0.0.0.0:18210" ] || fail "kaspad.toml rpclisten-json is '$json', expected \"0.0.0.0:18210\" or unset"
+
 image="qaspa/kaspad:$sha"
 docker image inspect "$image" >/dev/null 2>&1 || fail "image $image not built (docker compose build)"
 profile=$(docker run --rm "$image" /app/kaspad --pq-testnet --print-pq-profile) || fail "kaspad --print-pq-profile failed"
