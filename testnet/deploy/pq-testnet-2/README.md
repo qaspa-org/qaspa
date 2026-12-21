@@ -24,7 +24,7 @@ Every host runs a complete node. The miner talks only to the node on its host.
 
 Bring up a network only from a merged candidate commit. A change to the transaction-admission contract (#154) or to genesis makes a different network, so a network started from an older commit is reset, archives included.
 
-1. **Checkout.** On each host, check out the same commit:
+1. **Checkout.** On each host, check out the same commit in a regular clone (`git clone`, shallow is fine; not a `git worktree`). The image is built from the repository database at exactly that commit, not from the working tree:
 
    ```sh
    git fetch && git checkout <candidate-sha>
@@ -46,12 +46,20 @@ Bring up a network only from a merged candidate commit. A change to the transact
    sudo mkdir -p /srv/qaspa/pq-testnet-2 && sudo chown 65532:65532 /srv/qaspa/pq-testnet-2
    ```
 
-4. **Run the preflight.** It checks the commit, the image's compiled identity against `testing/fixtures/pq_address_profiles_v1.json` of the same checkout, leftover example values, `yes`/`unsaferpc`, and that RPC listens on `0.0.0.0` at the ports compose expects (a container-loopback listener would cut off the miner and nginx):
+4. **Run the preflight.** It starts nothing that mines or opens the database:
 
    ```sh
    ./preflight.sh            # node-only host
    ./preflight.sh --mining   # mining host, after step 5
    ```
+
+   - the checkout is `QASPA_SOURCE_SHA` with no changes to tracked files;
+   - the images were built from that commit: their `org.opencontainers.image.revision` label, and the commit hash compiled into `kaspad`;
+   - the **effective** network: `docker compose run node` with the mounted `kaspad.toml` and the Compose environment prints `kaspad --print-pq-profile`, which must match the `pq-testnet-2` entry of `testing/fixtures/pq_address_profiles_v1.json` from the same checkout (profile, network, genesis, Chain ID, address prefix, no premine, proof of work, no test build features), and, once the source defines one, the admission contract version;
+   - `kaspad.toml`: RPC on `0.0.0.0` at the Compose ports, no `externalip`, `yes` or `unsaferpc`; `EXTERNAL_IP` and `QASPA_DATA_DIR` (owned by 65532:65532) in `.env`;
+   - with `--mining`: `docker compose run miner miner-agent --check-payout` decodes `PAYOUT_ADDRESS` with the standard address decoder and requires a `pq-testnet-2` PQ reward address.
+
+   `./test-preflight.sh` checks the checks: on a host where `./preflight.sh --mining` passes, it breaks one thing at a time (another network in `kaspad.toml`, no network, unknown key, `unsaferpc`, `yes`, `externalip`, loopback RPC, example `EXTERNAL_IP`, bad payout checksum, payout of another profile, wrong image label, a `kaspad` not built from the commit) and requires preflight to refuse each, restoring files and image tags afterwards.
 
 5. **Get a payout address** (mining hosts). Create a PQ wallet with `kaspa-cli` on the `testnet-2` network, export and verify its backup, then take `pq payout` (`qaspa-test2...`) and put it in `.env` as `PAYOUT_ADDRESS`. Keep the wallet and backup off the server. A reward is evidence only when that wallet spends it after maturity (1,000 DAA).
 

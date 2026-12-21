@@ -10,6 +10,7 @@ use tracing_subscriber::EnvFilter;
 mod bridge;
 mod config;
 mod miner;
+mod payout;
 mod stratum;
 
 use bridge::BridgeMiner;
@@ -85,6 +86,12 @@ async fn main() -> anyhow::Result<()> {
     // Load configuration
     let config = Config::load();
     config.validate()?;
+
+    if config.check_payout {
+        let (address, profile) = payout::check_payout(config.payout_address.trim())?;
+        println!("{}", payout::report(&address, profile));
+        return Ok(());
+    }
 
     // Validate payout address is not empty
     if config.payout_address.trim().is_empty() {
