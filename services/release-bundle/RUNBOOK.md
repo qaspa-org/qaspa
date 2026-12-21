@@ -452,6 +452,16 @@ themselves. Run `wait-indexed` and `check` afterwards.
 
 ## 11. Diagnose stale API/Socket/Explorer views
 
+Start with `doctor`: one verdict, and for every check that is not ok what was seen, the next action and the section
+of this runbook. It runs as the owner of `QASPA_HOME` (it refuses root), reads no credentials and changes nothing.
+Exit 0 ok, 10 warn, 11 fail, 12 incomplete (something could not be observed).
+
+<!-- step: doctor -->
+```bash
+. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+python3.11 -I -B "$B/services/release-bundle/doctor.py" --home "$QASPA_HOME" --layout runbook -- "$NODE_RPC"
+```
+
 1. `check` step. `not_ready` with `freshness: stale` -> the indexer lags: inspect `$LOGS/indexer.log`, then
    `wait-indexed`. `node_chain: unverified` -> the API cannot verify its node. `index_progress` -> the indexer has
    not stored a cursor yet.
