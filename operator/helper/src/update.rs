@@ -220,14 +220,8 @@ pub async fn update(config: &Config, tar: &Path, expect_seal: &str, expect_commi
     }
     // The data directory belongs to the installed A's admission contract (records before the field: 1). B of another
     // contract refuses that directory by design (PR 93), so the update would switch to a node that cannot start.
-    let data_contract = record["artifact"]["admission_contract"].as_u64().unwrap_or(1);
-    if art.admission_contract != data_contract {
+    if let Some(message) = admission_refusal(&record, &art) {
         remove_own_staging(&staging);
-        let message = format!(
-            "unsupported admission transition: B serves admission contract {} but A and its data serve {data_contract}; \
-             install B on a new data directory instead; A unchanged",
-            art.admission_contract
-        );
         return run.finish("final", Some("refused"), message);
     }
     // A verified B whose publication failed earlier: finish the publication without restarting a healthy B.
@@ -667,8 +661,7 @@ fn complete(
             ),
         );
     }
-    next["previous_artifact"] = record["artifact"].clone();
-    next["artifact"] = json!({ "commit": art.commit, "seal": art.seal, "node_bin": node_bin, "node_db_version": art.db_version });
+    advance_record(&mut next, &record, art, Path::new(&node_bin));
     next.as_object_mut().map(|m| m.remove("update"));
     if let Err(e) = install::save_record(config, &mut next, "final") {
         return run.finish("uncertain", None, format!("B is running but the instance record could not be written: {e}"));
@@ -677,9 +670,63 @@ fn complete(
     run.finish("final", Some("succeeded"), format!("updated {current} -> {}: {message}", art.commit))
 }
 
+/// The record after a successful update: A becomes the previous artifact and B the artifact, in the one record shape
+/// (install::artifact_json), which keeps B's admission contract for the next update's check.
+fn advance_record(next: &mut Value, record: &Value, art: &Artifact, node_bin: &Path) {
+    next["previous_artifact"] = record["artifact"].clone();
+    next["artifact"] = install::artifact_json(art, node_bin);
+}
+
+/// Refusal of an update whose B serves another admission contract than the installed artifact and its data (records
+/// written before the field: contract 1). B refuses that node directory by design (PR 93).
+pub(crate) fn admission_refusal(record: &Value, art: &Artifact) -> Option<String> {
+    let data_contract = record["artifact"]["admission_contract"].as_u64().unwrap_or(1);
+    (art.admission_contract != data_contract).then(|| {
+        format!(
+            "unsupported admission transition: B serves admission contract {} but A and its data serve {data_contract}; \
+             install B on a new data directory instead; A unchanged",
+            art.admission_contract
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn artifact(commit: char, contract: u64) -> Artifact {
+        Artifact {
+            dir: PathBuf::new(),
+            commit: commit.to_string().repeat(40),
+            seal: "s".repeat(64),
+            db_version: 6,
+            admission_contract: contract,
+            sums: Default::default(),
+        }
+    }
+
+    /// Review of #154: every successful update records B's admission contract, so v2 -> v2 -> v2 keeps passing and a
+    /// later v1 is still refused; a record from before the field counts as contract 1.
+    #[test]
+    fn the_admission_contract_survives_each_update_record() {
+        let a = artifact('a', 2);
+        let mut record = json!({ "artifact": install::artifact_json(&a, Path::new("/opt/qaspa/node-bin/a")) });
+        for next in [artifact('b', 2), artifact('c', 2)] {
+            assert_eq!(admission_refusal(&record, &next), None, "v2 -> v2");
+            let mut after = record.clone();
+            advance_record(&mut after, &record, &next, Path::new("/opt/qaspa/node-bin/next"));
+            assert_eq!(
+                (after["artifact"]["admission_contract"].clone(), after["previous_artifact"].clone()),
+                (json!(2), record["artifact"].clone())
+            );
+            record = after;
+        }
+        let refusal = admission_refusal(&record, &artifact('d', 1)).expect("v2 -> v1 is refused");
+        assert!(refusal.contains("unsupported admission transition") && refusal.contains("A unchanged"), "{refusal}");
+        let legacy = json!({ "artifact": { "commit": "e".repeat(40), "node_db_version": 6 } });
+        assert!(admission_refusal(&legacy, &artifact('f', 2)).is_some(), "a record before the field serves contract 1");
+        assert_eq!(admission_refusal(&legacy, &artifact('g', 1)), None);
+    }
 
     #[test]
     fn b_must_verify_identity_and_run_the_sealed_executable() {

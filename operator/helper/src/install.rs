@@ -1073,7 +1073,7 @@ fn service_readable_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn artifact_json(art: &Artifact, node_bin: &Path) -> Value {
+pub(crate) fn artifact_json(art: &Artifact, node_bin: &Path) -> Value {
     json!({ "commit": art.commit, "seal": art.seal, "node_bin": node_bin, "node_db_version": art.db_version,
             "admission_contract": art.admission_contract })
 }
