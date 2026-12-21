@@ -392,12 +392,40 @@ class Fit:
         self.wait_text(frame, "chain-identity", lambda v: v.startswith("matches expected"), timeout=60, what="identity after start")
         self.screenshot(page, "started-by-cli")
 
+        self.doctor_page(page, frame, admin=True)
         self.page_lifecycle(page, frame)
         self.installation_section(frame)
         self.retained_update_render(page, frame)
         self.settings_journey(page, frame)
         self.bridge_journey(page, frame)
         page.close()
+
+    def doctor_page(self, page, frame, admin):
+        """Diagnose (doctor plan D3): the page shows the helper's doctor result, every check with its next action; an
+        administrative session gets the same checks as the CLI under sudo, a limited one an incomplete verdict."""
+        frame.locator('[data-qa="diagnose"]').click()
+        verdict = self.wait_text(frame, "doctor-verdict", lambda v: v in ("ok", "warn", "fail", "incomplete"), timeout=60,
+                                 what="a doctor verdict")
+        rows = frame.locator('[data-qa="doctor-checks"] tr')
+        shown = {}
+        for i in range(rows.count()):
+            cells = [c.strip() for c in rows.nth(i).locator("td").all_inner_texts()]
+            shown[cells[0]] = cells
+        quiet = lambda status: status.split(" ")[0] in ("ok", "info", "not_applicable")  # noqa: E731
+        self.check("every check the page shows that is not ok carries its next action and document section",
+                   shown and all(quiet(c[1]) or (c[3] and "RUNBOOK.md §" in c[3]) for c in shown.values()),
+                   {k: c[1] for k, c in shown.items()})
+        label = "admin" if admin else "viewer"
+        self.receipt[f"doctor_page_{label}"] = {"verdict": verdict, "checks": {k: c[1] for k, c in shown.items()}}
+        if admin:
+            _, cli = self.helper("doctor", "--json")
+            self.check("the page shows the same checks as sudo qaspa-operator doctor",
+                       set(shown) == {c["id"] for c in cli["checks"]}, sorted(set(shown) ^ {c["id"] for c in cli["checks"]}))
+        else:
+            self.check("a limited session's diagnosis is incomplete and names the permission it lacks",
+                       verdict == "incomplete" and shown.get("node.binary", ["", ""])[1] == "unavailable (permission)",
+                       {"verdict": verdict, "node.binary": shown.get("node.binary")})
+        self.screenshot(page, f"diagnose-{label}")
 
     def page_action(self, frame, verb):
         """Press the page's node VERB button once; wait for the page's receipt; return the helper's record for its ID."""
@@ -881,6 +909,7 @@ class Fit:
                    probe["bridge_plain"])
         self.check("unit untouched by the non-admin attempts", self.invocation() == before and self.active() == "active", before)
         self.viewer_settings(page, frame)
+        self.doctor_page(page, frame, admin=False)
         page.close()
 
     def viewer_settings(self, page, frame):
