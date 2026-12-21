@@ -44,6 +44,19 @@ phase() { printf '%s\t%s\n' "$1" "$(($(date +%s) - t_start))" | tee -a "$ev/step
 env_of() { QASPA_HOME=$1; . "$1/bundle/services/release-bundle/ops.sh"; . "$1/pilot.env"; }  # call in a subshell
 P() { QASPA_HOME=${HOME_OF:-$QASPA_HOME} bash "$QASPA_HOME/bundle/services/release-bundle/pilot.sh" "$@" 2>&1 | sed 's/^/   /'; }
 H() { bash "$here/pilot_harness.sh" "$@"; }
+D() { # EXPECTED LABEL: `pilot.sh doctor --json` at a known state must give that verdict (doctor plan §6)
+    local out code verdict
+    set +e; out=$(bash "$QASPA_HOME/bundle/services/release-bundle/pilot.sh" doctor --json); code=$?; set -e
+    printf '%s\n' "$out" >"$ev/doctor-$2.json"
+    verdict=$(python3 -c 'import json, sys; print(json.loads(sys.stdin.read())["verdict"])' <<<"$out")
+    echo "   doctor $2: $verdict (exit $code)"
+    [ "$verdict" = "$1" ] && return 0
+    python3 -c 'import json, sys
+for c in json.loads(sys.stdin.read())["checks"]:
+    if c["status"] != "ok": print("   ", c["id"], c["status"], c["reason"])' <<<"$out" >&2
+    echo "doctor $2: expected $1, got $verdict" >&2
+    return 1
+}
 blocks() { (env_of "$QASPA_HOME"; NODE_RPC=$PILOT_NODE1_RPC; node_dag | awk '{print $2}'); }
 wallet() {
     (env_of "$QASPA_HOME"; load_services_env
@@ -410,11 +423,14 @@ assert sum(int(s.get("tests", 0)) for s in suites) == 5
 assert all(int(s.get(key, 0)) == 0 for s in suites for key in ("errors", "failures", "skipped"))
 PY_TESTS
 status_clean
+# doctor runs from B: A may predate `pilot.sh doctor` (doctor plan §6)
+D ok after-update   # every check passes (services.db_disk and services.miners not_applicable)
 # Exercise the actual launcher's control after update; retained external binaries and chain directories survive.
 H nodes-restart
 H wait-synced 300
 wait_sink "$QASPA_HOME"
 H status >"$ev/pilot-status-after-controlled-restart.json"
+D ok after-controlled-restart
 wallet confirm p4
 python3 - "$ev" "$QASPA_EXPECT_COMMIT" "$QASPA_EXPECT_SEAL" "$NEW_COMMIT" "$NEW_SEAL" <<'PY_RECEIPT'
 import json, sys
@@ -465,6 +481,7 @@ wallet snapshot "$ev/balances-final.json"
 backup_hashes >"$ev/wallet-backups.sha256"
 sed 's/^/   /' "$ev/wallet-backups.sha256"
 P stop
+D fail services-stopped   # the nodes run, Services are stopped: services.processes fails
 copy_url=${MAIN_URL%/*}/qaspa_pilot_copy
 (. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"; pg_tools_match "$MAIN_URL")
 psql "$MAIN_URL" -v ON_ERROR_STOP=1 -qc 'CREATE DATABASE qaspa_pilot_copy'
