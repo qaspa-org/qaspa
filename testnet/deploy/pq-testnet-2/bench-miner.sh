@@ -39,7 +39,7 @@ done
 if [ "$(docker inspect -f '{{.State.Running}}' qaspa-pq-testnet-miner 2>/dev/null || true)" = true ]; then
     fail "this host's miner is running (docker compose stop miner)"
 fi
-host_node=$(docker inspect -f '{{.State.Running}}' qaspa-pq-testnet-node 2>/dev/null || echo false)
+host_node=$(docker inspect -f '{{.State.Running}}' qaspa-pq-testnet-node 2>/dev/null) || host_node=false
 
 arch=$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$miner_image")
 if [ -r /proc/cpuinfo ]; then
