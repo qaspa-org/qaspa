@@ -1382,7 +1382,8 @@ mod tests {
     #[test]
     fn node_bin_sums_use_the_pilot_format() {
         let sums = NODE_BIN_FILES.iter().map(|(_, p)| (p.to_string(), "a".repeat(64))).collect();
-        let art = Artifact { dir: PathBuf::new(), commit: "c".repeat(40), seal: "s".into(), db_version: 6, admission_contract: 2, sums };
+        let art =
+            Artifact { dir: PathBuf::new(), commit: "c".repeat(40), seal: "s".into(), db_version: 6, admission_contract: 2, sums };
         let text = node_bin_sums(&art);
         assert_eq!(text.lines().count(), 6);
         assert!(text.lines().all(|l| l.len() > 66 && &l[64..66] == "  " && !l[66..].contains('/')));
