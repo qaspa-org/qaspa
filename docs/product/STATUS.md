@@ -37,6 +37,20 @@ On 20 December 2026, [draft #90](https://github.com/qaspa-org/qaspa/pull/90) at 
 | G7 recovery and load | Separate full-depth runs passed on [MuHash devnet](https://github.com/qaspa-org/qaspa/actions/runs/49453384955/job/152265960498) and [T32 devnet](https://github.com/qaspa-org/qaspa/actions/runs/49453384955/job/152265960413), including fresh-node sync, restart and spend. The [36,000-payment hour](https://github.com/qaspa-org/qaspa/actions/runs/49453384955/job/152265960465) used T32 with a direct signer. | Qualify the selected profile, independently hosted archives and actual network paths. Keep node load separate from wallet throughput. |
 | G8/G9 integration | [Integrated recovery](https://github.com/qaspa-org/qaspa/actions/runs/49453384943/job/152232192570), [clean install](https://github.com/qaspa-org/qaspa/actions/runs/49453384841/job/152239672252) and [pilot upgrade](https://github.com/qaspa-org/qaspa/actions/runs/49453384841/job/152239672403) passed. The wallet H4 and [Services H5](https://github.com/qaspa-org/qaspa/actions/runs/49453384943/job/152232191922) handoffs used sibling mode. | H4 used Mining run `48224576042`. H5 used H4 run `48307677962`. Complete H3 → H4 with supplement → H5 on a single release revision and profile. The [operator rehearsal](https://github.com/qaspa-org/qaspa/blob/1cbc0f207fa3e6c06b437e596c4c39428b1132ed/services/release-bundle/RUNBOOK_PASS.md#L93-L103) used another bundle and recorded defects. A non-author must execute the release runbook. |
 
+### Operator and services diagnostics — 20 December 2026
+
+Plan: [doctor command](execution/DOCTOR_COMMAND_TECH_PLAN.md). Contract `qaspa.doctor.v1`: [schema and shared fixtures](contracts/doctor.v1/README.md).
+
+| Stage | State | What it gives the operator |
+|---|---|---|
+| D0a | merged, [#135](https://github.com/qaspa-org/qaspa/pull/135) | A failed or stuck `systemctl` or port read is unknown, never "absent": install and `bridge setup` refuse instead of proceeding. |
+| D0 | merged, [#136](https://github.com/qaspa-org/qaspa/pull/136) | `qaspa-operator doctor`: node checks, one verdict and exit code (0/10/11/12), a next action with its runbook section; `status` and `doctor` share one collector bounded to 15 s. |
+| D1 | merged, [#139](https://github.com/qaspa-org/qaspa/pull/139) | Node + Bridge checks; installed fit scenarios: Bridge not set up, foreign unit, with and without sudo, stopped Bridge, node killed and restarted. |
+| D2 | open, [#141](https://github.com/qaspa-org/qaspa/pull/141) | `pilot.sh doctor` and the RUNBOOK `doctor` step on the one services report that `pilot.sh status` prints. |
+| D3 | open, [#142](https://github.com/qaspa-org/qaspa/pull/142) | The Diagnose button on the Cockpit page shows the helper's result. |
+
+NOT RUN: the manual acceptance by an operator who did not write the code (plan §6, `operator/fit/DOCTOR_ACCEPTANCE.md`), and the disk-full and foreign-chain scenarios on an installed host (unit tests only).
+
 ### Closed shared pilot — integration receipt
 
 **C/N checkpoint — 10 December 2026.** [Mining #62](https://github.com/qaspa-org/qaspa/pull/62) is merged and its controlled-profile software continuation is qualified on source `717eea28fafb6667d2a5da6422e4e8f426d4f728`, merged at `0df51edea5844c8e739e3ff16fd417c76a122080`. The completed [full-depth run 48405850236](https://github.com/qaspa-org/qaspa/actions/runs/48405850236/job/148715457789) executed one exact test: **1 passed, 0 failed, 0 ignored**, using 1,512,200 real-PoW blocks and unchanged pruning/finality depths. Source, archive/pruned comparison, fresh-peer IBD, cursor traversal, persisted reopen, recovered-reward spend and independently verified artifact hashes are recorded in [Mining receipt §46](execution/MINING_NETWORK_RECEIPT.md#46-mining-software-continuation-qualified-through-full-depth-recovery--10-december-2026).

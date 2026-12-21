@@ -253,7 +253,7 @@ compatibility admission, or an explicitly separate fresh install, before the exi
 
 | Question | Command or place | What to look for |
 |---|---|---|
-| What is wrong, and what do I do? | `qaspa-operator doctor` (`sudo` for the checks that need it) | the verdict on the last line; every non-ok check prints its next action and the section of this runbook |
+| What is wrong, and what do I do? | `qaspa-operator doctor` (`sudo` for the checks that need it) · page Diagnose | the verdict on the last line; every non-ok check prints its next action and the section of this runbook |
 | Is it running, right chain, fresh? | `qaspa-operator status` · page Service/Chain | `service.state`, `chain.state` (`syncing`, `synced`, `identity_mismatch`, `unavailable`), `chain.identity.match`, `chain.peers`, `disk.available_bytes` |
 | What did the node log? | `qaspa-operator journal --lines 100` · page Journal (last 40 lines) | errors near the last start |
 | What did my action do? | `qaspa-operator op --id <ID>` · page Operation | `state` (`pending`, `final`, `uncertain`), `outcome`, `message` |
