@@ -695,6 +695,10 @@ def recover_locked(home, op):
         import upgrade_run
         return upgrade_run.recover(home, op)
     kill_children(journal)
+    # an apply killed after starting its holder but before leaving PREPARED left that holder on pilot.lock
+    import upgrade_steps
+    for holder in upgrade_steps.find_holders(home, directory / "tool"):
+        upgrade_steps.release_holder(holder)
     journal.mark("recover", "intent")
     for path in (home / "bundle.next", home / "explorer.next", directory / "wheels"):
         remove_tree(path)

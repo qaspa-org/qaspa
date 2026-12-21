@@ -88,6 +88,25 @@ def start_holder(home, tool):
     return identity(process.pid)
 
 
+def find_holders(home, tool):
+    """Running holders this operation's tool started (`tool/holder.py <home>`), found in /proc: a tool killed between
+    starting its holder and journaling it leaves one that no record names."""
+    script, home = str(Path(tool) / "holder.py"), str(home)
+    found = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            args = [a.decode(errors="replace") for a in (entry / "cmdline").read_bytes().split(b"\0")[:-1]]
+        except OSError:
+            continue
+        if args[-2:] == [script, home]:
+            ident = identity(int(entry.name))
+            if ident["start"] is not None:
+                found.append(ident)
+    return found
+
+
 def release_holder(ident):
     if alive(ident):
         os.kill(ident["pid"], signal.SIGTERM)
