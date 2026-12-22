@@ -57,6 +57,21 @@ A confirmed normal root derives receive, change and payout keys on demand: each 
 - **Change after recovery.** Every payment's change goes to slot 1. A signed transaction whose change is any other key, including another recovered key or the receive key, is refused. Inputs stay reserved per operation, and the intent, fee envelope and original-only retry rules are unchanged.
 - **Fresh addresses again.** For those, create a new root and pay yourself.
 
+## Measured envelope (root wallet plan A7)
+
+`root_full_range_resources` runs the full candidate range (2,048 root-derived keys from a words-only recovery) through the real encrypted store. Wallet Stage B records its release-build output as `wallet-evidence/root-measurements.jsonl` (Linux x86_64, with peak RSS). An indicative local release run on macOS arm64, not the supported platform, measured:
+
+| Step | Time |
+|---|---|
+| Words-only restore (derive and retain 2,048 keys, write) | 0.50 s |
+| Small update | 0.14 s |
+| Reopen (every key reconstructed and checked against the root) | 0.38 s |
+| List all addresses | 0.02 s |
+| Export | 0.11 s |
+| Import and open | 1.18 s |
+
+The encrypted wallet and its export were 225,723 bytes. The one-call node scan of 2,048 addresses stays within the #90 envelope; a funded scan of a restored root is part of A9. These numbers bound this candidate range only: a different range needs its own run before it is frozen (F3).
+
 ## Not part of version 1
 
 No optional passphrase, other word counts or languages, secret splitting, xpub or public derivation, account tree, gap discovery, multiple roots or a second namespace. Suite 1 (ML-DSA-44) only: the Mainnet ML-DSA-87 suite will need its own reviewed descriptor and vectors. The final slot range, the recovery-slot policy (plan §2.3) and the storage format remain open until frozen.
