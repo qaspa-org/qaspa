@@ -1,6 +1,6 @@
 # PQ root wallet recovery descriptor — derivation version 1 (candidate)
 
-**Status: candidate, not frozen.** Proposed by the [PQ root wallet plan](../execution/PQ_ROOT_WALLET_PLAN.md) (§2.1, A1.4) for review of F1–F3. No wallet command, storage format or address uses it yet. Do not issue a public root address on this version until the review and the A7 range measurements freeze it. A published version is a permanent recovery obligation: later releases must keep deriving it byte for byte.
+**Status: candidate, not frozen.** Proposed by the [PQ root wallet plan](../execution/PQ_ROOT_WALLET_PLAN.md) (§2.1, A1.4) for review of F1–F3. The wallet commands and storage below implement it on `pq-devnet-1` and `pq-testnet-2`. Do not issue a public root address on this version until it is frozen; the [freeze status](#freeze-status-f1f8) lists what is still open. A published version is a permanent recovery obligation: later releases must keep deriving it byte for byte.
 
 This descriptor is public, non-secret information. The 24 words do not encode the network, the suite or this version; a user recovering funds needs the words plus the values below and an explicit choice of chain.
 
@@ -38,7 +38,7 @@ The record holds:
 - the next ordinary slot, which never decreases;
 - the slot of every retained derived key.
 
-Derived keys stay ordinary payment key records. On every load, import and update before publication, each association must hold one retained key, which must be the key derived for its slot. Recovery slots must have their designated role, and ordinary slots must lie below the counter. Export and import keep the root and switch the copy to `recovery`; the live wallet keeps its own mode and counter. No command creates a root yet (A4).
+Derived keys stay ordinary payment key records. On every load, import and update before publication, each association must hold one retained key, which must be the key derived for its slot. Recovery slots must have their designated role, and ordinary slots must lie below the counter. Export and import keep the root and switch the copy to `recovery`; the live wallet keeps its own mode and counter.
 
 ## Creation, confirmation and issuance (candidate, root wallet plan A4)
 
@@ -47,30 +47,48 @@ Derived keys stay ordinary payment key records. On every load, import and update
 3. Until `pq root confirm` succeeds, no address exists. `pq root show` re-displays the words, for example after an interrupted creation; once the root is confirmed, the words are never shown again.
 4. `pq root confirm <statement>` asks for the 24 words on a hidden prompt and checks that they are this root's. It then records the custody statement. The statement is the user's own declaration, not a proof of storage.
 
-A confirmed normal root derives receive, change and payout keys on demand: each request takes the next ordinary slot (3, 4, …) in the same durable update that reserves it. A retried operation gets its key again, and the configured payout stays stable. Slots 0, 1 and 2 are never handed out as ordinary fresh addresses. When slot 2047 has been issued, new issuance stops and existing keys and funds stay spendable. A recovery-mode root (an imported or exported copy) issues nothing new.
+A confirmed normal root derives receive, change and payout keys on demand: each request takes the next ordinary slot (3, 4, …) in the same durable update that reserves it. A retried operation gets its key again, and the configured payout stays stable. Slots 0, 1 and 2 are never handed out as ordinary fresh addresses. When slot 2047 has been issued, new issuance stops and existing keys and funds stay spendable; `pq root confirm` then moves the root to recovery mode for good, after a warning about address reuse, and keeps its keys and operations. A recovery-mode root (an imported or exported copy) issues nothing new.
 
 ## Recovery and spending after it (candidate, root wallet plans A5 and A6)
 
 - **`pq root restore`** recovers a root from its 24 words, entered on a hidden prompt, into an empty wallet. The root is in recovery mode, and every slot 0–2047 is retained and watched as a non-fresh key: slots 0, 1 and 2 keep their roles, and every other slot gets the role `Recovered`, since its earlier role is unknown. `pq balance` therefore covers the whole range.
-- **Importing a root backup** keeps its records and adds the missing slots the same way. An export or import never carries the original wallet's confirmation.
-- **`pq root confirm` on a recovery-mode root** is an explicit acknowledgement that every new receive, change and payout reuses the recovery addresses: slot 0 for receive, slot 1 for change, slot 2 for payout. No fresh address is derived again.
+- **Importing a root backup** keeps its records and adds the missing slots the same way. An export carries the whole range, and an older copy without it is completed when it is opened. An export or import never carries the original wallet's confirmation.
+- **Before the acknowledgement** below, `pq send` and `pq send-all` are refused; the balance is available.
+- **`pq root confirm` on a recovery-mode root** is an explicit acknowledgement that every new receive, change and payout reuses the recovery addresses: slot 0 for receive, slot 1 for change, slot 2 for payout. A payout configured earlier stays owned and watched but is not handed out again. No fresh address is derived again.
 - **Change after recovery.** Every payment's change goes to slot 1. A signed transaction whose change is any other key, including another recovered key or the receive key, is refused. Inputs stay reserved per operation, and the intent, fee envelope and original-only retry rules are unchanged.
 - **Fresh addresses again.** For those, create a new root and pay yourself.
 
 ## Measured envelope (root wallet plan A7)
 
-`root_full_range_resources` runs the full candidate range (2,048 root-derived keys from a words-only recovery) through the real encrypted store. Wallet Stage B records its release-build output as `wallet-evidence/root-measurements.jsonl` (Linux x86_64, with peak RSS). An indicative local release run on macOS arm64, not the supported platform, measured:
+`root_full_range_resources` runs the full candidate range (2,048 root-derived keys from a words-only recovery) through the real encrypted store. Wallet Stage B records its release-build output as `wallet-evidence/root-measurements.jsonl` (Linux x86_64, with peak RSS). The run on `19aa6981` (Actions run 50946679955, 22 December 2026; a shared CI runner, one sample) measured:
 
 | Step | Time |
 |---|---|
-| Words-only restore (derive and retain 2,048 keys, write) | 0.50 s |
-| Small update | 0.14 s |
-| Reopen (every key reconstructed and checked against the root) | 0.38 s |
+| Words-only restore (derive and retain 2,048 keys, write) | 0.46 s |
+| Small update | 0.10 s |
+| Reopen (every key reconstructed and checked against the root) | 0.40 s |
 | List all addresses | 0.02 s |
-| Export | 0.11 s |
-| Import and open | 1.18 s |
+| Export | 0.09 s |
+| Import and open | 0.88 s |
 
-The encrypted wallet and its export were 225,723 bytes. The one-call node scan of 2,048 addresses stays within the #90 envelope; a funded scan of a restored root is part of A9. These numbers bound this candidate range only: a different range needs its own run before it is frozen (F3).
+The encrypted wallet and its export were 225,723 bytes; peak RSS of the whole test process was 392 MiB. The one-call node scan of 2,048 addresses stays within the #90 envelope, and the A9 E2E compares a restored root's funded balance with the node's. These numbers bound this candidate range only: a different range needs its own run before it is frozen (F3).
+
+## Freeze status (F1–F8)
+
+Items of [plan §8.3](../execution/PQ_ROOT_WALLET_PLAN.md#83-decisions-to-freeze-before-the-first-public-root-address), evidence as of 22 December 2026 (master `c9b699f1`). "Ready" means the evidence exists and the freeze decision can be taken; nothing here is frozen by this table.
+
+| Item | Status | Evidence | Still open |
+|---|---|---|---|
+| F1 — words and entropy | Ready | Published BIP39 vectors; count, checksum, case and separator refusals without secret output; generation fails closed | Decision |
+| F2 — KDF and encoding | Ready | Child seeds equal the independent standard-library reference for both profiles and slots 0, 1, 2, 3, 1024, 2047; contexts and slots separate; refusal before derivation | Decision |
+| F3 — range and slots | Decision needed | The measurements above; restored funds at slots 1024 and 2047 found and matched to the node | Whether 2,048 is enough. One new address per payment change and per receive uses 2,045 ordinary slots in about 205 days at ten a day, about 5.6 years at one a day; afterwards addresses are reused. 8,192 slots were not measured. |
+| F4 — restore and reuse | Partly evidenced | E2E on a real node: words-only recovery, refusal before the acknowledgement, two payments with change to slot 1, late funds, an older export | Reorg after a recovery, refusal of an immature reward after a recovery, UX review |
+| F5 — storage | Partly evidenced | Payload 4 round trips, export, import, rekey and in-place opening of a copy; versions 0–3 stay readable | A dedicated run of the actual older CLI against a file that holds a root |
+| F6 — operation limit | Open | Journal sizes measured to 2,048 records (about 48 MB) | The continuation at the limit (RQ-15), which a root does not solve |
+| F7 — Mainnet chain and suite | Open | None: this version covers ML-DSA-44 only | Mainnet Chain ID and ML-DSA-87, with their own descriptor and vectors |
+| F8 — platform and packaged tool | Partly evidenced | The wallet format report and the release bundle state the root version and slot count | Root recovery with the CLI installed from a verified release bundle |
+
+F1 and F2 can be decided now. F3 can be decided for Testnet separately from Mainnet, because the ML-DSA-87 descriptor sets its own range. A frozen range is permanent: a later version may add to it, never shrink it.
 
 ## Not part of version 1
 
