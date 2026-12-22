@@ -592,6 +592,13 @@ impl PaymentKeyInventory {
         if operation.is_empty() {
             return Err(Error::custom("an operation id is required"));
         }
+        // an acknowledged recovery's payout is always the designated recovery payout (slot 2); a payout key configured
+        // before (e.g. kept in a backup) stays owned and watched, but is not what `pq payout` hands out any more
+        if role == KeyRole::Payout && self.recovery_ready() {
+            let index = self.recovery_key(role)?;
+            self.keys[index].reconstruct()?;
+            return Ok(&self.keys[index]);
+        }
         let held = KeyState::Allocated(operation.to_string());
         let index = match self.keys.iter().position(|k| k.role == role && k.state == held) {
             Some(index) => index,
@@ -605,6 +612,13 @@ impl PaymentKeyInventory {
                     Some(index) => index,
                     // a covered root derives the next ordinary slot for this role, in the same durable update
                     None if issuing => self.derive_next_root_key(role)?,
+                    // an acknowledged recovery reuses the designated recovery key of the role (root wallet plan A6):
+                    // it stays non-fresh and shared, never Allocated to one operation
+                    None if self.recovery_ready() => {
+                        let index = self.recovery_key(role)?;
+                        self.keys[index].reconstruct()?;
+                        return Ok(&self.keys[index]);
+                    }
                     None => return Err(self.exhausted(role)),
                 };
                 self.keys[index].reconstruct()?;
@@ -622,11 +636,41 @@ impl PaymentKeyInventory {
         self.root.iter().flat_map(|root| root.slots.iter()).filter(|a| a.slot >= first).map(|a| a.commitment).collect()
     }
 
+    /// A recovery-mode root whose owner re-entered the words and acknowledged reusing its recovery addresses.
+    pub fn recovery_ready(&self) -> bool {
+        self.root.as_ref().is_some_and(|root| root.mode == RootMode::Recovery && root.coverage.is_some())
+    }
+
+    /// Refuses a new payment from a recovery-mode root whose reuse is not acknowledged yet; every other wallet passes.
+    pub fn check_recovery_acknowledged(&self) -> Result<()> {
+        match &self.root {
+            Some(root) if root.mode == RootMode::Recovery && !self.recovery_ready() => Err(self.exhausted(KeyRole::Change)),
+            _ => Ok(()),
+        }
+    }
+
+    /// The retained key of the recovery slot designated for `role` (0 receive, 1 change, 2 payout).
+    fn recovery_key(&self, role: KeyRole) -> Result<usize> {
+        use kaspa_wallet_keys::pq_payment_derivation::*;
+        let slot = match role {
+            KeyRole::Receive => PQ_ROOT_RECOVERY_RECEIVE_SLOT,
+            KeyRole::Change => PQ_ROOT_RECOVERY_CHANGE_SLOT,
+            KeyRole::Payout => PQ_ROOT_RECOVERY_PAYOUT_SLOT,
+            KeyRole::Recovered => return Err(Error::custom("no recovery slot is designated for a recovered key")),
+        };
+        let root = self.root.as_ref().ok_or_else(|| Error::custom("this wallet has no payment root"))?;
+        let commitment = root.slots.iter().find(|a| a.slot == slot).map(|a| a.commitment);
+        commitment
+            .and_then(|c| self.keys.iter().position(|k| k.commitment == c && k.role == role))
+            .ok_or_else(|| Error::custom(format!("the recovery slot {slot} is not retained; recover the root's whole range first")))
+    }
+
     fn exhausted(&self, role: KeyRole) -> Error {
         match &self.root {
             Some(root) if root.mode == RootMode::Recovery => Error::custom(
                 "this wallet's root is in recovery mode: which of its slots were issued after this copy is unknown, so \
-                 no fresh address is derived; its funds stay spendable",
+                 no fresh address is derived. Its funds stay spendable: `pq root confirm` acknowledges reusing its \
+                 recovery receive, change and payout addresses",
             ),
             Some(root) if root.coverage.is_none() => {
                 Error::custom("this wallet's root is not confirmed yet: confirm the recovery words before any address is issued")
@@ -641,7 +685,7 @@ impl PaymentKeyInventory {
         if slot >= kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_SLOT_COUNT {
             return Err(Error::custom(format!(
                 "every ordinary slot of this wallet's root has been issued (slots {}..{}); existing keys and funds stay \
-                 spendable, and the reusable recovery slots are the supported continuation",
+                 spendable: `pq root confirm` continues with the reusable recovery addresses",
                 kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_FIRST_FRESH_SLOT,
                 kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_SLOT_COUNT - 1
             )));
@@ -704,26 +748,35 @@ impl PaymentKeyInventory {
         self.set_root(PaymentRoot::new(root, &context, RootMode::Normal))
     }
 
-    /// The user re-entered the recovery words and stated where they are kept: the root becomes covered and issues
-    /// fresh slots. Words of another root, a recovery-mode root or an empty statement refuse without changes.
-    pub(crate) fn confirm_root(&mut self, words: &str, statement: &str, now_ms: u64) -> Result<()> {
+    /// The user re-entered the recovery words and stated where they are kept. A normal root becomes covered and issues
+    /// fresh slots; for a recovery-mode or exhausted root ([`PaymentRoot::confirmation_acknowledges_reuse`]) it
+    /// acknowledges reusing the recovery addresses. Returns the resulting mode. Words of another root or an empty
+    /// statement refuse without changes.
+    pub(crate) fn confirm_root(&mut self, words: &str, statement: &str, now_ms: u64) -> Result<RootMode> {
         if statement.trim().is_empty() {
             return Err(Error::custom("a custody statement is required"));
         }
         let entered = kaspa_wallet_keys::pq_payment_derivation::PqRoot::from_words(words)
             .map_err(|e| Error::custom(format!("payment root: {e}")))?;
         let root = self.root.as_mut().ok_or_else(|| Error::custom("this wallet has no payment root"))?;
-        if root.mode != RootMode::Normal {
-            return Err(Error::custom("a recovery-mode root is not confirmed for fresh issuance"));
-        }
+        // in recovery mode the same confirmation acknowledges reusing the recovery addresses; it never re-enables fresh
+        // issuance (root wallet plan §2.3, A6)
         if !root.matches(&entered) {
             return Err(Error::custom("the entered words are not this wallet's root; nothing changed"));
         }
+        // a covered normal root with every ordinary slot issued continues the same way (A6.3): it enters recovery mode,
+        // keeps every known key and operation, retains its recovery slots and reuses them after this acknowledgement
+        if root.is_exhausted() {
+            root.mode = RootMode::Recovery;
+            root.coverage = None;
+            self.materialize_root_range()?;
+        }
+        let root = self.root.as_mut().expect("checked above");
         if root.coverage.is_none() {
             root.coverage =
                 Some(RootCoverage { confirmed_at_ms: now_ms, custody: Custody { statement: statement.to_string(), at_ms: now_ms } });
         }
-        Ok(())
+        Ok(root.mode)
     }
 
     /// After restoring from a backup: every key the backup lists as fresh may have been handed out after the backup
@@ -732,6 +785,8 @@ impl PaymentKeyInventory {
         // the same uncertainty for a root: which of its slots were issued after this copy is unknown
         if let Some(root) = &mut self.root {
             root.mode = RootMode::Recovery;
+            // a copy's owner acknowledges reuse anew (root wallet plan A6): the original's confirmation is not carried
+            root.coverage = None;
         }
         let mut retired = 0;
         for key in self.keys.iter_mut().filter(|k| k.state == KeyState::Fresh) {
@@ -1856,6 +1911,10 @@ impl PaymentKeyInventory {
     /// Starts (or finds) the send-all `id` of `total` sompi of selected outputs to `destination`. It has no change.
     pub fn begin_sweep(&mut self, id: &str, chain: &[u8; 32], destination: &str, total: u64, max_fee: u64) -> Result<()> {
         self.ensure_chain(chain)?;
+        // a new payment from a recovered root, send-all included, follows the explicit reuse acknowledgement (A6.3)
+        if !self.operations.iter().any(|o| o.id == id) {
+            self.check_recovery_acknowledged()?;
+        }
         match self.operations.iter().find(|o| o.id == id) {
             Some(op)
                 if (&op.chain, op.destination.as_str(), op.amount, op.max_fee, op.sweep)
@@ -1917,8 +1976,11 @@ impl PaymentKeyInventory {
             )));
         }
         let change_key = KeyState::Allocated(id.to_string());
+        // an acknowledged recovery binds every operation's change to the one designated recovery change key
+        let recovery_change = if self.recovery_ready() { self.recovery_key(KeyRole::Change).ok() } else { None };
         if let Some((commitment, _)) = &change
             && !self.keys.iter().any(|k| &k.commitment == commitment && k.role == KeyRole::Change && k.state == change_key)
+            && recovery_change.is_none_or(|index| &self.keys[index].commitment != commitment)
         {
             return Err(Error::custom("the change output does not use the operation's reserved change key"));
         }
