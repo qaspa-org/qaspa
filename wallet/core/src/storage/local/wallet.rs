@@ -23,6 +23,10 @@ pub struct WalletStorageFormat {
     pub payment_material_version: u8,
     pub payment_suite: u8,
     pub payment_seed_bytes: usize,
+    /// the PQ root derivation this release reads and writes (candidate v1, docs/product/details/WALLET_PQ_ROOT_V1.md)
+    pub root_derivation_version: u8,
+    /// slots of that derivation's supported range, all of which a recovery retains
+    pub root_slot_count: u32,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -55,6 +59,8 @@ impl WalletStorage {
             payment_material_version: kaspa_mldsa::PAYMENT_SEED_VERSION,
             payment_suite: kaspa_mldsa::PAYMENT_SUITE,
             payment_seed_bytes: kaspa_mldsa::PAYMENT_SEED_LEN,
+            root_derivation_version: kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_DERIVATION_VERSION,
+            root_slot_count: kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_SLOT_COUNT,
         }
     }
 

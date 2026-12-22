@@ -44,7 +44,7 @@ PROFILE_SOURCES = ("testing/fixtures/pq_genesis_reference.py", "consensus/core/s
                    "crypto/muhash/src/lib.rs")
 FORMAT_SOURCES = ("wallet/core/src/storage/local/wallet.rs", "wallet/core/src/storage/local/payload.rs",
                   "wallet/core/src/storage/payment_keys.rs", "crypto/mldsa/src/payment.rs",
-                  "consensus/src/consensus/factory.rs", "cli/src/main.rs")
+                  "consensus/src/consensus/factory.rs", "cli/src/main.rs", "wallet/keys/src/pq_payment_derivation.rs")
 COMPILED_REPORTS = {"node_profile": "compiled-node-profile.json", "wallet_format": "compiled-wallet-format.json"}
 METADATA = ("source.txt", "source-tree.txt", "toolchain.txt", "source-inputs.sha256", "genesis.json",
             "artifact-scope.txt", MANIFEST, *COMPILED_REPORTS.values())
@@ -104,6 +104,8 @@ LIMITATIONS = (
     " prove binary reproducibility, or authorize an upgrade of a different profile",
     "Wallet capacity is finite; retaining and reading old data does not guarantee that an older writer can"
     " create another payment. Only the separately recorded installed A-to-B exercise qualifies continuation",
+    "The 24-word PQ root (pq root ...) is a candidate: derivation version and slot range are not frozen and it is"
+    " for test networks only; keys of existing random-key wallets are not derived from any root",
 )
 _LINE = re.compile(r"([0-9a-f]{64})  (\S.*)")
 
@@ -311,7 +313,7 @@ def storage_from_source(root):
         require(len(matches) == 1, f"literal format owner not found: {path}::{name}")
         return int(matches[0].replace("_", ""))
 
-    wallet, payload, keys, payment, node, _ = FORMAT_SOURCES
+    wallet, payload, keys, payment, node, _, derivation = FORMAT_SOURCES
     container = constant(wallet, "STORAGE_VERSION")
     payload_version = constant(payload, "STORAGE_VERSION")
     return {
@@ -323,6 +325,8 @@ def storage_from_source(root):
             "payment_material_version": constant(payment, "PAYMENT_SEED_VERSION"),
             "payment_suite": constant(payment, "PAYMENT_SUITE"),
             "payment_seed_bytes": constant(payment, "PAYMENT_SEED_LEN"),
+            "root_derivation_version": constant(derivation, "PQ_ROOT_DERIVATION_VERSION"),
+            "root_slot_count": constant(derivation, "PQ_ROOT_SLOT_COUNT"),
         },
         "wallet_capacity": {
             "max_batch_keys": constant(keys, "MAX_BATCH_KEYS"),
