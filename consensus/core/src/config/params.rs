@@ -134,6 +134,26 @@ impl<T: Copy + Ord> ForkedParam<T> {
     }
 }
 
+/// The rule that prices a block from its DAA score.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubsidySchedule {
+    /// The inherited pre-deflationary base subsidy and monthly table.
+    Inherited,
+    /// D07: at most 69 billion coins, 23-month periods, six-month slow start. No network selects it yet.
+    /// It needs a fresh genesis at DAA score 0 and one block rate from genesis.
+    Capped69B,
+}
+
+impl SubsidySchedule {
+    /// The maximum supply in atomic units. The per-transaction bound stays [`MAX_SOMPI`](crate::constants::MAX_SOMPI).
+    pub const fn max_supply(self) -> u64 {
+        match self {
+            Self::Inherited => crate::constants::MAX_SOMPI,
+            Self::Capped69B => 69_000_000_000 * crate::constants::SOMPI_PER_KASPA,
+        }
+    }
+}
+
 /// Blockrate-related consensus params.
 /// Grouped together under a single struct because they are logically related and
 /// in order to easily support **future BPS acceleration hardforks** (by simply adding
@@ -306,6 +326,8 @@ pub struct Params {
     pub deflationary_phase_daa_score: u64,
 
     pub pre_deflationary_phase_base_subsidy: u64,
+    /// Fixed by the network definition. Deliberately absent from [`OverrideParams`].
+    pub subsidy_schedule: SubsidySchedule,
     pub skip_proof_of_work: bool,
     pub max_block_level: BlockLevel,
     pub pruning_proof_m: u64,
@@ -492,6 +514,7 @@ impl Params {
             pre_deflationary_phase_base_subsidy: overrides
                 .pre_deflationary_phase_base_subsidy
                 .unwrap_or(self.pre_deflationary_phase_base_subsidy),
+            subsidy_schedule: self.subsidy_schedule,
 
             skip_proof_of_work: overrides.skip_proof_of_work.unwrap_or(self.skip_proof_of_work),
 
@@ -613,6 +636,7 @@ pub const MAINNET_PARAMS: Params = Params {
     // Three days in seconds = 3 * 24 * 60 * 60 = 259200
     deflationary_phase_daa_score: 15778800 - 259200,
     pre_deflationary_phase_base_subsidy: 50000000000,
+    subsidy_schedule: SubsidySchedule::Inherited,
     skip_proof_of_work: false,
     max_block_level: 225,
     pruning_proof_m: 1000,
@@ -675,6 +699,7 @@ pub const TESTNET_PARAMS: Params = Params {
     // Three days in seconds = 3 * 24 * 60 * 60 = 259200
     deflationary_phase_daa_score: 15778800 - 259200,
     pre_deflationary_phase_base_subsidy: 50000000000,
+    subsidy_schedule: SubsidySchedule::Inherited,
     skip_proof_of_work: false,
     max_block_level: 250,
     pruning_proof_m: 1000,
@@ -703,6 +728,7 @@ pub const SIMNET_PARAMS: Params = Params {
 
     deflationary_phase_daa_score: TenBps::deflationary_phase_daa_score(),
     pre_deflationary_phase_base_subsidy: TenBps::pre_deflationary_phase_base_subsidy(),
+    subsidy_schedule: SubsidySchedule::Inherited,
     coinbase_payload_script_public_key_max_len: 150,
     max_coinbase_payload_len: 204,
 
@@ -766,6 +792,7 @@ pub const DEVNET_PARAMS: Params = Params {
 
     deflationary_phase_daa_score: 0,
     pre_deflationary_phase_base_subsidy: 50000000000,
+    subsidy_schedule: SubsidySchedule::Inherited,
     skip_proof_of_work: false,
     max_block_level: 250,
     pruning_proof_m: 1000,
@@ -877,6 +904,15 @@ pub fn pq_testnet_params() -> Params {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn no_network_selects_the_capped_schedule_yet() {
+        for params in [MAINNET_PARAMS, TESTNET_PARAMS, DEVNET_PARAMS, SIMNET_PARAMS, pq_devnet_params(), pq_testnet_params()] {
+            assert_eq!(params.subsidy_schedule, SubsidySchedule::Inherited);
+            assert_eq!(params.subsidy_schedule.max_supply(), crate::constants::MAX_SOMPI);
+        }
+        assert_eq!(SubsidySchedule::Capped69B.max_supply(), 6_900_000_000_000_000_000);
+    }
     /// Override files reject unknown keys so a misspelled or obsolete field fails startup instead
     /// of being silently ignored (upstream 439bbf54, WP-05.BASELINE).
     #[test]

@@ -14,7 +14,6 @@ use kaspa_consensus_core::{
     block::Block,
     coinbase::MinerData,
     config::{Config, params::ForkActivation},
-    constants::MAX_SOMPI,
     network::NetworkType,
     tx::{COINBASE_TRANSACTION_INDEX, Transaction},
 };
@@ -1042,7 +1041,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         }
         let utxoindex = self.utxoindex.clone().ok_or(RpcError::NoUtxoIndex)?;
         let circulating_sompi = utxoindex.get_circulating_supply().await.map_err(|e| RpcError::General(e.to_string()))?;
-        Ok(GetCoinSupplyResponse::new(MAX_SOMPI, circulating_sompi))
+        Ok(GetCoinSupplyResponse::new(self.config.subsidy_schedule.max_supply(), circulating_sompi))
     }
 
     async fn get_daa_score_timestamp_estimate_call(

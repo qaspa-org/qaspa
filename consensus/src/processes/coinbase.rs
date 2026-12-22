@@ -1,14 +1,14 @@
 use kaspa_consensus_core::{
     BlockHashMap, BlockHashSet,
     coinbase::*,
-    config::params::ForkedParam,
+    config::params::{ForkActivation, ForkedParam, SubsidySchedule},
     errors::coinbase::{CoinbaseError, CoinbaseResult},
     subnets,
     tx::{ScriptPublicKey, ScriptVec, Transaction, TransactionOutput},
 };
 use std::convert::TryInto;
 
-use crate::{constants, model::stores::ghostdag::GhostdagData};
+use crate::{constants, model::stores::ghostdag::GhostdagData, processes::slow_start_schedule};
 
 const LENGTH_OF_BLUE_SCORE: usize = size_of::<u64>();
 const LENGTH_OF_SUBSIDY: usize = size_of::<u64>();
@@ -37,6 +37,7 @@ pub struct CoinbaseManager {
     pre_deflationary_phase_base_subsidy: u64,
     bps_history: ForkedParam<u64>,
     pq_chain_id: Option<[u8; 32]>,
+    subsidy_schedule: SubsidySchedule,
 
     /// Precomputed subsidy by month tables (for before and after the Crescendo hardfork)
     subsidy_by_month_table_before: SubsidyByMonthTable,
@@ -77,6 +78,16 @@ impl CoinbaseManager {
         self
     }
 
+    pub fn with_subsidy_schedule(mut self, schedule: SubsidySchedule) -> Self {
+        let rate = self.bps_history;
+        assert!(
+            schedule == SubsidySchedule::Inherited || rate.before() == rate.after() || rate.activation() == ForkActivation::always(),
+            "the capped schedule needs one block rate from genesis"
+        );
+        self.subsidy_schedule = schedule;
+        self
+    }
+
     fn check_pq_destination(&self, script_public_key: &ScriptPublicKey) -> CoinbaseResult<()> {
         use kaspa_txscript::script_class::ScriptClass;
         if self.pq_chain_id.is_some() && ScriptClass::from_script(script_public_key) != ScriptClass::PubKeyMLDSAHash {
@@ -106,6 +117,7 @@ impl CoinbaseManager {
             pre_deflationary_phase_base_subsidy,
             bps_history,
             pq_chain_id: None,
+            subsidy_schedule: SubsidySchedule::Inherited,
             subsidy_by_month_table_before,
             subsidy_by_month_table_after,
             crescendo_activation_daa_score: bps_history.activation().daa_score(),
@@ -255,6 +267,10 @@ impl CoinbaseManager {
         #[cfg(test)]
         if let Some(schedule) = self.test_subsidy.get() {
             return schedule(daa_score);
+        }
+
+        if self.subsidy_schedule == SubsidySchedule::Capped69B {
+            return slow_start_schedule::block_subsidy(daa_score, SECONDS_PER_MONTH * self.bps_history.after());
         }
 
         if daa_score < self.deflationary_phase_daa_score {

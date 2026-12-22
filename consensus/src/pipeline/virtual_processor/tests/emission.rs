@@ -1,7 +1,7 @@
-//! D07 experiment: the inherited reward mechanism with the proposed Mainnet curve.
+//! D07: the inherited reward mechanism with the Mainnet curve, on real parallel blocks.
 //!
 //! Every block is priced by its own DAA score, exactly as in the inherited code; only the
-//! formula differs. Test code only: no network, profile or parameter selects this schedule.
+//! formula differs. No network selects this schedule yet.
 //!
 //! Why the total stays bounded. Along any selected chain the number of subsidized sources
 //! merged by a chain block equals its DAA score increment, so paid sources and nominal slots
@@ -11,29 +11,25 @@
 //!
 //!     paid <= nominal + (lag + lead) * peak
 //!
-//! `cap_margin_without_a_reserve` compares that excess with what the rounded-down curve never issues.
+//! `cap_holds_with_a_wide_margin` compares that excess with what the rounded-down curve never issues.
 
 use super::*;
 use crate::model::stores::{daa::DaaStoreReader, headers::HeaderStoreReader};
 use crate::processes::coinbase::TestSchedule;
-use crate::processes::slow_start_schedule::{SLOW_START_CAP, slot_subsidy};
+use crate::processes::slow_start_schedule::{REWARDED_PERIODS, SLOW_START_CAP, block_subsidy, slot_subsidy};
+use kaspa_consensus_core::{
+    config::params::{ForkActivation, SubsidySchedule},
+    errors::block::RuleError,
+    merkle::calc_hash_merkle_root,
+};
 use std::collections::HashSet;
 
 /// Slots per nominal month: 2,629,800 seconds at 10 blocks per second.
 const T: u64 = 26_298_000;
 const PERIOD: u64 = 23 * T;
 
-/// Per-slot rate of the proposed curve, rounded down (the inherited table rounds up).
 fn rate(slot: u64) -> u64 {
-    let (cap, t, i) = (SLOW_START_CAP as u128, T as u128, slot as u128);
-    let value = if slot < 6 * T {
-        cap * (3 * t + 2 * i) / (12_621 * t * t)
-    } else {
-        let n = (slot / PERIOD) as u128;
-        let (k, d) = if slot < 276 * T { (4255, 4207) } else { (1, 1) };
-        cap * 36 * k / (d * PERIOD as u128 * (n + 36) * (n + 37))
-    };
-    value as u64
+    block_subsidy(slot, T)
 }
 
 const PEAK_SLOT: u64 = 6 * T;
@@ -55,33 +51,26 @@ fn rate_is_the_rounded_down_reference_curve() {
 }
 
 #[test]
-fn cap_margin_without_a_reserve() {
+fn cap_holds_with_a_wide_margin() {
     let peak = rate(PEAK_SLOT) as u128;
     let cap = SLOW_START_CAP as u128;
     // Upper bound of the ramp: its exact integral, V(6) = C * 6 * 9 / 12621.
     let mut issued = cap * 54 / 12_621 + 17 * T as u128 * peak;
-    let mut at = std::collections::HashMap::new();
-    let mut n = 1u64;
-    while rate(n * PERIOD) > 0 {
-        assert!(rate(n * PERIOD) <= rate((n - 1) * PERIOD + 6 * T), "must never rise after the ramp");
-        issued += (PERIOD * rate(n * PERIOD)) as u128;
-        n += 1;
-        at.insert(n, cap - issued);
+    for n in 1..REWARDED_PERIODS {
+        let subsidy = rate(n * PERIOD);
+        assert_eq!(subsidy, rate((n + 1) * PERIOD - 1), "constant inside a period");
+        assert!(subsidy > 0 && subsidy <= rate(n * PERIOD - 1), "never rises after the ramp");
+        issued += PERIOD as u128 * subsidy as u128;
     }
-    // Rounding down ends issuance by itself, below the cap.
-    assert_eq!(n, 640_805);
+    assert_eq!([rate(REWARDED_PERIODS * PERIOD), rate(u64::MAX)], [0, 0]);
+    // An independent integer calculation outside this crate gives the same figure.
     let margin = cap - issued;
-    assert_eq!(margin / 100_000_000, 5_660_493);
-    // Tolerated lag + lead, in slots, for all of history: about 50 hours at 10 blocks per second.
-    assert_eq!(margin / peak, 1_815_224);
+    assert_eq!(margin / 100_000_000, 247_539_085);
 
-    // Harsh structural figure: 248-block mergesets on every chain block down to the merge depth.
+    // Harsh structural figure: full mergesets on every chain block down to the merge depth.
     let bps = &MAINNET_PARAMS.blockrate;
     let harsh = (bps.mergeset_size_limit * (bps.merge_depth + 1)) as u128 * peak;
-    assert!(harsh > margin, "the natural margin alone does not cover this case");
-    // Ending the table after 10,000 periods (about 19,000 years), as the inherited table ends, does.
-    assert!(harsh * 8 < at[&10_000]);
-    println!("margin={margin} harsh={harsh} margin_at_10000={}", at[&10_000]);
+    assert!(harsh * 8 < margin);
 }
 
 #[derive(Debug, Default)]
@@ -291,4 +280,36 @@ async fn fees_and_reorg_keep_one_payment_per_source() {
     println!("before {before:?}\nreplaced {replaced:?}\nmerged {merged:?}, deviation {}", merged.deviation());
     assert_eq!(merged.fees, 48);
     assert!(merged.sources > replaced.sources + 5);
+}
+
+/// The same path a network would use: the schedule comes from the parameters, without the test hook.
+#[tokio::test]
+async fn parameters_select_the_schedule_and_reject_one_wrong_unit() {
+    let config = ConfigBuilder::new(MAINNET_PARAMS)
+        .skip_proof_of_work()
+        .edit_consensus_params(|p| {
+            p.subsidy_schedule = SubsidySchedule::Capped69B;
+            p.crescendo_activation = ForkActivation::always();
+        })
+        .build();
+    let mut ctx = TestContext::new(TestConsensus::new(&config));
+    // The audit adds up every live output, and one-byte scripts keep these blocks small.
+    ctx.miner_data = MinerData::new(ScriptPublicKey::new(0, ScriptVec::from_slice(&[0x51])), vec![]);
+    for _ in 0..4 {
+        ctx.build_block_template_row(0..3).validate_and_insert_row().await.assert_valid_utxo_tip();
+    }
+    ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
+    assert_eq!(audit(&ctx, rate, &[], 0).sources, 12);
+
+    for change in [1i64, -1] {
+        let mut block = ctx.build_block_template(7, ctx.simulated_time + 1).block;
+        let expected = rate(block.header.daa_score);
+        let wrong = expected.checked_add_signed(change).unwrap();
+        block.transactions[0].payload[8..16].copy_from_slice(&wrong.to_le_bytes());
+        block.transactions[0].finalize();
+        block.header.hash_merkle_root = calc_hash_merkle_root(block.transactions.iter());
+        block.header.finalize();
+        let result = ctx.consensus.validate_and_insert_block(block.to_immutable()).virtual_state_task.await;
+        assert!(matches!(result, Err(RuleError::WrongSubsidy(e, w)) if (e, w) == (expected, wrong)), "{result:?}");
+    }
 }
