@@ -41,6 +41,7 @@ use std::{
 const FULL_BUDGET: Duration = Duration::from_secs(330 * 60);
 const SEED_BUDGET: Duration = Duration::from_secs(210 * 60);
 const FEE: u64 = 100_000;
+const HISTORICAL_PAYLOAD: &[u8] = b"qaspa archive receipt\x00\xff\x80";
 
 async fn recovery_wallet_phase(node: &Daemon, work: &Path, phase: &'static str, extra: Vec<String>) -> serde_json::Value {
     use kaspa_wrpc_server::address::WrpcNetAddress;
@@ -170,14 +171,14 @@ async fn muhash_pruning_readback(node: &Daemon, profile: PqProfile, expected_poi
     .expect("reopened receiver state readback failed")
 }
 
-struct EmptySelector;
+struct FixedSelector(Vec<Transaction>);
 
-impl TemplateTransactionSelector for EmptySelector {
+impl TemplateTransactionSelector for FixedSelector {
     fn select_transactions(&mut self) -> Vec<Transaction> {
-        vec![]
+        std::mem::take(&mut self.0)
     }
     fn reject_selection(&mut self, _: Hash) {
-        panic!("empty selector cannot contain a rejected transaction");
+        panic!("recovery prefix contains a rejected transaction");
     }
     fn is_successful(&self) -> bool {
         true
@@ -187,6 +188,10 @@ impl TemplateTransactionSelector for EmptySelector {
 struct Seed {
     sink: Hash,
     old_block: Hash,
+    historical_payment_block: Hash,
+    historical_payment_id: Hash,
+    historical_payment_coinbase_id: Hash,
+    historical_payment_accepting_block: Hash,
     reward: RpcUtxosByAddressesEntry,
     blocks: u64,
     elapsed: Duration,
@@ -239,6 +244,17 @@ async fn seed(
         assert!(last_timestamp <= kaspa_core::time::unix_now(), "fixture needs enough real time since the immutable genesis");
         let owner_script = pay_to_address_script(&owner).unwrap();
         let filler_script = pay_to_address_script(&filler).unwrap();
+        // A separate early reward funds the ordinary archival test payment;
+        // do not spend or replace the original recovery owner's reward.
+        let history_key = PaymentKey::generate().unwrap();
+        let history_owner = address(profile, &history_key);
+        let history_script = pay_to_address_script(&history_owner).unwrap();
+        let history_signer = PqPaymentSigner::new(params.pq_chain_id.unwrap(), vec![history_key]).unwrap();
+        let history_payment_height = 4 + params.coinbase_maturity() + 2;
+        assert!(history_payment_height < blocks);
+        let mut history_funding: Option<(TransactionOutpoint, UtxoEntry)> = None;
+        let mut historical_payment = None;
+        let mut historical_payment_accepting_block = None;
         // Unguarded sessions hold no pruning lock across this long prefix.
         // Each ordinary builder/validator takes its own required locks.
         let source = source.consensus().unguarded_session_blocking();
@@ -249,14 +265,46 @@ async fn seed(
         let mut sink = params.genesis.hash;
         for height in 1..=blocks {
             assert!(started.elapsed() < budget, "valid prefix exceeded its declared budget at block {height}");
-            let payout = if height == 1 { owner_script.clone() } else { filler_script.clone() };
+            let payout = match height {
+                1 => owner_script.clone(),
+                3 => history_script.clone(),
+                _ => filler_script.clone(),
+            };
+            let selected = if height == history_payment_height {
+                let (outpoint, entry) = history_funding.take().unwrap();
+                let tx = Transaction::new(
+                    0,
+                    vec![TransactionInput::new(outpoint, vec![], 0, 1)],
+                    vec![TransactionOutput::new(entry.amount - FEE, filler_script.clone())],
+                    0,
+                    SUBNETWORK_ID_NATIVE,
+                    0,
+                    HISTORICAL_PAYLOAD.to_vec(),
+                );
+                let storage = MassCalculator::new_with_consensus_params(&params)
+                    .calc_contextual_masses(&PopulatedTransaction::new(&tx, vec![entry.clone()]))
+                    .unwrap();
+                tx.set_mass(storage.storage_mass);
+                let signed = history_signer
+                    .try_sign(SignableTransaction::with_entries(tx, vec![entry]), std::slice::from_ref(&history_owner))
+                    .unwrap();
+                vec![signed.tx]
+            } else {
+                vec![]
+            };
+            let selected_id = selected.first().map(Transaction::id);
             let mut block = source
-                .build_block_template(MinerData::new(payout, vec![]), Box::new(EmptySelector), TemplateBuildMode::Standard)
+                .build_block_template(MinerData::new(payout, vec![]), Box::new(FixedSelector(selected)), TemplateBuildMode::Standard)
                 .unwrap()
                 .block;
             assert_eq!(block.header.blue_score, height);
             assert_eq!(block.header.direct_parents(), &[sink]);
-            assert_eq!(block.transactions.len(), 1, "the recovery prefix must contain only coinbase transactions");
+            assert_eq!(block.transactions.len(), if selected_id.is_some() { 2 } else { 1 });
+            if let Some(id) = selected_id {
+                let payment = block.transactions.iter().find(|tx| tx.id() == id).unwrap();
+                assert!(!payment.is_coinbase());
+                assert_eq!(payment.payload, HISTORICAL_PAYLOAD);
+            }
             assert!(block.transactions[0].is_coinbase());
             block.header.timestamp = params.genesis.timestamp + height * params.target_time_per_block();
             solve(&mut block.header);
@@ -267,12 +315,29 @@ async fn seed(
                 assert_eq!(block.transactions[0].outputs[0].script_public_key, owner_script);
                 TransactionOutpoint::new(block.transactions[0].id(), 0)
             });
+            if let Some(id) = selected_id {
+                historical_payment = Some((sink, id, block.transactions[0].id()));
+            }
+            if height == history_payment_height + 1 {
+                historical_payment_accepting_block = Some(sink);
+            }
+            let history_outpoint = (height == 4).then(|| {
+                assert_eq!(block.transactions[0].outputs.len(), 1);
+                assert_eq!(block.transactions[0].outputs[0].script_public_key, history_script);
+                TransactionOutpoint::new(block.transactions[0].id(), 0)
+            });
             let block = block.to_immutable();
             let source_validation = source.validate_and_insert_block(block.clone()).virtual_state_task;
             let archive_validation = archive.validate_and_insert_block(block).virtual_state_task;
             let (left, right) = futures::executor::block_on(async { futures::join!(source_validation, archive_validation) });
             assert_eq!(left.unwrap(), BlockStatus::StatusUTXOValid);
             assert_eq!(right.unwrap(), BlockStatus::StatusUTXOValid);
+            if let Some(outpoint) = history_outpoint {
+                let entry = source.get_virtual_utxos(None, 10, false).into_iter().find(|(key, _)| *key == outpoint).unwrap().1;
+                assert!(entry.is_coinbase);
+                assert_eq!(entry.script_public_key, history_script);
+                history_funding = Some((outpoint, entry));
+            }
             if let Some(outpoint) = outpoint {
                 let entry = source.get_virtual_utxos(None, 10, false).into_iter().find(|(key, _)| *key == outpoint).unwrap().1;
                 assert!(entry.is_coinbase);
@@ -292,7 +357,18 @@ async fn seed(
                 );
             }
         }
-        Seed { sink, old_block: old_block.unwrap(), reward: reward.unwrap(), blocks, elapsed: started.elapsed() }
+        let (historical_payment_block, historical_payment_id, historical_payment_coinbase_id) = historical_payment.unwrap();
+        Seed {
+            sink,
+            old_block: old_block.unwrap(),
+            historical_payment_block,
+            historical_payment_id,
+            historical_payment_coinbase_id,
+            historical_payment_accepting_block: historical_payment_accepting_block.unwrap(),
+            reward: reward.unwrap(),
+            blocks,
+            elapsed: started.elapsed(),
+        }
     })
     .await
     .expect("valid-prefix worker failed")
@@ -310,6 +386,28 @@ where
     })
     .await
     .unwrap_or_else(|_| panic!("{label}"));
+}
+
+async fn assert_archived_payment(client: &GrpcClient, result: &Seed) {
+    let block = client.get_block(result.historical_payment_block, true).await.unwrap();
+    let payment = block
+        .transactions
+        .into_iter()
+        .map(|rpc| Transaction::try_from(rpc).unwrap())
+        .find(|tx| tx.id() == result.historical_payment_id)
+        .unwrap();
+    assert!(!payment.is_coinbase());
+    assert_eq!(payment.payload, HISTORICAL_PAYLOAD);
+    let history = client.get_virtual_chain_from_block(result.historical_payment_block, true, None).await.unwrap();
+    assert!(history.removed_chain_block_hashes.is_empty());
+    let accepted = history
+        .accepted_transaction_ids
+        .iter()
+        .find(|accepted| accepted.accepting_block_hash == result.historical_payment_accepting_block)
+        .expect("historical payment accepting block is missing");
+    assert_eq!(accepted.accepted_transaction_ids.len(), 2);
+    assert!(accepted.accepted_transaction_ids.contains(&result.historical_payment_coinbase_id));
+    assert!(accepted.accepted_transaction_ids.contains(&result.historical_payment_id));
 }
 
 async fn identity(client: &GrpcClient, params: &Params) {
@@ -367,9 +465,9 @@ async fn history_is_pruned(node: &Daemon, client: &GrpcClient, old_block: Hash) 
     body_unavailable && client.get_virtual_chain_from_block(old_block, true, None).await.is_err()
 }
 
-/// Exercise every RPC page on the controlled, linear, coinbase-only prefix.
+/// Exercise every RPC page on the controlled linear prefix, including its single ordinary payment.
 /// The absent old cursor must never be re-labelled a complete retained range.
-async fn resume_history(client: &GrpcClient, start: Hash, sink: Hash, stage: &str) {
+async fn resume_history(client: &GrpcClient, start: Hash, sink: Hash, stage: &str, seed: &Seed) {
     let start_score = client.get_block(start, false).await.unwrap().header.blue_score;
     let sink_score = client.get_block(sink, false).await.unwrap().header.blue_score;
     let expected_count = sink_score.checked_sub(start_score).expect("cursor is beyond the frozen tip");
@@ -386,9 +484,17 @@ async fn resume_history(client: &GrpcClient, start: Hash, sink: Hash, stage: &st
         for (hash, acceptance) in page.added_chain_block_hashes.iter().zip(&page.accepted_transaction_ids) {
             assert!(seen.insert(*hash), "history replayed chain block {hash}");
             assert_eq!(*hash, acceptance.accepting_block_hash);
-            // Each block accepts its sole parent's sole coinbase in this
-            // strictly linear prefix. Empty acceptance must fail qualification.
-            assert_eq!(acceptance.accepted_transaction_ids.len(), 1, "incorrect coinbase acceptance at {hash}");
+            // Only the direct successor of the historical payment block accepts
+            // both its coinbase and the signed payment. Every other block in this
+            // linear prefix must still accept exactly one coinbase and not replay the payment.
+            if *hash == seed.historical_payment_accepting_block {
+                assert_eq!(acceptance.accepted_transaction_ids.len(), 2, "incorrect payment acceptance at {hash}");
+                assert!(acceptance.accepted_transaction_ids.contains(&seed.historical_payment_coinbase_id));
+                assert!(acceptance.accepted_transaction_ids.contains(&seed.historical_payment_id));
+            } else {
+                assert_eq!(acceptance.accepted_transaction_ids.len(), 1, "incorrect coinbase acceptance at {hash}");
+                assert!(!acceptance.accepted_transaction_ids.contains(&seed.historical_payment_id), "payment replay at {hash}");
+            }
         }
         let next = *page.added_chain_block_hashes.last().unwrap();
         assert_ne!(next, cursor);
@@ -457,7 +563,8 @@ async fn run_calibration(profile: PqProfile) {
         identity(rpc, &params).await;
         checkpoint(rpc, result.sink, &owner, &result.reward, Duration::from_secs(60)).await;
     }
-    resume_history(&archive_rpc, result.old_block, result.sink, "calibration-prefix").await;
+    assert_archived_payment(&archive_rpc, &result).await;
+    resume_history(&archive_rpc, result.old_block, result.sink, "calibration-prefix", &result).await;
     let label = match profile {
         PqProfile::Devnet1 => "PQ_RECOVERY_CALIBRATION",
         PqProfile::Testnet2 => unreachable!("historical full-depth qualification uses only the controlled elapsed epochs"),
@@ -542,8 +649,11 @@ async fn run_full_depth(profile: PqProfile) {
     // Its catch-up has a separate bound inside the shared overall scenario budget.
     eventually(
         Duration::from_secs(60 * 60),
-        || history_is_pruned(&source, &source_rpc, result.old_block),
-        "the real full-depth source never pruned the known historical body/cursor",
+        || async {
+            history_is_pruned(&source, &source_rpc, result.old_block).await
+                && history_is_pruned(&source, &source_rpc, result.historical_payment_block).await
+        },
+        "the real full-depth source never pruned both known historical bodies/cursors",
     )
     .await;
     let view = source_rpc.get_block_dag_info().await.unwrap();
@@ -573,7 +683,25 @@ async fn run_full_depth(profile: PqProfile) {
         result.reward.utxo_entry.block_daa_score,
         result.elapsed.as_millis()
     );
-    resume_history(&archive_rpc, result.old_block, result.sink, "archive").await;
+    assert_archived_payment(&archive_rpc, &result).await;
+    resume_history(&archive_rpc, result.old_block, result.sink, "archive", &result).await;
+
+    // Reopen the actual retained archive, not a fresh or reconstructed short-depth fixture.
+    let archive_directory = archive.args.read().appdir.clone();
+    archive_rpc.disconnect().await.unwrap();
+    drop(archive_rpc);
+    archive = archive.reopen(64);
+    assert_eq!(archive.args.read().appdir, archive_directory);
+    let archive_rpc = archive.start().await;
+    identity(&archive_rpc, &params).await;
+    checkpoint(&archive_rpc, result.sink, &owner, &result.reward, Duration::from_secs(60)).await;
+    assert_archived_payment(&archive_rpc, &result).await;
+    eprintln!(
+        "PQ_HISTORICAL_PAYLOAD_ARCHIVE_REOPEN PASS: block={} txid={} bytes={}; pruned source, retained archive, persisted reopen",
+        result.historical_payment_block,
+        result.historical_payment_id,
+        HISTORICAL_PAYLOAD.len()
+    );
 
     let mut recovered = Daemon::new_random_with_args(args(profile, false), 64);
     let directory = recovered.args.read().appdir.clone();
@@ -589,12 +717,13 @@ async fn run_full_depth(profile: PqProfile) {
     // Its deadline is still bounded by the remaining FULL_BUDGET.
     checkpoint(&recovered_rpc, result.sink, &owner, &result.reward, Duration::from_secs(120 * 60)).await;
     assert!(history_is_pruned(&recovered, &recovered_rpc, result.old_block).await);
+    assert!(history_is_pruned(&recovered, &recovered_rpc, result.historical_payment_block).await);
     assert_eq!(recovered_rpc.get_block_dag_info().await.unwrap().pruning_point_hash, pruning_point);
     eprintln!(
         "PQ_RECOVERY_IBD PASS: sink={} pruning_point={pruning_point} reward_txid={}",
         result.sink, result.reward.outpoint.transaction_id
     );
-    resume_history(&recovered_rpc, pruning_point, result.sink, "recovered").await;
+    resume_history(&recovered_rpc, pruning_point, result.sink, "recovered", &result).await;
     recovered_rpc.disconnect().await.unwrap();
     drop(recovered_rpc);
     recovered = recovered.reopen(64);
@@ -604,7 +733,7 @@ async fn run_full_depth(profile: PqProfile) {
     assert!(recovered_rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
     checkpoint(&recovered_rpc, result.sink, &owner, &result.reward, Duration::from_secs(60)).await;
     assert!(history_is_pruned(&recovered, &recovered_rpc, result.old_block).await);
-    resume_history(&recovered_rpc, pruning_point, result.sink, "reopened").await;
+    resume_history(&recovered_rpc, pruning_point, result.sink, "reopened", &result).await;
     eprintln!(
         "PQ_RECOVERY_REOPEN PASS: sink={} pruning_point={pruning_point} reward_txid={}",
         result.sink, result.reward.outpoint.transaction_id

@@ -502,6 +502,10 @@ func (c *Client) GetVerifiedVirtualDAAScore(ctx context.Context, network, genesi
 	return verifiedNodeDAA(info, resp.GetGetServerInfoResponse(), network, genesis)
 }
 
+// PqAdmissionContract is the node admission contract this API release serves (2: bounded signed native payload). A node
+// on another contract, older or newer, is another network for this release.
+const PqAdmissionContract = 2
+
 func serverInfoRequest() *protowire.KaspadMessage {
 	return &protowire.KaspadMessage{Payload: &protowire.KaspadMessage_GetServerInfoRequest{
 		GetServerInfoRequest: &protowire.GetServerInfoRequestMessage{},
@@ -521,7 +525,7 @@ func verifiedNodeDAA(info *protowire.GetBlockDagInfoResponseMessage, server *pro
 		server.PqPaymentVersion == nil {
 		return 0, fmt.Errorf("node reports no PQ chain identity")
 	}
-	if !strings.EqualFold(*server.GenesisHash, genesis) || *server.PqPaymentVersion != 1 {
+	if !strings.EqualFold(*server.GenesisHash, genesis) || *server.PqPaymentVersion != PqAdmissionContract {
 		return 0, fmt.Errorf("node genesis identity mismatch")
 	}
 	return info.VirtualDaaScore, nil

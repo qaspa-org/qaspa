@@ -146,7 +146,8 @@ class LiveTest(PreflightFixture):
         """The node's reported PQ identity proves the chain, so a node that pruned the Genesis block passes (#131); no
         Genesis block is fetched. Another chain id, Genesis or contract, or no identity at all, is refused."""
         profile = self.manifest["profile"]
-        server = {"pqChainId": profile["chain_id"], "genesisHash": GENESIS, "pqPaymentVersion": 1}
+        self.assertEqual(profile["admission_contract"], 2)
+        server = {"pqChainId": profile["chain_id"], "genesisHash": GENESIS, "pqPaymentVersion": 2}
         dag = {"networkName": "kaspa-devnet"}
         self.assertEqual(preflight.check_node_identity(self.manifest, dag, server), "kaspa-devnet")
         self.assertEqual(preflight.check_node_identity(self.manifest, dag, {**server, "genesisHash": GENESIS.upper()}),
@@ -154,7 +155,8 @@ class LiveTest(PreflightFixture):
         refused = [
             (dag, {**server, "pqChainId": "ab" * 32}),
             (dag, {**server, "genesisHash": "cd" * 32}),
-            (dag, {**server, "pqPaymentVersion": 2}),
+            (dag, {**server, "pqPaymentVersion": 1}),
+            (dag, {**server, "pqPaymentVersion": 3}),
             (dag, {k: v for k, v in server.items() if k != "pqChainId"}),
             (dag, {"genesisHash": GENESIS}),  # a legacy node: no PQ identity
             (dag, {"error": {"message": "x"}}),

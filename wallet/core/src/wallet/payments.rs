@@ -1442,11 +1442,18 @@ mod tests {
             mldsa_master_activation_daa: None,
             pq_chain_id: Some(kaspa_hashes::Hash::from_bytes(chain_id().unwrap())),
             genesis_hash: Some(params.genesis.hash),
-            pq_payment_version: Some(1),
+            pq_payment_version: Some(kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION),
         }
     }
 
     // ~~~ wrong-network refusal (Testnet consumer contract): every binding comes from the one profile lookup
+
+    #[test]
+    fn a_node_with_the_old_empty_payload_contract_is_refused() {
+        let mut info = valid_pq_server_info();
+        info.pq_payment_version = Some(1);
+        assert!(verify_pq_server_info(&info, PqProfile::Devnet1).is_err());
+    }
 
     /// The profile's identity is the only one accepted: a node of any other existing network (ordinary devnet with
     /// its own genesis and no PQ chain ID, simnet, testnet, mainnet), or one that claims the profile's chain ID and

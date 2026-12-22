@@ -43,6 +43,15 @@ on:
       - 'wallet/e2e/**'
       - 'cli/src/modules/mod.rs'
       - 'cli/src/modules/pq.rs'
+      - 'wallet/core/tests/pq_payment.rs'
+      - 'wallet/keys/src/pq_payment_derivation.rs'
+      - 'wallet/keys/src/pq_payment_derivation/**'
+      - 'testing/fixtures/pq_root_wallet_v1.*'
+      - 'cli/src/main.rs'
+      - 'consensus/core/src/config/**'
+      - 'crypto/addresses/**'
+      - 'kaspad/src/profile_report.rs'
+      - 'kaspad/src/profile_report/**'
       - 'cli/src/main.rs'
   pull_request:
     paths:
@@ -72,6 +81,21 @@ on:
       - 'testing/fixtures/**'
       - '.github/workflows/mining-network.yml'
       - '.github/workflows/cancel-stale-workflow-runs.yml'
+      # Wallet H4 consumes an H3 producer from this same checked-out revision.
+      - '.github/workflows/wallet-stage-b.yml'
+      - 'wallet/core/src/**'
+      - 'wallet/e2e/**'
+      - 'cli/src/modules/mod.rs'
+      - 'cli/src/modules/pq.rs'
+      - 'wallet/core/tests/pq_payment.rs'
+      - 'wallet/keys/src/pq_payment_derivation.rs'
+      - 'wallet/keys/src/pq_payment_derivation/**'
+      - 'testing/fixtures/pq_root_wallet_v1.*'
+      - 'cli/src/main.rs'
+      - 'consensus/core/src/config/**'
+      - 'crypto/addresses/**'
+      - 'kaspad/src/profile_report.rs'
+      - 'kaspad/src/profile_report/**'
       - 'AGENTS.md'
       - 'wallet/e2e/cli_session.py'
       - 'README.md'
@@ -253,7 +277,7 @@ jobs:
         run: |
           set -o pipefail
           cargo test --release --locked -p kaspad --lib profile::tests -- --nocapture 2>&1 | tee mining-network-logs/profile-directory.log
-          grep -F 'test result: ok. 6 passed; 0 failed; 0 ignored;' mining-network-logs/profile-directory.log
+          grep -F 'test result: ok. 7 passed; 0 failed; 0 ignored;' mining-network-logs/profile-directory.log
           cargo test --release --locked -p kaspad --lib pq_ -- --nocapture 2>&1 | tee mining-network-logs/profile-startup.log
           grep -F 'test result: ok. 11 passed; 0 failed; 0 ignored;' mining-network-logs/profile-startup.log
           cargo test --release --locked -p kaspad --lib --features devnet-prealloc args::pq_network_tests::pq_profile_rejects_preallocated_utxos -- --exact --nocapture 2>&1 | tee mining-network-logs/profile-prealloc.log

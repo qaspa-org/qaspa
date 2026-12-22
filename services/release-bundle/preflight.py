@@ -239,9 +239,9 @@ def check_node_identity(manifest, dag, server):
     if server.get("error") or not all(server.get(k) for k in ("pqChainId", "genesisHash", "pqPaymentVersion")):
         raise Failed("3: node reports no PQ chain identity")
     theirs = (str(server["pqChainId"]).lower(), str(server["genesisHash"]).lower(), int(server["pqPaymentVersion"]))
-    if theirs != (profile["chain_id"], profile["genesis_hash"], 1):
+    if theirs != (profile["chain_id"], profile["genesis_hash"], profile["admission_contract"]):
         raise Failed(f"3: node serves chain {theirs[0]} Genesis {theirs[1]} contract {theirs[2]}, not the bundle chain "
-                     f"{profile['chain_id']} Genesis {profile['genesis_hash']} contract 1")
+                     f"{profile['chain_id']} Genesis {profile['genesis_hash']} contract {profile['admission_contract']}")
     if dag.get("error") or not dag.get("networkName"):
         raise Failed("3: node did not report its network")
     return dag["networkName"]

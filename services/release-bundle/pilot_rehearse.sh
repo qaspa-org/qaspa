@@ -13,7 +13,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 runbook=$here/RUNBOOK.md
 unset PYTHONOPTIMIZE
 : "${NEW_BUNDLE_TAR:?}" "${NEW_COMMIT:?}" "${NEW_SEAL:?}" "${PILOT_SOURCE_REPO:?}"
-[ "$NEW_COMMIT" != "${QASPA_EXPECT_COMMIT:?}" ] || { echo "A and B must be different source revisions" >&2; exit 1; }
+# PILOT_FRESH_ONLY=1: A is B itself, a fresh pilot of one consistent release; the A-to-B update is not run (its
+# predecessor serves another admission contract, whose node directories this release refuses by design)
+[ -n "${PILOT_FRESH_ONLY:-}" ] || [ "$NEW_COMMIT" != "${QASPA_EXPECT_COMMIT:?}" ] \
+    || { echo "A and B must be different source revisions" >&2; exit 1; }
 export PILOT_BINARY_DIR=$QASPA_HOME/node-bin/${QASPA_EXPECT_COMMIT:?}
 NODE_BIN=$PILOT_BINARY_DIR   # where the PILOT.md node-bin step places this release
 : "${QASPA_HOME:?}" "${EVIDENCE_DIR:?}" "${QASPA_DATABASE_URL:?}"
@@ -173,7 +176,8 @@ test "$(cat "$here/../../source.txt")" = "$NEW_COMMIT"  # harness B was independ
 python3 - "$QASPA_HOME/bundle/release-manifest.json" "$here/../../release-manifest.json" <<'PY_IDENTITY'
 import json, sys
 old, new = (json.load(open(path)) for path in sys.argv[1:])
-assert old["source"]["commit"] != new["source"]["commit"]
+import os
+assert old["source"]["commit"] != new["source"]["commit"] or os.environ.get("PILOT_FRESH_ONLY")   # fresh: A is B
 assert (old["profile"]["genesis_hash"], old["profile"]["chain_id"]) == (new["profile"]["genesis_hash"], new["profile"]["chain_id"])
 # same schema: every db_schema field A declares is B's too; B may add fields A predates (supported_from, migration
 # metadata of upgrade plan 3.2) without changing the schema
@@ -268,6 +272,7 @@ wallet restore-and-pay
 confirm_mined p3
 phase restored-and-paid
 
+if [ -z "${PILOT_FRESH_ONLY:-}" ]; then
 echo "== interrupt once after candidate placement; recover retained A from its real pre-update backup"
 settle
 ORIGINAL_URL=$MAIN_URL
@@ -457,6 +462,11 @@ PY_RECEIPT
 export QASPA_EXPECT_COMMIT=$NEW_COMMIT QASPA_EXPECT_SEAL=$NEW_SEAL QASPA_BUNDLE_TAR=$NEW_BUNDLE_TAR
 echo "== PILOT_INSTALLED_UPDATE_PASS"
 phase update-real-launcher-kept
+else
+    echo "== PILOT_INSTALLED_UPDATE=NOT_RUN (fresh pilot of one release; no predecessor of the same admission contract)"
+    echo "NOT_RUN: installed A-to-B update; the predecessor serves another admission contract" >"$ev/installed-update-not-run.txt"
+    phase update-not-run
+fi
 
 echo "== upgrade check (PILOT.md upgrade-check, literally) with B as its own candidate: read-only, refuses the same schema"
 extract_step upgrade-check "$here/PILOT.md" "$ev/step-upgrade-check.sh"

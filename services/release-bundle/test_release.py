@@ -73,7 +73,7 @@ class Fixture(unittest.TestCase):
         self.compiled_reports = {
             "node_profile": {
                 "schema": "qaspa.pq-effective-profile.v1", "scope": "synthetic verifier fixture",
-                "identity": {"profile_name": genesis["profile"], "chain_id": genesis["chain_id"],
+                "identity": {"profile_name": genesis["profile"], "chain_id": genesis["chain_id"], "admission_contract_version": 2,
                              "genesis": {"hash": genesis["genesis_hash"], "spendable_outputs": 0}},
                 "build_features": {"devnet_prealloc": False, "heap": False,
                                    "semaphore_trace": False, "debug_assertions": False},

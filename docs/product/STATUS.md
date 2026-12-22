@@ -10,6 +10,15 @@
 
 **Authority order:** [Product MVP](QASPA_MVP.md) and [Decision Register](DECISION_REGISTER.md) define accepted scope and decisions; [Launch Readiness Checklist](LAUNCH_READINESS_CHECKLIST.md) rolls up testnet/mainnet evidence; [Research Library](research/README.md) contains non-normative research. A research recommendation never overrides the accepted plan by itself.
 
+**Owner-directed increment, 13 December 2026 — implementation/qualification in progress:**
+signed native payload under existing resource limits and archival retention for
+project launch/reference nodes are selected in the [MVP](QASPA_MVP.md) and
+[Core plan](execution/CORE_FOUNDATION.md#owner-approved-payload-increment--13-december-2026).
+The candidate advertises admission revision 2 while keeping signing format v1,
+Chain ID, genesis and historical valid bytes. The running pilot is not deployed
+or reset by this work. Exact candidate checks and archive rollout/restore
+evidence remain separate from all historical receipts below.
+
 ## 1. Accepted direction — do not reopen without decision-changing evidence
 
 | Area | Current accepted direction | Boundary / not yet approved |

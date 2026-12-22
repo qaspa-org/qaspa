@@ -29,7 +29,7 @@ TARGET, PLATFORM = "x86_64-unknown-linux-gnu", {"os": "linux", "arch": "x86_64"}
 PROFILE_SOURCES = ("testing/fixtures/pq_genesis_reference.py", "consensus/core/src/config/genesis.rs",
                    "consensus/core/src/config/params.rs", "kaspad/src/daemon.rs", "kaspad/src/args.rs")
 FACTORY = "consensus/src/consensus/factory.rs"
-SOURCE_INPUTS = ("Cargo.lock",) + PROFILE_SOURCES + (FACTORY,)
+SOURCE_INPUTS = ("Cargo.lock",) + PROFILE_SOURCES + (FACTORY, "consensus/core/src/constants.rs")   # constants: admission contract
 BINARIES = ("kaspad", "kaspa-cli", "qaspa-operator", "stratum-bridge")
 CARGO = "cargo build --release --locked -p kaspad -p kaspa-cli -p qaspa-operator -p kaspa-stratum-bridge " \
         "--bin kaspad --bin kaspa-cli --bin qaspa-operator --bin stratum-bridge"
@@ -180,6 +180,10 @@ def build(repo, bin_dir, out):
         write_sums(stage / "source-inputs.sha256", repo, SOURCE_INPUTS)
         inputs = read_sums(stage / "source-inputs.sha256")
         db = re.search(r"pub const LATEST_DB_VERSION: u32 = (\d+);", (repo / FACTORY).read_text())
+        # the node admission contract (PR 93): an update to another contract cannot reuse the node's data directory
+        contract = re.search(r"pub const PQ_PAYMENT_CONTRACT_VERSION: u16 = (\d+);",
+                             (repo / "consensus/core/src/constants.rs").read_text())
+        require(contract, "consensus/core/src/constants.rs lacks PQ_PAYMENT_CONTRACT_VERSION")
         require(db, f"LATEST_DB_VERSION not found in {FACTORY}")
         (stage / "artifact-scope.txt").write_text("\n".join(LIMITATIONS) + "\n")
         files = tree_files(stage)
@@ -196,7 +200,8 @@ def build(repo, bin_dir, out):
             "profile": {"name": genesis["profile"], "operator_profile": "pq-devnet", "chain_id": genesis["chain_id"],
                         "genesis_hash": genesis["genesis_hash"], "node_flag": "--pq-devnet",
                         "digest": profile_digest(genesis, inputs)},
-            "node_db_version": int(db[1]), "platform": PLATFORM, "components": components,
+            "node_db_version": int(db[1]), "admission_contract": int(contract[1]), "platform": PLATFORM,
+            "components": components,
             "limitations": list(LIMITATIONS),
         }
         (stage / MANIFEST).write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")

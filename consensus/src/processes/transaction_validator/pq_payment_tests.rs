@@ -64,8 +64,18 @@ fn strict_consensus_shape_limits_are_enforced_before_signatures() {
         (0..7).map(|i| TransactionInput::new(TransactionOutpoint::new(Hash::from_bytes([i; 32]), 0), vec![], u64::MAX, 1)).collect();
     assert_eq!(validator.validate_tx_in_isolation(&tx), Err(TxRuleError::UnsupportedPqShape));
     tx = candidate();
-    tx.payload.push(1);
+    tx.gas = 1;
     assert_eq!(validator.validate_tx_in_isolation(&tx), Err(TxRuleError::UnsupportedPqShape));
+}
+
+#[test]
+fn strict_consensus_payload_does_not_relax_monetary_eligibility() {
+    let validator = validator();
+    let mut tx = candidate();
+    tx.payload = vec![0, 0xff, 0x80, 1];
+    validator.validate_tx_in_isolation(&tx).unwrap();
+    tx.outputs[0].script_public_key = ScriptPublicKey::new(0, vec![0x51].into());
+    assert_eq!(validator.validate_tx_in_isolation(&tx), Err(TxRuleError::UnsupportedPqOutput(0)));
 }
 
 #[test]
