@@ -247,6 +247,7 @@ jobs:
           set -euo pipefail
           bash wallet/e2e/root.sh 2>&1 | tee wallet-evidence/root-e2e.log
           grep -F '== PQ_ROOT_WALLET_PASS:' wallet-evidence/root-e2e.log
+          grep -F '== OLD_READER_ROOT_REFUSAL_PASS:' wallet-evidence/root-e2e.log
       - name: Public candidate actual PoW, 1000-DAA wallet maturity and recovery
         shell: bash
         run: |
@@ -329,6 +330,9 @@ jobs:
             wallet-evidence/source.txt
             wallet-evidence/unit.log
             wallet-evidence/pq-payment.log
+            wallet-evidence/pq-root-reference.log
+            wallet-evidence/root-measurements.jsonl
+            wallet-evidence/root-e2e.log
             wallet-evidence/rehearsal.log
             wallet-evidence/pq-testnet-rehearsal.log
             wallet-evidence/pq-testnet
