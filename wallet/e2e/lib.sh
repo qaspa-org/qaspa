@@ -66,7 +66,8 @@ steps = [[f"network {network}", "Setting network id"], [f"connect {url}", r"Conn
 steps += [[rest[i], rest[i + 1]] for i in range(0, len(rest), 2)]
 json.dump(steps, open(out, "w"))
 PY
-    docker exec "$ctr" python3 /drv/cli_session.py /work/cli/kaspa-cli "/work/$home" "${SESSION_PW:-$PW}" "/work/$name.json" \
+    docker exec -e QASPA_E2E_WORDS_FILE="${SESSION_WORDS_FILE:-}" "$ctr" \
+        python3 /drv/cli_session.py /work/cli/kaspa-cli "/work/$home" "${SESSION_PW:-$PW}" "/work/$name.json" \
         >"$work/$name.out" 2>&1 || { [ -n "${KILLED_SESSION:-}" ] && return 0; cat "$work/$name.out"; fail "session $name"; }
     echo "   session $name ok"
 }

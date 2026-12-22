@@ -131,3 +131,23 @@ class CliSessionLifecycleTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RecoveryWordsTests(unittest.TestCase):
+    """PQ root wallet E2E (plan A9): printed recovery words are kept only in the work file and redacted in transcripts."""
+
+    def test_words_are_captured_to_the_file_and_redacted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            words_file = Path(tmp) / "words.txt"
+            with patch.dict("os.environ", {"QASPA_E2E_WORDS_FILE": str(words_file)}):
+                module = runpy.run_path(str(Path(__file__).resolve().parents[1] / "cli_session.py"), run_name="not_main")
+            words = [f"word{chr(97 + i % 26)}" for i in range(24)]
+            text = "pq root create\nwrite these 24 words down\n" + "".join(f"  {i + 1:>2}. {w}\n" for i, w in enumerate(words))
+            module["capture_words"](text)
+            self.assertEqual(words_file.read_text().split(), words)
+            redacted = module["redact_words"](text)
+            self.assertEqual(redacted.count("<redacted>"), 24)
+            self.assertTrue(all(f". {w}\n" not in redacted for w in words))
+            words_file.unlink()
+            module["capture_words"]("  1. only\n  2. two\n")
+            self.assertFalse(words_file.exists(), "fewer than 24 words are never captured")

@@ -241,6 +241,12 @@ jobs:
           set -euo pipefail
           wallet/e2e/run.sh 2>&1 | tee wallet-evidence/rehearsal.log
           grep -F '== PASS (transcript ' wallet-evidence/rehearsal.log
+      - name: PQ root wallet E2E (root wallet plan A9, candidate derivation)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash wallet/e2e/root.sh 2>&1 | tee wallet-evidence/root-e2e.log
+          grep -F '== PQ_ROOT_WALLET_PASS:' wallet-evidence/root-e2e.log
       - name: Public candidate actual PoW, 1000-DAA wallet maturity and recovery
         shell: bash
         run: |
