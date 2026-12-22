@@ -7,6 +7,8 @@
 # v1): its words stay in the work directory, never in a transcript or an artifact.
 #
 # Needs: KASPAD_BIN, MINER_BIN (host builds), CLI_LINUX_BIN (linux/amd64 kaspa-cli), OBSERVER_PYTHON, Docker.
+# Optional: QASPA_OLD_CLI_BIN, QASPA_OLD_CLI_SOURCE, QASPA_OLD_CLI_SHA256 (an older linux/amd64 kaspa-cli whose newest
+# readable payload is 3): it must refuse a wallet that holds a root and a backup of it without writing anything (F5).
 set -euo pipefail
 unset PYTHONOPTIMIZE
 : "${KASPAD_BIN:?}" "${MINER_BIN:?}" "${CLI_LINUX_BIN:?}" "${OBSERVER_PYTHON:?}"
@@ -156,4 +158,37 @@ dest, change = (json.loads(v) for v in sys.argv[1:])
 assert any(v[0] == 23456789 for v in dest.values()), dest
 assert len(change) >= 2, change
 PY
+if [ -z "${QASPA_OLD_CLI_BIN:-}" ]; then
+    echo "== OLD_READER_ROOT_NOT_RUN: no older CLI was given"
+else
+    echo "== actual older CLI: refuses a wallet with a root, and a backup of it, without writing"
+    : "${QASPA_OLD_CLI_SOURCE:?}" "${QASPA_OLD_CLI_SHA256:?}"
+    [ "$(sha256sum "$QASPA_OLD_CLI_BIN" | cut -d' ' -f1)" = "$QASPA_OLD_CLI_SHA256" ] || fail "the older CLI is not the declared binary"
+    cp "$QASPA_OLD_CLI_BIN" "$work/cli/old-kaspa-cli"
+    mkdir -p "$work/oldreader"
+    file_sha() { sha256sum "$1" | cut -d' ' -f1; }
+    live="$work/alice/.kaspa/alice.wallet"
+    live_sha=$(file_sha "$live"); backup_sha=$(file_sha "$work/offline/alice-root.wallet")
+    # old_refuses <name> <home> <command>: the older CLI answers the command with its payload-version refusal
+    old_refuses() {
+        "$OBSERVER_PYTHON" - "$work/r2b.json" "$work/$1.json" "$3" <<'PY'
+import json, sys
+connect = json.load(open(sys.argv[1]))[:2]   # the same network and node as every other session
+json.dump(connect + [[sys.argv[3], r"expected\s+version\s+at\s+most\s+'3'\s+received\s+'4'"]], open(sys.argv[2], "w"))
+PY
+        docker exec "$ctr" python3 /drv/reader_resources.py /work/cli/old-kaspa-cli "/work/$2" "$PW" "/work/$1.json" \
+            "/work/$1-resources.json" 2 "refusal of a root wallet; no downgrade support" "$QASPA_OLD_CLI_SOURCE" 0 \
+            >"$work/$1.out" 2>&1 || { cat "$work/$1.out"; fail "the older CLI did not refuse: $3"; }
+        echo "   session $1 ok"
+    }
+    old_refuses old1 alice "pq open alice"
+    old_refuses old2 oldreader "pq restore /work/offline/alice-root.wallet"
+    [ "$(file_sha "$live")" = "$live_sha" ] || fail "the older CLI changed the live root wallet"
+    [ "$(file_sha "$work/offline/alice-root.wallet")" = "$backup_sha" ] || fail "the older CLI changed the backup"
+    [ -z "$(find "$work/oldreader" -name '*.wallet' -print)" ] || fail "the refused restore left a wallet file"
+    session r9 alice "$NODE_URL" "pq open alice" "opened alice" "pq keys list" "confirmed; ordinary slots issued 2" \
+        "pq balance" "^balance total="
+    balance_matches_node r9
+    echo "== OLD_READER_ROOT_REFUSAL_PASS: source=$QASPA_OLD_CLI_SOURCE sha256=$QASPA_OLD_CLI_SHA256; live wallet and backup unchanged"
+fi
 echo "== PQ_ROOT_WALLET_PASS: root created and confirmed, rewards to its payout, words-only recovery over 2048 slots with the node's balance, late funds at slots 1024/2047, a pre-funding export restored with the same balance, send-all and send refused before the reuse acknowledgement, payments $P1_ID and $P2_ID with change to recovery slot 1 accepted"
