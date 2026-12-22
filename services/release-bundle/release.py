@@ -360,6 +360,8 @@ def check_compiled_reports(reports, genesis, source_storage=None):
             == (genesis["profile"], genesis["chain_id"], genesis["genesis_hash"]),
             "compiled node profile differs from Genesis/Chain ID")
     require(identity["genesis"]["spendable_outputs"] == 0, "funded genesis is outside this bundle")
+    require(type(identity.get("admission_contract_version")) is int and identity["admission_contract_version"] >= 1,
+            "compiled node profile has no admission contract version")
     require(node["build_features"] == {"devnet_prealloc": False, "heap": False,
                                         "semaphore_trace": False, "debug_assertions": False},
             "compiled executable has unsupported build features")
@@ -482,6 +484,7 @@ def generate(repo, bundle):
         "lockfiles": {p: inputs[p] for p in LOCKFILES},
         "protocol": {k: {"path": p, "sha256": inputs[p]} for k, p in PROTOCOL.items()},
         "profile": {"name": genesis["profile"], "chain_id": genesis["chain_id"], "genesis_hash": genesis["genesis_hash"],
+                    "admission_contract": reports["node_profile"]["identity"]["admission_contract_version"],
                     "node_flag": "--pq-devnet", "data_dir": node_storage["data_directory_name"],
                     "digest": profile_digest(genesis, inputs)},
         "db_schema": schema_from_source(repo, repo / MIGRATIONS),
@@ -554,6 +557,8 @@ def verify(bundle, repo=None, expect_commit=None):
     require(formats == manifest["wallet_formats"] and capacity == manifest["wallet_capacity"]
             and node_storage == manifest["node_storage"], "compiled storage differs from manifest")
     require(profile["data_dir"] == node_storage["data_directory_name"], "profile data directory differs from executable")
+    require(profile.get("admission_contract") == reports["node_profile"]["identity"]["admission_contract_version"],
+            "profile admission contract differs from executable")
     require(all(p in inputs for p in FORMAT_SOURCES), "format source owners incomplete")
     schema = manifest["db_schema"]
     bundled = {f: f"{MIGRATIONS}/{Path(f).name}" for f in files if f.startswith("services/migrations/")}

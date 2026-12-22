@@ -4,8 +4,9 @@
 use kaspa_consensus_core::{
     config::params::{ForkActivation, Params, PqProfile},
     constants::{
-        BLOCK_VERSION, MAX_SOMPI, PQ_PAYMENT_COMMITMENT_SIZE, PQ_PAYMENT_MAX_INPUTS, PQ_PAYMENT_MAX_OUTPUTS,
-        PQ_PAYMENT_SCRIPT_VERSION, PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE, SOMPI_PER_KASPA, TRANSIENT_BYTE_TO_MASS_FACTOR,
+        BLOCK_VERSION, MAX_SOMPI, PQ_PAYMENT_COMMITMENT_SIZE, PQ_PAYMENT_CONTRACT_VERSION, PQ_PAYMENT_MAX_INPUTS,
+        PQ_PAYMENT_MAX_OUTPUTS, PQ_PAYMENT_SCRIPT_VERSION, PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE, SOMPI_PER_KASPA,
+        TRANSIENT_BYTE_TO_MASS_FACTOR,
     },
     hashing::pq_payment::PQ_PAYMENT_MESSAGE_DOMAIN,
 };
@@ -67,6 +68,7 @@ pub fn effective_profile(params: &Params) -> Value {
         "release_class": if profile.is_public() { "public-testnet-candidate" } else { "local-qualification" },
         "network_id": net.to_string(), "p2p_network_name": params.network_name(),
         "chain_id": Hash::from_bytes(chain).to_string(), "address_hrp": params.prefix().to_string(),
+        "admission_contract_version": PQ_PAYMENT_CONTRACT_VERSION,
         "dns_seeders": dns_seeders, "default_p2p_port": params.default_p2p_port(),
         "default_rpc_port": params.default_rpc_port(),
         "genesis": {
@@ -132,7 +134,8 @@ pub fn effective_profile(params: &Params) -> Value {
             "output_commitment_bytes": PQ_PAYMENT_COMMITMENT_SIZE,
             "signature_script_bytes": PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE,
             "max_payment_inputs": PQ_PAYMENT_MAX_INPUTS, "max_payment_outputs": PQ_PAYMENT_MAX_OUTPUTS,
-            "ordinary_payload_bytes": 0, "signing_platform": "linux-x86_64",
+            "ordinary_payload": "opaque signed bytes within the standard transaction mass and fee rules (transient_byte_to_mass_factor)",
+            "signing_platform": "linux-x86_64",
             "source": "consensus/core/src/hashing/pq_payment.rs and crypto/mldsa/src/payment.rs"
         },
         "state_commitment": {

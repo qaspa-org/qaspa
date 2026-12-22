@@ -1226,7 +1226,7 @@ fn status_from(config: &Config, obs: &collect::Observation) -> Value {
             "profile": config.profile,
             "rpc_url": config.rpc_url,
             "appdir": config.appdir,
-            "expected_identity": { "network_id": "devnet", "pq_chain_id": chain_id.to_string(), "genesis_hash": genesis.to_string(), "pq_payment_version": 1 },
+            "expected_identity": { "network_id": "devnet", "pq_chain_id": chain_id.to_string(), "genesis_hash": genesis.to_string(), "pq_payment_version": kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION },
         },
         "config": collect::shown(&obs.config),
         "install": install,

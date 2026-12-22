@@ -481,7 +481,7 @@ mod tests {
                 mldsa_master_activation_daa: None,
                 pq_chain_id: Some(t.chain),
                 genesis_hash: Some(t.genesis),
-                pq_payment_version: Some(1),
+                pq_payment_version: Some(kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION),
             };
             let info = GetInfoResponse {
                 p2p_id: "peer".into(),
@@ -663,7 +663,7 @@ mod tests {
             (
                 {
                     let mut f = Fake::good();
-                    f.server.pq_payment_version = Some(2);
+                    f.server.pq_payment_version = Some(1);
                     f
                 },
                 WrongChain,

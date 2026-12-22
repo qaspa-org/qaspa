@@ -273,27 +273,22 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHECKOUT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          # Sibling mode (PRs, branches): H3 from the exact current head of Mining PR #34.
-          # Combined mode (push or dispatch on master): H3 only from Mining's run on this same checkout; PR heads are never
-          # consulted, and a missing same-checkout H3 fails the gate instead of leaving it green.
-          if [ "$GITHUB_REF" = refs/heads/master ] && { [ "$GITHUB_EVENT_NAME" = push ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; }; then
-            mode=combined
-            export H4_MINING_COMMIT="$(git rev-parse HEAD)"
-            test "$H4_MINING_COMMIT" = "$GITHUB_SHA"
-          else
-            mode=sibling
-          fi
+          # PR, master and manual runs consume H3 from this exact checkout.
+          # A manual Wallet dispatch requires a Mining run for the same SHA;
+          # missing or incompatible retained evidence never qualifies H4.
+          export H4_MINING_COMMIT="$(git rev-parse HEAD)"
+          test "$H4_MINING_COMMIT" = "$CHECKOUT_SHA"
           required_mining_head() {
-            if [ "$mode" = combined ]; then echo "$H4_MINING_COMMIT"; else gh pr view 34 -R "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid; fi
+            git rev-parse HEAD
           }
           mining_head="$(required_mining_head)"
-          if [ "$mode" = combined ]; then producer=(--fixed-head "$mining_head"); else producer=(--pr 34); fi
           # Only a completed, whole-run successful exact-head Mining Network Baseline qualifies; the state is read from
           # the run's status/conclusion until H3_WAIT_DEADLINE, never inferred from a watcher's exit code.
           set +e
-          run="$(python wallet/e2e/h3_producer.py --repo "$GITHUB_REPOSITORY" "${producer[@]}" \
+          run="$(python wallet/e2e/h3_producer.py --repo "$GITHUB_REPOSITORY" --fixed-head "$mining_head" \
             --deadline-epoch "$H3_WAIT_DEADLINE" --status-file wallet-evidence/h4-status.txt)"
           producer_state=$?
           set -e
@@ -305,7 +300,7 @@ jobs:
           if [ -z "$run" ]; then
             wallet/e2e/h4_standin.sh 2>&1 | tee wallet-evidence/h4-rehearsal.log
             grep -F '== STAND-IN PASS' wallet-evidence/h4-rehearsal.log
-            printf 'H4=NOT_RUN (%s mode: no successful or active exact-head Mining Baseline for %s)\n' "$mode" "$mining_head" | tee wallet-evidence/h4-status.txt
+            printf 'H4=NOT_RUN (no successful or active same-checkout Mining Baseline for %s)\n' "$mining_head" | tee wallet-evidence/h4-status.txt
             exit 1
           else
             # The script rechecks actual run provenance and retains only public receipt and closed node data.
@@ -317,7 +312,7 @@ jobs:
             grep -Eq '^[0-9a-f]{64}  h4-supplement-receipt\.json$' wallet-evidence/h4/h4-artifact.sha256
             latest_mining_head="$(required_mining_head)"
             [ "$latest_mining_head" = "$mining_head" ] || { echo "Mining HEAD changed before H4 handoff: $mining_head -> $latest_mining_head"; exit 1; }
-            printf 'H4=PASS (%s mode; Mining run %s; source %s)\n' "$mode" "$run" "$mining_head" | tee wallet-evidence/h4-status.txt
+            printf 'H4=PASS (same checkout; Mining run %s; source %s)\n' "$run" "$mining_head" | tee wallet-evidence/h4-status.txt
           fi
       - name: Preserve qualification output
         if: always()

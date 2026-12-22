@@ -177,6 +177,13 @@ impl SignerT for PqPaymentSigner {
             }
             commitments.push(commitment);
         }
+        let calculator = crate::tx::MassCalculator::new(&self.profile.params());
+        // Qualify the exact full-witness resource shape before signing payload
+        // bytes. These placeholders are overwritten below and never returned.
+        for input in &mut transaction.tx.inputs {
+            input.signature_script = vec![0; kaspa_consensus_core::constants::PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE];
+        }
+        calculator.assess_pq_transaction(&transaction.as_verifiable())?;
         for (index, commitment) in commitments.iter().enumerate() {
             let message = pq_payment_signing_message(&transaction.as_verifiable(), index, self.chain_id)
                 .map_err(|e| Error::Custom(e.to_string()))?;
@@ -186,7 +193,6 @@ impl SignerT for PqPaymentSigner {
                 pq_signature_script(signature.as_bytes(), key.public_key().as_bytes()).map_err(|e| Error::Custom(e.to_string()))?;
         }
         transaction.tx.finalize();
-        let calculator = crate::tx::MassCalculator::new(&self.profile.params());
         let assessment = calculator.assess_pq_transaction(&transaction.as_verifiable())?;
         transaction.tx.set_mass(assessment.contextual_masses.storage_mass);
         transaction.calculated_fee = Some(assessment.fee);

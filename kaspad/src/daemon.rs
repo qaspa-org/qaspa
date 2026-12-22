@@ -959,16 +959,24 @@ mod pq_startup_tests {
         let mut args = Args { pq_devnet: true, appdir: Some(temp.path().to_str().unwrap().into()), ..Default::default() };
         let directory = data_dir(&args);
         fs::create_dir_all(&directory).unwrap();
-        fs::write(directory.join("pq-profile"), b"wrong immutable identity").unwrap();
         fs::write(directory.join("existing-data"), b"preserve me").unwrap();
-        for (yes, reset_db) in [(false, false), (true, false), (false, true), (true, true)] {
-            args.yes = yes;
-            args.reset_db = reset_db;
-            assert!(validate_startup(&args).is_err());
-            assert_eq!(fs::read(directory.join("pq-profile")).unwrap(), b"wrong immutable identity");
-            assert_eq!(fs::read(directory.join("existing-data")).unwrap(), b"preserve me");
-            assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
-            assert!(!directory.parent().unwrap().join(DEFAULT_LOG_DIR).exists());
+        let params = kaspa_consensus_core::config::params::pq_devnet_params();
+        let old_contract = format!(
+            "chain-id={}\ngenesis-hash={}\npayment-version=1\n",
+            kaspa_hashes::Hash::from_bytes(params.pq_chain_id.unwrap()),
+            params.genesis.hash
+        );
+        for marker in ["wrong immutable identity", old_contract.as_str()] {
+            fs::write(directory.join("pq-profile"), marker).unwrap();
+            for (yes, reset_db) in [(false, false), (true, false), (false, true), (true, true)] {
+                args.yes = yes;
+                args.reset_db = reset_db;
+                assert!(validate_startup(&args).is_err());
+                assert_eq!(fs::read(directory.join("pq-profile")).unwrap(), marker.as_bytes());
+                assert_eq!(fs::read(directory.join("existing-data")).unwrap(), b"preserve me");
+                assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+                assert!(!directory.parent().unwrap().join(DEFAULT_LOG_DIR).exists());
+            }
         }
     }
 

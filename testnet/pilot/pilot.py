@@ -32,6 +32,8 @@ NODES = {f"node-{name}": (16610 + i * 10, 16611 + i * 10, 17610 + i * 10)
          for i, name in enumerate("abc")}
 MINERS = tuple(f"miner-{i}" for i in range(1, 4))
 MINER_STATS_PORT = 19090
+# Admission revision; signing format and the immutable devnet identity stay v1.
+PQ_PAYMENT_CONTRACT_VERSION = 2
 
 
 def miner_endpoints(index):
@@ -376,7 +378,7 @@ class Pilot:
             expected = self.identity or {}
             identity_ok = (server.get("genesisHash") == expected.get("genesis_hash")
                            and server.get("pqChainId") == expected.get("chain_id")
-                           and server.get("pqPaymentVersion") == 1)
+                           and server.get("pqPaymentVersion") == PQ_PAYMENT_CONTRACT_VERSION)
             return dict(identity_ok=identity_ok, chain_id=server.get("pqChainId"), genesis_hash=server.get("genesisHash"),
                         synced=bool(info.get("isSynced")), utxo_index=bool(server.get("hasUtxoIndex")),
                         p2p_id=info.get("p2pId"), peer_ids=sorted({p["id"] for p in raw["peers"].get("infos", [])}),

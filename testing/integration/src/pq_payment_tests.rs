@@ -12,7 +12,7 @@ use kaspa_consensus_core::{
     blockstatus::BlockStatus,
     coinbase::MinerData,
     config::params::{Params, PqProfile, pq_devnet_params},
-    constants::PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE,
+    constants::{PQ_PAYMENT_CONTRACT_VERSION, PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE},
     hashing::sighash::pq_payment_signing_message,
     header::Header,
     mass::MassCalculator as NodeMassCalculator,
@@ -390,7 +390,10 @@ async fn qualify_payment_shape_matrix(
     let signing_error = signer
         .try_sign(oversized.clone(), std::slice::from_ref(miner_address))
         .expect_err("the ordinary signer must reject seven inputs");
-    assert!(signing_error.to_string().contains("unsupported PQ payment input/output count"));
+    assert!(
+        signing_error.to_string().contains("unsupported or inconsistent PQ payment resource shape"),
+        "expected signer preflight to reject the seven-input resource shape, got {signing_error}"
+    );
     assert_eq!(canonical_witness.len(), PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE);
     for input in &mut oversized.tx.inputs {
         input.signature_script = canonical_witness.to_vec();
@@ -518,16 +521,30 @@ async fn qualify_payment_shape_matrix(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pq_payment_two_node_relay_and_spend() {
-    let mut qualification = Box::pin(run_core_payment(PqProfile::Devnet1, false));
+    let mut qualification = Box::pin(run_core_payment(PqProfile::Devnet1, false, &[]));
     let completed = tokio::time::timeout(Duration::from_secs(180), qualification.as_mut()).await;
     assert!(completed.is_ok(), "controlled PQ payment scenario timed out");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pq_payment_three_node_relay_and_reopen() {
-    let mut qualification = Box::pin(run_core_payment(PqProfile::Devnet1, true));
+    let mut qualification = Box::pin(run_core_payment(PqProfile::Devnet1, true, &[]));
     let completed = tokio::time::timeout(Duration::from_secs(180), qualification.as_mut()).await;
     assert!(completed.is_ok(), "controlled PQ payment scenario timed out");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pq_payload_three_node_relay_and_reopen() {
+    // Binary application data, including zero and non-UTF8 bytes, must survive
+    // signing, real RPC/P2P relay, mining, accepted state and persisted reopen.
+    let payload = b"Qaspa signed application data\x00\xff";
+    let mut qualification = Box::pin(run_core_payment(PqProfile::Devnet1, true, payload));
+    let completed = tokio::time::timeout(Duration::from_secs(180), qualification.as_mut()).await;
+    assert!(completed.is_ok(), "controlled PQ payload scenario timed out");
+    eprintln!(
+        "PQ_PAYLOAD_RELAY_REOPEN PASS: payload_bytes={} archive_nodes=3; finite fixture, not full-genesis retention",
+        payload.len()
+    );
 }
 
 async fn wait_for_mempool_ids(clients: &[&GrpcClient], expected: &[Hash]) {
@@ -1889,14 +1906,14 @@ async fn pq_pruned_history_preserves_compact_reward() {
     eprintln!("PQ_PRUNED_HISTORY_COMPONENT PASS: old cursor {cursor}, current pruning point {pruning_point}");
 }
 
-async fn run_core_payment(profile: PqProfile, with_observer: bool) {
+async fn run_core_payment(profile: PqProfile, with_observer: bool, payload: &[u8]) {
     kaspa_alloc::init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("warn");
     let params = profile.params();
     eprintln!("PQ_EFFECTIVE_PROFILE {}", profile_evidence::effective_profile(&params));
     assert!(!params.skip_proof_of_work);
     let chain = params.pq_chain_id.expect("PQ qualification profile must identify its signing domain");
-    let args = profile_args(profile);
+    let args = Args { archival: !payload.is_empty(), ..profile_args(profile) };
     // Daemon creates separate TempDirs and ephemeral ports. Missing node setup
     // is an error; this scenario has no executable-absent or ignored fallback.
     let mut node = isolated_daemon(args.clone());
@@ -1907,7 +1924,7 @@ async fn run_core_payment(profile: PqProfile, with_observer: bool) {
         let info = rpc.get_server_info().await.unwrap();
         assert_eq!(info.pq_chain_id, Some(Hash::from_bytes(chain)));
         assert_eq!(info.genesis_hash, Some(params.genesis.hash));
-        assert_eq!(info.pq_payment_version, Some(1));
+        assert_eq!(info.pq_payment_version, Some(PQ_PAYMENT_CONTRACT_VERSION));
         assert!(info.has_utxo_index);
         info.verify_pq_identity(Hash::from_bytes(chain), params.genesis.hash).unwrap();
     }
@@ -2021,7 +2038,8 @@ async fn run_core_payment(profile: PqProfile, with_observer: bool) {
         TransactionOutput::new(payment_value, pay_to_address_script(&recipient_address).unwrap()),
         TransactionOutput::new(total - payment_value - FEE, pay_to_address_script(&miner_address).unwrap()),
     ];
-    let unsigned = unsigned_payment(&funding, outputs.clone(), &params);
+    let mut unsigned = unsigned_payment(&funding, outputs.clone(), &params);
+    unsigned.tx.payload = payload.to_vec();
     // Give rejected variants distinct txIDs; their failure cannot be hidden by
     // duplicate-ID treatment of the later valid candidate.
     let mut wrong_outputs = outputs;
@@ -2057,6 +2075,21 @@ async fn run_core_payment(profile: PqProfile, with_observer: bool) {
     );
 
     let signed = miner_signer.try_sign(unsigned, std::slice::from_ref(&miner_address)).unwrap();
+    assert_eq!(signed.tx.payload, payload);
+    if !payload.is_empty() {
+        // Keep size, fee and prevouts unchanged: the actual node must reject
+        // a changed byte because the original PQ signature no longer matches.
+        let mut changed = signed.tx.clone();
+        changed.payload[0] ^= 1;
+        changed.finalize();
+        assert_ne!(changed.id(), signed.tx.id());
+        let rejection = client.submit_transaction((&changed).into(), false).await.unwrap_err();
+        assert!(
+            rejection.to_string().contains("failed to verify the signature script"),
+            "expected signature rejection for modified payload, got {rejection}"
+        );
+        assert!(peer_client.get_mempool_entry(changed.id(), false, false).await.is_err());
+    }
     // Qualify real node-side rejection separately from the signer unit tests.
     // Distinct output values give every malformed candidate a different txID,
     // so an invalid submission cannot poison the later valid transaction's ID.
@@ -2110,6 +2143,7 @@ async fn run_core_payment(profile: PqProfile, with_observer: bool) {
     mine(&client, &peer_client, &miner_address, None).await;
     let accepted = peer_client.get_block(containing_block, true).await.unwrap();
     let observed = accepted.transactions.into_iter().map(|tx| Transaction::try_from(tx).unwrap()).find(|tx| tx.id() == txid).unwrap();
+    assert_eq!(observed.payload, payload);
     assert_eq!(
         kaspa_consensus_core::hashing::tx::hash(&observed),
         full_hash,
@@ -2170,7 +2204,7 @@ async fn run_core_payment(profile: PqProfile, with_observer: bool) {
         .collect::<Vec<_>>();
     assert_eq!(funding.len(), 6, "six unspent mature real rewards are required");
     let total: u64 = funding.iter().map(|entry| entry.utxo_entry.amount).sum();
-    let maximum = unsigned_payment(
+    let mut maximum = unsigned_payment(
         &funding,
         vec![
             TransactionOutput::new(total / 2, pay_to_address_script(&recipient_address).unwrap()),
@@ -2178,11 +2212,12 @@ async fn run_core_payment(profile: PqProfile, with_observer: bool) {
         ],
         &params,
     );
+    maximum.tx.payload = payload.to_vec();
     let maximum = miner_signer.try_sign(maximum, std::slice::from_ref(&miner_address)).unwrap();
     let resources = MassCalculator::new(&params).assess_pq_transaction(&maximum.as_verifiable()).unwrap();
-    assert_eq!(resources.estimated_serialized_size, 22_940);
-    assert_eq!(resources.non_contextual_masses.compute_mass, 27_876);
-    assert_eq!(resources.non_contextual_masses.transient_mass, 91_760);
+    assert_eq!(resources.estimated_serialized_size, 22_940 + payload.len() as u64);
+    assert_eq!(resources.non_contextual_masses.compute_mass, 27_876 + payload.len() as u64);
+    assert_eq!(resources.non_contextual_masses.transient_mass, 91_760 + 4 * payload.len() as u64);
     assert_eq!(resources.fee, FEE);
     let maximum_id = maximum.tx.id();
     // The N-owned extension reuses the exact Core payment fixture. Join a fresh
@@ -2215,6 +2250,7 @@ async fn run_core_payment(profile: PqProfile, with_observer: bool) {
         )
         .await;
         let entry = rpc.get_mempool_entry(maximum_id, false, false).await.unwrap();
+        assert_eq!(entry.transaction.payload, payload);
         assert_eq!(entry.fee, resources.fee);
         assert_eq!(entry.transaction.mass, resources.contextual_masses.storage_mass);
         assert_eq!(entry.transaction.verbose_data.unwrap().compute_mass, resources.non_contextual_masses.compute_mass);
@@ -2250,6 +2286,16 @@ async fn run_core_payment(profile: PqProfile, with_observer: bool) {
         assert!(info.has_utxo_index);
         assert!(rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
         verify_payment_checkpoint(&rpc, final_sink, &addresses, &expected).await;
+
+        let reopened_block = rpc.get_block(maximum_block, true).await.unwrap();
+        let reopened_payment = reopened_block
+            .transactions
+            .into_iter()
+            .map(|tx| Transaction::try_from(tx).unwrap())
+            .find(|tx| tx.id() == maximum_id)
+            .expect("reopened archive lost the payload payment body");
+        assert_eq!(reopened_payment.payload, payload);
+        assert_eq!(kaspa_consensus_core::hashing::tx::hash(&reopened_payment), kaspa_consensus_core::hashing::tx::hash(&maximum.tx));
 
         // Spend the same accepted recipient output on two isolated branches.
         // Only the winning selected chain may keep a monetary effect after
