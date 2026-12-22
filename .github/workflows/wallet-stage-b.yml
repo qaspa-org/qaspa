@@ -329,6 +329,9 @@ jobs:
             wallet-evidence/source.txt
             wallet-evidence/unit.log
             wallet-evidence/pq-payment.log
+            wallet-evidence/pq-root-reference.log
+            wallet-evidence/root-measurements.jsonl
+            wallet-evidence/root-e2e.log
             wallet-evidence/rehearsal.log
             wallet-evidence/pq-testnet-rehearsal.log
             wallet-evidence/pq-testnet
