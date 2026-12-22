@@ -189,20 +189,21 @@ mod tests {
     /// Plan section 2 steps 3-4, analysis only (reward reconstruction is not
     /// changed). DAA scores follow consensus/src/processes/difficulty.rs:
     /// selected-parent score plus the DAA merge-set size, which includes the
-    /// selected parent. Genesis G has score 0; A and B are parallel children of
-    /// G (score 1 each); D has selected parent A and merges B (score 1 + 2 = 3).
-    /// Pricing each eligible source by its own score pays slots 1, 1, 3 while
-    /// the three sources span slots 1, 2, 3: score 1 repeats and score 2 is
-    /// skipped, so per-score pricing does not telescope to a nominal range.
+    /// selected parent but never genesis. Genesis G has score 0; A and B are
+    /// parallel children of G (score 0 each); D has selected parent A and merges
+    /// B (score 0 + 2 = 2). Pricing each eligible source by its own score pays
+    /// slots 0, 0, 2 while the three sources span slots 0, 1, 2: score 0 repeats
+    /// and score 1 is skipped, so per-score pricing does not telescope to a
+    /// nominal range. virtual_processor/tests/emission.rs measures this on real DAGs.
     #[test]
     fn daa_score_pricing_counterexample() {
         let price = |score: u64, t: u64| slot_subsidy(score, t).unwrap();
-        let fixture = [("A", 1u64), ("B", 1), ("D", 3)];
-        // T = 1 puts the ramp's rising slots at scores 1-3 (underpayment).
-        // T = 1 with an offset of 21 straddles the first reduction (overpayment).
-        for (offset, overpays) in [(0u64, false), (21, true)] {
+        let fixture = [("A", 0u64), ("B", 0), ("D", 2)];
+        // T = 1 puts the ramp's rising slots at scores 0-2 (underpayment).
+        // T = 1 with an offset of 22 straddles the first reduction (overpayment).
+        for (offset, overpays) in [(0u64, false), (22, true)] {
             let paid: u64 = fixture.iter().map(|(_, score)| price(score + offset, 1)).sum();
-            let nominal = range_subsidy(1 + offset, 4 + offset, 1).unwrap();
+            let nominal = range_subsidy(offset, 3 + offset, 1).unwrap();
             assert_ne!(paid, nominal, "offset {offset}");
             assert_eq!(paid > nominal, overpays, "offset {offset}");
         }

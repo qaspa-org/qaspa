@@ -25,6 +25,10 @@ const SECONDS_PER_MONTH: u64 = 2629800;
 pub const SUBSIDY_BY_MONTH_TABLE_SIZE: usize = 426;
 pub type SubsidyByMonthTable = [u64; SUBSIDY_BY_MONTH_TABLE_SIZE];
 
+/// Subsidy by DAA score, for unit tests only
+#[cfg(test)]
+pub(crate) type TestSchedule = fn(u64) -> u64;
+
 #[derive(Clone)]
 pub struct CoinbaseManager {
     coinbase_payload_script_public_key_max_len: u8,
@@ -42,6 +46,11 @@ pub struct CoinbaseManager {
     /// This score is required here long-term (and not only for the actual forking), in
     /// order to correctly determine the subsidy month from the live DAA score of the network   
     crescendo_activation_daa_score: u64,
+
+    /// Replaces the subsidy schedule in unit tests only (see virtual_processor/tests/emission.rs).
+    /// Shared by all clones, so one `set` covers templates, body validation and reward verification.
+    #[cfg(test)]
+    pub(crate) test_subsidy: std::sync::Arc<std::sync::OnceLock<TestSchedule>>,
 }
 
 /// Struct used to streamline payload parsing
@@ -100,6 +109,8 @@ impl CoinbaseManager {
             subsidy_by_month_table_before,
             subsidy_by_month_table_after,
             crescendo_activation_daa_score: bps_history.activation().daa_score(),
+            #[cfg(test)]
+            test_subsidy: Default::default(),
         }
     }
 
@@ -241,6 +252,11 @@ impl CoinbaseManager {
     }
 
     pub fn calc_block_subsidy(&self, daa_score: u64) -> u64 {
+        #[cfg(test)]
+        if let Some(schedule) = self.test_subsidy.get() {
+            return schedule(daa_score);
+        }
+
         if daa_score < self.deflationary_phase_daa_score {
             return self.pre_deflationary_phase_base_subsidy;
         }
