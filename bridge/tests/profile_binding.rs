@@ -5,6 +5,7 @@ use kaspa_addresses::{Address, Prefix, Version};
 use kaspa_consensus_core::{
     block::Block,
     config::params::{PqProfile, SIMNET_PARAMS, pq_devnet_params},
+    constants::PQ_PAYMENT_CONTRACT_VERSION,
 };
 use kaspa_hashes::Hash;
 use kaspa_rpc_core::{RpcBlockColor, RpcTransactionOutpoint, RpcUtxoEntry, api::rpc::RpcApi};
@@ -565,7 +566,10 @@ async fn run_profile_binding() {
     let params = pq_devnet_params();
     assert!(!params.skip_proof_of_work);
     let expected = ExpectedPqIdentity { chain_id: Hash::from_bytes(params.pq_chain_id.unwrap()), genesis_hash: params.genesis.hash };
-    eprintln!("compiled PQ profile: chain_id={}, genesis_hash={}, payment_version=1", expected.chain_id, expected.genesis_hash);
+    eprintln!(
+        "compiled PQ profile: chain_id={}, genesis_hash={}, payment_version={PQ_PAYMENT_CONTRACT_VERSION}",
+        expected.chain_id, expected.genesis_hash
+    );
     let args = Args {
         pq_devnet: true,
         utxoindex: true,

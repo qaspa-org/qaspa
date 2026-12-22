@@ -259,13 +259,15 @@ A restored snapshot can have keys but stale issuance metadata. Retain and scan t
 
 Define what information is needed to rediscover B and A funds, how scans resume, and what happens if a serving node/indexer is pruned, incomplete or unavailable. Balance discovery and full transaction history are separate capabilities.
 
+**Owner direction, 13 December 2026:** the [project-operated history policy](QASPA_MVP.md#project-operated-history-retention--owner-direction-13-december-2026) requires launch/reference/archive nodes to use `--archival` from genesis, at least two independently recoverable full native copies in separate host/storage failure domains, and consistent backups with restore/coverage evidence. The Explorer index is supplementary; source bytes and accepted ordering must be validated under the selected chain/profile. Ordinary users retain pruning. This is accepted operational scope within D10/D13, not qualified deployment, a new D-item or a change to consensus pruning rules.
+
 A checkpoint must bind chain identity and have a documented completeness boundary. A service starting from a recent tip cannot silently claim history from genesis. A restored wallet must not mark a partial scan complete or permanently miss a late invoice payment.
 
 Bind scan/subscription handoff to a stated observation point and reconcile the boundary without missing late outputs. On endpoint change, recheck trusted chain identity and resume/history capability. Funds keys, invoice metadata and outgoing transaction journals have separate coverage: a key-only stale backup can recover owned funds but cannot reconstruct a lost pending intent or prove an unobserved transaction never propagated. Never automatically recreate such sends.
 
 Current unspent discovery also cannot reconstruct already spent invoice receipts or missing business terms. State current-funds, historical-payment and metadata completeness separately. Batch retained independent destinations within declared RPC/memory limits; absence of payment or expiry never makes a possibly disclosed key safe to drop.
 
-**Closure:** Clean rescan against the supported data source, interrupted/restarted scans, reorg reconciliation and an actionable incomplete-history result.
+**Closure:** Clean rescan against the supported data source, interrupted/restarted scans, reorg reconciliation and an actionable incomplete-history result; for project launch history, prove independent native copies and genesis-to-checkpoint restoration/resumption under P2-08/P3-02/P3-07. A partial index cannot close that full-history obligation.
 
 ### D11 — RPC, SDK and service contracts
 
@@ -306,6 +308,8 @@ Keep implementation qualification separate from operational authorization:
 Planning and local development can continue before the launch venue/budget/date is chosen. A missing ASIC result is recorded as missing hardware qualification, not hidden by a software-miner PASS. Test-only parameters never silently become mainnet parameters.
 
 Distinguish disposable local networks and explicitly resettable demonstrations from public monetary history. Once public B funds exist, recovery preserves genesis/identity/old-output rules and history. A software rollback is not a genesis reset; disabling first A must retain all issued keys, pending sends and late-payment monitoring.
+
+The project-operated archive policy is part of the release profile/runbook: name archive/backup owners, independent storage locations, effective archival settings, verified coverage/checkpoint and backup cadence/lag. Public Testnet evidence does not substitute for the actual Mainnet profile's retention/restore receipt. Keep local pilot progress independent of as-yet-unqualified public storage failure domains.
 
 **Closure:** Profile-specific manifest, actual qualification evidence and, for external launch, a reviewable deployment/release decision.
 

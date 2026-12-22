@@ -11,7 +11,7 @@ CHAIN = "d"*64
 
 class FakeNode(messages_pb2_grpc.RPCServicer):
     """A node past its pruning depth: getBlock for Genesis fails, getServerInfo reports the configured identity."""
-    def __init__(self, genesis=GENESIS, network="kaspa-devnet", notification_first=False, identity=True, contract=1):
+    def __init__(self, genesis=GENESIS, network="kaspa-devnet", notification_first=False, identity=True, contract=2):
         self.genesis, self.network = genesis, network
         self.identity, self.contract = identity, contract
         self.notification_first = notification_first
@@ -79,7 +79,7 @@ class VerifiedStreamTest(unittest.IsolatedAsyncioTestCase):
     async def test_wrong_genesis_and_wrong_network_never_subscribe(self):
         """Another Genesis, another network, another payment contract or no PQ identity at all is refused before the
         subscription; the pruned Genesis block is never asked for (#131)."""
-        for node in (FakeNode(genesis="c"*64), FakeNode(network="kaspa-mainnet"), FakeNode(contract=2),
+        for node in (FakeNode(genesis="c"*64), FakeNode(network="kaspa-mainnet"), FakeNode(contract=1), FakeNode(contract=3),
                      FakeNode(identity=False)):
             with self.assertRaises(KaspadCommunicationError):
                 await self.run_node(node)

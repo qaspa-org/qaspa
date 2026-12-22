@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from smoke import Smoke
+from smoke import Smoke, PQ_PAYMENT_CONTRACT_VERSION
 
 
 class SmokeRpcTest(unittest.TestCase):
@@ -33,7 +33,7 @@ class SmokeRpcTest(unittest.TestCase):
             await asyncio.sleep(0)
             bodies = {
                 "getServerInfoRequest": {"genesisHash": "expected-genesis", "pqChainId": "expected-chain",
-                                         "pqPaymentVersion": 1},
+                                         "pqPaymentVersion": PQ_PAYMENT_CONTRACT_VERSION},
                 "getBlockDagInfoRequest": {"virtualDaaScore": "59", "blockCount": "60", "tipHashes": ["z", "a"]},
                 "getUtxosByAddressesRequest": {"entries": [
                     {"outpoint": {"transactionId": endpoint}, "address": "payout-a",
@@ -76,7 +76,7 @@ class SmokeRpcTest(unittest.TestCase):
             finally:
                 cancelled.append(endpoint)
         self.smoke.observer.request = request
-        with self.assertRaisesRegex(RuntimeError, "node-a returned the wrong immutable identity"):
+        with self.assertRaisesRegex(RuntimeError, "node-a returned the wrong identity or admission contract"):
             self.smoke.views(self.status)
         self.assertCountEqual(cancelled, ["node-b", "node-c"])
         self.assert_idle()

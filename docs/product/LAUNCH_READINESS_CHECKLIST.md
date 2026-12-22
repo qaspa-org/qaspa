@@ -88,6 +88,8 @@ The [#90 merge receipt](STATUS.md#testnet-evidence-from-pr-90) covers candidate 
 - [ ] Public-profile peer-address admission explicitly handles loopback, unspecified, private, link-local, documentation, multicast and reserved ranges; private/dev profiles retain only explicitly configured local peers. Test the policy against peer-gossiped addresses and record the source-provenance/trust limitation.
 - [ ] Record block/transaction propagation p50/p95/p99 across multiple operator/network paths and compare the observations with the selected GHOSTDAG delay assumptions; a single LAN test is not a network-wide bound.
 - [ ] Fresh-node IBD, pruning proof/snapshot import, cursor/resume and history-completeness boundaries are qualified.
+- [ ] Project-operated launch/reference/archive nodes enable `--archival` from Testnet genesis; effective configuration and actual genesis-to-checkpoint coverage satisfy the [owner-approved history policy](QASPA_MVP.md#project-operated-history-retention--owner-direction-13-december-2026). Ordinary user nodes may prune.
+- [ ] At least two complete native archive copies have independent host/storage failure domains and consistent restorable backups. The receipt identifies each copy's chain, covered range, common protected checkpoint, backup cadence and lag; an Explorer SQL copy is not a native archive copy.
 - [ ] Wrong-network, stale-template, duplicate submission and incompatible database/profile cases fail closed.
 
 ### Services and operations — G8/G9, P3-01–P3-08
@@ -95,6 +97,7 @@ The [#90 merge receipt](STATUS.md#testnet-evidence-from-pr-90) covers candidate 
 - [ ] Prepare two complete native archives in independent failure domains before genesis. Enable `--archival` from the first block. Record retention, disk growth, consistent backups and restoration on a clean host. Rebuild the index from one surviving archive and verify early payload bytes and accepted history. SQL is a derived copy. Ordinary nodes may prune.
 - [ ] Indexer, PostgreSQL, API, socket and Explorer agree with independently queried node state at one checkpoint.
 - [ ] Reorg, replay, restart, backfill/live cutover and incomplete-history behavior are tested.
+- [ ] Restore the native archive onto separate storage, verify bodies and accepted ordering/effects through the declared checkpoint, then resume and rebuild the required Explorer views. A late/pruned source or missing range cannot pass as genesis-complete; loss of one archive preserves a verified full source.
 - [ ] Clean-machine install, reproducible binaries, checksums, secure RPC/P2P configuration, backups and runbooks exist.
 - [ ] Testnet-only overrides are explicit and cannot be mistaken for production values.
 - [ ] Public testnet documentation states that coins have no production value, how to obtain test funds by mining and ordinary transfers of matured rewards, what is monitored and where to report failures. A public faucet is deferred and is not a launch prerequisite for the initial Testnet.
@@ -167,6 +170,7 @@ All applicable Stage B gates must be Qualified: G0–G5 and G7–G9. G6 remains 
 - [ ] Wallet/Explorer/API distinguish observed confirmations from deterministic finality and show pending/accepted/reversed states honestly.
 - [ ] Rehearse the final independent Mainnet identity with the actual release artifacts. Establish independent native archives from genesis, verify restore and reindex, and repeat the applicable Public Testnet money, bootstrap and recovery checks on the final parameters. No pilot or Testnet keys, databases or balances are imported as a launch allocation.
 - [ ] Release artifacts, genesis manifest, node/miner/bridge versions, source revisions and rollback/incident procedures are reproducible and archived.
+- [ ] Repeat the project-operated archive/independent-copy/backup-restore qualification for the exact Mainnet genesis/profile and deployment. Retain native history from genesis; the Testnet receipt, `--archival` flag or an Explorer index alone does not qualify Mainnet history availability.
 - [ ] Record the owner's Mainnet launch decision against the frozen manifest, review findings, remaining limitations and launch schedule before monetary genesis.
 
 **Planning estimates.** [Root recovery](execution/PQ_ROOT_WALLET_PLAN.md#41-estimates-without-double-counting) is estimated at 1,610–3,260 changed code and test lines. [The proposed monetary implementation](execution/MAINNET_SLOW_START_PLAN.md#5-estimated-handwritten-changes) includes the base curve and optional ramp. The earlier 300–900-line hardening allowance does not estimate that specific design. Avoid summing historical allowances into a launch total. State selection, suite integration, lifetime continuation, any pool, deployment and qualification have separate dependencies.

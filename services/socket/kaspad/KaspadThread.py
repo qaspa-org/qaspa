@@ -32,6 +32,9 @@ def _to_dict(message):
 # The node network name of the pq-devnet-1 pilot (getBlockDagInfo); another profile is passed explicitly.
 DEFAULT_NETWORK = "kaspa-devnet"
 
+# The node admission contract this Socket release serves (2: bounded signed native payload); any other is refused.
+PQ_ADMISSION_CONTRACT = 2
+
 class KaspadCommunicationError(Exception): pass
 
 
@@ -149,7 +152,7 @@ class KaspadThread(object):
             server = await response("getServerInfoResponse")
             if not server.get("pqChainId") or not server.get("genesisHash") or not server.get("pqPaymentVersion"):
                 raise KaspadCommunicationError("node reports no PQ chain identity")
-            if str(server["genesisHash"]).lower() != genesis or int(server["pqPaymentVersion"]) != 1:
+            if str(server["genesisHash"]).lower() != genesis or int(server["pqPaymentVersion"]) != PQ_ADMISSION_CONTRACT:
                 raise KaspadCommunicationError("wrong genesis on block stream")
             await send("getBlockDagInfoRequest")
             if (await response("getBlockDagInfoResponse")).get("networkName") != network:

@@ -100,9 +100,17 @@ The owner (C/N) supplies one versioned Public Testnet profile ([QASPA_MVP.md, "P
 
 1. One Core `Params` value for the Testnet, exported by Core like `pq_devnet_params()`. The Wallet reads these fields from it: `net` (network id), `genesis.hash`, `pq_chain_id` (the immutable chain ID and the PQ signing domain) and `coinbase_maturity()`.
 2. The compact PQ address binding for that network: a `Prefix` and its string form, returned by `Params::prefix()` for the profile, and accepted by the address type together with `Version::PubKeyMLDSAHash`.
-3. The node identity a Testnet node advertises in `GetServerInfo`: `network_id`, `pq_chain_id`, `genesis_hash` and `pq_payment_version = 1`. `GetServerInfoResponse::verify_pq_identity` must accept that profile.
+3. The node identity a Testnet node advertises in `GetServerInfo`: `network_id`, `pq_chain_id`, `genesis_hash` and the shared `PQ_PAYMENT_CONTRACT_VERSION` (admission revision 2 for signed native payloads). `GetServerInfoResponse::verify_pq_identity` must accept that profile. Admission revision 1 nodes are incompatible; the ML-DSA signing format/context, keys and output/witness representation remain version 1.
 4. The node selection and data directory for the profile (today `kaspad --pq-devnet`, data network `qaspa-pq-devnet-1`), and the wallet `network <id>` value that equals the profile's `net`.
 5. For H2/H4 evidence: the profile's chain ID and genesis hex, its coinbase maturity, a payment corpus (`testing/fixtures/pq_payment_v1.*`) for the profile's chain, and an H3 receipt that names the profile.
+
+Admission revision 2 also binds the node's `pq-profile` disk marker. Current binaries
+refuse retained revision 1 node directories without changing them. Matching binaries
+alone do not qualify reuse of an old H3 snapshot or operational pilot database:
+that requires an explicit, tested retained-data upgrade/import, not implemented in
+this increment. Keep historical directories and receipts with their original source;
+qualify the current candidate on separate disposable state. The unchanged wallet
+key and signing formats do not establish node-database compatibility.
 
 **How the Wallet consumes them.** `wallet/core/src/storage/payment_keys.rs` `pq_profile()` is the single lookup. To consume the owner's profile, replace its one line. Every other Wallet binding reads that lookup:
 

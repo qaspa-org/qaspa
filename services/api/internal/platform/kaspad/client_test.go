@@ -22,7 +22,8 @@ func TestVerifiedNodeDAA(t *testing.T) {
 		{"Genesis reported in another case", func(_ *dag, s *srv) { s.GenesisHash = str("AA11") }, true},
 		{"different network at the same score", func(i *dag, _ *srv) { i.NetworkName = "other" }, false},
 		{"different genesis", func(_ *dag, s *srv) { s.GenesisHash = str("bb22") }, false},
-		{"another payment contract", func(_ *dag, s *srv) { s.PqPaymentVersion = ver(2) }, false},
+		{"the old empty-payload contract", func(_ *dag, s *srv) { s.PqPaymentVersion = ver(1) }, false},
+		{"a newer contract", func(_ *dag, s *srv) { s.PqPaymentVersion = ver(3) }, false},
 		{"no chain id", func(_ *dag, s *srv) { s.PqChainId = nil }, false},
 		{"empty chain id", func(_ *dag, s *srv) { s.PqChainId = str("") }, false},
 		{"legacy node without PQ identity", func(_ *dag, s *srv) { *s = srv{} }, false},
@@ -33,7 +34,7 @@ func TestVerifiedNodeDAA(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			info := &dag{NetworkName: network, VirtualDaaScore: 100}
-			server := &srv{PqChainId: str("cc33"), GenesisHash: str(genesis), PqPaymentVersion: ver(1)}
+			server := &srv{PqChainId: str("cc33"), GenesisHash: str(genesis), PqPaymentVersion: ver(PqAdmissionContract)}
 			if tc.mutate == nil {
 				server = nil
 			} else {

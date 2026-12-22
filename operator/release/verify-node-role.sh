@@ -230,6 +230,8 @@ def check(root, commit, operator_profile):
             f"artifact operator profile {profile['operator_profile']!r} is not the expected {operator_profile!r}")
     db = manifest["node_db_version"]
     require(type(db) is int and db > 0, f"invalid node_db_version {db!r}")
+    contract = manifest.get("admission_contract", 1)   # artifacts before the field serve contract 1
+    require(type(contract) is int and contract > 0, f"invalid admission_contract {contract!r}")
     components = {c["name"]: c for c in manifest["components"]}
     require(len(components) == len(manifest["components"])
             and {n: c["kind"] for n, c in components.items()} == COMPONENTS, "component set differs")

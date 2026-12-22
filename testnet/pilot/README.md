@@ -21,6 +21,22 @@ Verify a release bundle through its existing runbook and trusted commit/seal;
 local binary hashes recorded by this launcher establish provenance, not trust.
 Stop the owned processes before replacing or upgrading their binaries.
 
+This candidate advertises **PQ admission revision 2**, which permits signed native
+payloads under the existing resource limits. The Chain ID, genesis, signing format
+v1, keys and directory naming are unchanged. The node's `pq-profile` disk marker now
+requires `payment-version=2`: this binary refuses an existing revision 1 directory
+before any writable open or reset, and old binaries refuse revision 2 directories.
+Preserve old directories and markers unchanged. Revision 1 peers are rejected before
+relay, and this checkout's clients reject revision 1 RPC advertisements.
+
+Use matching node, miner, wallet and launcher binaries/sources for a fresh disposable
+candidate. Coordinated binary replacement alone does not qualify reuse of an existing
+pilot database. A later operational upgrade requires an explicit, tested process to
+retain and upgrade or import that state, including reopen and spend evidence; this
+increment implements no such process. Do not edit or remove a marker to bypass the
+refusal. This source change does not deploy, reset or requalify an existing pilot,
+and old receipts retain their original source and admission revision.
+
 For a source build on the same checkout:
 
 ```bash

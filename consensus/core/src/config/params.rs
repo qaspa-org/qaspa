@@ -5,7 +5,7 @@ pub use super::{
 };
 use crate::{
     BlockLevel, KType,
-    constants::STORAGE_MASS_PARAMETER,
+    constants::{PQ_PAYMENT_CONTRACT_VERSION, STORAGE_MASS_PARAMETER},
     network::{NetworkId, NetworkType},
 };
 use kaspa_addresses::Prefix;
@@ -432,7 +432,9 @@ impl Params {
 
     pub fn network_name(&self) -> String {
         match self.pq_chain_id {
-            Some(id) => format!("qaspa-pq-v1-{}-{}", kaspa_hashes::Hash::from_bytes(id), self.genesis.hash),
+            Some(id) => {
+                format!("qaspa-pq-v{PQ_PAYMENT_CONTRACT_VERSION}-{}-{}", kaspa_hashes::Hash::from_bytes(id), self.genesis.hash)
+            }
             None => self.net.to_prefixed(),
         }
     }
@@ -938,12 +940,13 @@ mod tests {
     fn pq_network_name_binds_chain_id_and_genesis() {
         let params = pq_devnet_params();
         let expected = format!(
-            "qaspa-pq-v1-{}-{}",
+            "qaspa-pq-v2-{}-{}",
             kaspa_hashes::Hash::from_bytes(super::super::genesis::PQ_DEVNET_CHAIN_ID),
             params.genesis.hash
         );
 
         assert_eq!(params.network_name(), expected);
+        assert_ne!(params.network_name(), expected.replacen("qaspa-pq-v2-", "qaspa-pq-v1-", 1));
         assert_eq!(params.prefix(), Prefix::PqDevnet);
         assert_ne!(params.network_name(), DEVNET_PARAMS.network_name());
 

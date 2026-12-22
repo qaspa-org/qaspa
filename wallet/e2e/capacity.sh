@@ -239,9 +239,13 @@ before_sha=$(sha256sum "$work/alice/.kaspa/a.wallet" | cut -d' ' -f1)
 "$OBSERVER_PYTHON" - "$work/before.json" "$work/old-reader.json" "$BOB" "$work/old-open.json" <<'PY'
 import json, sys
 steps = json.load(open(sys.argv[1]))
+# The pinned older CLI expects admission contract 1; this node serves contract 2, so the older CLI must refuse the
+# node explicitly (PRELAUNCH plan, PR 93 step 3) while still reading and exporting the file finitely.
+REFUSES_NODE = "the connected node is not on this wallet's PQ profile"
 for step in steps:
     if step[0] == 'pq keys list': step[1] = 'batch 0'
-steps += [[f'pq send {sys.argv[3]} 11000000 1000000', 'payment records.*new payments'],
+    if step[0] == 'pq balance': step[1] = REFUSES_NODE
+steps += [[f'pq send {sys.argv[3]} 11000000 1000000', 'payment records.*new payments|' + REFUSES_NODE],
           ['pq backup export /work/old-reader-export.wallet', 'sha256 [0-9a-f]{64}']]
 json.dump(steps, open(sys.argv[2], 'w'))
 opening = steps[:3]
@@ -276,14 +280,15 @@ after_sha=$(sha256sum "$work/alice/.kaspa/a.wallet" | cut -d' ' -f1)
 [ "$before_sha" = "$after_sha" ] || fail "older CLI mutated the working wallet on read/refusal/export"
 cp "$work/cli/current-kaspa-cli" "$work/cli/kaspa-cli"
 if [ "$OLD_OPENED" -eq 1 ]; then
-    balance_matches_node old_reader
+    # no balance comparison: the older CLI refused the admission-2 node instead of reading it
+    grep -q "not on this wallet's PQ profile" "$work/old_reader.out" || fail "older CLI did not refuse the admission-2 node"
     originals_match_fixture old_reader
     session old_export_restored old-reader-restored "$NODE_URL" "pq restore /work/old-reader-export.wallet" "restored a" \
         "pq keys list" "^capacity keys=$GROWN_KEYS/[0-9]+ payments=1025/" \
         "pq status $FIRST_ID" "^operation $FIRST_ID accepted" "pq status" "$SYNTHETIC_LAST"
     originals_match_fixture old_export_restored
     [ "$(grab old_export_restored 'full_hash=([0-9a-f]+)')" = "$FIRST_HASH" ] || fail "old/new export changed the real original"
-    echo "== OLD_READER_RECOVERY_PASS: kind=$QASPA_OLD_CLI_KIND source=$QASPA_OLD_CLI_SOURCE sha256=$QASPA_OLD_CLI_SHA256; finite read/export only"
+    echo "== OLD_READER_RECOVERY_PASS: kind=$QASPA_OLD_CLI_KIND source=$QASPA_OLD_CLI_SOURCE sha256=$QASPA_OLD_CLI_SHA256; finite read/export only; the admission-2 node refused"
     cat "$work/old-reader-resources.json"
 else
     session new_reader_after_refusal alice "$NODE_URL" "pq open a" "opened a" \

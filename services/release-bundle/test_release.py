@@ -73,7 +73,7 @@ class Fixture(unittest.TestCase):
         self.compiled_reports = {
             "node_profile": {
                 "schema": "qaspa.pq-effective-profile.v1", "scope": "synthetic verifier fixture",
-                "identity": {"profile_name": genesis["profile"], "chain_id": genesis["chain_id"],
+                "identity": {"profile_name": genesis["profile"], "chain_id": genesis["chain_id"], "admission_contract_version": 2,
                              "genesis": {"hash": genesis["genesis_hash"], "spendable_outputs": 0}},
                 "build_features": {"devnet_prealloc": False, "heap": False,
                                    "semaphore_trace": False, "debug_assertions": False},
@@ -324,7 +324,7 @@ class VerifyTest(Fixture):
         self.rejects("compiled storage report differs from source owners", repo=self.repo)
 
     def test_wallet_reader_covers_writer_and_pq_range(self):
-        self.edit_report("wallet_format", lambda r: r["format"].update(pq_payload_read_min=4))
+        self.edit_report("wallet_format", lambda r: r["format"].update(pq_payload_read_min=r["format"]["payload_write"] + 1))
         self.rejects("compiled wallet reader cannot read its PQ writer")
 
     def test_node_db_and_directory_reports_are_not_interchangeable(self):

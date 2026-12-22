@@ -410,8 +410,7 @@ impl Generator {
                 )
                 || fee_rate.is_some_and(|rate| {
                     !rate.is_finite() || rate < 0.0 || rate > MAX_SOMPI as f64 / MAXIMUM_STANDARD_TRANSACTION_MASS as f64
-                })
-                || final_transaction_payload.as_ref().is_some_and(|payload| !payload.is_empty()))
+                }))
         {
             return Err(Error::Custom("unsupported PQ payment generator settings".into()));
         }
@@ -936,7 +935,13 @@ impl Generator {
 
     /// Check current state and either 1) initiate a new stage or 2) finish stage accumulation processing
     fn finish_relay_stage_processing(&self, context: &mut Context, stage: &mut Stage, mut data: Data) -> Result<(DataKind, Data)> {
-        data.transaction_fees = self.calc_relay_transaction_compute_fees(&data);
+        data.transaction_fees = if self.inner.pq_only && stage.number_of_transactions == 0 {
+            // This is the final sweep, which carries the payload. Intermediate
+            // relay transactions still use their existing payload-free price.
+            self.calc_fees_from_mass(self.calc_relay_transaction_mass(&data) + self.inner.final_transaction_payload_mass)
+        } else {
+            self.calc_relay_transaction_compute_fees(&data)
+        };
         stage.aggregate_fees += data.transaction_fees;
         context.aggregate_fees += data.transaction_fees;
 
@@ -1070,7 +1075,15 @@ impl Generator {
                         pay_to_address_script(&self.inner.change_address).map_err(|e| Error::Custom(e.to_string()))?,
                     ));
                 }
-                let mut candidate = Transaction::new(0, data.inputs.clone(), outputs, 0, SUBNETWORK_ID_NATIVE, 0, vec![]);
+                let mut candidate = Transaction::new(
+                    0,
+                    data.inputs.clone(),
+                    outputs,
+                    0,
+                    SUBNETWORK_ID_NATIVE,
+                    0,
+                    self.inner.final_transaction_payload.clone(),
+                );
                 let assessment = calc.estimate_pq_transaction(&candidate, &data.utxo_entry_references)?;
                 let assessment = match self.adjust_pq_fee(&mut candidate, &data.utxo_entry_references, &mut change_index, assessment) {
                     Ok(assessment) => assessment,
@@ -1656,6 +1669,113 @@ mod pq_generator_tests {
     }
 
     #[test]
+    fn pq_generator_preserves_payload_and_prices_its_actual_mass() {
+        for fee_rate in [None, Some(2.0)] {
+            for fees in [Fees::SenderPays(1_000), Fees::ReceiverPays(1_000)] {
+                let mut candidate = settings(1, 40_000_000);
+                candidate.fee_rate = fee_rate;
+                candidate.final_transaction_priority_fee = fees;
+                candidate.final_transaction_payload = Some((0..=255).collect());
+                let generator = Generator::try_new(candidate, None, None).unwrap();
+                let pending = generator.generate_transaction().unwrap().unwrap();
+                let tx = pending.transaction();
+                let entries = pending.utxo_entries().values().cloned().collect::<Vec<_>>();
+                let assessment = generator.mass_calculator().estimate_pq_transaction(&tx, &entries).unwrap();
+                assert_eq!(tx.payload, (0..=255).collect::<Vec<u8>>());
+                assert_eq!(assessment.non_contextual_masses.transient_mass, 15_940 + 4 * 256);
+                assert_eq!(pending.mass(), assessment.overall_mass());
+                assert_eq!(pending.fees(), assessment.fee);
+                assert_eq!(generator.summary().aggregate_fees, assessment.fee);
+                assert!(assessment.fee >= assessment.minimum_relay_fee + 1_000);
+                if fee_rate.is_some() {
+                    assert!(assessment.fee >= 2 * assessment.overall_mass() + 1_000);
+                }
+                assert!(generator.generate_transaction().unwrap().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn pq_generator_payload_fee_participates_in_input_selection_and_mass_limit() {
+        let mut candidate = settings(2, 99_950_000);
+        candidate.fee_rate = Some(2.0);
+        candidate.final_transaction_payload = Some(vec![0xa5; 8_192]);
+        let generator = Generator::try_new(candidate, None, None).unwrap();
+        let pending = generator.generate_transaction().unwrap().unwrap();
+        assert_eq!(pending.transaction().inputs.len(), 2);
+        assert_eq!(pending.transaction().payload, vec![0xa5; 8_192]);
+        assert!(pending.fees() >= 2 * pending.mass());
+        assert_eq!(generator.summary().number_of_generated_transactions, 1);
+
+        let mut oversized = settings(1, 40_000_000);
+        // Compute-only sizing would permit this, but actual transient mass does not.
+        oversized.final_transaction_payload = Some(vec![0; 25_000]);
+        let generator = Generator::try_new(oversized, None, None).unwrap();
+        assert!(matches!(generator.generate_transaction(), Err(Error::GeneratorTransactionIsTooHeavy)));
+        assert_eq!(generator.summary().number_of_generated_transactions, 0);
+        assert!(generator.generate_transaction().unwrap().is_none());
+    }
+
+    #[test]
+    fn pq_generator_sweep_preserves_payload_and_final_resource_fee() {
+        let sweep_settings = |inputs, fee_rate, payload| {
+            let source = settings(inputs, 1);
+            GeneratorSettings::try_new_with_iterator(
+                source.network_id,
+                source.utxo_iterator,
+                None,
+                source.change_address,
+                1,
+                1,
+                PaymentDestination::Change,
+                fee_rate,
+                Fees::None,
+                Some(payload),
+                None,
+                None,
+            )
+            .unwrap()
+            .with_include_delegation_id(false)
+        };
+        for inputs in [1, 6] {
+            for fee_rate in [None, Some(1.25)] {
+                let payload = (0..=255).collect::<Vec<u8>>();
+                let generator = Generator::try_new(sweep_settings(inputs, fee_rate, payload.clone()), None, None).unwrap();
+                let pending = generator.generate_transaction().unwrap().unwrap();
+                let tx = pending.transaction();
+                let entries = tx
+                    .inputs
+                    .iter()
+                    .map(|input| {
+                        pending
+                            .utxo_entries()
+                            .values()
+                            .find(|entry| input.previous_outpoint == entry.utxo.outpoint.clone().into())
+                            .unwrap()
+                            .clone()
+                    })
+                    .collect::<Vec<_>>();
+                let assessment = generator.mass_calculator().estimate_pq_transaction(&tx, &entries).unwrap();
+                let expected_fee = fee_rate
+                    .map(|rate| (rate * assessment.overall_mass() as f64).ceil() as u64)
+                    .unwrap_or(0)
+                    .max(assessment.minimum_relay_fee);
+                assert_eq!((tx.inputs.len(), tx.outputs.len()), (inputs, 1));
+                assert_eq!(tx.payload, payload);
+                assert_eq!(pending.mass(), assessment.overall_mass());
+                assert_eq!(pending.fees(), expected_fee);
+                assert_eq!(tx.outputs[0].value, inputs as u64 * 100_000_000 - expected_fee);
+                assert_eq!(generator.summary().aggregate_fees, expected_fee);
+                assert_eq!(generator.summary().number_of_generated_transactions, 1);
+                assert!(generator.generate_transaction().unwrap().is_none());
+            }
+        }
+        let generator = Generator::try_new(sweep_settings(1, None, vec![0; 25_000]), None, None).unwrap();
+        assert!(matches!(generator.generate_transaction(), Err(Error::GeneratorTransactionIsTooHeavy)));
+        assert_eq!(generator.summary().number_of_generated_transactions, 0);
+    }
+
+    #[test]
     fn pq_generator_binds_exact_network_and_address_prefixes() {
         use kaspa_consensus_core::config::params::PqProfile;
         for (profile, other) in [(PqProfile::Testnet2, PqProfile::Devnet1), (PqProfile::Devnet1, PqProfile::Testnet2)] {
@@ -1690,9 +1810,6 @@ mod pq_generator_tests {
         assert!(generator.generate_transaction().unwrap().is_none());
         let mut invalid = settings(1, 40_000_000);
         invalid.minimum_signatures = 2;
-        assert!(Generator::try_new(invalid, None, None).is_err());
-        let mut invalid = settings(1, 40_000_000);
-        invalid.final_transaction_payload = Some(vec![1]);
         assert!(Generator::try_new(invalid, None, None).is_err());
         for fee in [Fees::SenderPays(u64::MAX), Fees::ReceiverPays(u64::MAX)] {
             let mut invalid = settings(1, 40_000_000);
@@ -1819,12 +1936,30 @@ mod pq_generator_tests {
         let commitment = payment_commitment(key.public_key().as_bytes()).unwrap();
         let address = Address::new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &commitment);
         let signer: Arc<dyn SignerT> = Arc::new(PqPaymentSigner::new(PQ_DEVNET_CHAIN_ID, vec![key]).unwrap());
-        let generator = Generator::try_new(settings_for_address(address, 1, 40_000_000), Some(signer), None).unwrap();
+        let source = settings_for_address(address.clone(), 1, 40_000_000);
+        let settings = GeneratorSettings::try_new_with_iterator(
+            source.network_id,
+            source.utxo_iterator,
+            None,
+            address.clone(),
+            1,
+            1,
+            PaymentDestination::from(crate::tx::PaymentOutput::new(address, 40_000_000)),
+            Some(1.0),
+            Fees::SenderPays(0),
+            Some(vec![0, 0xff, 0x80, 1]),
+            None,
+            None,
+        )
+        .unwrap()
+        .with_include_delegation_id(false);
+        let generator = Generator::try_new(settings, Some(signer), None).unwrap();
         let pending = generator.generate_transaction().unwrap().unwrap();
 
         pending.try_sign().unwrap();
 
         let signed = pending.transaction();
+        assert_eq!(signed.payload, vec![0, 0xff, 0x80, 1]);
         assert_eq!(signed.inputs.len(), 1);
         assert_eq!(signed.inputs[0].sig_op_count, 1);
         assert_eq!(signed.inputs[0].signature_script.len(), kaspa_consensus_core::constants::PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE);
