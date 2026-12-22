@@ -75,7 +75,7 @@ The encrypted wallet and its export were 225,723 bytes; peak RSS of the whole te
 
 ## Freeze status (F1–F8)
 
-Items of [plan §8.3](../execution/PQ_ROOT_WALLET_PLAN.md#83-decisions-to-freeze-before-the-first-public-root-address), evidence as of 22 December 2026 (master `c9b699f1`). "Ready" means the evidence exists and the freeze decision can be taken; nothing here is frozen by this table.
+Items of [plan §8.3](../execution/PQ_ROOT_WALLET_PLAN.md#83-decisions-to-freeze-before-the-first-public-root-address), evidence as of 22 December 2026 (master `20ba1d02` and the root E2E of this revision). "Ready" means the evidence exists and the freeze decision can be taken; nothing here is frozen by this table.
 
 | Item | Status | Evidence | Still open |
 |---|---|---|---|
@@ -83,12 +83,12 @@ Items of [plan §8.3](../execution/PQ_ROOT_WALLET_PLAN.md#83-decisions-to-freeze
 | F2 — KDF and encoding | Ready | Child seeds equal the independent standard-library reference for both profiles and slots 0, 1, 2, 3, 1024, 2047; contexts and slots separate; refusal before derivation | Decision |
 | F3 — range and slots | Decision needed | The measurements above; restored funds at slots 1024 and 2047 found and matched to the node | Whether 2,048 is enough. One new address per payment change and per receive uses 2,045 ordinary slots in about 205 days at ten a day, about 5.6 years at one a day; afterwards addresses are reused. 8,192 slots were not measured. |
 | F4 — restore and reuse | Partly evidenced | E2E on a real node: words-only recovery, refusal before the acknowledgement, two payments with change to slot 1, late funds, an older export | Reorg after a recovery, refusal of an immature reward after a recovery, UX review |
-| F5 — storage | Partly evidenced | Payload 4 round trips, export, import, rekey and in-place opening of a copy; versions 0–3 stay readable | A dedicated run of the actual older CLI against a file that holds a root |
+| F5 — storage | Ready | Payload 4 round trips, export, import, rekey and in-place opening of a copy; versions 0–3 stay readable. Every consumer takes the versions from `WalletStorage::format`. In the root E2E the actual older CLI (built from `2f46444e`, newest readable payload 3) refuses a root wallet and its backup without writing, and this CLI opens a wallet and a backup written by that older CLI with the same keys and funds | Decision |
 | F6 — operation limit | Open | Journal sizes measured to 2,048 records (about 48 MB) | The continuation at the limit (RQ-15), which a root does not solve |
 | F7 — Mainnet chain and suite | Open | None: this version covers ML-DSA-44 only | Mainnet Chain ID and ML-DSA-87, with their own descriptor and vectors |
 | F8 — platform and packaged tool | Partly evidenced | The wallet format report and the release bundle state the root version and slot count | Root recovery with the CLI installed from a verified release bundle |
 
-F1 and F2 can be decided now. F3 can be decided for Testnet separately from Mainnet, because the ML-DSA-87 descriptor sets its own range. A frozen range is permanent: a later version may add to it, never shrink it.
+F1, F2 and F5 can be decided now. F3 can be decided for Testnet separately from Mainnet, because the ML-DSA-87 descriptor sets its own range. A frozen range is permanent: a later version may add to it, never shrink it.
 
 ## Not part of version 1
 

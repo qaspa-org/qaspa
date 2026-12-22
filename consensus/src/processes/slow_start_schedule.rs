@@ -31,8 +31,10 @@ const COMPENSATION_END_MONTHS: u128 = 276;
 
 /// Subsidy of a block whose DAA score is `slot`: the curve's rate per slot, rounded down.
 ///
-/// Rounding down and the final period keep total issuance below the cap even though parallel
-/// blocks share a price (plan section 6). With T < 2^56 every product stays below 2^127:
+/// Summed over every slot once, this stays 247.5 million coins below the cap. Actual rewards can
+/// exceed that sum because parallel blocks share a price; the excess is bounded only while paid
+/// blocks stay close to their nominal slots. No bound is proven yet for an arbitrary valid DAG,
+/// so this function alone does not guarantee the cap (plan section 6). With T < 2^56 every product stays below 2^127:
 /// the ramp numerator is under C*15T, its denominator under 2^14*T^2.
 pub(crate) fn block_subsidy(slot: u64, slots_per_month: u64) -> u64 {
     let (cap, i, t) = (SLOW_START_CAP as u128, slot as u128, slots_per_month as u128);
