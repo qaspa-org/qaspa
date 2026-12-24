@@ -56,7 +56,11 @@
 
 Non-normative research evidence for the owner's TypeScript wallet direction. None of these reports creates a D-item, package, CI gate or implementation branch.
 
-- [Universal UI for the TS wallet and future apps (21 Dec 2026)](QASPA_TS_WALLET_UNIVERSAL_UI_HISTORY_2026-12-21.md) - Tamagui v3 recommendation, alternatives, shared component contracts, design tokens and measured SSR, CSP, accessibility and Electron limits.
+- **[TS wallet frontend and Rust handoff](QASPA_TS_WALLET_FRONTEND_RUST_HANDOFF_2026-12-20.md)** — owner decisions, open boundaries and links to the Devnet and UI evidence; historical source revisions and platform limitations remain explicit.
+- **[Universal UI comparison and decision preparation](QASPA_TS_WALLET_UNIVERSAL_UI_DECISION_PREPARATION_2026-12-21.md)** — current Base UI, Ark UI/Zag, React Native Reusables and Tamagui evidence, SSR/CSP/accessibility experiments, support costs and open native checks. The owner has not selected a library.
+- [Ark/Base UI, CSP and SSR comparison method](QASPA_TS_WALLET_ARK_BASE_CSP_SSR_METHOD_2026-12-21.md) — reproducible criteria and separation of observed runs from assumptions.
+- [Rust napi/Electron Devnet spikes](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md) — isolated payment, dialog, preview, crash, injected storage error and reorg evidence; no claim of current-master or production qualification.
+- [Universal UI historical analysis (21 Dec 2026)](QASPA_TS_WALLET_UNIVERSAL_UI_HISTORY_2026-12-21.md) — an independent Tamagui-first recommendation and its supporting experiments; preserve as a research perspective, not an owner decision. Compare with the current four-candidate report above.
 - [TS wallet: recorded owner direction and findings summary (19 Dec 2026)](QASPA_TS_WALLET_DIRECTION_2026-12-19.md) - owner direction recorded as context, summary of the findings below and open questions for the owner.
 - [T3 Code architecture and code sharing (19 Dec 2026)](QASPA_TS_WALLET_T3_CODE_ARCHITECTURE_2026-12-19.md) - how T3 Code and create-t3-turbo share code across web, mobile and desktop.
 - [Cross-platform sharing for web, mobile and desktop (19 Dec 2026)](QASPA_TS_WALLET_CROSS_PLATFORM_SHARING_2026-12-19.md) - framework and real-team comparison; architecture options.
@@ -64,7 +68,17 @@ Non-normative research evidence for the owner's TypeScript wallet direction. Non
 - [Plugin slot order, typed registry and failure isolation (19 Dec 2026)](QASPA_TS_WALLET_PLUGIN_SLOT_ORDER_REGISTRY_ISOLATION_2026-12-19.md) - ordering, id and ref conventions and isolation options.
 - [Styling stack for web, Expo/RN and Electron (19 Dec 2026)](QASPA_TS_WALLET_STYLING_STACK_2026-12-19.md) - token-first candidates and maturity.
 - [Slot and extension-point DX at scale (19 Dec 2026)](QASPA_TS_WALLET_SLOT_DX_INDUSTRY_2026-12-19.md) - VS Code, Backstage, Grafana, Medusa and others.
+- **[Start here for plugin implementation](QASPA_TS_WALLET_PLUGIN_IMPLEMENTATION_2026-12-20.md)** — scoped assignments, verified repository revisions, dependencies, acceptance checks and release boundaries. The earlier SPI handoff is historical.
+- [Delivery order and review boundaries](QASPA_TS_WALLET_PLUGIN_DELIVERY_2026-12-20.md) — parallel assignments, prerequisites, evidence and handoff between repositories.
+- [Plugin contracts and acceptance tests](QASPA_TS_WALLET_PLUGIN_ACCEPTANCE_2026-12-20.md) — proposed interfaces, owner selection, concurrency, access and recovery. Includes a [runnable TypeScript probe](fixtures/ts_wallet_plugin_contracts.mts).
 - [TS wallet: plugin and slot SPI handoff (20 Dec 2026)](QASPA_TS_WALLET_PLUGIN_SPI_HANDOFF_2026-12-20.md) - what is decided, what is only proposed, ordering model, ids, failure isolation, next steps for another agent.
+- [TS wallet plugin SPI review and reproducible probes (20 Dec 2026)](QASPA_TS_WALLET_PLUGIN_SPI_REVIEW_2026-12-20.md) - one authoring path, automatic placement and live changes to a collection. Includes a dependency survey, Node contract checks and a two-provider Chromium experiment with EF and LMU.
+- [Single plugin API migration plan (20 Dec 2026)](QASPA_TS_WALLET_PLUGIN_EF_MIGRATION_PLAN_2026-12-20.md) - EF package migration, LMU restart and rollback, independent authors, release checks and scale tests across projects.
+- [Plugins extending plugins (20 Dec 2026)](QASPA_TS_WALLET_PLUGIN_COMPOSITION_2026-12-20.md) - three independent authors, client and server contracts, eight published EF planner checks and a proposed release ownership check.
+- [Plugin platform implementation plan (20 Dec 2026)](QASPA_TS_WALLET_PLUGIN_PLATFORM_PLAN_2026-12-20.md) - scope, release ownership, seven tasks for AI authors, estimates, consent and the first isolated server-side rule.
+- [Guide to extensible modules and plugins (20 Dec 2026)](QASPA_TS_WALLET_PLUGIN_AUTHOR_GUIDE_2026-12-20.md) - practical author and owner workflow using shared extension contracts, examples and anti-patterns.
+- [AI as an independent plugin author (20 Dec 2026)](QASPA_TS_WALLET_PLUGIN_AI_AUTHORING_PLAN_2026-12-20.md) - seven author tasks, architecture boundaries, owner APIs, budget and acceptance without product source access.
+- [Plugin permissions across 17 platforms and execution environments (20 Dec 2026)](QASPA_TS_WALLET_PLUGIN_PERMISSIONS_2026-12-20.md) - Chrome, GitHub, Slack, Forge, Figma, Shopify, VS Code and ten further comparisons. Project implications for consent, data flow and permission changes.
 - [Slots in other frameworks and ordering critique (20 Dec 2026)](QASPA_TS_WALLET_SLOTS_FRAMEWORKS_ORDERING_CRITIQUE_2026-12-20.md) - who decides order elsewhere, failure modes of our model, minimal model, open questions.
 - [NitroUI and renderer alternatives (20 Dec 2026)](QASPA_TS_WALLET_NITROUI_AND_RENDERER_ALTERNATIVES_2026-12-20.md) - what NitroUI is and why RN plus Expo stays.
 - [Critical view of T3 Code, Electron and RN-web (20 Dec 2026)](QASPA_TS_WALLET_CRITICAL_T3_ELECTRON_RNWEB_2026-12-20.md) - evidence on code sharing, Electron security, Bluesky as RN-web case.
@@ -74,6 +88,7 @@ Non-normative research evidence for the owner's TypeScript wallet direction. Non
 - [Spike: Expo, RN-web and Electron shell (20 Dec 2026)](QASPA_TS_WALLET_SPIKE_SHELL_EXPO_ELECTRON_2026-12-20.md) - routing under app://, vault bridge, a11y, iOS build blocker.
 - [TS wallet: frontend stack proposal with open doubts (20 Dec 2026)](QASPA_TS_WALLET_FRONTEND_STACK_PROPOSAL_2026-12-20.md) - proposed platform stack, corrections after critique, unfiltered open questions.
 - [TS wallet: independent critique of the stack proposal (20 Dec 2026)](QASPA_TS_WALLET_FRONTEND_STACK_CRITIQUE_2026-12-20.md) - 11 findings with evidence and per-point verdicts.
+- [TS wallet: signing across platforms, options (20 Dec 2026)](QASPA_TS_WALLET_SIGNING_PLATFORM_OPTIONS_2026-12-20.md) - why the platform gate exists, what evidence each platform needs, four options and questions for D05.
 
 ## Current research register
 

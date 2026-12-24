@@ -1,0 +1,2 @@
+const assert=require("assert"),a=require(process.env.ADDON);
+(async()=>{await a.start(process.env.NODE_URL,"devnet");await a.openWallet("wa");try{const all=JSON.parse(await a.listOperations());const x=all.filter(o=>o.id===process.env.OP_ID);console.log("REOPEN "+JSON.stringify({count:all.length,matches:x.map(o=>({id:o.id,state:o.state,txid:o.txid,amount:o.amount}))}));assert.equal(x.length,1);assert.equal(x[0].state,"preparing");assert.equal(x[0].txid,null);}finally{console.log("STOP "+await a.stop())}})().catch(e=>{console.error(e);process.exitCode=1});
