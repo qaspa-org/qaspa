@@ -25,7 +25,7 @@ TypeScript; web + React Native mobile + Electron desktop; максимум об�
 11. **Не берём:** Tauri, NitroUI (alpha, нет web/desktop), React Native Windows/macOS (нет Linux, Expo desktop не поддерживается), Lynx/Valdi (мало экосистемы), react-strict-dom сейчас, NativeWind v5 (RC), Panda/StyleX как основа (web-only), Expo DOM components для критичных экранов.
 
 ## Что подтверждено спайками
-Expo Router под `app://` в Electron; web-экспорт собирается за 6.5 с, JS ~394 КБ gzip; axe на /send без нарушений; Base UI Select работает с клавиатуры; vault через contextBridge и safeStorage на macOS; ~85% кода приложения (без Electron) общие на маленьком срезе.
+Expo Router под `app://` в Electron; web-экспорт собирается за 6.5 с, JS ~394 КБ gzip; axe на /send без нарушений; Base UI Select работает с клавиатуры; vault через contextBridge и safeStorage на macOS; ~72% кода приложения (без Electron; исправлено, ранее ~85%, см. поправку 3 ниже) общие на маленьком срезе.
 
 ## Что НЕ подтверждено / открыто
 iOS-сборка падает на Xcode 26.3 (Expo 58 требует 26.4+, нужен macOS 26.2; найден патч в 2 строки, результат на симуляторе не подтверждён); Android в Expo-приложении не запускался; CSP без `unsafe-inline` для react-native-web (были 3 нарушения style-src-elem); Linux-ветка safeStorage (getSelectedStorageBackend); реальная регистрация протокола и cold start deep link; скорость подписи на реальном телефоне; Hermes WebAssembly в Expo; размер общего кода на реальном продукте; a11y на native; Expo desktop-специфика (Linux/Windows); упаковка и подпись Electron, fuses; платформенный гейт RNG.

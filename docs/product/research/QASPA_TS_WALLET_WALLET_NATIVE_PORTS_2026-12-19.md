@@ -80,7 +80,7 @@ export interface SecretVault {
 ## 2. Биометрия / user presence
 | Платформа | API | Что на самом деле гарантирует |
 |---|---|---|
-| iOS/Android | expo-local-authentication 58.0.3 (2026-12-10): hasHardwareAsync, isEnrolledAsync, getEnrolledLevelAsync (NONE/SECRET/BIOMETRIC_WEAK/BIOMETRIC_STRONG), authenticateAsync{biometricsSecurityLevel:'weak'|'strong', disableDeviceFallback} [F] | результат {success} - булев UI-гейт; JS может быть подменён на скомпрометированном (root/hooked) устройстве. Криптопривязки нет. Android: 'weak' по умолчанию включает Class 2 (камерный face unlock) [F] -> для кошелька ставить 'strong' |
+| iOS/Android | expo-local-authentication 58.0.3 (2026-12-10): hasHardwareAsync, isEnrolledAsync, getEnrolledLevelAsync (NONE/SECRET/BIOMETRIC_WEAK/BIOMETRIC_STRONG), authenticateAsync{biometricsSecurityLevel:'weak'\|'strong', disableDeviceFallback} [F] | результат {success} - булев UI-гейт; JS может быть подменён на скомпрометированном (root/hooked) устройстве. Криптопривязки нет. Android: 'weak' по умолчанию включает Class 2 (камерный face unlock) [F] -> для кошелька ставить 'strong' |
 | iOS/Android (привязка к ключу) | expo-secure-store requireAuthentication=true; RN-keychain accessControl | ключ освобождается ОС только после биометрии; iOS: промпт при чтении/обновлении, не при создании; смена биометрии инвалидирует ключи (Android) [F] |
 | Expo Go | requireAuthentication не работает при доступной биометрии (нет NSFaceIDUsageDescription) [F] -> использовать dev build |
 | Electron macOS | systemPreferences.canPromptTouchID()/promptTouchID(reason) - только macOS, Promise<void> [F] | UI-гейт, не привязан к ключу. Криптопривязанный вариант: Keychain item с ACL (нужен нативный модуль, сторонний) [U] |
