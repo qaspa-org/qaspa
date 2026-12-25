@@ -6,6 +6,8 @@
 
 **Read with:** [Phase 1](../phases/PHASE_1_PQ_WALLET.md), [Phase 4](../phases/PHASE_4_PRIVATE_RECEIVE.md), [decision register](../DECISION_REGISTER.md), [qualification](../QUALIFICATION_PLAN.md) and [upgrade compatibility](../UPGRADE_COMPATIBILITY.md).
 
+**13 December owner amendment:** [pre-Mainnet root wallet](../execution/PQ_ROOT_WALLET_PLAN.md) is approved in goal/timing; exact KDF, storage, discovery and continuation require qualification. The independent-key contract remains applicable to Testnet/legacy. Never relabel old random keys, weaken original retry guarantees or create another encrypted authority.
+
 ## 1. The implementation choice
 
 Keep the minimum authoritative ownership and operation state in the wallet's existing authenticated encrypted snapshot. Use its existing key/account abstractions and extend its versioned payload/cache together. Continue using the existing transaction-history store for derived history and presentation; it is not the sole authority for whether a key was exposed or a payment may have been broadcast.
@@ -194,6 +196,18 @@ In the compromise case, already-published destinations and previously submitted 
 
 Test current unlock/reopen, old-artifact restore using its applicable credentials, failed replacement backup, late old export acknowledgement and cleanup interruption. Do not delete an old covering artifact solely because the live password changed. A user who deliberately removes the last usable copy must see the resulting coverage boundary rather than a false green status.
 
+### 6.4 ML-DSA master rotation and issued delegations
+
+Policy chosen for [#76](https://github.com/qaspa-org/qaspa/issues/76); implemented in `Wallet::rotate_master_account`. It adds no protocol bytes and no new record kind.
+
+1. **One writer.** Rotation, delegation signing/apply and revocation run under the same wallet guard, so a revocation either completes against the old master before rotation or sees the new one afterwards. It is never signed with a key that a concurrent rotation has already replaced in storage.
+2. **One selection rule, and no orphaned authority.** For each anchor/account the highest nonce of its `Revoked` records is the revocation boundary. An `Active` grant at or below it is never selected again. A new grant above it is allowed, but its expiry or revocation does not bring back authority revoked earlier. Without a revocation, a newer grant does not retire an older one: an older grant without expiry stays in force after a newer finite grant expires. The same rule (`revocation_boundary`, `is_unrevoked_active`) is used by `select_active`, the stealth account's delegation selection, its linked-delegation checks and orphan marking, and the rotation check. A rotation that changes the master anchor (new seed, or the same seed at another level) is refused while any `Active` grant under the old anchor is above its boundary and its `valid_until_daa` is not known to have passed. Expiry is judged only against a DAA score the wallet currently knows. The error names the record to revoke for each blocking account: the newest one, because revoking an older record is refused as a stale nonce. After restart the old signing key is no longer retained, so this check is what keeps every old-anchor delegation revocable or expired.
+3. **Same anchor is not a rotation of authority.** Re-encrypting the same seed at the same level keeps the anchor and is allowed with live delegations; they stay valid and revocable with the same key.
+4. **Memory and storage agree.** Every in-memory object of the master is locked before the new key is committed: the running one (which is also stopped) and a selected one, which may have been stopped and so be absent from the active map. Afterwards a replacement is loaded from storage in the same state: running and selected, running, or only selected (a stopped master stays stopped). If the reload fails, the old objects stay locked, the selection is cleared and the user reopens the wallet; nothing is left able to sign with the replaced key.
+5. **History is kept.** Old delegation records are neither deleted, marked revoked nor rebound to the new anchor. A revocation is a new signed record; nothing in the wallet marks a record expired.
+
+Not covered: an external verifier or relayer that has cached an old delegation is outside the wallet, and the policy does not claim to recall one.
+
 ## 7. Selecting and restoring snapshots safely
 
 ### 7.1 Startup is not blind fallback
@@ -266,7 +280,7 @@ The accepted independent-key design necessarily retains key material as the numb
 
 | Material | Minimum retention policy | Allowed bounded-growth action |
 |---|---|---|
-| Exposed/possibly exposed/uncertain restored keys and interpretation | Retain; spending, expiry, cancellation and zero balance are not deletion criteria | Deduplicate repeated references, keep a bounded working set and batch scans. At the supported capacity, stop new allocation with an actionable message; preserve ownership/monitoring. No new key archive service is implied. |
+| Exposed/possibly exposed/uncertain restored keys and interpretation | Retain; spending, expiry, cancellation and zero balance are not deletion criteria | Preserve one consistent scan within the measured envelope. Split calls only after a separate consistency contract is qualified. At the supported capacity, stop new allocation with an actionable message; preserve ownership/monitoring. No new key archive service is implied. |
 | Available unexposed inventory | Small verified batches, not unlimited speculative generation | Refill when needed; do not silently regenerate after lost acknowledgement. |
 | Unresolved possibly submitted transaction | Retain original bytes, identity, input/change association and uncertainty | Cap new concurrent unresolved work; reconcile existing work. Do not evict it merely because it is old or a node cannot currently find it. |
 | Closed local operations and original invoice bytes | Retain for the declared retry/history window or explicit encrypted metadata archive | Compact completed records while preserving handle retirement/high-water semantics and key allocation. Old handles return retired/unavailable; no automatic recreation. |
@@ -278,7 +292,17 @@ Choose the operation-history retention boundary explicitly in P1/P4 implementati
 
 For invoice metadata compaction, retain the key allocation/retirement fact and do not mislabel unknown requested amounts or old receipts as zero/unpaid. An explicit archive may preserve richer business history using the existing export mechanism; first A does not require automatic archival infrastructure.
 
-Measure snapshot serialization/encryption/import time, temporary-plus-current disk demand, directory persistence behavior, lock hold time, key-set scan batching and restore memory for the supported native target. Test low disk space before replacement and before backup rotation. A full wallet must fail new issuance safely rather than delete old keys to make a write fit.
+Measure snapshot serialization/encryption/import time, temporary-plus-current disk demand, directory persistence behavior, lock hold time, the complete retained-address scan and restore memory for the supported native target. Test low disk space before replacement and before backup rotation. A full wallet must fail new issuance safely rather than delete old keys to make a write fit.
+
+### 9.1 Finite native continuation candidate
+
+The prelaunch candidate raises the two independent admission ceilings from 1,024 to **2,048 retained keys and 2,048 retained payment operations**, keeping batches at 64. Receive, change and payout share the key budget; these ceilings do not promise 2,048 successful payments or unlimited wallet lifetime. The configured payout key can keep receiving rewards, while each ordinary payment normally needs a covered fresh change key. All previous keys, allocations, original transactions, chain evidence and retry scopes remain stored. No automatic sweep, deletion, compaction, key derivation redesign or journal reset is introduced.
+
+The [native baseline at `d56f70f8`](https://github.com/qaspa-org/qaspa/actions/runs/49036367051/job/150832065692) passed with the original limits. Its real encrypted 1,024-key/2,048-record fixture occupied 48,362,699 bytes; durable update was 392 ms, reopen 445 ms, export 353 ms and import/open 1,207 ms on that runner. These are one-run measurements of synthetic retained originals. They are not a public minimum-hardware claim. **The new 2,048-by-2,048 native corner and actual CLI continuation remain qualification requirements for the candidate.** The 256 KiB key-only and 64 MiB payload/outer-file checks are budgets for the specified fixtures, not universal import-size limits. The native test reports the complete encrypted file and process peak RSS separately.
+
+A trustworthy live wallet is opened by the new build through the existing update path; it is not silently restored or reassigned to another chain. Keep and verify a usable cumulative backup before relying on the larger envelope. Outer version 0, payload version 3 and payment material kind/version/suite 1 remain unchanged. (The later PQ root increment raises the payload writer to version 4, which appends only an optional root record; payload 3 and older stay readable, and a payload-3 reader refuses a version-4 file before reading it. See [WALLET_PQ_ROOT_V1.md](WALLET_PQ_ROOT_V1.md).) Old format readability alone does not qualify operational downgrade: the paired real old/new CLI scenario must establish finite read/export and no-write admission refusal, or a safe explicit refusal with the qualified new reader retained.
+
+At the new key ceiling, fresh key generation stops. At the operation ceiling, new payments stop, including spending newly arriving late funds; eligible original retries, reconciliation, scanning and backup export remain available. A stale backup restores only the independent keys and records it actually contains, retires uncertain fresh allocations, and cannot reconstruct later independent keys or missing outgoing intent. The continuation scenario must cross both original ceilings with a real mined payment, preserve all 1,024 synthetic original hashes, restore an earlier covered artifact after losing its disposable working copy, and spend new funds sent to both an old receive address and the old payout address. That is finite continuation evidence, not a claim of 1,024 prior on-chain payments.
 
 ## 10. Composed failures to qualify
 

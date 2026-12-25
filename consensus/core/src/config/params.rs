@@ -5,7 +5,7 @@ pub use super::{
 };
 use crate::{
     BlockLevel, KType,
-    constants::STORAGE_MASS_PARAMETER,
+    constants::{PQ_PAYMENT_CONTRACT_VERSION, STORAGE_MASS_PARAMETER},
     network::{NetworkId, NetworkType},
 };
 use kaspa_addresses::Prefix;
@@ -130,6 +130,26 @@ impl<T: Copy + Ord> ForkedParam<T> {
             ForkActivation::NEVER => self.pre,
             ForkActivation::ALWAYS => self.post,
             _ => self.pre.max(self.post),
+        }
+    }
+}
+
+/// The rule that prices a block from its DAA score.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubsidySchedule {
+    /// The inherited pre-deflationary base subsidy and monthly table.
+    Inherited,
+    /// D07: at most 69 billion coins, 23-month periods, six-month slow start. No network selects it yet.
+    /// It needs a fresh genesis at DAA score 0 and one block rate from genesis.
+    Capped69B,
+}
+
+impl SubsidySchedule {
+    /// The maximum supply in atomic units. The per-transaction bound stays [`MAX_SOMPI`](crate::constants::MAX_SOMPI).
+    pub const fn max_supply(self) -> u64 {
+        match self {
+            Self::Inherited => crate::constants::MAX_SOMPI,
+            Self::Capped69B => 69_000_000_000 * crate::constants::SOMPI_PER_KASPA,
         }
     }
 }
@@ -306,6 +326,8 @@ pub struct Params {
     pub deflationary_phase_daa_score: u64,
 
     pub pre_deflationary_phase_base_subsidy: u64,
+    /// Fixed by the network definition. Deliberately absent from [`OverrideParams`].
+    pub subsidy_schedule: SubsidySchedule,
     pub skip_proof_of_work: bool,
     pub max_block_level: BlockLevel,
     pub pruning_proof_m: u64,
@@ -432,13 +454,18 @@ impl Params {
 
     pub fn network_name(&self) -> String {
         match self.pq_chain_id {
-            Some(id) => format!("qaspa-pq-v1-{}-{}", kaspa_hashes::Hash::from_bytes(id), self.genesis.hash),
+            Some(id) => {
+                format!("qaspa-pq-v{PQ_PAYMENT_CONTRACT_VERSION}-{}-{}", kaspa_hashes::Hash::from_bytes(id), self.genesis.hash)
+            }
             None => self.net.to_prefixed(),
         }
     }
 
     pub fn prefix(&self) -> Prefix {
-        if self.pq_chain_id.is_some() { Prefix::PqDevnet } else { self.net.into() }
+        match self.pq_chain_id {
+            Some(chain) => PqProfile::from_chain_id(&chain).expect("unknown PQ profile has no supported address prefix").prefix(),
+            None => self.net.into(),
+        }
     }
 
     pub fn default_p2p_port(&self) -> u16 {
@@ -487,6 +514,7 @@ impl Params {
             pre_deflationary_phase_base_subsidy: overrides
                 .pre_deflationary_phase_base_subsidy
                 .unwrap_or(self.pre_deflationary_phase_base_subsidy),
+            subsidy_schedule: self.subsidy_schedule,
 
             skip_proof_of_work: overrides.skip_proof_of_work.unwrap_or(self.skip_proof_of_work),
 
@@ -536,8 +564,9 @@ impl From<NetworkId> for Params {
         match value.network_type {
             NetworkType::Mainnet => MAINNET_PARAMS,
             NetworkType::Testnet => match value.suffix {
+                Some(2) => pq_testnet_params(),
                 Some(10) => TESTNET_PARAMS,
-                // Default testnet params are defined for testnet-10; other suffixes are treated as testnet-10.
+                // Legacy fallback remains testnet-10; the exact independent testnet-2 mapping is above.
                 Some(_) | None => TESTNET_PARAMS,
             },
             NetworkType::Devnet => DEVNET_PARAMS,
@@ -607,6 +636,7 @@ pub const MAINNET_PARAMS: Params = Params {
     // Three days in seconds = 3 * 24 * 60 * 60 = 259200
     deflationary_phase_daa_score: 15778800 - 259200,
     pre_deflationary_phase_base_subsidy: 50000000000,
+    subsidy_schedule: SubsidySchedule::Inherited,
     skip_proof_of_work: false,
     max_block_level: 225,
     pruning_proof_m: 1000,
@@ -669,6 +699,7 @@ pub const TESTNET_PARAMS: Params = Params {
     // Three days in seconds = 3 * 24 * 60 * 60 = 259200
     deflationary_phase_daa_score: 15778800 - 259200,
     pre_deflationary_phase_base_subsidy: 50000000000,
+    subsidy_schedule: SubsidySchedule::Inherited,
     skip_proof_of_work: false,
     max_block_level: 250,
     pruning_proof_m: 1000,
@@ -697,6 +728,7 @@ pub const SIMNET_PARAMS: Params = Params {
 
     deflationary_phase_daa_score: TenBps::deflationary_phase_daa_score(),
     pre_deflationary_phase_base_subsidy: TenBps::pre_deflationary_phase_base_subsidy(),
+    subsidy_schedule: SubsidySchedule::Inherited,
     coinbase_payload_script_public_key_max_len: 150,
     max_coinbase_payload_len: 204,
 
@@ -760,6 +792,7 @@ pub const DEVNET_PARAMS: Params = Params {
 
     deflationary_phase_daa_score: 0,
     pre_deflationary_phase_base_subsidy: 50000000000,
+    subsidy_schedule: SubsidySchedule::Inherited,
     skip_proof_of_work: false,
     max_block_level: 250,
     pruning_proof_m: 1000,
@@ -783,8 +816,103 @@ pub fn pq_devnet_params() -> Params {
     params
 }
 
+/// Fixed PQ identities. Public Testnet selection is separate from the local pilot.
+/// This is not a runtime-configurable network registry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PqProfile {
+    Devnet1,
+    Testnet2,
+}
+
+impl PqProfile {
+    /// Distinguishes a public software candidate from disposable local qualification instances.
+    /// It is not evidence that a deployment or release has been qualified.
+    pub const fn is_public(self) -> bool {
+        matches!(self, Self::Testnet2)
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Devnet1 => "pq-devnet-1",
+            Self::Testnet2 => "pq-testnet-2",
+        }
+    }
+
+    pub const fn prefix(self) -> Prefix {
+        match self {
+            Self::Devnet1 => Prefix::PqDevnet,
+            Self::Testnet2 => Prefix::PqTestnet,
+        }
+    }
+
+    pub const fn from_prefix(prefix: Prefix) -> Option<Self> {
+        match prefix {
+            Prefix::PqDevnet => Some(Self::Devnet1),
+            Prefix::PqTestnet => Some(Self::Testnet2),
+            _ => None,
+        }
+    }
+
+    pub const fn network_id(self) -> NetworkId {
+        match self {
+            Self::Devnet1 => NetworkId::new(NetworkType::Devnet),
+            Self::Testnet2 => NetworkId::with_suffix(NetworkType::Testnet, 2),
+        }
+    }
+
+    /// Resolve an exact identifier inside a PQ workflow; no legacy-category fallback.
+    pub const fn from_network_id(network: NetworkId) -> Option<Self> {
+        match network {
+            NetworkId { network_type: NetworkType::Devnet, suffix: None } => Some(Self::Devnet1),
+            NetworkId { network_type: NetworkType::Testnet, suffix: Some(2) } => Some(Self::Testnet2),
+            _ => None,
+        }
+    }
+
+    /// Unknown domains cannot be adopted as a known signing/storage profile.
+    pub fn from_chain_id(chain: &[u8; 32]) -> Option<Self> {
+        match *chain {
+            super::genesis::PQ_DEVNET_CHAIN_ID => Some(Self::Devnet1),
+            super::genesis::PQ_TESTNET_CHAIN_ID => Some(Self::Testnet2),
+            _ => None,
+        }
+    }
+
+    pub fn params(self) -> Params {
+        match self {
+            Self::Devnet1 => pq_devnet_params(),
+            Self::Testnet2 => pq_testnet_params(),
+        }
+    }
+}
+
+/// Owner-selected Testnet rules: 10 BPS from genesis, ordinary 1000-DAA maturity,
+/// the existing test emission, MuHash state and no inherited DNS seeds or premine.
+pub fn pq_testnet_params() -> Params {
+    let mut params = DEVNET_PARAMS;
+    params.net = PqProfile::Testnet2.network_id();
+    params.genesis = super::genesis::pq_testnet_genesis();
+    params.pq_chain_id = Some(super::genesis::PQ_TESTNET_CHAIN_ID);
+    params.blockrate = BlockrateParams::new::<10>();
+    params.pre_crescendo_target_time_per_block = TenBps::target_time_per_block();
+    params.crescendo_activation = ForkActivation::always();
+    params.mldsa_master_activation = ForkActivation::never();
+    params.skip_proof_of_work = false;
+    params.dns_seeders = &[];
+    params
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn no_network_selects_the_capped_schedule_yet() {
+        for params in [MAINNET_PARAMS, TESTNET_PARAMS, DEVNET_PARAMS, SIMNET_PARAMS, pq_devnet_params(), pq_testnet_params()] {
+            assert_eq!(params.subsidy_schedule, SubsidySchedule::Inherited);
+            assert_eq!(params.subsidy_schedule.max_supply(), crate::constants::MAX_SOMPI);
+        }
+        assert_eq!(SubsidySchedule::Capped69B.max_supply(), 6_900_000_000_000_000_000);
+    }
     /// Override files reject unknown keys so a misspelled or obsolete field fails startup instead
     /// of being silently ignored (upstream 439bbf54, WP-05.BASELINE).
     #[test]
@@ -805,15 +933,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn known_pq_profiles_resolve_exactly_without_legacy_category_fallback() {
+        for profile in [PqProfile::Devnet1, PqProfile::Testnet2] {
+            let params = profile.params();
+            assert_eq!(PqProfile::from_chain_id(&params.pq_chain_id.unwrap()), Some(profile));
+            assert_eq!(PqProfile::from_network_id(params.net), Some(profile));
+            assert_eq!(PqProfile::from_prefix(params.prefix()), Some(profile));
+            assert_eq!(params.net, profile.network_id());
+            assert_eq!(params.prefix(), profile.prefix());
+            assert_eq!(params.target_time_per_block(), 100);
+            assert_eq!(params.coinbase_maturity(), if profile.is_public() { 1000 } else { 10 });
+            assert!(!params.skip_proof_of_work && params.dns_seeders.is_empty());
+            assert!(!params.mldsa_master_enabled(u64::MAX));
+        }
+        assert_eq!(Params::from(NetworkType::Devnet).pq_chain_id, None);
+        assert_eq!(PqProfile::from_chain_id(&[0x42; 32]), None);
+        for retired in [
+            "22a8d0aeffa5030e8120b13e0acfd9eeed8b9496c91d6451eedf4085e66c5b21",
+            "72be3bf4d64e0f902b93f8d5e42dbf2583147b0e2e2a82fa0a1a02d5d2b99166",
+        ] {
+            let chain = retired.parse::<kaspa_hashes::Hash>().unwrap().as_bytes();
+            assert_eq!(PqProfile::from_chain_id(&chain), None);
+        }
+        assert_eq!(PqProfile::from_network_id(NetworkId::with_suffix(NetworkType::Devnet, 32)), None);
+        assert_eq!(Params::from(NetworkId::with_suffix(NetworkType::Testnet, 1)).pq_chain_id, None);
+        assert_eq!(Params::from(NetworkId::with_suffix(NetworkType::Devnet, 32)).pq_chain_id, None);
+        assert_eq!(PqProfile::from_network_id(NetworkId::with_suffix(NetworkType::Devnet, 33)), None);
+        assert_eq!(PqProfile::from_network_id(NetworkId::with_suffix(NetworkType::Testnet, 1)), None);
+        assert_eq!(PqProfile::from_prefix(Prefix::Testnet), None);
+        let public = pq_testnet_params();
+        assert!(!PqProfile::Devnet1.is_public());
+        assert!(PqProfile::Testnet2.is_public());
+        assert_eq!(Params::from(public.net).genesis.hash, public.genesis.hash);
+        assert_eq!(Prefix::from(public.net), Prefix::PqTestnet);
+        assert_eq!(public.deflationary_phase_daa_score, DEVNET_PARAMS.deflationary_phase_daa_score);
+        assert_eq!(public.pre_deflationary_phase_base_subsidy, DEVNET_PARAMS.pre_deflationary_phase_base_subsidy);
+        assert_eq!(Params::from(NetworkType::Testnet).pq_chain_id, None);
+        assert_eq!(serde_json::from_str::<NetworkId>("\"testnet-2\"").unwrap(), public.net);
+    }
+
+    #[test]
     fn pq_network_name_binds_chain_id_and_genesis() {
         let params = pq_devnet_params();
         let expected = format!(
-            "qaspa-pq-v1-{}-{}",
+            "qaspa-pq-v2-{}-{}",
             kaspa_hashes::Hash::from_bytes(super::super::genesis::PQ_DEVNET_CHAIN_ID),
             params.genesis.hash
         );
 
         assert_eq!(params.network_name(), expected);
+        assert_ne!(params.network_name(), expected.replacen("qaspa-pq-v2-", "qaspa-pq-v1-", 1));
         assert_eq!(params.prefix(), Prefix::PqDevnet);
         assert_ne!(params.network_name(), DEVNET_PARAMS.network_name());
 

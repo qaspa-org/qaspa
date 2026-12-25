@@ -270,7 +270,7 @@ impl MiningManager {
         };
         // calculate next_block_template_feerate_xxx
         {
-            let script_public_key = if prefix == kaspa_addresses::Prefix::PqDevnet {
+            let script_public_key = if prefix.is_compact_pq() {
                 kaspa_txscript::pay_to_pq_commitment(&[0; 32])
             } else {
                 kaspa_txscript::pay_to_address_script(&kaspa_addresses::Address::new(

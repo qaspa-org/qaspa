@@ -1,0 +1,38 @@
+--- a/wallet/core/src/wallet/mod.rs
++++ b/wallet/core/src/wallet/mod.rs
+@@ -1214,7 +1214,9 @@
+ 
+     // intended for stopping async management task
+     pub async fn stop(&self) -> Result<()> {
++        if std::env::var("QASPA_SPIKE_DEBUG").is_ok() { eprintln!("TRACE wallet.stop: processor.stop begin"); }
+         self.utxo_processor().stop().await?;
++        if std::env::var("QASPA_SPIKE_DEBUG").is_ok() { eprintln!("TRACE wallet.stop: stop_task begin"); }
+         self.stop_task().await?;
+         Ok(())
+     }
+@@ -2326,7 +2328,8 @@
+             *slot = Some(watcher.clone());
+         }
+         let watcher_events = self.multiplexer().channel();
+-        let watcher_task_ctl = task_ctl_receiver.clone();
++        // FIX (spike): the watcher must not compete with the main task for the single stop request; it ends when the main task drops `watcher_alive`
++        let (watcher_alive, watcher_task_ctl) = async_channel::bounded::<()>(1);
+         spawn(async move {
+             loop {
+                 select! {
+@@ -2359,6 +2362,7 @@
+         // });
+ 
+         spawn(async move {
++            let _watcher_alive = watcher_alive;
+             loop {
+                 select! {
+                     _ = task_ctl_receiver.recv().fuse() => {
+@@ -2395,6 +2399,7 @@
+                 }
+             }
+ 
++            if std::env::var("QASPA_SPIKE_DEBUG").is_ok() { eprintln!("TRACE wallet.task: sending stop response"); }
+             let _ = task_ctl_sender.send(()).await;
+         });
+         Ok(())

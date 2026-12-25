@@ -28,7 +28,7 @@ def fake_rpc(port, command, params=None):
     """Only the public RPC seam is synthetic; process management is real."""
     replies = {
         "getServerInfoRequest": {"pqChainId": PROFILE["chain_id"],
-                                 "genesisHash": PROFILE["genesis_hash"], "pqPaymentVersion": 1,
+                                 "genesisHash": PROFILE["genesis_hash"], "pqPaymentVersion": pilot.PQ_PAYMENT_CONTRACT_VERSION,
                                  "hasUtxoIndex": True, "isSynced": True},
         "getInfoRequest": {"p2pId": f"node-{port}", "isSynced": True},
         "getBlockDagInfoRequest": {"virtualDaaScore": "1", "tipHashes": [PROFILE["genesis_hash"]]},
@@ -149,6 +149,20 @@ class PilotTest(unittest.TestCase):
         deadline = time.monotonic() + 3
         while self.running() and time.monotonic() < deadline:
             time.sleep(0.02)
+
+    def test_rpc_identity_rejects_old_payload_admission_contract(self):
+        self.p.identity = PROFILE
+        self.assertTrue(self.p._node_rpc("node-a")["identity_ok"])
+        for version in (None, 1, pilot.PQ_PAYMENT_CONTRACT_VERSION + 1):
+            with self.subTest(version=version):
+                def incompatible_rpc(port, command, params=None):
+                    reply = fake_rpc(port, command, params)
+                    if command == "getServerInfoRequest":
+                        reply["getServerInfoResponse"]["pqPaymentVersion"] = version
+                    return reply
+                self.p.rpc = incompatible_rpc
+                self.assertFalse(self.p._node_rpc("node-a")["identity_ok"])
+        self.assertEqual(self.events(), [])
 
     def test_persistent_repeated_start_stop_restart_and_command_budget(self):
         sentinel = self.home / "wallet-backup.keep"

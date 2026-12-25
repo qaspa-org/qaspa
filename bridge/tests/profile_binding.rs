@@ -4,7 +4,8 @@
 use kaspa_addresses::{Address, Prefix, Version};
 use kaspa_consensus_core::{
     block::Block,
-    config::params::{SIMNET_PARAMS, pq_devnet_params},
+    config::params::{PqProfile, SIMNET_PARAMS, pq_devnet_params},
+    constants::PQ_PAYMENT_CONTRACT_VERSION,
 };
 use kaspa_hashes::Hash;
 use kaspa_rpc_core::{RpcBlockColor, RpcTransactionOutpoint, RpcUtxoEntry, api::rpc::RpcApi};
@@ -36,7 +37,9 @@ async fn template_after_reconnect(api: &KaspaApi, payout: &str) -> Block {
 /// Solve the selected consensus PoW without changing the template's transactions.
 fn solve_local_pow(work: &Block) -> Block {
     let pow = kaspa_pow::State::new(&work.header);
-    let nonce = (0..100_000u64)
+    // Testnet2 bootstrap target needs about 600k trials on average. Keep a finite
+    // search with ample headroom; never weaken the compiled target for this test.
+    let nonce = (0..16_000_000u64)
         .find(|nonce| pow.check_pow(*nonce).0)
         .expect("local PQ profile must yield real PoW within the bounded nonce search");
     let mut header = (*work.header).clone();
@@ -303,10 +306,19 @@ async fn run_reward_reorg() {
 // direct KaspaApi submission. No device firmware or covered wallet is claimed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pq_stratum_wire_authorize_submit_and_reauthorize() {
-    tokio::time::timeout(Duration::from_secs(90), run_pq_stratum_wire()).await.expect("PQ Stratum wire scenario timed out");
+    tokio::time::timeout(Duration::from_secs(90), run_pq_stratum_wire(PqProfile::Devnet1))
+        .await
+        .expect("PQ Stratum wire scenario timed out");
 }
 
-async fn run_pq_stratum_wire() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pq_testnet_stratum_wire_authorize_submit_and_reauthorize() {
+    tokio::time::timeout(Duration::from_secs(300), run_pq_stratum_wire(PqProfile::Testnet2))
+        .await
+        .expect("Testnet Stratum wire scenario timed out");
+}
+
+async fn run_pq_stratum_wire(profile: PqProfile) {
     use kaspa_consensus_core::hashing::header::hash_override_nonce_time;
     use kaspa_rpc_core::SubmitBlockResponse;
     use kaspa_stratum_bridge::{KaspaApiTrait, StratumServerBridgeConfig, listen_and_serve_with_shutdown};
@@ -329,8 +341,8 @@ async fn run_pq_stratum_wire() {
 
     #[async_trait::async_trait]
     impl KaspaApiTrait for LostAck {
-        fn requires_pq_payout(&self) -> bool {
-            true
+        fn pq_payout_profile(&self) -> Option<kaspa_consensus_core::config::params::PqProfile> {
+            KaspaApiTrait::pq_payout_profile(self.api.as_ref())
         }
 
         async fn get_block_template(&self, address: &str, app: &str, extra: &str) -> WireResult<Block> {
@@ -412,10 +424,11 @@ async fn run_pq_stratum_wire() {
     kaspa_alloc::init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("warn");
     kaspa_stratum_bridge::prom::init_metrics();
-    let params = pq_devnet_params();
+    let params = profile.params();
     assert!(!params.skip_proof_of_work);
     let args = Args {
-        pq_devnet: true,
+        pq_devnet: profile == PqProfile::Devnet1,
+        pq_testnet: profile == PqProfile::Testnet2,
         utxoindex: true,
         unsafe_rpc: true,
         enable_unsynced_mining: true,
@@ -466,8 +479,8 @@ async fn run_pq_stratum_wire() {
     .expect("Stratum listener did not bind");
     let mut socket = BufReader::new(stream);
     let addresses = [
-        Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[7; 32]).unwrap(),
-        Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[8; 32]).unwrap(),
+        Address::try_new(profile.prefix(), Version::PubKeyMLDSAHash, &[7; 32]).unwrap(),
+        Address::try_new(profile.prefix(), Version::PubKeyMLDSAHash, &[8; 32]).unwrap(),
     ];
     let a = addresses[0].to_string();
     let b = addresses[1].to_string();
@@ -481,6 +494,13 @@ async fn run_pq_stratum_wire() {
     let original_subscription = reply["result"].clone();
     send(&mut socket, "wrong", "mining.authorize", json!([legacy, "x"])).await;
     let reply = receive(&mut socket, |frame| frame["id"] == "wrong").await;
+    assert_eq!(reply["error"][0], -32602);
+    assert!(reply["result"].is_null());
+
+    let other = if profile == PqProfile::Devnet1 { PqProfile::Testnet2 } else { PqProfile::Devnet1 };
+    let other_payout = Address::try_new(other.prefix(), Version::PubKeyMLDSAHash, &[7; 32]).unwrap().to_string();
+    send(&mut socket, "wrong-profile", "mining.authorize", json!([other_payout, "x"])).await;
+    let reply = receive(&mut socket, |frame| frame["id"] == "wrong-profile").await;
     assert_eq!(reply["error"][0], -32602);
     assert!(reply["result"].is_null());
 
@@ -546,7 +566,10 @@ async fn run_profile_binding() {
     let params = pq_devnet_params();
     assert!(!params.skip_proof_of_work);
     let expected = ExpectedPqIdentity { chain_id: Hash::from_bytes(params.pq_chain_id.unwrap()), genesis_hash: params.genesis.hash };
-    eprintln!("compiled PQ profile: chain_id={}, genesis_hash={}, payment_version=1", expected.chain_id, expected.genesis_hash);
+    eprintln!(
+        "compiled PQ profile: chain_id={}, genesis_hash={}, payment_version={PQ_PAYMENT_CONTRACT_VERSION}",
+        expected.chain_id, expected.genesis_hash
+    );
     let args = Args {
         pq_devnet: true,
         utxoindex: true,

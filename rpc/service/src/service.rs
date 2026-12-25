@@ -14,7 +14,6 @@ use kaspa_consensus_core::{
     block::Block,
     coinbase::MinerData,
     config::{Config, params::ForkActivation},
-    constants::MAX_SOMPI,
     network::NetworkType,
     tx::{COINBASE_TRANSACTION_INDEX, Transaction},
 };
@@ -683,14 +682,16 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
     }
 
     async fn get_info_call(&self, _connection: Option<&DynRpcConnection>, _request: GetInfoRequest) -> RpcResult<GetInfoResponse> {
-        let sink_daa_score_timestamp =
-            self.consensus_manager.consensus().unguarded_session().async_get_sink_daa_score_timestamp().await;
+        let session = self.consensus_manager.consensus().unguarded_session();
+        let sink_daa_score_timestamp = session.async_get_sink_daa_score_timestamp().await;
+        let is_synced = self.mining_rule_engine.is_sink_recent_and_connected(sink_daa_score_timestamp)
+            && !session.async_is_consensus_in_transitional_ibd_state().await;
         Ok(GetInfoResponse {
             p2p_id: self.flow_context.node_id.to_string(),
             mempool_size: self.mining_manager.transaction_count_sample(TransactionQuery::TransactionsOnly),
             server_version: version().to_string(),
             is_utxo_indexed: self.config.utxoindex,
-            is_synced: self.mining_rule_engine.is_sink_recent_and_connected(sink_daa_score_timestamp),
+            is_synced,
             has_notify_command: true,
             has_message_id: true,
         })
@@ -1040,7 +1041,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         }
         let utxoindex = self.utxoindex.clone().ok_or(RpcError::NoUtxoIndex)?;
         let circulating_sompi = utxoindex.get_circulating_supply().await.map_err(|e| RpcError::General(e.to_string()))?;
-        Ok(GetCoinSupplyResponse::new(MAX_SOMPI, circulating_sompi))
+        Ok(GetCoinSupplyResponse::new(self.config.subsidy_schedule.max_supply(), circulating_sompi))
     }
 
     async fn get_daa_score_timestamp_estimate_call(
@@ -1490,7 +1491,10 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
     ) -> RpcResult<GetServerInfoResponse> {
         let session = self.consensus_manager.consensus().unguarded_session();
         let sink_daa_score_timestamp = session.async_get_sink_daa_score_timestamp().await;
-        let is_synced = self.mining_rule_engine.is_sink_recent_and_connected(sink_daa_score_timestamp);
+        // A recent accepted header does not establish a materialized monetary state.
+        // Match GetSyncStatus throughout proof application and interrupted UTXO import.
+        let is_synced = self.mining_rule_engine.is_sink_recent_and_connected(sink_daa_score_timestamp)
+            && !session.async_is_consensus_in_transitional_ibd_state().await;
         let virtual_daa_score = session.get_virtual_daa_score();
         let params = &self.config.params;
         let pq_profile = params.pq_chain_id.is_some();
@@ -1547,7 +1551,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             mldsa_master_activation_daa,
             pq_chain_id: params.pq_chain_id.map(RpcHash::from_bytes),
             genesis_hash: Some(params.genesis.hash),
-            pq_payment_version: params.pq_chain_id.map(|_| 1),
+            pq_payment_version: params.pq_chain_id.map(|_| kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION),
         })
     }
 

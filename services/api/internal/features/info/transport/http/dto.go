@@ -1,50 +1,38 @@
 package http
 
-// BlockDAGDTO represents block DAG response.
+// BlockDAGDTO contains indexed observations; it is not a virtual-state RPC response.
 type BlockDAGDTO struct {
-	NetworkName         string   `json:"networkName"`
-	BlockCount          string   `json:"blockCount"`
-	HeaderCount         string   `json:"headerCount"`
-	TipHashes           []string `json:"tipHashes"`
-	Difficulty          float64  `json:"difficulty"`
-	PastMedianTime      string   `json:"pastMedianTime"`
-	VirtualParentHashes []string `json:"virtualParentHashes"`
-	PruningPointHash    string   `json:"pruningPointHash"`
-	VirtualDAAScore     string   `json:"virtualDaaScore"`
+	NetworkName             string  `json:"networkName,omitempty"`
+	Source                  string  `json:"source"`
+	BlockCount              string  `json:"blockCount"`
+	IndexedChainBlockHash   string  `json:"indexedChainBlockHash,omitempty"`
+	IndexedChainDAAScore    *string `json:"indexedChainDaaScore,omitempty"`
+	Difficulty              float64 `json:"difficulty,omitempty"`
+	IndexedPruningPointHash string  `json:"indexedPruningPointHash,omitempty"`
+	ReadinessEndpoint       string  `json:"readinessEndpoint"`
 }
 
 // CoinSupplyDTO represents coin supply response.
 type CoinSupplyDTO struct {
-	MaxSompi          string `json:"maxSompi"`
-	CirculatingSompi  string `json:"circulatingSompi"`
-	MaxSupply         int64  `json:"maxSupply"`
-	CirculatingSupply int64  `json:"circulatingSupply"`
+	CirculatingSompi          string `json:"circulatingSompi"`
+	CirculatingSupply         int64  `json:"circulatingSupply"`
+	CirculatingSupplyRounding string `json:"circulatingSupplyRounding"`
+	MaxSupplyAvailable        bool   `json:"maxSupplyAvailable"`
+	Source                    string `json:"source"`
+	ReadinessEndpoint         string `json:"readinessEndpoint"`
 }
 
-// NetworkDTO represents network response.
-type NetworkDTO struct {
-	NetworkName     string  `json:"networkName"`
-	ServerVersion   string  `json:"serverVersion"`
-	IsUtxoIndexed   bool    `json:"isUtxoIndexed"`
-	IsSynced        bool    `json:"isSynced"`
-	VirtualDAAScore string  `json:"virtualDaaScore"`
-	TPS             float64 `json:"tps,omitempty"`
-	BPS             float64 `json:"bps,omitempty"`
-	MempoolSize     int     `json:"mempoolSize,omitempty"`
-	Difficulty      float64 `json:"difficulty,omitempty"`
-	Hashrate        string  `json:"hashrate,omitempty"`
+// UnavailableDTO does not replace unknown facts with zero or inherited defaults.
+type UnavailableDTO struct {
+	Available         bool   `json:"available"`
+	Reason            string `json:"reason"`
+	ReadinessEndpoint string `json:"readinessEndpoint,omitempty"`
 }
 
-// HalvingDTO represents halving info response.
-type HalvingDTO struct {
-	NextHalvingTimestamp int64   `json:"nextHalvingTimestamp"`
-	NextHalvingDate      string  `json:"nextHalvingDate"`
-	NextHalvingAmount    float64 `json:"nextHalvingAmount"`
-}
-
-// BlockRewardDTO represents block reward response.
-type BlockRewardDTO struct {
-	BlockReward string `json:"blockreward"`
+// NetworkInfoDTO names the indexed binding without inventing live node status.
+type NetworkInfoDTO struct {
+	UnavailableDTO
+	NetworkName string `json:"networkName,omitempty"`
 }
 
 // MarketDataPriceDTO represents price in different currencies.
@@ -71,6 +59,7 @@ type FeeEstimateBucketDTO struct {
 
 // FeeEstimateDTO represents fee estimate response.
 type FeeEstimateDTO struct {
+	Available      bool                 `json:"available"`
 	PriorityBucket FeeEstimateBucketDTO `json:"priority_bucket"`
 	MempoolSize    int                  `json:"mempool_size"`
 	LastUpdated    string               `json:"last_updated"`

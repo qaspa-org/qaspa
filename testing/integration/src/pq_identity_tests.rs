@@ -103,7 +103,7 @@ async fn run_identity_qualification() {
     kaspa_core::log::try_init_logger("warn");
     let params = pq_devnet_params();
     let chain = params.pq_chain_id.expect("PQ qualification profile must have a chain ID");
-    let expected_network = format!("qaspa-pq-v1-{}-{}", Hash::from_bytes(chain), params.genesis.hash);
+    let expected_network = format!("qaspa-pq-v2-{}-{}", Hash::from_bytes(chain), params.genesis.hash);
     assert_eq!(params.network_name(), expected_network);
     let args = Args {
         pq_devnet: true,
@@ -148,8 +148,10 @@ async fn run_identity_qualification() {
     let mut wrong_genesis = params.genesis.hash.as_bytes();
     wrong_genesis[31] ^= 1;
     let wrong_networks = [
-        format!("qaspa-pq-v1-{}-{}", Hash::from_bytes(wrong_chain), params.genesis.hash),
-        format!("qaspa-pq-v1-{}-{}", Hash::from_bytes(chain), Hash::from_bytes(wrong_genesis)),
+        format!("qaspa-pq-v2-{}-{}", Hash::from_bytes(wrong_chain), params.genesis.hash),
+        format!("qaspa-pq-v2-{}-{}", Hash::from_bytes(chain), Hash::from_bytes(wrong_genesis)),
+        // The same chain/genesis under the old empty-payload contract is incompatible.
+        format!("qaspa-pq-v1-{}-{}", Hash::from_bytes(chain), params.genesis.hash),
         DEVNET_PARAMS.network_name(),
         MAINNET_PARAMS.network_name(),
         TESTNET_PARAMS.network_name(),
@@ -172,5 +174,7 @@ async fn run_identity_qualification() {
     drop(client);
     peer.shutdown();
     node.shutdown();
-    eprintln!("PQ_P2P_IDENTITY_REJECTION PASS: full Chain-ID, genesis, inherited devnet/mainnet/testnet; valid peer reconnect");
+    eprintln!(
+        "PQ_P2P_IDENTITY_REJECTION PASS: full Chain-ID, genesis, old admission contract, inherited devnet/mainnet/testnet; valid peer reconnect"
+    );
 }

@@ -1237,57 +1237,74 @@ mod mockery {
                 mldsa_master_activation_daa: None,
                 pq_chain_id: Some(mock()),
                 genesis_hash: Some(mock()),
-                pq_payment_version: Some(1),
+                pq_payment_version: Some(kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION),
             }
         }
     }
 
     test!(GetServerInfoResponse);
 
-    fn pq_server_info() -> GetServerInfoResponse {
+    fn pq_server_info(profile: kaspa_consensus_core::config::params::PqProfile) -> GetServerInfoResponse {
         let mut response = GetServerInfoResponse::mock();
-        response.network_id = kaspa_consensus_core::network::NetworkId::new(NetworkType::Devnet);
+        let params = profile.params();
+        response.network_id = params.net;
         response.has_stealth_support = false;
         response.has_mldsa_master = false;
         response.mldsa_master_enabled = false;
         response.mldsa_master_activation_daa = None;
-        response.pq_chain_id = Some(Hash::from_bytes([0x42; 32]));
-        response.genesis_hash = Some(Hash::from_bytes([0x43; 32]));
-        response.pq_payment_version = Some(1);
+        response.pq_chain_id = params.pq_chain_id.map(Hash::from_bytes);
+        response.genesis_hash = Some(params.genesis.hash);
+        response.pq_payment_version = Some(kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION);
         response
     }
 
     #[test]
     fn pq_identity_survives_json_and_wrpc_roundtrips() {
-        let response = pq_server_info();
-        let chain = response.pq_chain_id.unwrap();
-        let genesis = response.genesis_hash.unwrap();
-        let bytes = response.try_to_vec().unwrap();
-        assert_eq!(&bytes[..2], &5u16.to_le_bytes());
-        let decoded = GetServerInfoResponse::deserialize(&mut bytes.as_slice()).unwrap();
-        decoded.verify_pq_identity(chain, genesis).unwrap();
-        let json = serde_json::to_vec(&response).unwrap();
-        let decoded: GetServerInfoResponse = serde_json::from_slice(&json).unwrap();
-        decoded.verify_pq_identity(chain, genesis).unwrap();
-        assert!(decoded.verify_pq_identity(Hash::from_bytes([0; 32]), genesis).is_err());
-        assert!(decoded.verify_pq_identity(chain, Hash::from_bytes([0; 32])).is_err());
+        use kaspa_consensus_core::config::params::PqProfile;
+        for profile in [PqProfile::Devnet1, PqProfile::Testnet2] {
+            let response = pq_server_info(profile);
+            let chain = response.pq_chain_id.unwrap();
+            let genesis = response.genesis_hash.unwrap();
+            let bytes = response.try_to_vec().unwrap();
+            assert_eq!(&bytes[..2], &5u16.to_le_bytes());
+            let decoded = GetServerInfoResponse::deserialize(&mut bytes.as_slice()).unwrap();
+            decoded.verify_pq_identity(chain, genesis).unwrap();
+            let json = serde_json::to_vec(&response).unwrap();
+            let decoded: GetServerInfoResponse = serde_json::from_slice(&json).unwrap();
+            decoded.verify_pq_identity(chain, genesis).unwrap();
+            assert!(decoded.verify_pq_identity(Hash::from_bytes([0; 32]), genesis).is_err());
+            assert!(decoded.verify_pq_identity(chain, Hash::from_bytes([0; 32])).is_err());
+            let mut wrong_network = decoded.clone();
+            wrong_network.network_id =
+                if profile == PqProfile::Devnet1 { PqProfile::Testnet2.network_id() } else { PqProfile::Devnet1.network_id() };
+            assert!(wrong_network.verify_pq_identity(chain, genesis).is_err());
+            let unknown = Hash::from_bytes([0x42; 32]);
+            let mut unknown_response = decoded;
+            unknown_response.pq_chain_id = Some(unknown);
+            assert!(unknown_response.verify_pq_identity(unknown, genesis).is_err());
+            let mut unsupported_tuple = response;
+            let unsupported_genesis = Hash::from_bytes([0x43; 32]);
+            unsupported_tuple.genesis_hash = Some(unsupported_genesis);
+            assert!(unsupported_tuple.verify_pq_identity(chain, unsupported_genesis).is_err());
+        }
     }
 
     #[test]
     fn pq_identity_rejects_missing_changed_and_conflicting_contracts() {
-        let response = pq_server_info();
+        let response = pq_server_info(kaspa_consensus_core::config::params::PqProfile::Devnet1);
         let chain = response.pq_chain_id.unwrap();
         let genesis = response.genesis_hash.unwrap();
-        for mutation in 0..8 {
+        for mutation in 0..9 {
             let mut changed = response.clone();
             match mutation {
                 0 => changed.pq_chain_id = None,
                 1 => changed.genesis_hash = None,
                 2 => changed.pq_payment_version = None,
-                3 => changed.pq_payment_version = Some(2),
-                4 => changed.network_id = kaspa_consensus_core::network::NetworkId::new(NetworkType::Mainnet),
-                5 => changed.has_stealth_support = true,
-                6 => changed.has_mldsa_master = true,
+                3 => changed.pq_payment_version = Some(1), // Old empty-payload admission contract.
+                4 => changed.pq_payment_version = Some(kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION + 1),
+                5 => changed.network_id = kaspa_consensus_core::network::NetworkId::new(NetworkType::Mainnet),
+                6 => changed.has_stealth_support = true,
+                7 => changed.has_mldsa_master = true,
                 _ => changed.mldsa_master_activation_daa = Some(0),
             }
             assert!(changed.verify_pq_identity(chain, genesis).is_err());
@@ -1302,7 +1319,7 @@ mod mockery {
 
     #[test]
     fn legacy_wrpc_server_info_versions_default_to_no_pq_identity() {
-        let response = pq_server_info();
+        let response = pq_server_info(kaspa_consensus_core::config::params::PqProfile::Devnet1);
         for version in 1u16..=4 {
             let mut buffer = Vec::new();
             let writer = &mut buffer;

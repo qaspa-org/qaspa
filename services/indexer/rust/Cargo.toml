@@ -1,0 +1,52 @@
+[workspace]
+resolver = "2"
+members = [
+    "cli",
+    "database",
+    "mapping",
+    "kaspad",
+    "indexer",
+    "signal"
+]
+
+# Qaspa: no dev `panic = "abort"`; the binary startup tests (indexer/tests) share one dev build graph with the test
+# harness, which always unwinds (abort + the cdylib crate types built every library twice and mixed them).
+
+[profile.release]
+lto = "thin"
+strip = true
+overflow-checks = true
+panic = "abort"
+
+[workspace.package]
+rust-version = "1.96.0"
+authors = ["suprtypo@pm.me"]
+license = "MIT"
+license-file = "LICENSE"
+edition = "2024"
+
+[workspace.dependencies]
+simply-kaspa-cli = { path = "cli" }
+simply-kaspa-signal = { path = "signal" }
+simply-kaspa-database = { path = "database" }
+simply-kaspa-mapping = { path = "mapping" }
+simply-kaspa-kaspad = { path = "kaspad" }
+# Qaspa: local path crates of the enclosing repository, never a second Rusty Kaspa graph.
+kaspa-wrpc-client = { path = "../../../rpc/wrpc/client" }
+kaspa-rpc-core = { path = "../../../rpc/core" }
+kaspa-hashes = { path = "../../../crypto/hashes" }
+# Qaspa I0.4 probe only (kaspad dev-dependencies), same local graph
+kaspa-grpc-client = { path = "../../../rpc/grpc/client" }
+kaspa-consensus-core = { path = "../../../consensus/core" }
+kaspa-txscript = { path = "../../../crypto/txscript" }
+tokio = { version = "1.52.3", features = ["default", "signal"] }
+sqlx = { version = "0.9.0", features = ["runtime-tokio", "tls-native-tls", "postgres"] }
+deadpool = { version = "0.13.0", features = ["managed", "rt_tokio_1"] }
+itertools = "0.15.0"
+chrono = { version = "0.4.45", features = ["std", "serde"] }
+hex = "0.4.3"
+indexmap = "2.14.0"
+env_logger = "0.11.10"
+log = "0.4.33"
+clap = { version = "4.6.1", features = ["cargo", "derive"] }
+serde_json = "1.0.150"

@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import time
+from pilot import PQ_PAYMENT_CONTRACT_VERSION
 
 ROOT = Path(__file__).resolve().parents[2]
 PASSWORD = "qaspa-pilot-smoke-PUBLIC-DISPOSABLE-password"
@@ -121,7 +122,8 @@ class Smoke:
             identity = await self.rpc(node["grpc"], "getServerInfoRequest")
             require(identity.get("genesisHash") == self.expected["genesis_hash"]
                     and identity.get("pqChainId") == self.expected["chain_id"]
-                    and identity.get("pqPaymentVersion") == 1, f"{name} returned the wrong immutable identity")
+                    and identity.get("pqPaymentVersion") == PQ_PAYMENT_CONTRACT_VERSION,
+                    f"{name} returned the wrong identity or admission contract")
             dag = await self.rpc(node["grpc"], "getBlockDagInfoRequest")
             entries = (await self.rpc(node["grpc"], "getUtxosByAddressesRequest", {"addresses": self.payouts})).get("entries", [])
             utxos = {f"{e['outpoint']['transactionId']}:{e['outpoint'].get('index', 0)}": dict(

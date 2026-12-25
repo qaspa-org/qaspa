@@ -18,6 +18,8 @@ use kaspa_mldsa::{PAYMENT_SEED_LEN, PAYMENT_SEED_VERSION, PAYMENT_SUITE, Payment
 use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
+pub use crate::storage::payment_root::{PaymentRoot, RootCoverage, RootMode, SlotAssociation};
+
 fn mldsa(err: kaspa_mldsa::MlDsaError) -> Error {
     Error::custom(format!("payment key: {err}"))
 }
@@ -26,13 +28,40 @@ fn mldsa(err: kaspa_mldsa::MlDsaError) -> Error {
 pub const MATERIAL_ML_DSA_SEED: u8 = 1;
 /// Keys in one generated batch.
 pub const MAX_BATCH_KEYS: usize = 64;
-/// Keys in one wallet. One record is about 110 bytes, so a full inventory adds about 110 KiB to the snapshot. Spent
-/// and allocated keys are never removed; generation stops here instead.
-pub const MAX_INVENTORY_KEYS: usize = 1024;
+/// Retained keys in one wallet. Receive, change and payout share this finite budget; it is not a promised number of
+/// payments. Allocated and retired keys are never removed; generation stops here instead. The native encrypted
+/// snapshot and CLI continuation fixtures are used to qualify growth from the original 1024-key envelope.
+pub const MAX_INVENTORY_KEYS: usize = 2048;
 /// Payment operation records in one wallet, resolved ones included: they keep the original signed bytes for reorgs
 /// and are never dropped to make room. At the limit new payments stop (existing ones can still be resumed, reconciled
-/// and cancelled). Measured by `snapshot_bounds_are_measured`.
-pub const MAX_OPERATIONS: usize = 1024;
+/// and cancelled). The serialized shape and full encrypted LocalStore have separate measurement fixtures; neither
+/// this count nor the fixture byte budget is a universal bound on every possible imported wallet.
+pub const MAX_OPERATIONS: usize = 2048;
+
+/// Admission capacity derived from the retained inventory, never separately persisted. These are finite product
+/// limits, not deserialization bounds: an older reader may parse a larger inventory written by a newer release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct PaymentCapacity {
+    pub keys: usize,
+    pub key_limit: usize,
+    pub payments: usize,
+    pub payment_limit: usize,
+    pub covered_fresh_receive: usize,
+    pub covered_fresh_change: usize,
+    pub covered_fresh_payout: usize,
+    pub unresolved_payments: usize,
+    pub restored_payments: usize,
+}
+
+impl PaymentCapacity {
+    pub fn remaining_keys(&self) -> usize {
+        self.key_limit.saturating_sub(self.keys)
+    }
+
+    pub fn remaining_payments(&self) -> usize {
+        self.payment_limit.saturating_sub(self.payments)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -41,6 +70,8 @@ pub enum KeyRole {
     Change,
     /// a deliberately configured mining payout destination; may receive many rewards
     Payout,
+    /// a root slot reconstructed during recovery whose earlier role is unknown; owned and watched, never fresh
+    Recovered,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
@@ -110,6 +141,11 @@ impl PaymentKeyRecord {
         &self.state
     }
 
+    /// Whether this record holds exactly `seed` (a root-derived child is checked against its derivation).
+    pub(crate) fn has_seed(&self, seed: &[u8; PAYMENT_SEED_LEN]) -> bool {
+        self.seed.as_slice() == seed.as_slice()
+    }
+
     /// Reconstructs the key and checks that it is the one this record names. Rejects any other material.
     pub fn reconstruct(&self) -> Result<PaymentKey> {
         if (self.material, self.version, self.suite) != (MATERIAL_ML_DSA_SEED, PAYMENT_SEED_VERSION, PAYMENT_SUITE) {
@@ -136,22 +172,17 @@ impl PaymentKeyRecord {
     }
 }
 
-/// The one PQ network profile this wallet build consumes: Core's consensus [`Params`] (network id, genesis, chain ID,
-/// coinbase maturity) as Core/Network define them. Every wallet-side binding (key batches, destinations, the address
-/// prefix, the expected node identity, the network id) reads it from here; nothing else names a profile. Today this
-/// is the controlled `pq-devnet-1`; the owner's Testnet profile replaces this lookup, it does not add a definition.
+/// The original controlled pilot profile, retained for existing fixtures and callers that explicitly need it.
+/// Runtime wallet selection uses Core's closed `PqProfile` resolver with the wallet's exact `NetworkId`.
 pub fn pq_profile() -> kaspa_consensus_core::config::params::Params {
     kaspa_consensus_core::config::params::pq_devnet_params()
 }
 
-/// The address prefix of a supported chain: only the chain ID of [`pq_profile`], with that profile's prefix. A batch,
-/// operation or restored backup bound to any other chain is refused.
+/// The prefix of an explicitly supported chain. Existing batches and backups retain their original chain binding.
 pub fn prefix_for_chain(chain: &[u8; 32]) -> Result<Prefix> {
-    let profile = pq_profile();
-    match profile.pq_chain_id {
-        Some(expected) if &expected == chain => Ok(profile.prefix()),
-        _ => Err(Error::custom(format!("unsupported payment chain {}", chain.as_slice().to_hex()))),
-    }
+    kaspa_consensus_core::config::params::PqProfile::from_chain_id(chain)
+        .map(|profile| profile.prefix())
+        .ok_or_else(|| Error::custom(format!("unsupported payment chain {}", chain.as_slice().to_hex())))
 }
 
 /// An exported artifact that was imported into an isolated profile and held exactly this batch.
@@ -206,6 +237,26 @@ pub struct PaymentKeyInventory {
     pub(crate) next_operation: u64,
     /// each submitted operation's place on the selected chain (payload version 3; a version 2 payload reads with none)
     pub(crate) chain: Vec<OperationChain>,
+    /// the PQ root this inventory derives keys from, if any (payload version 4; older payloads read with none)
+    pub(crate) root: Option<PaymentRoot>,
+}
+
+/// The inventory as payload version 3 stored it, before the optional root.
+#[derive(BorshDeserialize)]
+pub(crate) struct PaymentKeyInventoryV3 {
+    batches: Vec<KeyBatch>,
+    keys: Vec<PaymentKeyRecord>,
+    operations: Vec<PaymentOperation>,
+    retry_scope: u64,
+    next_operation: u64,
+    chain: Vec<OperationChain>,
+}
+
+impl From<PaymentKeyInventoryV3> for PaymentKeyInventory {
+    fn from(v3: PaymentKeyInventoryV3) -> Self {
+        let PaymentKeyInventoryV3 { batches, keys, operations, retry_scope, next_operation, chain } = v3;
+        Self { batches, keys, operations, retry_scope, next_operation, chain, root: None }
+    }
 }
 
 /// The inventory as payload version 2 stored it, before chain records.
@@ -235,7 +286,7 @@ impl From<PaymentKeyInventoryV2> for PaymentKeyInventory {
                 chain.push(OperationChain { id: operation.id.clone(), anchor: None, accepting_block: None });
             }
         }
-        Self { batches, keys, operations, retry_scope, next_operation, chain }
+        Self { batches, keys, operations, retry_scope, next_operation, chain, root: None }
     }
 }
 
@@ -245,10 +296,50 @@ impl Zeroize for PaymentKeyInventory {
         for key in &mut self.keys {
             key.seed.zeroize();
         }
+        if let Some(root) = &mut self.root {
+            root.zeroize();
+        }
     }
 }
 
 impl PaymentKeyInventory {
+    /// Reports retained records and currently covered fresh keys without exposing key material or changing state.
+    /// Accepted is a cached chain observation, not irreversible finality; reconciliation can reopen it later.
+    pub fn capacity(&self) -> PaymentCapacity {
+        let mut capacity = PaymentCapacity {
+            keys: self.keys.len(),
+            key_limit: MAX_INVENTORY_KEYS,
+            payments: self.operations.len(),
+            payment_limit: MAX_OPERATIONS,
+            covered_fresh_receive: 0,
+            covered_fresh_change: 0,
+            covered_fresh_payout: 0,
+            unresolved_payments: 0,
+            restored_payments: 0,
+        };
+        for key in &self.keys {
+            if key.state != KeyState::Fresh || !self.batches.iter().any(|batch| batch.id == key.batch && batch.is_covered()) {
+                continue;
+            }
+            match key.role {
+                KeyRole::Receive => capacity.covered_fresh_receive += 1,
+                KeyRole::Change => capacity.covered_fresh_change += 1,
+                KeyRole::Payout => capacity.covered_fresh_payout += 1,
+                KeyRole::Recovered => {}
+            }
+        }
+        for operation in &self.operations {
+            if matches!(
+                operation.state,
+                OperationState::Preparing | OperationState::Signed | OperationState::Submitting | OperationState::Submitted
+            ) {
+                capacity.unresolved_payments += 1;
+            }
+            capacity.restored_payments += usize::from(operation.restored);
+        }
+        capacity
+    }
+
     pub fn batches(&self) -> &[KeyBatch] {
         &self.batches
     }
@@ -258,7 +349,7 @@ impl PaymentKeyInventory {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.batches.is_empty() && self.keys.is_empty() && self.operations.is_empty()
+        self.batches.is_empty() && self.keys.is_empty() && self.operations.is_empty() && self.root.is_none()
     }
 
     pub fn batch(&self, id: u32) -> Result<&KeyBatch> {
@@ -296,13 +387,21 @@ impl PaymentKeyInventory {
         roles: &[(KeyRole, usize)],
         mut generate: impl FnMut() -> Result<PaymentKey>,
     ) -> Result<u32> {
-        prefix_for_chain(chain)?;
+        self.ensure_chain(chain)?;
+        if self.root.is_some() {
+            return Err(Error::custom(
+                "this wallet derives its payment keys from its root; independent random keys are not added to it",
+            ));
+        }
         let count: usize = roles.iter().map(|(_, n)| n).sum();
         if count == 0 || count > MAX_BATCH_KEYS {
             return Err(Error::custom(format!("a payment key batch holds 1 to {MAX_BATCH_KEYS} keys, not {count}")));
         }
         if self.keys.len() + count > MAX_INVENTORY_KEYS {
-            return Err(Error::custom(format!("the wallet holds at most {MAX_INVENTORY_KEYS} payment keys")));
+            return Err(Error::custom(format!(
+                "the wallet holds {} retained payment keys (limit {MAX_INVENTORY_KEYS}); new key generation is stopped; existing keys, original payments and backup export remain available",
+                self.keys.len()
+            )));
         }
         let id = self.batches.iter().map(|b| b.id + 1).max().unwrap_or(0);
         let mut keys = Vec::with_capacity(count);
@@ -317,8 +416,29 @@ impl PaymentKeyInventory {
         Ok(id)
     }
 
-    /// Checks every key and batch: material, reconstruction, unique commitments and unchanged batch digests.
+    /// An inventory belongs to one known chain. Opening another profile never relabels existing keys or originals.
+    pub fn ensure_chain(&self, chain: &[u8; 32]) -> Result<()> {
+        prefix_for_chain(chain)?;
+        if self.batches.iter().any(|batch| &batch.chain != chain)
+            || self.operations.iter().any(|op| &op.chain != chain)
+            || self.root.as_ref().is_some_and(|root| &root.chain != chain)
+        {
+            return Err(Error::custom(format!(
+                "this wallet retains payment keys or operations of another PQ chain; use its original profile instead of {}",
+                chain.as_slice().to_hex()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Checks the single-chain binding, material, reconstruction, unique commitments and unchanged batch digests.
     pub fn validate(&self) -> Result<()> {
+        let chain = self.root.as_ref().map(|root| &root.chain);
+        if let Some(chain) =
+            chain.or_else(|| self.batches.first().map(|batch| &batch.chain)).or_else(|| self.operations.first().map(|op| &op.chain))
+        {
+            self.ensure_chain(chain)?;
+        }
         let mut seen = std::collections::HashSet::new();
         for key in &self.keys {
             key.reconstruct()?;
@@ -337,7 +457,74 @@ impl PaymentKeyInventory {
                 return Err(Error::custom(format!("payment key batch {} does not match its digest", batch.id)));
             }
         }
+        if let Some(root) = &self.root {
+            root.validate(&self.keys)?;
+        }
         Ok(())
+    }
+
+    pub fn root(&self) -> Option<&PaymentRoot> {
+        self.root.as_ref()
+    }
+
+    /// Binds a root to an inventory that has none, on the root's own chain. Nothing is derived or exposed.
+    pub(crate) fn set_root(&mut self, root: PaymentRoot) -> Result<()> {
+        if self.root.is_some() {
+            return Err(Error::custom("this wallet already has a payment root"));
+        }
+        self.ensure_chain(&root.chain)?;
+        root.validate(&self.keys)?;
+        self.root = Some(root);
+        Ok(())
+    }
+
+    /// Adds the root's keys of `slots`, each with its role, as one new uncovered batch, and records each slot's
+    /// association. A slot already retained, a recovery slot with another role or a slot outside the range refuses
+    /// before anything changes. An ordinary slot at or past the counter moves it past that slot (it never decreases).
+    /// The keys are not usable until the root's coverage allows it (A4).
+    pub(crate) fn materialize_root_slots(&mut self, slots: &[(u32, KeyRole)]) -> Result<u32> {
+        let root = self.root.as_ref().ok_or_else(|| Error::custom("this wallet has no payment root"))?;
+        if slots.is_empty() || slots.len() > MAX_BATCH_KEYS {
+            return Err(Error::custom(format!("a payment key batch holds 1 to {MAX_BATCH_KEYS} keys, not {}", slots.len())));
+        }
+        if self.keys.len() + slots.len() > MAX_INVENTORY_KEYS {
+            return Err(Error::custom(format!(
+                "the wallet holds {} retained payment keys (limit {MAX_INVENTORY_KEYS})",
+                self.keys.len()
+            )));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for &(slot, role) in slots {
+            if slot >= kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_SLOT_COUNT
+                || !seen.insert(slot)
+                || root.slots.iter().any(|a| a.slot == slot)
+                || PaymentRoot::designated_role(slot).is_some_and(|designated| designated != role)
+            {
+                return Err(Error::custom(format!("payment root slot {slot} cannot be added as a {role:?} key")));
+            }
+        }
+        let (chain, session) = (root.chain, root.session()?);
+        let mut keys = Vec::with_capacity(slots.len());
+        for &(slot, role) in slots {
+            let key = session.child_key(slot).map_err(|e| Error::custom(format!("payment root: {e}")))?;
+            keys.push((slot, PaymentKeyRecord::new(&key, role, 0)?));
+        }
+        if keys.iter().any(|(_, key)| self.find_key(&key.commitment).is_some()) {
+            return Err(Error::custom("a derived payment key is already retained"));
+        }
+        let id = self.batches.iter().map(|b| b.id + 1).max().unwrap_or(0);
+        let root = self.root.as_mut().expect("checked above");
+        for (slot, key) in &mut keys {
+            key.batch = id;
+            root.slots.push(SlotAssociation { slot: *slot, commitment: key.commitment });
+            if *slot >= root.next_slot {
+                root.next_slot = *slot + 1;
+            }
+        }
+        self.keys.extend(keys.into_iter().map(|(_, key)| key));
+        let digest = self.batch_digest(id, &chain);
+        self.batches.push(KeyBatch { id, chain, digest, coverage: None });
+        Ok(id)
     }
 
     /// Checks that `restored` (decrypted from an artifact) holds batch `id` exactly as this inventory does: the same
@@ -405,16 +592,35 @@ impl PaymentKeyInventory {
         if operation.is_empty() {
             return Err(Error::custom("an operation id is required"));
         }
+        // an acknowledged recovery's payout is always the designated recovery payout (slot 2); a payout key configured
+        // before (e.g. kept in a backup) stays owned and watched, but is not what `pq payout` hands out any more
+        if role == KeyRole::Payout && self.recovery_ready() {
+            let index = self.recovery_key(role)?;
+            self.keys[index].reconstruct()?;
+            return Ok(&self.keys[index]);
+        }
         let held = KeyState::Allocated(operation.to_string());
         let index = match self.keys.iter().position(|k| k.role == role && k.state == held) {
             Some(index) => index,
             None => {
                 let covered: Vec<u32> = self.batches.iter().filter(|b| b.is_covered()).map(|b| b.id).collect();
-                let index = self
-                    .keys
-                    .iter()
-                    .position(|k| k.role == role && k.state == KeyState::Fresh && covered.contains(&k.batch))
-                    .ok_or(Error::PaymentKeysExhausted(role))?;
+                let issuing = self.root.as_ref().is_some_and(|root| root.issues_fresh_slots());
+                let ordinary = if issuing { self.ordinary_root_keys() } else { Default::default() };
+                let index = match self.keys.iter().position(|k| {
+                    k.role == role && k.state == KeyState::Fresh && (covered.contains(&k.batch) || ordinary.contains(&k.commitment))
+                }) {
+                    Some(index) => index,
+                    // a covered root derives the next ordinary slot for this role, in the same durable update
+                    None if issuing => self.derive_next_root_key(role)?,
+                    // an acknowledged recovery reuses the designated recovery key of the role (root wallet plan A6):
+                    // it stays non-fresh and shared, never Allocated to one operation
+                    None if self.recovery_ready() => {
+                        let index = self.recovery_key(role)?;
+                        self.keys[index].reconstruct()?;
+                        return Ok(&self.keys[index]);
+                    }
+                    None => return Err(self.exhausted(role)),
+                };
                 self.keys[index].reconstruct()?;
                 self.keys[index].state = held;
                 index
@@ -423,9 +629,165 @@ impl PaymentKeyInventory {
         Ok(&self.keys[index])
     }
 
+    /// Commitments of root keys in ordinary slots: their eligibility is the root's coverage, not a file artifact. The
+    /// reusable recovery slots 0, 1 and 2 are never ordinary fresh addresses.
+    fn ordinary_root_keys(&self) -> std::collections::HashSet<[u8; 32]> {
+        let first = kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_FIRST_FRESH_SLOT;
+        self.root.iter().flat_map(|root| root.slots.iter()).filter(|a| a.slot >= first).map(|a| a.commitment).collect()
+    }
+
+    /// A recovery-mode root whose owner re-entered the words and acknowledged reusing its recovery addresses.
+    pub fn recovery_ready(&self) -> bool {
+        self.root.as_ref().is_some_and(|root| root.mode == RootMode::Recovery && root.coverage.is_some())
+    }
+
+    /// Refuses a new payment from a recovery-mode root whose reuse is not acknowledged yet; every other wallet passes.
+    pub fn check_recovery_acknowledged(&self) -> Result<()> {
+        match &self.root {
+            Some(root) if root.mode == RootMode::Recovery && !self.recovery_ready() => Err(self.exhausted(KeyRole::Change)),
+            _ => Ok(()),
+        }
+    }
+
+    /// The retained key of the recovery slot designated for `role` (0 receive, 1 change, 2 payout).
+    fn recovery_key(&self, role: KeyRole) -> Result<usize> {
+        use kaspa_wallet_keys::pq_payment_derivation::*;
+        let slot = match role {
+            KeyRole::Receive => PQ_ROOT_RECOVERY_RECEIVE_SLOT,
+            KeyRole::Change => PQ_ROOT_RECOVERY_CHANGE_SLOT,
+            KeyRole::Payout => PQ_ROOT_RECOVERY_PAYOUT_SLOT,
+            KeyRole::Recovered => return Err(Error::custom("no recovery slot is designated for a recovered key")),
+        };
+        let root = self.root.as_ref().ok_or_else(|| Error::custom("this wallet has no payment root"))?;
+        let commitment = root.slots.iter().find(|a| a.slot == slot).map(|a| a.commitment);
+        commitment
+            .and_then(|c| self.keys.iter().position(|k| k.commitment == c && k.role == role))
+            .ok_or_else(|| Error::custom(format!("the recovery slot {slot} is not retained; recover the root's whole range first")))
+    }
+
+    fn exhausted(&self, role: KeyRole) -> Error {
+        match &self.root {
+            Some(root) if root.mode == RootMode::Recovery => Error::custom(
+                "this wallet's root is in recovery mode: which of its slots were issued after this copy is unknown, so \
+                 no fresh address is derived. Its funds stay spendable: `pq root confirm` acknowledges reusing its \
+                 recovery receive, change and payout addresses",
+            ),
+            Some(root) if root.coverage.is_none() => {
+                Error::custom("this wallet's root is not confirmed yet: confirm the recovery words before any address is issued")
+            }
+            _ => Error::PaymentKeysExhausted(role),
+        }
+    }
+
+    /// Derives the next ordinary root slot as a one-key batch with `role` and returns its index in `keys`.
+    fn derive_next_root_key(&mut self, role: KeyRole) -> Result<usize> {
+        let slot = self.root.as_ref().map(|root| root.next_slot).unwrap_or_default();
+        if slot >= kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_SLOT_COUNT {
+            return Err(Error::custom(format!(
+                "every ordinary slot of this wallet's root has been issued (slots {}..{}); existing keys and funds stay \
+                 spendable: `pq root confirm` continues with the reusable recovery addresses",
+                kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_FIRST_FRESH_SLOT,
+                kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_SLOT_COUNT - 1
+            )));
+        }
+        self.materialize_root_slots(&[(slot, role)])?;
+        Ok(self.keys.len() - 1)
+    }
+
+    /// Recovery (root wallet plan A5): retains every supported slot of a recovery-mode root that is not retained yet,
+    /// in bounded batches, as owned non-fresh keys: slots 0, 1 and 2 with their designated roles, every other missing
+    /// slot as `Recovered` (its earlier role is unknown). Known records stay as they are. Returns the number added.
+    pub(crate) fn materialize_root_range(&mut self) -> Result<usize> {
+        use kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_SLOT_COUNT;
+        let root = self.root.as_ref().ok_or_else(|| Error::custom("this wallet has no payment root"))?;
+        if root.mode != RootMode::Recovery {
+            return Err(Error::custom("only a recovery-mode root is materialized over its whole range"));
+        }
+        let retained: std::collections::HashSet<u32> = root.slots.iter().map(|a| a.slot).collect();
+        let missing: Vec<(u32, KeyRole)> = (0..PQ_ROOT_SLOT_COUNT)
+            .filter(|slot| !retained.contains(slot))
+            .map(|slot| (slot, PaymentRoot::designated_role(slot).unwrap_or(KeyRole::Recovered)))
+            .collect();
+        for chunk in missing.chunks(MAX_BATCH_KEYS) {
+            let first = self.keys.len();
+            self.materialize_root_slots(chunk)?;
+            for key in &mut self.keys[first..] {
+                key.state = KeyState::Retired;
+            }
+        }
+        Ok(missing.len())
+    }
+
+    /// [`Self::materialize_root_range`] for a recovery-mode root; nothing for any other inventory.
+    pub(crate) fn materialize_root_range_if_recovery(&mut self) -> Result<usize> {
+        if self.root.as_ref().is_some_and(|root| root.mode == RootMode::Recovery) { self.materialize_root_range() } else { Ok(0) }
+    }
+
+    /// Words-only recovery into an empty wallet: the root in recovery mode, its whole range retained (no slot fresh).
+    pub(crate) fn restore_root(&mut self, words: &str, chain: &[u8; 32]) -> Result<usize> {
+        if !self.is_empty() {
+            return Err(Error::custom("a root is restored only into an empty wallet (create a new one for it)"));
+        }
+        let root = kaspa_wallet_keys::pq_payment_derivation::PqRoot::from_words(words)
+            .map_err(|e| Error::custom(format!("payment root: {e}")))?;
+        let context = crate::wallet::payments::pq_root_context_for_chain(chain)?;
+        self.set_root(PaymentRoot::new(&root, &context, RootMode::Recovery))?;
+        self.materialize_root_range()
+    }
+
+    /// A new root for this wallet: only on an inventory with no key, batch, operation or root. Not covered yet:
+    /// nothing is derived or exposed until [`Self::confirm_root`].
+    pub(crate) fn create_root(&mut self, root: &kaspa_wallet_keys::pq_payment_derivation::PqRoot, chain: &[u8; 32]) -> Result<()> {
+        if !self.is_empty() {
+            return Err(Error::custom(
+                "a root is created only in an empty wallet; this one already holds payment keys or operations, which stay \
+                 as they are (create a new wallet for a root)",
+            ));
+        }
+        let context = crate::wallet::payments::pq_root_context_for_chain(chain)?;
+        self.set_root(PaymentRoot::new(root, &context, RootMode::Normal))
+    }
+
+    /// The user re-entered the recovery words and stated where they are kept. A normal root becomes covered and issues
+    /// fresh slots; for a recovery-mode or exhausted root ([`PaymentRoot::confirmation_acknowledges_reuse`]) it
+    /// acknowledges reusing the recovery addresses. Returns the resulting mode. Words of another root or an empty
+    /// statement refuse without changes.
+    pub(crate) fn confirm_root(&mut self, words: &str, statement: &str, now_ms: u64) -> Result<RootMode> {
+        if statement.trim().is_empty() {
+            return Err(Error::custom("a custody statement is required"));
+        }
+        let entered = kaspa_wallet_keys::pq_payment_derivation::PqRoot::from_words(words)
+            .map_err(|e| Error::custom(format!("payment root: {e}")))?;
+        let root = self.root.as_mut().ok_or_else(|| Error::custom("this wallet has no payment root"))?;
+        // in recovery mode the same confirmation acknowledges reusing the recovery addresses; it never re-enables fresh
+        // issuance (root wallet plan §2.3, A6)
+        if !root.matches(&entered) {
+            return Err(Error::custom("the entered words are not this wallet's root; nothing changed"));
+        }
+        // a covered normal root with every ordinary slot issued continues the same way (A6.3): it enters recovery mode,
+        // keeps every known key and operation, retains its recovery slots and reuses them after this acknowledgement
+        if root.is_exhausted() {
+            root.mode = RootMode::Recovery;
+            root.coverage = None;
+            self.materialize_root_range()?;
+        }
+        let root = self.root.as_mut().expect("checked above");
+        if root.coverage.is_none() {
+            root.coverage =
+                Some(RootCoverage { confirmed_at_ms: now_ms, custody: Custody { statement: statement.to_string(), at_ms: now_ms } });
+        }
+        Ok(root.mode)
+    }
+
     /// After restoring from a backup: every key the backup lists as fresh may have been handed out after the backup
     /// was made. Keep them owned and watched, but never hand them out again.
     pub fn retire_fresh_keys(&mut self) -> usize {
+        // the same uncertainty for a root: which of its slots were issued after this copy is unknown
+        if let Some(root) = &mut self.root {
+            root.mode = RootMode::Recovery;
+            // a copy's owner acknowledges reuse anew (root wallet plan A6): the original's confirmation is not carried
+            root.coverage = None;
+        }
         let mut retired = 0;
         for key in self.keys.iter_mut().filter(|k| k.state == KeyState::Fresh) {
             key.state = KeyState::Retired;
@@ -442,6 +804,72 @@ impl PaymentKeyInventory {
     pub fn addresses(&self) -> Result<Vec<(Address, &PaymentKeyRecord)>> {
         self.keys.iter().map(|k| Ok((k.address(&self.batch(k.batch)?.chain)?, k))).collect()
     }
+}
+
+/// Public disposable test material and cancelled synthetic originals for storage/capacity calibration only.
+/// These records are not a claim of accepted history and can never be resumed. Production admission is not bypassed.
+#[cfg(test)]
+pub(crate) fn capacity_fixture(key_count: usize, payment_count: usize) -> PaymentKeyInventory {
+    use kaspa_consensus_core::{subnets::SUBNETWORK_ID_NATIVE, tx::*};
+    let chain = pq_profile().pq_chain_id.unwrap();
+    let mut inventory = PaymentKeyInventory { retry_scope: 1, next_operation: payment_count as u64, ..Default::default() };
+    for index in 0..key_count {
+        let mut seed = [0u8; PAYMENT_SEED_LEN];
+        seed[..8].copy_from_slice(&(index as u64 + 1).to_le_bytes());
+        let role = match index {
+            0 => KeyRole::Payout,
+            1 => KeyRole::Receive,
+            _ => KeyRole::Change,
+        };
+        let key = PaymentKey::from_seed(&seed).unwrap();
+        inventory.keys.push(PaymentKeyRecord::new(&key, role, (index / MAX_BATCH_KEYS) as u32).unwrap());
+    }
+    for id in 0..key_count.div_ceil(MAX_BATCH_KEYS) as u32 {
+        let digest = inventory.batch_digest(id, &chain);
+        inventory.batches.push(KeyBatch { id, chain, digest, coverage: None });
+    }
+    let destination = Address::new(pq_profile().prefix(), Version::PubKeyMLDSAHash, &[0x55; 32]).to_string();
+    for index in 0..payment_count {
+        let inputs = (0..6u8)
+            .map(|i| ReservedInput { transaction_id: [i; 32], index: 0, amount: 1, commitment: [0x55; 32] })
+            .collect::<Vec<_>>();
+        let transaction = Transaction::new(
+            0,
+            inputs
+                .iter()
+                .map(|input| {
+                    TransactionInput::new(
+                        TransactionOutpoint::new(kaspa_hashes::Hash::from_bytes(input.transaction_id), 0),
+                        vec![0; 3739],
+                        0,
+                        1,
+                    )
+                })
+                .collect(),
+            vec![TransactionOutput::new(1, ScriptPublicKey::from_vec(1, vec![0x55; 32])); 2],
+            index as u64,
+            SUBNETWORK_ID_NATIVE,
+            0,
+            vec![],
+        );
+        inventory.operations.push(PaymentOperation {
+            id: format!("{:016x}-{}", 1u64, index + 1),
+            chain,
+            destination: destination.clone(),
+            amount: 1,
+            sweep: false,
+            from: vec![],
+            max_fee: 1,
+            state: OperationState::Cancelled,
+            inputs,
+            change: Some(([0x55; 32], 1)),
+            fee: 1,
+            transaction: Some(transaction),
+            attempts: 0,
+            restored: false,
+        });
+    }
+    inventory
 }
 
 #[cfg(test)]
@@ -473,6 +901,81 @@ mod tests {
         let digest = inv.batch(id).unwrap().digest;
         inv.record_coverage(id, &digest, [id as u8; 32], 1).unwrap();
         inv.acknowledge_custody(id, &[id as u8; 32], "kept offline", 2).unwrap();
+    }
+
+    #[test]
+    fn known_profiles_keep_separate_inventory_bindings_and_refuse_mixing_without_mutation() {
+        use kaspa_consensus_core::config::params::PqProfile;
+        for (profile, other) in [(PqProfile::Testnet2, PqProfile::Devnet1), (PqProfile::Devnet1, PqProfile::Testnet2)] {
+            let chain = profile.params().pq_chain_id.unwrap();
+            let foreign = other.params().pq_chain_id.unwrap();
+            let mut inv = PaymentKeyInventory::default();
+            let batch =
+                inv.generate_batch_with(&chain, &[(KeyRole::Change, 1)], || PaymentKey::from_seed(&[1; 32]).map_err(mldsa)).unwrap();
+            cover(&mut inv, batch);
+            let address = inv.keys()[0].address(&chain).unwrap();
+            assert_eq!(address.prefix, profile.prefix());
+            inv.begin_operation("original", &chain, &address.to_string(), 10, 1).unwrap();
+            inv.validate().unwrap();
+            let original = borsh::to_vec(&inv).unwrap();
+
+            assert!(inv.generate_batch_with(&foreign, &[(KeyRole::Receive, 1)], || unreachable!()).is_err());
+            assert!(inv.begin_operation("foreign", &foreign, &address.to_string(), 10, 1).is_err());
+            assert!(inv.begin_sweep("foreign", &foreign, &address.to_string(), 10, 1).is_err());
+            assert_eq!(borsh::to_vec(&inv).unwrap(), original, "wrong-profile admission must not change a retained wallet");
+            assert!(inv.ensure_chain(&foreign).is_err());
+
+            // A known foreign operation is just as invalid as a foreign batch; restore must not normalize either.
+            let mut mixed = inv.clone();
+            mixed.operations[0].chain = foreign;
+            assert!(mixed.validate().is_err());
+            let mut restored = PaymentKeyInventory::try_from_slice(&original).unwrap();
+            restored.retire_fresh_keys();
+            restored.restore_operations(2);
+            restored.validate().unwrap();
+            assert_eq!(restored.batches()[0].chain, chain);
+            assert_eq!(restored.operations()[0].chain, chain);
+            assert_eq!(restored.keys()[0].address(&chain).unwrap(), address);
+        }
+    }
+
+    #[test]
+    fn capacity_distinguishes_coverage_allocation_and_restored_records() {
+        let mut inv = inventory(&[(KeyRole::Receive, 2), (KeyRole::Change, 2), (KeyRole::Payout, 1)]);
+        assert_eq!(inv.capacity().covered_fresh_receive, 0);
+        let digest = *inv.batch(0).unwrap().digest();
+        inv.record_coverage(0, &digest, [0; 32], 1).unwrap();
+        assert_eq!(inv.capacity().covered_fresh_receive, 0, "verification without custody is not coverage");
+        cover(&mut inv, 0);
+        inv.reserve(KeyRole::Receive, "receive:old").unwrap();
+        inv.reserve(KeyRole::Payout, "payout").unwrap();
+        inv.begin_operation("pending", &devnet(), "qaspa-dev1x", 1, 1).unwrap();
+        let before = borsh::to_vec(&inv).unwrap();
+        let capacity = inv.capacity();
+        assert_eq!((capacity.keys, capacity.payments, capacity.unresolved_payments), (5, 1, 1));
+        assert_eq!((capacity.covered_fresh_receive, capacity.covered_fresh_change, capacity.covered_fresh_payout), (1, 1, 0));
+        assert_eq!(borsh::to_vec(&inv).unwrap(), before, "reporting must be read-only");
+        inv.retire_fresh_keys();
+        inv.restore_operations(2);
+        let restored = inv.capacity();
+        assert_eq!((restored.keys, restored.payments, restored.restored_payments), (5, 1, 1));
+        assert_eq!((restored.covered_fresh_receive, restored.covered_fresh_change, restored.unresolved_payments), (0, 0, 0));
+    }
+
+    #[test]
+    fn capacity_reports_above_limit_inventory_without_underflow() {
+        let mut inv = capacity_fixture(1, MAX_OPERATIONS + 1);
+        inv.validate().unwrap();
+        let capacity = inv.capacity();
+        assert_eq!(capacity.payments, MAX_OPERATIONS + 1);
+        assert_eq!(capacity.remaining_payments(), 0);
+        let before = borsh::to_vec(&inv).unwrap();
+        let error = inv.begin_sweep("new", &devnet(), "qaspa-dev1x", 10, 1).unwrap_err();
+        assert!(error.to_string().contains("retained payment records"), "{error}");
+        assert_eq!(borsh::to_vec(&inv).unwrap(), before);
+        let mut report = capacity;
+        report.keys = report.key_limit + 1;
+        assert_eq!(report.remaining_keys(), 0);
     }
 
     #[test]
@@ -1078,9 +1581,9 @@ mod tests {
         assert_eq!(migrated.operation_chain("new").unwrap().anchor, Some([6; 32]));
     }
 
-    /// Measures the encrypted-payload size of a full wallet: MAX_INVENTORY_KEYS keys and MAX_OPERATIONS operations of
-    /// the largest supported shape (6 inputs with full 3,739-byte witnesses, 2 outputs). Every write re-encrypts the
-    /// whole payload, so this is also the per-write cost bound.
+    /// Checks the serialized PQ payload budget for a synthetic six-input shape at the admitted key/operation caps.
+    /// Variable metadata and other wallet records are not universally bounded by this fixture. The native LocalStore
+    /// measurement separately covers the full encrypted file, durable replacement and restore.
     #[test]
     fn snapshot_bounds_are_measured() {
         use crate::storage::local::Payload;
@@ -1096,8 +1599,11 @@ mod tests {
             })
             .unwrap();
         }
-        assert!(inv.generate_batch_with(&devnet(), &[(KeyRole::Receive, 1)], || unreachable!()).is_err(), "key limit");
-        let keys_only = borsh::to_vec(&inv).unwrap().len();
+        let before = borsh::to_vec(&inv).unwrap();
+        let error = inv.generate_batch_with(&devnet(), &[(KeyRole::Receive, 1)], || unreachable!()).unwrap_err();
+        assert!(error.to_string().contains("retained payment keys"), "{error}");
+        assert_eq!(borsh::to_vec(&inv).unwrap(), before, "key-cap refusal changed the retained inventory");
+        let keys_only = before.len();
         let largest = Transaction::new(
             0,
             (0..6u8)
@@ -1139,10 +1645,13 @@ mod tests {
         let elapsed = start.elapsed();
         drop(encrypted);
         println!(
-            "snapshot bounds: {MAX_INVENTORY_KEYS} keys = {keys_only} bytes; + {MAX_OPERATIONS} largest operations = {full} bytes; serialize+encrypt {elapsed:?}"
+            "snapshot bounds: {MAX_INVENTORY_KEYS} keys = {keys_only} bytes; + {MAX_OPERATIONS} synthetic six-input operations = {full} bytes; serialize+encrypt {elapsed:?}"
         );
-        assert!(keys_only < 200 * 1024, "{keys_only}");
-        assert!(full < 32 * 1024 * 1024, "{full}");
+        // Native 1024-key/2048-record calibration measured 48,362,699 outer bytes. Another 1024 fresh keys with
+        // sixteen uncovered batches add 75,856 serialized bytes. Keep explicit headroom and remeasure the full
+        // 2048-by-2048 corner in LocalStore; this arithmetic is a projection, not a new native timing result.
+        assert!(keys_only < 256 * 1024, "{keys_only}");
+        assert!(full < 64 * 1024 * 1024, "{full}");
     }
 
     #[test]
@@ -1351,6 +1860,7 @@ impl PaymentKeyInventory {
     /// Starts (or finds) the operation `id` for this exact intent and reserves its change key. Returns the change
     /// destination. The same id with a different intent is refused: a changed intent is a new operation.
     pub fn begin_operation(&mut self, id: &str, chain: &[u8; 32], destination: &str, amount: u64, max_fee: u64) -> Result<Address> {
+        self.ensure_chain(chain)?;
         match self.operations.iter().find(|o| o.id == id) {
             Some(op) if (&op.chain, op.destination.as_str(), op.amount, op.max_fee) != (chain, destination, amount, max_fee) => {
                 return Err(Error::custom(format!("payment operation {id} was confirmed with a different intent")));
@@ -1400,6 +1910,11 @@ impl PaymentKeyInventory {
 
     /// Starts (or finds) the send-all `id` of `total` sompi of selected outputs to `destination`. It has no change.
     pub fn begin_sweep(&mut self, id: &str, chain: &[u8; 32], destination: &str, total: u64, max_fee: u64) -> Result<()> {
+        self.ensure_chain(chain)?;
+        // a new payment from a recovered root, send-all included, follows the explicit reuse acknowledgement (A6.3)
+        if !self.operations.iter().any(|o| o.id == id) {
+            self.check_recovery_acknowledged()?;
+        }
         match self.operations.iter().find(|o| o.id == id) {
             Some(op)
                 if (&op.chain, op.destination.as_str(), op.amount, op.max_fee, op.sweep)
@@ -1435,7 +1950,8 @@ impl PaymentKeyInventory {
     fn check_operation_capacity(&self) -> Result<()> {
         if self.operations.len() >= MAX_OPERATIONS {
             return Err(Error::custom(format!(
-                "the wallet holds its maximum of {MAX_OPERATIONS} payment records; new payments are stopped (existing ones stay available)"
+                "the wallet holds {} retained payment records (limit {MAX_OPERATIONS}); new payments, including spending late funds, are stopped; existing original retries, reconciliation and backup export remain available",
+                self.operations.len()
             )));
         }
         Ok(())
@@ -1460,8 +1976,11 @@ impl PaymentKeyInventory {
             )));
         }
         let change_key = KeyState::Allocated(id.to_string());
+        // an acknowledged recovery binds every operation's change to the one designated recovery change key
+        let recovery_change = if self.recovery_ready() { self.recovery_key(KeyRole::Change).ok() } else { None };
         if let Some((commitment, _)) = &change
             && !self.keys.iter().any(|k| &k.commitment == commitment && k.role == KeyRole::Change && k.state == change_key)
+            && recovery_change.is_none_or(|index| &self.keys[index].commitment != commitment)
         {
             return Err(Error::custom("the change output does not use the operation's reserved change key"));
         }

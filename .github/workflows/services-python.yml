@@ -2,9 +2,9 @@ name: Services Python
 on:
   push:
     branches: [master, mvp/services]
-    paths: ['services/indexer/**', 'services/socket/**', 'services/docker-compose.yml', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
+    paths: ['services/indexer/**', 'services/socket/**', 'services/docker-compose.yml', 'services/release-bundle/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
   pull_request:
-    paths: ['services/indexer/**', 'services/socket/**', 'services/docker-compose.yml', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
+    paths: ['services/indexer/**', 'services/socket/**', 'services/docker-compose.yml', 'services/release-bundle/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,22 +15,12 @@ concurrency:
 
 jobs:
   indexer:
-    name: Indexer tests (parser + real PostgreSQL accepted state)
+    # the read-only probes the live-chain harness, the release bundle and the pilot run (tests.live_check, oracle,
+    # KaspadClient, models); the Python writer and its PostgreSQL tests are deleted (I6.5): the writer's tests are the
+    # Rust workspace's (indexer-rust below)
+    name: Indexer probe tests (gRPC client, models; live-node modules skip)
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    services:
-      postgres:
-        image: postgres:15-alpine
-        env:
-          POSTGRES_USER: test
-          POSTGRES_PASSWORD: test
-          POSTGRES_DB: qaspa_indexer_test
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U test -d qaspa_indexer_test"
-          --health-interval 2s --health-timeout 5s --health-retries 30
-    env:
-      INDEXER_TEST_DATABASE_URL: postgresql://test:test@localhost:5432/qaspa_indexer_test
     defaults:
       run:
         working-directory: services/indexer
@@ -40,27 +30,158 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt pytest
-      # -rs lists skips; the DB module must run here, not skip
-      - run: python -m pytest -rs tests
+      # -rs lists skips; only the live-node modules may skip
+      # pipefail: a failing pytest must fail the step even though tee succeeds
+      - shell: bash
+        run: |
+          set -euo pipefail
+          python -m pytest -rs tests 2>&1 | tee pytest.log
+          grep -Eq '[1-9][0-9]* passed' pytest.log
+          if grep -E '^SKIPPED' pytest.log | grep -v 'tests/test_live_'; then echo 'only live-node modules may skip here' >&2; exit 1; fi
+  release-bundle:
+    name: Release bundle manifest, verifier and preflight (real PostgreSQL)
+    runs-on: ubuntu-24.04   # the bundle's documented host (RUNBOOK.md); PGDG publishes PostgreSQL 15 clients for it
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: qaspa_preflight_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U test -d qaspa_preflight_test"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      PREFLIGHT_TEST_DATABASE_URL: postgresql://test:test@localhost:5432/qaspa_preflight_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r services/indexer/requirements.txt
+      # RUNBOOK.md backup/restore refuse pg_dump/pg_restore of another major version than the server's (15 here);
+      # the runner's own client tools are newer, so the PostgreSQL 15 ones come from PGDG and go first on PATH
+      - name: PostgreSQL 15 client tools
+        run: |
+          set -euo pipefail
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSLo /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_CODENAME")-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends postgresql-client-15
+          echo /usr/lib/postgresql/15/bin >>"$GITHUB_PATH"
+      - run: pg_dump --version | grep -q ' 15\.' && pg_restore --version | grep -q ' 15\.' && pg_dump --version
+      # every case must run: a skipped PostgreSQL case fails the job
+      # pipefail: a failing unittest must fail the step even though tee succeeds
+      - shell: bash
+        run: |
+          set -euo pipefail
+          python -B -m unittest discover -s services/release-bundle -p 'test_*.py' -v 2>&1 | tee release-tests.log
+          grep -Eq '^Ran [1-9][0-9]* tests' release-tests.log
+          if grep -Eq 'skipped|^OK \(skipped' release-tests.log; then echo 'release-bundle tests skipped a case' >&2; exit 1; fi
   socket:
-    name: Socket syntax and verified stream
+    name: Socket syntax, verified stream and node-restart tests (in-process gRPC node)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
-      - name: Testnet Compose keeps the legacy notification path
+      - name: Compose runs pq-devnet-1 with the Rust writer and a verified socket stream
         env:
           EXPECTED_GENESIS_HASH: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         run: |
           set -euo pipefail
-          docker compose -f services/docker-compose.yml config --format json > "$RUNNER_TEMP/services-compose.json"
-          python -c 'import json,sys; s=json.load(open(sys.argv[1]))["services"]; assert "--testnet" in s["qaspad"]["command"]; assert not s["socket-server"]["environment"].get("EXPECTED_GENESIS_HASH"), "Testnet socket must not opt into DevNet observations"' "$RUNNER_TEMP/services-compose.json"
+          docker compose -f services/docker-compose.yml --profile mining config --format json > "$RUNNER_TEMP/services-compose.json"
+          python - "$RUNNER_TEMP/services-compose.json" "$PWD" "$EXPECTED_GENESIS_HASH" <<'PY'
+          import json, os, sys
+          s, root, genesis = json.load(open(sys.argv[1]))["services"], os.path.realpath(sys.argv[2]), sys.argv[3]
+          node = s["qaspad"]["command"]
+          assert node[0] == "/app/kaspad" and "--pq-devnet" in node, node
+          assert not {"--testnet", "--devnet", "--simnet"} & set(node), node
+          filler, build = s["db-filler"]["environment"], s["db-filler"]["build"]
+          assert os.path.realpath(build["context"]) == root, build
+          assert build["dockerfile"] == "services/indexer/rust/docker/Dockerfile", build
+          assert filler["ADDRESS_PROFILE"] == "pq-devnet-1" and filler["ENABLE_STEALTH_INDEXING"] == "false", filler
+          for name in ("db-filler", "rest-api", "socket-server"):  # every Genesis check uses the one configured input
+              assert s[name]["environment"]["EXPECTED_GENESIS_HASH"] == genesis, name
+          assert s["rest-api"]["environment"]["ADDRESS_PROFILE"] == "pq-devnet-1"
+          # kaspad refuses non-loopback listeners on pq-devnet-1: the node's callers share its network namespace
+          for flag in ("--rpclisten=", "--listen=", "--rpclisten-borsh="):
+              assert [a for a in node if a.startswith(flag)] == [flag + {"--rpclisten=": "127.0.0.1:16110",
+                  "--listen=": "127.0.0.1:16111", "--rpclisten-borsh=": "127.0.0.1:17110"}[flag]], (flag, node)
+          for name in ("db-filler", "rest-api", "socket-server", "miner"):
+              assert s[name]["network_mode"] == "service:qaspad", name
+          for name in ("db-filler", "socket-server"):
+              assert s[name]["environment"]["KASPAD_HOST_1"] == "127.0.0.1:16110", name
+          pg = s["postgres"]["command"]  # a namespace teardown must not leave the writer lock held for hours
+          assert all(f"tcp_keepalives_{k}" in " ".join(pg) for k in ("idle", "interval", "count")), pg
+          api = s["rest-api"]["environment"]
+          assert api["KASPAD_ENABLED"] == "true" and api["KASPAD_RPC_ADDRESS"] == "127.0.0.1:16110", api
+          assert s["miner"]["profiles"] == ["mining"] and "--node-url=grpc://127.0.0.1:16110" in s["miner"]["command"]
+          print("Compose: pq-devnet-1 loopback node, Rust writer (stealth off), Genesis verified by indexer, API and socket,"
+                " callers and the opt-in miner in the node's namespace")
+          PY
       - run: python -m compileall -q services/socket
-
+      # psycopg2 in the pinned requirements builds from source (as in services/socket/Dockerfile)
       - run: sudo apt-get update -q && sudo apt-get install -y -q libpq-dev
       - run: python -m pip install --require-hashes -r services/socket/requirements.txt
       - working-directory: services/socket
-        run: python -m unittest discover -s tests -p test_verified_stream.py -v
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s tests -t . -v 2>&1 | tee socket-tests.log
+          grep -Eq '^Ran [1-9][0-9]* tests' socket-tests.log
+          grep -Fq 'tests.test_verified_stream.' socket-tests.log   # the verified DevNet stream suite must run
+          if grep -Eq 'skipped' socket-tests.log; then echo 'socket tests skipped a case' >&2; exit 1; fi
+  indexer-rust:
+    # The Rust indexer's own nested workspace (services/indexer/rust; not a root workspace member, so the root
+    # checks do not build it): its pinned toolchain, a locked release build and every test against a real PostgreSQL
+    name: Rust indexer (nested workspace, rustc 1.96.0, real PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: qaspa_rust_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U test -d qaspa_rust_test"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      QASPA_TEST_DATABASE_URL: postgresql://test:test@localhost:5432/qaspa_rust_test
+      CARGO_INCREMENTAL: '0'
+    defaults:
+      run:
+        working-directory: services/indexer/rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: '27.1'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      # services/indexer/rust/rust-toolchain.toml pins 1.96.0 (the root workspace keeps its own pin)
+      - uses: dtolnay/rust-toolchain@1.96.0
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: services/indexer/rust
+          shared-key: services-indexer-rust
+      - run: rustc --version | grep -F 'rustc 1.96.0'
+      - run: cargo build --locked --release -p simply-kaspa-indexer && ./target/release/simply-kaspa-indexer --version
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # every DB-backed test must run here: an ignored test fails the job
+      - shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --workspace -- --include-ignored 2>&1 | tee rust-tests.log
+          grep -E '^test result: ok\. [0-9]+ passed; 0 failed; 0 ignored' rust-tests.log >/dev/null
+          if grep -E '^test result:' rust-tests.log | grep -vE '; 0 failed; 0 ignored;'; then echo 'a Rust test failed or was ignored' >&2; exit 1; fi

@@ -12,10 +12,12 @@ import pytest
 if not os.getenv("LIVE_API_URL"):
     pytest.skip("LIVE_API_URL not set", allow_module_level=True)
 
-from sqlalchemy import func, select  # noqa: E402
+from sqlalchemy import func, or_, select  # noqa: E402
 
 from dbsession import session_maker  # noqa: E402
+from helper import KeyValueStore  # noqa: E402
 from models import Block, BlockParent, Utxo  # noqa: E402
+from models.Variable import KeyValueModel  # noqa: E402
 from tests.live_check import rpc  # noqa: E402
 
 API = os.environ["LIVE_API_URL"]
@@ -30,11 +32,29 @@ def get(path):
         return e.code, json.loads(e.read())
 
 
+def stored_receipt():
+    """What the indexer stored behind /ready: every coverage reason, the backfill target and the cursor's DAA score."""
+    with session_maker() as s:
+        rows = dict(s.execute(select(KeyValueModel.key, KeyValueModel.value).where(or_(
+            KeyValueModel.key.like("coverage_%"),
+            KeyValueModel.key.in_([KeyValueStore.INCOMPLETE_KEY, KeyValueStore.BACKFILL_TARGET_KEY,
+                                   "vspc_last_start_hash"])))).all())
+        cursor = rows.get("vspc_last_start_hash")
+        rows["cursor_daa_score"] = cursor and s.execute(select(Block.daa_score).where(Block.hash == cursor)).scalar()
+    return rows
+
+
 def test_ready_reports_expected_chain_and_coverage():
     status, body = get("/ready")
-    assert (status, body["status"]) == (200, "ready"), body
-    assert body["checks"] == {"database": "ok", "schema": "ok", "index_progress": "ok", "chain": "ok", "node_chain": "ok", "freshness": "ok"}
+    assert (status, body["status"]) == (200, "ready"), {"ready": body, "stored": stored_receipt()}
+    assert body["checks"] == {"database": "ok", "schema": "ok", "index_progress": "ok", "chain": "ok", "node_chain": "ok",
+                              "freshness": "ok", "capabilities": "ok"}
     assert body["coverage"]["history_from_genesis"] is True
+    # the indexer's explicit claim, validated by the API against its schema and the stored coverage
+    caps = body["coverage"]["history_capabilities"]
+    assert (caps["accepted_transactions"], caps["address_history"], caps["current_funds"]) == \
+        ("complete", "complete", "indexed"), caps
+    assert set(body["coverage"]["views"].values()) == {"complete"}, body["coverage"]["views"]
 
 
 def test_wrong_chain_instance_is_not_ready():
@@ -163,7 +183,11 @@ def test_landing_dag_rejects_wrong_peer(env_name):
         pytest.skip(f"{env_name} not set")
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(url + "/api/landing-dag", timeout=10)
-    assert e.value.code == 503
+    # The named PQ profile refuses a contradictory genesis at startup. The generic
+    # wrong-chain fixture deliberately has no selected profile, so it has no landing
+    # route. A correctly selected profile connected to the wrong node is not ready.
+    expected = 404 if env_name == "LIVE_WRONG_CHAIN_API_URL" else 503
+    assert e.value.code == expected
 
 
 def test_landing_activity_matches_index_at_paused_checkpoint():

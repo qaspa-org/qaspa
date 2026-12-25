@@ -4,6 +4,7 @@ Run: python3 -m unittest discover -s wallet/e2e/tests -v
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -70,6 +71,14 @@ class H3ProducerTests(unittest.TestCase):
     def test_immediate_exact_head_success(self):
         proc, status = self.invoke([{"runs": [run(7, "completed", "success")]}])
         self.assertEqual((proc.returncode, proc.stdout.strip(), status), (0, "7", ""))
+
+    def test_fixed_checkout_ignores_historical_sibling_head_and_its_success(self):
+        proc, status = self.invoke([{"pr_head": OTHER, "runs": [run(3, "completed", "success", head=OTHER),
+                                                               run(7, "completed", "success")]}])
+        self.assertEqual((proc.returncode, proc.stdout.strip(), status), (0, "7", ""))
+        requests = (self.tmp / "gh.log").read_text()
+        self.assertIn(f"head_sha={HEAD}", requests)
+        self.assertNotIn("pr view", requests)
 
     def test_late_success_after_long_run_is_consumed(self):
         # The 1f43815c case: the producer was still running when a fixed 90m watch expired, then succeeded.
@@ -142,6 +151,26 @@ class H3ProducerTests(unittest.TestCase):
     def test_transient_api_error_is_retried(self):
         proc, _ = self.invoke([{"api_error": True}, {"runs": [run(7, "completed", "success")]}])
         self.assertEqual((proc.returncode, proc.stdout.strip()), (0, "7"))
+
+
+class H3WorkflowContractTests(unittest.TestCase):
+    def test_every_automatic_wallet_path_also_starts_its_mining_producer(self):
+        workflows = Path(__file__).resolve().parents[3] / ".github" / "workflows"
+
+        def paths(filename, event):
+            text = (workflows / filename).read_text()
+            # These workflows use explicit positive, single-quoted path lists.
+            block = re.search(rf"^  {event}:\n((?:^    .*\n|^\n)*)", text, re.MULTILINE)
+            self.assertIsNotNone(block, f"missing {event} trigger in {filename}")
+            entries = set(re.findall(r"^      - '([^']+)'$", block[1], re.MULTILINE))
+            self.assertTrue(entries, f"missing {event} paths in {filename}")
+            return entries
+
+        for event in ("pull_request", "push"):
+            with self.subTest(event=event):
+                wallet = paths("wallet-stage-b.yml", event)
+                mining = paths("mining-network.yml", event)
+                self.assertFalse(wallet - mining, f"Wallet paths with no same-head H3 producer: {sorted(wallet - mining)}")
 
 
 if __name__ == "__main__":

@@ -2008,7 +2008,17 @@ html { scroll-padding-top: 6rem; }
 @media (max-width:760px) { .qaspa-nav a { font-size:.76rem; padding-inline:.42rem; min-height:40px; } }
 
 /* Native section links: selection is visual, never a substitute for href. */
-.qaspa-nav__links { display:flex; flex-wrap:wrap; justify-content:center; gap:.15rem; padding:.15rem; border-radius:.75rem; background:rgba(79,216,245,.08); }
-.qaspa-nav__links a { color:var(--rr-color-text); transition:color .18s,background-color .18s; }
-.qaspa-nav__links a[aria-current="location"] { background:#c9ff7d; color:#08121c; }
-@media(prefers-reduced-motion:reduce) { .qaspa-nav__links a { transition:none; } }
+.qaspa-nav__links { position:relative; display:flex; flex-wrap:wrap; justify-content:center; gap:.5rem; padding:0 .2rem; border-radius:.75rem; background:transparent; }
+.qaspa-nav__links a { position:relative; z-index:1; color:var(--rr-color-text); transition:color .18s,background-color .18s; }
+.qaspa-nav__links a[aria-current="location"] { background:transparent; color:#08121c; }
+.qaspa-nav__pill { position:absolute; top:0; left:0; border-radius:.5rem; background:#c9ff7d; opacity:0; transition:transform .4s cubic-bezier(.2,1.4,.4,1),width .4s cubic-bezier(.2,1.4,.4,1),height .4s cubic-bezier(.2,1.4,.4,1),opacity .15s; }
+@media(prefers-reduced-motion:reduce) { .qaspa-nav__links a,.qaspa-nav__pill { transition:none; } }
+
+/* Shared compact action styling, with accessible hit targets. */
+.qaspa-header-action,.qaspa-action { display:inline-flex; align-items:center; justify-content:center; gap:.5rem; min-height:44px; border:0; border-radius:.55rem; padding:.45rem .8rem; background:rgba(79,216,245,.08); color:var(--rr-color-text); font-size:.84rem; font-weight:600; text-decoration:none; transition:background-color .2s,color .2s; }
+.qaspa-header-action:hover,.qaspa-action:hover { background:#c9ff7d; color:#08121c; }
+.qaspa-header-action:focus-visible,.qaspa-action:focus-visible { outline:2px solid var(--rr-color-focus); outline-offset:2px; }
+.qaspa-action--primary { background:#c9ff7d; color:#08121c; }
+.qaspa-action--primary:hover { background:#ddffa8; }
+@media(max-width:760px) { .qaspa-nav__links { gap:.3rem; } .qaspa-header-action { padding-inline:.55rem; font-size:.76rem; } }
+@media(prefers-reduced-motion:reduce) { .qaspa-header-action,.qaspa-action { transition:none; } }

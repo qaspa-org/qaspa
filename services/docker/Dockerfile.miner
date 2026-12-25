@@ -1,0 +1,22 @@
+# Qaspa: the Compose miner (services/docker-compose.yml `miner`, profile "mining"). The same locked build of
+# `miner-agent` as the live-chain harness and CI (root workspace, the toolchain CI pins for it), run in the node's
+# network namespace: a pq-devnet-1 node listens on loopback only (kaspad/src/args.rs).
+# Excluded from the context: Dockerfile.miner.dockerignore next to this file.
+FROM rust:1.93.0-bookworm AS builder
+
+RUN apt-get update -q && apt-get install -y -q --no-install-recommends protobuf-compiler libclang-dev \
+  && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /work
+COPY . .
+RUN --mount=type=cache,id=qaspa-miner-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=qaspa-miner-target,target=/work/target,sharing=locked \
+    cargo build --release --locked -p miner-agent --bin miner-agent \
+    && cp target/release/miner-agent /usr/local/bin/miner-agent
+
+FROM debian:bookworm-slim
+RUN apt-get update -q && apt-get install -y -q --no-install-recommends ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /usr/local/bin/miner-agent /usr/local/bin/
+USER 13337:13337
+ENTRYPOINT ["miner-agent"]

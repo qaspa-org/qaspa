@@ -1,22 +1,29 @@
 //!
-//! `pq`: the supported Stage B wallet path (P1-07) for compact PQ payments on pq-devnet-1. Every command goes through
+//! `pq`: the supported Stage B wallet path (P1-07) for compact PQ payments on an explicitly selected known PQ profile. Every command goes through
 //! the wallet backend in `kaspa_wallet_core::wallet::payments`; amounts are integer sompi.
 //!
 
 use crate::imports::*;
-use kaspa_wallet_core::storage::payment_keys::{KeyState, OperationState, PaymentOperation};
+use kaspa_wallet_core::storage::local::WalletStorage;
+use kaspa_wallet_core::storage::payment_keys::{KeyState, OperationState, PaymentKeyInventory, PaymentOperation};
 use std::path::PathBuf;
 
 #[derive(Default, Handler)]
-#[help("Compact PQ payments: keys, backup, receive, balance, send, status, restore (pq-devnet-1)")]
+#[help("Compact PQ payments: keys, backup, receive, balance, send, status, restore (devnet or testnet-2)")]
 pub struct Pq;
 
 const USAGE: &str = "\
 pq create <name>                      create an empty wallet (asks the password twice)
 pq open <name>                        open a wallet
 pq restore <backup-file>              import a verified backup into this wallet folder, then open it
+pq root create                        a 24-word root for this EMPTY wallet: shows the words once
+pq root show                          the words again, only while the root awaits confirmation
+pq root restore                       recover a root into this EMPTY wallet from its 24 words (hidden): every
+                                      supported slot is retained and watched; no fresh address is issued
+pq root confirm <statement...>        re-enter the 24 words (hidden) and state where they are kept; then
+                                      receive, change and payout addresses are derived from the root
 pq keys generate <receive> <change> <payout>
-pq keys list
+pq keys list                          capacity, supported formats, batches and retained addresses
 pq backup export <file>               write the wallet export (never overwrites)
 pq backup verify <batch> <file>       restore the file in isolation and record it as the batch's backup
 pq backup custody <batch> <sha256> <statement...>
@@ -68,6 +75,7 @@ impl Pq {
                 let path = PathBuf::from(arg(0)?);
                 let artifact = std::fs::read(&path)?;
                 let secret = self.secret(&ctx).await?;
+                wallet.pq_check_backup_profile(&secret, &artifact)?;
                 wallet.close().await?;
                 let descriptor = wallet.store().wallet_import(&secret, &artifact).await?;
                 let guard = wallet.guard();
@@ -87,6 +95,71 @@ impl Pq {
                 tprintln!(ctx, "keys handed out after this backup cannot be known: unallocated keys are retired, not reused");
                 tprintln!(ctx, "the backup holds keys and the operations saved when it was made; later sends are not in it");
             }
+            "root" => match arg(0)?.as_str() {
+                "create" | "show" => {
+                    let secret = self.secret(&ctx).await?;
+                    let words = if arg(0)? == "create" {
+                        wallet.pq_create_root(&secret).await?
+                    } else {
+                        wallet.pq_pending_root_words(&secret).await?
+                    };
+                    tprintln!(ctx, "Testnet root (derivation v1): use only on test networks, never for real funds");
+                    tprintln!(
+                        ctx,
+                        "write these 24 words down and keep them offline; anyone with them controls every address of this root:"
+                    );
+                    for (i, word) in words.split(' ').enumerate() {
+                        tprintln!(ctx, "  {:>2}. {word}", i + 1);
+                    }
+                    tprintln!(ctx, "no address exists yet: run `pq root confirm <where you keep them>` and re-enter the words");
+                }
+                "restore" => {
+                    let secret = self.secret(&ctx).await?;
+                    let profile = wallet.pq_profile()?;
+                    tprintln!(
+                        ctx,
+                        "recovering a Testnet root (derivation v1) on {} (chain {}): the same words on another chain derive another wallet",
+                        profile.name(),
+                        faster_hex::hex_string(&profile.params().pq_chain_id.unwrap_or_default())
+                    );
+                    let words = zeroize::Zeroizing::new(ctx.term().ask(true, "Enter the 24 recovery words: ").await?);
+                    let retained = wallet.pq_restore_root(&secret, &words).await?;
+                    tprintln!(ctx, "root recovered in recovery mode: {retained} slots retained and watched; run `pq balance`");
+                    tprintln!(ctx, "words alone cannot restore earlier payments, labels or which addresses were handed out");
+                }
+                "confirm" => {
+                    let statement = argv[1..].join(" ");
+                    let secret = self.secret(&ctx).await?;
+                    let inventory = wallet.pq_inventory(&secret).await?;
+                    if let Some(root) = inventory.root().filter(|root| root.confirmation_acknowledges_reuse()) {
+                        if root.is_exhausted() {
+                            tprintln!(
+                                ctx,
+                                "every ordinary slot of this root has been issued: confirming moves it to recovery mode for good"
+                            );
+                        } else {
+                            tprintln!(ctx, "this root is in recovery mode");
+                        }
+                        tprintln!(ctx, "confirming acknowledges that new receives, change and payouts");
+                        tprintln!(
+                            ctx,
+                            "REUSE its three recovery addresses (slots 0, 1, 2), visible to anyone who sees them on chain;"
+                        );
+                        tprintln!(
+                            ctx,
+                            "no fresh address is ever derived again. For fresh addresses, create a new root and pay yourself."
+                        );
+                    }
+                    let words = zeroize::Zeroizing::new(ctx.term().ask(true, "Enter the 24 recovery words: ").await?);
+                    let mode = wallet.pq_confirm_root(&secret, &words, &statement).await?;
+                    if mode == kaspa_wallet_core::storage::payment_root::RootMode::Recovery {
+                        tprintln!(ctx, "recovery confirmed: receive, change and payout reuse the recovery addresses");
+                    } else {
+                        tprintln!(ctx, "root confirmed: receive, change and payout addresses are now derived from it");
+                    }
+                }
+                _ => tprintln!(ctx, "{USAGE}"),
+            },
             "keys" => match arg(0)?.as_str() {
                 "generate" => {
                     let secret = self.secret(&ctx).await?;
@@ -99,6 +172,43 @@ impl Pq {
                 "list" => {
                     let secret = self.secret(&ctx).await?;
                     let inventory = wallet.pq_inventory(&secret).await?;
+                    self.print_capacity(&ctx, &inventory);
+                    let format = WalletStorage::format();
+                    tprintln!(
+                        ctx,
+                        "supported formats: container read=0..{} write={}; payload read=0..{} write={}; PQ payload={}..{} (older payloads have no PQ keys)",
+                        format.container_read_max,
+                        format.container_write,
+                        format.payload_read_max,
+                        format.payload_write,
+                        format.pq_payload_read_min,
+                        format.payload_read_max
+                    );
+                    tprintln!(
+                        ctx,
+                        "payment key material: kind={} version={} suite={} seed_bytes={}",
+                        format.payment_material_kind,
+                        format.payment_material_version,
+                        format.payment_suite,
+                        format.payment_seed_bytes
+                    );
+                    if let Some(root) = inventory.root() {
+                        let state = match (root.mode(), root.coverage()) {
+                            (kaspa_wallet_core::storage::payment_root::RootMode::Recovery, _) => "recovery mode (no fresh slots)",
+                            (_, None) => "awaiting confirmation (no addresses)",
+                            (_, Some(_)) => "confirmed",
+                        };
+                        let first = kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_FIRST_FRESH_SLOT;
+                        let end = kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_SLOT_COUNT;
+                        tprintln!(
+                            ctx,
+                            "root (derivation v{}): {state}; ordinary slots issued {} of {}, derived keys retained {}",
+                            root.derivation_version,
+                            root.next_slot() - first,
+                            end - first,
+                            root.slots().len()
+                        );
+                    }
                     for batch in inventory.batches() {
                         let coverage = match batch.coverage() {
                             Some(c) if c.custody.is_some() => format!("covered by {}", c.artifact_sha256.as_slice().to_hex()),
@@ -113,7 +223,13 @@ impl Pq {
                             KeyState::Allocated(op) => format!("allocated to {op}"),
                             KeyState::Retired => "retired".to_string(),
                         };
-                        tprintln!(ctx, "  batch {} {:?} {address} {state}", key.batch, key.role);
+                        // a root key also names its slot (root wallet plan A9: early, middle and final slots are checked)
+                        let slot = inventory
+                            .root()
+                            .and_then(|root| root.slots().iter().find(|a| a.commitment == key.commitment))
+                            .map(|a| format!(" slot {}", a.slot))
+                            .unwrap_or_default();
+                        tprintln!(ctx, "  batch {} {:?}{slot} {address} {state}", key.batch, key.role);
                     }
                 }
                 _ => tprintln!(ctx, "{USAGE}"),
@@ -277,7 +393,9 @@ impl Pq {
                         self.print(&ctx, &op);
                     }
                     None => {
-                        for op in wallet.pq_inventory(&secret).await?.operations() {
+                        let inventory = wallet.pq_inventory(&secret).await?;
+                        self.print_capacity(&ctx, &inventory);
+                        for op in inventory.operations() {
                             self.print(&ctx, op);
                         }
                     }
@@ -290,6 +408,35 @@ impl Pq {
 
     async fn secret(&self, ctx: &Arc<KaspaCli>) -> Result<Secret> {
         Ok(ctx.ask_wallet_secret(None).await?.0)
+    }
+
+    fn print_capacity(&self, ctx: &Arc<KaspaCli>, inventory: &PaymentKeyInventory) {
+        let capacity = inventory.capacity();
+        tprintln!(
+            ctx,
+            "capacity keys={}/{} payments={}/{} remaining_keys={} remaining_payments={} unresolved={} restored={}",
+            capacity.keys,
+            capacity.key_limit,
+            capacity.payments,
+            capacity.payment_limit,
+            capacity.remaining_keys(),
+            capacity.remaining_payments(),
+            capacity.unresolved_payments,
+            capacity.restored_payments
+        );
+        tprintln!(
+            ctx,
+            "covered fresh keys receive={} change={} payout={}; exposed and retired keys remain retained",
+            capacity.covered_fresh_receive,
+            capacity.covered_fresh_change,
+            capacity.covered_fresh_payout
+        );
+        if capacity.remaining_payments() == 0 {
+            tprintln!(
+                ctx,
+                "new payments are stopped at this finite capacity, including spending late funds; original retries and backup export remain available"
+            );
+        }
     }
 
     fn print(&self, ctx: &Arc<KaspaCli>, op: &PaymentOperation) {

@@ -47,7 +47,7 @@ SELECT
     difficulty
 FROM blocks
 WHERE is_chain_block = TRUE
-ORDER BY daa_score DESC
+ORDER BY daa_score DESC, hash DESC
 LIMIT 1
 `
 
@@ -69,7 +69,7 @@ const getLatestPruningPoint = `-- name: GetLatestPruningPoint :one
 SELECT pruning_point
 FROM blocks
 WHERE pruning_point IS NOT NULL
-ORDER BY daa_score DESC
+ORDER BY daa_score DESC, hash DESC
 LIMIT 1
 `
 

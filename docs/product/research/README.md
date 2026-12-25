@@ -1,14 +1,12 @@
 # Qaspa Research Library
 
-**Owner decision recorded 20 December 2026.** Groups are deferred after MVP, with no Testnet or first-Mainnet requirement and no commitment to a future implementation. Keep per-input ML-DSA-44 on Testnet and ML-DSA-87 as the Mainnet default. The [20 December owner decision](AUTHORIZATION_MODEL_AND_DEFAULT_SUITE_2026-12-18.md#owner-decision--20-december-2026--signature-groups-deferred) supersedes the earlier genesis-group choice and the timing left open in #137. It retains versioning and the historical research, including the full 1,900–4,000-line engineering estimate, without approving a new protocol or switch.
-
-**Updated:** 20 December 2026 (owner group deferral recorded; 18 December research and earlier implementation evidence remain pinned below). **Retained combined-qualification baseline:** master `fc4da52ad2c1c1f696de4edec970ddd76a36c84c`, including merged Wallet #58 and the identified Mining/Core/Services baselines. Earlier source audits retain their exact cited revisions. **Status:** non-normative research and evidence archive. This library does not approve consensus bytes, activate features, add release gates or replace the MVP/Decision Register.
+**Updated 20 December 2026.** See the current owner decisions and profile-specific evidence below. **Retained combined-qualification baseline:** master `fc4da52ad2c1c1f696de4edec970ddd76a36c84c`, including merged Wallet #58 and the identified Mining/Core/Services baselines. Earlier source audits retain their exact cited revisions. **Status:** non-normative research and evidence archive. This library does not approve consensus bytes, activate features, add release gates or replace the MVP/Decision Register.
 
 **Combined qualification:** the retained master baseline `fc4da52a` has a same-SHA H3→H4→H5 PASS: Mining run [48602394072](https://github.com/qaspa-org/qaspa/actions/runs/48602394072), Wallet H4 run [48602393953](https://github.com/qaspa-org/qaspa/actions/runs/48602393953), Services H5 run [48602393764](https://github.com/qaspa-org/qaspa/actions/runs/48602393764). H4 supplement passed; H5 verified the exact node/SQL/REST/browser money checkpoint and restart, with 7 browser tests passed and no skips/failures/flakes. All three retained artifacts identify the same source SHA. The separate full-depth pruning job was skipped by its path gate, so this is not a new full-depth qualification. The [critical synthesis §2](CRITICAL_RESEARCH_SYNTHESIS_2026-12-08.md) retains historical results; this baseline receipt supersedes its dated combined-mode status, not its source-specific findings.
 
 ## Decision review — 18 December 2026
 
-Historical 18 December decision support, non-normative. Read signature-suite and group recommendations with the 20 December owner decision above. State-commitment research retains its own scope.
+Historical 18 December decision support, non-normative. Read signature-suite and group recommendations with the [20 December launch decisions](../OPEN_DECISIONS.md#launch-decisions-of-20-december-2026). State-commitment research retains its own scope.
 
 - [PQ authorization suites, state commitment and network scale — decision review (18 Dec 2026)](PQ_SUITES_STATE_SCALE_DECISION_REVIEW_2026-12-18.md) — audit of the #90 payment/state formats, fresh lattice/standards/Kaspa evidence, adversarial critique, Standard and vault suite options, hash-width irreversibility, reward-consolidation and payout scale model, signature sharing per lock, T32 cost, rehearsal Testnet and open owner questions.
 - [Security+ vault — user experience and integration scenarios (18 Dec 2026)](SECURITY_PLUS_VAULT_UX_AND_INTEGRATION_2026-12-18.md) — precedents (bech32/taproot rollout, account types, vault products, PQ accounts elsewhere), Main/Vault wallet model, 18 user/exchange/pool/hardware scenarios, minimums, integrator checklist and honest limits.
@@ -20,22 +18,25 @@ Historical 18 December decision support, non-normative. Read signature-suite and
   - an attack-surface table;
   - the hash-construction decision (keep keyed BLAKE2b);
   - an independent critique;
-  - the recommended gated path: MuHash at launch, T32 v2 behind gates, an aggregate floor F of about 1,000 to 2,000 bytes.
-- [Signature groups and transaction shape (18 Dec 2026)](SIGNATURE_GROUPS_AND_TRANSACTION_SHAPE_2026-12-18.md) — one witness per spent script, once-per-transaction 64-byte digest, cryptographic analysis, per-UTXO-change mass floor, output limit, coinbase merging; shows the hybrid vault fits only one input per standard transaction without groups.
+  - the study's recommended gated path (not an owner decision): MuHash at launch, T32 v2 behind gates, an aggregate floor F of about 1,000 to 2,000 bytes. The current direction is MuHash for the first Testnet, T32 research-only and QuHash the preferred Mainnet candidate subject to qualification, with the final choice [still open](../OPEN_DECISIONS.md#launch-decisions-of-20-december-2026).
+- [Signature groups and transaction shape (18 Dec 2026)](SIGNATURE_GROUPS_AND_TRANSACTION_SHAPE_2026-12-18.md) — one witness per spent script, once-per-transaction 64-byte digest, cryptographic analysis, per-UTXO-change mass floor, output limit, coinbase merging; shows that, even once the 10,000-byte witness cap is raised, the hybrid vault fits only one input per standard transaction without groups.
 - [Authorization model and default signature suite (18 Dec 2026)](AUTHORIZATION_MODEL_AND_DEFAULT_SUITE_2026-12-18.md) — critical comparison with Kaspa's script opcodes, typed policy v1 (AND, k-of-n, timelocks, revealed path only), creation sunset at spend time, payload application signatures, ML-DSA-65 vs ML-DSA-87 adoption, hardware and capacity evidence. Later same-day reports supersede the decision review where they differ.
 
 ## Millennium assurance — 14 December 2026
 
-[Selectable PQ signature profiles and blockchain capacity](PQ_SIGNATURE_PROFILES_AND_CAPACITY_2026-12-14.md) — fixed UTXO authorization, additional algorithms, actual dual-signature model and resource estimates; no Mainnet suite selected.
-
+[Selectable PQ signature profiles and blockchain capacity](PQ_SIGNATURE_PROFILES_AND_CAPACITY_2026-12-14.md) — fixed UTXO authorization, additional algorithms, actual dual-signature model and resource estimates; no Mainnet suite was selected at that date.
 
 [QuHash versus canonical authenticated state and millennium monetary continuity](MILLENNIUM_QUHASH_ASSURANCE_2026-12-14.md): owner longevity objective, independently rederived bounds and conditional tree binding argument, pinned upstream Lean source and proof limits, full upstream benchmark matrix including contrary workloads, framed QuHash/migration analysis, executed symbolic reference model and receipt, signature diversity and pre-Mainnet evidence plan. The existing Testnet and Mainnet decision boundaries remain in force.
 
 ## Read this first
 
-**Latest owner follow-up (14 Dec):** [Millennium design horizon](../OPEN_DECISIONS.md#owner-follow-up-14-december-2026--millennium-design-horizon) prioritizes cryptographic assurance, ownership preservation and independent historical verification; it does not select a Mainnet algorithm or change the Testnet decision. See the [comparative research](MILLENNIUM_QUHASH_ASSURANCE_2026-12-14.md).
+**Mainnet issuance, 20 December.** [Issuance and launch mining](MAINNET_ISSUANCE_AND_SLOW_START_2026-12-20.md) records the owner’s priority to limit absolute early farm earnings and preference for a six-month ramp. Starting rate, duration and compensation remain open. Earlier one-month scenarios remain available as controls. Testnet rules are unchanged.
 
-**Previous owner follow-up (13 Dec):** [Testnet choices and the pre-Mainnet review (13 Dec)](TESTNET_CHOICES_AND_MAINNET_REVIEW_2026-12-13.md) checks master `615b8f4b` and PR #90 `d56f70f8`, with actual Wallet log evidence. It supports MuHash for the nearest operational Testnet, continued separate T32 qualification, ML-DSA-44 now with a serious 44/65 review before Mainnet, finite wallet growth before archives, future root-derivation compatibility, and pool reuse research. The authoritative decisions are in [OPEN_DECISIONS.md](../OPEN_DECISIONS.md#owner-follow-up-13-december-2026); historical “no selection” wording below does not override this update. No public launch or Mainnet algorithm is declared ready.
+**20 December.** Start with the [launch decisions](../OPEN_DECISIONS.md#launch-decisions-of-20-december-2026) and [evidence by profile](../STATUS.md#testnet-evidence-from-pr-90). The [13 December review](TESTNET_CHOICES_AND_MAINNET_REVIEW_2026-12-13.md) preserves the earlier alternatives. T32 is archived. The Testnet uses ML-DSA-44 per input and Mainnet targets ML-DSA-87.
+
+Before repeating a measurement, check the [existing signature measurements](https://github.com/qaspa-org/qaspa/blob/5c29ce96e91d9eab9472a5e1b776c2279368db52/docs/product/research/fixtures/pq_signature_native_results.csv), [transaction size estimates](https://github.com/qaspa-org/qaspa/blob/5c29ce96e91d9eab9472a5e1b776c2279368db52/docs/product/research/SIGNATURE_GROUPS_AND_TRANSACTION_SHAPE_2026-12-18.md#L35-L60), [authorization options](https://github.com/qaspa-org/qaspa/blob/5c29ce96e91d9eab9472a5e1b776c2279368db52/docs/product/research/AUTHORIZATION_MODEL_AND_DEFAULT_SUITE_2026-12-18.md#L81-L107) and retained CI results. Identify the missing workload, profile or platform. Primitive timings cannot establish whether a wallet can spend several mature rewards in one relayed payment.
+
+Track new upstream facts in the [synchronization journal](../execution/UPSTREAM_SYNC_HISTORY.md). Distinguish a proposal, a prototype, node integration, trials, release and actual activation. Adoption is a separate decision.
 
 1. [Current project status](../STATUS.md) — exact active PR heads/checks and accepted-vs-open directions.
 2. [Testnet/Mainnet readiness checklist](../LAUNCH_READINESS_CHECKLIST.md) — concrete implementation and release evidence.
@@ -48,6 +49,10 @@ Historical 18 December decision support, non-normative. Read signature-suite and
 ## Strategic research — legacy-chain PQ migration and monetary continuity
 
 - [Legacy L1 post-quantum transition debt and monetary continuity (11 Dec 2026)](LEGACY_L1_PQ_TRANSITION_ECONOMICS_2026-12-11.md) — owner thesis, comparative evidence from BTC, ETH, BNB, XRP and SOL, with NEAR as an additional production comparator. Covers legacy ownership/rescue, freeze and recirculation, community dissent, measured migration costs, monetary/security-budget scenarios, **forced migration under threat of lockout as a major structural risk to financial sovereignty**, governance neutrality versus independent enforcement, the right to remain offline, counterarguments and Qaspa's clean-genesis differentiation. The [public ownership-first vision](../../../README.md#ownership-first-why-start-with-a-pq-genesis) records the owner's strategic position; the dossier separates that position from source evidence and retains the same product boundaries. This is a strategic evidence dossier, not a prediction of incumbent failure, an empirical exposure census, a new RQ/D-item, a protocol decision or a release gate.
+
+## Decision memo — Qaspa-specific monetization
+
+- **Start here:** [Qaspa monetization decision memo (13 Dec 2026)](QASPA_MONETIZATION_DECISION_MEMO_2026-12-13.md) — concise ranking of the most actionable routes for Qaspa: paid PQ integration pilot, local financing, institutional PQ sponsorship/research, and open-source milestones. Separates pre-mainnet revenue from post-mainnet adoption, sets practical next steps and explicitly lists exclusions. This does not approve external commitments or change fair launch.
 
 ## Strategic research — fair-launch funding and ecosystem economics
 
@@ -75,7 +80,51 @@ Historical 18 December decision support, non-normative. Read signature-suite and
 
 ## Strategic research — token compatibility and PQ upgrade timing
 
+**Owner update, 13 December 2026:** bounded signed native payload is now selected
+for the pre-public B candidate; the [Core increment](../execution/CORE_FOUNDATION.md#owner-approved-payload-increment--13-december-2026)
+and [MVP](../QASPA_MVP.md) own implementation and archive-retention requirements.
+The report below retains its inspected baseline; only carrier deferral is
+superseded. Token engines, covenants and bridges remain separate deferred scope.
+
 - [Tokens, Kaspa ecosystem compatibility and PQ prelaunch timing (12 Dec 2026)](TOKEN_COMPATIBILITY_AND_PQ_PRELAUNCH_RESEARCH_2026-12-12.md) — pinned KRC20/KRC721/KCC20 source inventory and reuse licenses; current strict-PQ payload/script limits; existing V2 RPC surfaces; Testnet/Mainnet timing; first-A compatibility; optional existing-token migration and source/bridge PQ dependencies. **Recommendation: defer token runtime work unless it is a concrete launch requirement.** Payload fields already exist; later newly accepted payload/covenant semantics need a separately qualified consensus upgrade. No token-specific launch gate, copied native balances, new D/RQ item, implementation or bridge is approved.
+
+## Strategic research - TypeScript wallet platform (19 Dec 2026)
+
+Non-normative research evidence for the owner's TypeScript wallet direction. None of these reports creates a D-item, package, CI gate or implementation branch.
+
+- **[TS wallet frontend and Rust handoff](QASPA_TS_WALLET_FRONTEND_RUST_HANDOFF_2026-12-20.md)** — owner decisions, open boundaries and links to the Devnet and UI evidence; historical source revisions and platform limitations remain explicit.
+- **[Universal UI comparison and decision preparation](QASPA_TS_WALLET_UNIVERSAL_UI_DECISION_PREPARATION_2026-12-21.md)** — current Base UI, Ark UI/Zag, React Native Reusables and Tamagui evidence, SSR/CSP/accessibility experiments, support costs and open native checks. The owner has not selected a library.
+- [Ark/Base UI, CSP and SSR comparison method](QASPA_TS_WALLET_ARK_BASE_CSP_SSR_METHOD_2026-12-21.md) — reproducible criteria and separation of observed runs from assumptions.
+- [Rust napi/Electron Devnet spikes](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md) — isolated payment, dialog, preview, crash, injected storage error and reorg evidence; no claim of current-master or production qualification.
+- [Universal UI historical analysis (21 Dec 2026)](QASPA_TS_WALLET_UNIVERSAL_UI_HISTORY_2026-12-21.md) — an independent Tamagui-first recommendation and its supporting experiments; preserve as a research perspective, not an owner decision. Compare with the current four-candidate report above.
+- [TS wallet: recorded owner direction and findings summary (19 Dec 2026)](QASPA_TS_WALLET_DIRECTION_2026-12-19.md) - owner direction recorded as context, summary of the findings below and open questions for the owner.
+- [T3 Code architecture and code sharing (19 Dec 2026)](QASPA_TS_WALLET_T3_CODE_ARCHITECTURE_2026-12-19.md) - how T3 Code and create-t3-turbo share code across web, mobile and desktop.
+- [Cross-platform sharing for web, mobile and desktop (19 Dec 2026)](QASPA_TS_WALLET_CROSS_PLATFORM_SHARING_2026-12-19.md) - framework and real-team comparison; architecture options.
+- [Wallet native capabilities and ports (19 Dec 2026)](QASPA_TS_WALLET_WALLET_NATIVE_PORTS_2026-12-19.md) - secure storage, presence, QR, clipboard and screen-guard ports per runtime.
+- [Plugin slot order, typed registry and failure isolation (19 Dec 2026)](QASPA_TS_WALLET_PLUGIN_SLOT_ORDER_REGISTRY_ISOLATION_2026-12-19.md) - ordering, id and ref conventions and isolation options.
+- [Styling stack for web, Expo/RN and Electron (19 Dec 2026)](QASPA_TS_WALLET_STYLING_STACK_2026-12-19.md) - token-first candidates and maturity.
+- [Slot and extension-point DX at scale (19 Dec 2026)](QASPA_TS_WALLET_SLOT_DX_INDUSTRY_2026-12-19.md) - VS Code, Backstage, Grafana, Medusa and others.
+- **[Start here for plugin implementation](QASPA_TS_WALLET_PLUGIN_IMPLEMENTATION_2026-12-20.md)** — scoped assignments, verified repository revisions, dependencies, acceptance checks and release boundaries. The earlier SPI handoff is historical.
+- [Delivery order and review boundaries](QASPA_TS_WALLET_PLUGIN_DELIVERY_2026-12-20.md) — parallel assignments, prerequisites, evidence and handoff between repositories.
+- [Plugin contracts and acceptance tests](QASPA_TS_WALLET_PLUGIN_ACCEPTANCE_2026-12-20.md) — proposed interfaces, owner selection, concurrency, access and recovery. Includes a [runnable TypeScript probe](fixtures/ts_wallet_plugin_contracts.mts).
+- [TS wallet: plugin and slot SPI handoff (20 Dec 2026)](QASPA_TS_WALLET_PLUGIN_SPI_HANDOFF_2026-12-20.md) - what is decided, what is only proposed, ordering model, ids, failure isolation, next steps for another agent.
+- [TS wallet plugin SPI review and reproducible probes (20 Dec 2026)](QASPA_TS_WALLET_PLUGIN_SPI_REVIEW_2026-12-20.md) - one authoring path, automatic placement and live changes to a collection. Includes a dependency survey, Node contract checks and a two-provider Chromium experiment with EF and LMU.
+- [Single plugin API migration plan (20 Dec 2026)](QASPA_TS_WALLET_PLUGIN_EF_MIGRATION_PLAN_2026-12-20.md) - EF package migration, LMU restart and rollback, independent authors, release checks and scale tests across projects.
+- [Plugins extending plugins (20 Dec 2026)](QASPA_TS_WALLET_PLUGIN_COMPOSITION_2026-12-20.md) - three independent authors, client and server contracts, eight published EF planner checks and a proposed release ownership check.
+- [Plugin platform implementation plan (20 Dec 2026)](QASPA_TS_WALLET_PLUGIN_PLATFORM_PLAN_2026-12-20.md) - scope, release ownership, seven tasks for AI authors, estimates, consent and the first isolated server-side rule.
+- [Guide to extensible modules and plugins (20 Dec 2026)](QASPA_TS_WALLET_PLUGIN_AUTHOR_GUIDE_2026-12-20.md) - practical author and owner workflow using shared extension contracts, examples and anti-patterns.
+- [AI as an independent plugin author (20 Dec 2026)](QASPA_TS_WALLET_PLUGIN_AI_AUTHORING_PLAN_2026-12-20.md) - seven author tasks, architecture boundaries, owner APIs, budget and acceptance without product source access.
+- [Plugin permissions across 17 platforms and execution environments (20 Dec 2026)](QASPA_TS_WALLET_PLUGIN_PERMISSIONS_2026-12-20.md) - Chrome, GitHub, Slack, Forge, Figma, Shopify, VS Code and ten further comparisons. Project implications for consent, data flow and permission changes.
+- [Slots in other frameworks and ordering critique (20 Dec 2026)](QASPA_TS_WALLET_SLOTS_FRAMEWORKS_ORDERING_CRITIQUE_2026-12-20.md) - who decides order elsewhere, failure modes of our model, minimal model, open questions.
+- [NitroUI and renderer alternatives (20 Dec 2026)](QASPA_TS_WALLET_NITROUI_AND_RENDERER_ALTERNATIVES_2026-12-20.md) - what NitroUI is and why RN plus Expo stays.
+- [Critical view of T3 Code, Electron and RN-web (20 Dec 2026)](QASPA_TS_WALLET_CRITICAL_T3_ELECTRON_RNWEB_2026-12-20.md) - evidence on code sharing, Electron security, Bluesky as RN-web case.
+- [Spike: ML-DSA signing in WASM (20 Dec 2026)](QASPA_TS_WALLET_SPIKE_WASM_PQ_SIGNING_2026-12-20.md) - sizes and timings, platform gate observation.
+- [Mobile signing bridge and platform gate (20 Dec 2026)](QASPA_TS_WALLET_MOBILE_SIGNING_BRIDGE_2026-12-20.md) - Hermes and Wasm, UniFFI-RN versus alternatives, why require_signing_platform exists.
+- [Spike: Rust FFI signing for Expo/RN (20 Dec 2026)](QASPA_TS_WALLET_SPIKE_FFI_SIGNING_2026-12-20.md) - builds, opaque handle, emulator results, go/no-go for device validation.
+- [Spike: Expo, RN-web and Electron shell (20 Dec 2026)](QASPA_TS_WALLET_SPIKE_SHELL_EXPO_ELECTRON_2026-12-20.md) - routing under app://, vault bridge, a11y, iOS build blocker.
+- [TS wallet: frontend stack proposal with open doubts (20 Dec 2026)](QASPA_TS_WALLET_FRONTEND_STACK_PROPOSAL_2026-12-20.md) - proposed platform stack, corrections after critique, unfiltered open questions.
+- [TS wallet: independent critique of the stack proposal (20 Dec 2026)](QASPA_TS_WALLET_FRONTEND_STACK_CRITIQUE_2026-12-20.md) - 11 findings with evidence and per-point verdicts.
+- [TS wallet: signing across platforms, options (20 Dec 2026)](QASPA_TS_WALLET_SIGNING_PLATFORM_OPTIONS_2026-12-20.md) - why the platform gate exists, what evidence each platform needs, four options and questions for D05.
 
 ## Current research register
 
@@ -251,6 +300,7 @@ These lanes can collect sources in parallel. Publish source-backed observations 
 
 ### Mining, launch and economics
 
+- [Node and miner hosting price/policy snapshot (20 Dec 2026)](NODE_AND_MINER_HOSTING_2026-12-20.md) — VPS and dedicated candidates, ASIC purchase/rental, provider restrictions, example test budget and explicit compatibility/launch limits. Vendor prices and policies require rechecking; no deployment decision.
 - [RQ-18 mining launch distribution and pool source collection v10](MINING_DECENTRALIZATION_AND_POOLS_2026-12-08.md) — fair launch, ASIC supply, rented hash, pool architecture, production/prototype case studies, Qaspa blue/red/non-DAA reward semantics, DAA maturity, miner incentives, security budget, attack literature and conditional solo-variance model.
 - [Cross-component impact and handoffs](MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) — D07/D17/D18 timing and C/W/N/S ownership.
 - [Phase 2 mining/network implementation](../phases/PHASE_2_MINING_NETWORK.md) — existing accepted solo/ASIC/reward scope.

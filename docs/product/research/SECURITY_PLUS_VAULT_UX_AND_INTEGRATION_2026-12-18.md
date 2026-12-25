@@ -19,7 +19,7 @@
 
 ## 2. Core model (design proposal)
 
-- **One wallet, one recovery phrase, two accounts:** "Main" (Standard suite) and "Vault" (vault suite). Keys are derived from the 24-word root with domain separation per suite and role (`root → suite → role → index`). Restore discovers both accounts. Advanced users may create a vault under a *separate* phrase for true cold storage.
+- **One wallet, one recovery phrase, two accounts:** "Main" (Standard suite) and "Vault" (vault suite). Keys are derived from the 24-word root with domain separation per suite and role (`root → suite → role → index`). Restore searches both accounts (limits in scenario 14). Advanced users may create a vault under a *separate* phrase for true cold storage.
 - **Balances are never mixed.** Home screen shows "Available" (Main) and "In vault" (Vault) separately, plus a total. Pending vault spends are shown as such.
 - **Human labels, technical detail on demand.** "Main" / "Vault" in the UI; the exact suite ID (e.g. `ML-DSA-65`, `ML-DSA-65 + SLH-DSA-SHA2-192s`) visible in details and in the SDK/API.
 - **Distinguishable addresses.** The vault suite has its own address version, so the encoded address differs visibly from Main addresses; the wallet shows a "Vault address" badge whenever one is displayed, scanned or pasted.
@@ -42,7 +42,7 @@
 | 11 | Mining rewards to a Vault | Allowed (it is just an output lock) but the wallet warns: every reward output is a separate expensive vault input later unless shared signatures apply. Recommend rewards to Main. |
 | 12 | Hardware wallet | ML-DSA support is experimental on current devices; vault signing may take 1–2 minutes. Show progress and a do-not-disconnect notice; never present it as a hang. |
 | 13 | Air-gapped signing | Vault witness ≈ 22 KB: use multi-frame QR or file transfer; verify the unsigned transaction hash on both devices. |
-| 14 | Recovery on a new device | Phrase restores both accounts; discovery scans both suites with a gap limit; warn if a vault created under a separate phrase is missing. |
+| 14 | Recovery on a new device | Phrase restores both accounts; discovery scans both suites with a gap limit; funds at an index beyond a long run of unused addresses can be missed, so complete recovery needs a backed-up record of issued indices or a full search of a bounded namespace; warn if a vault created under a separate phrase is missing. |
 | 15 | Watch-only | Address-pool export for both accounts; watch-only never holds signing material. |
 | 16 | Small vault balances / dust | Wallet blocks vault outputs below the vault minimum and offers consolidation explicitly; never auto-consolidates the vault. |
 | 17 | Wrong network | HRP/Chain-ID mismatch is a hard error with a plain explanation. |
@@ -58,7 +58,7 @@
 
 1. Use the reference address library (Rust core or generated bindings/vectors) that accepts every approved address version and rejects unknown ones.
 2. Validate HRP, version, length and checksum; never re-encode an address into another version.
-3. Support withdrawals to both Main and Vault addresses from launch.
+3. Support withdrawals to Main addresses from launch and to Vault addresses from the Vault upgrade. The Vault is [planned for the first upgrade after launch](../OPEN_DECISIONS.md#owner-directions-of-18-december-2026-retained), not for genesis.
 4. Generate deposit addresses from an imported address pool; monitor pool depletion.
 5. Batch payouts within the published output limit; respect the vault minimum when paying vault addresses.
 6. Sweep with shared signatures where available; publish a deposit minimum based on sweep cost.

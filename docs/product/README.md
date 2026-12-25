@@ -2,9 +2,11 @@
 
 **Planning snapshot:** 8 December 2026. Live implementation state is in [STATUS.md](STATUS.md); release gates are rolled up in [LAUNCH_READINESS_CHECKLIST.md](LAUNCH_READINESS_CHECKLIST.md); the residual LOC and acceptance ledger is [REMAINING_WORK_LEDGER.md](REMAINING_WORK_LEDGER.md).
 
+**Current priority map — 12 December 2026:** [Priorities, full-PQ assurance and evolution](PRIORITIES_AND_EVOLUTION.md) collects the next B/MVP, state-security, Mainnet and optional-privacy decisions in one place, with urgency, conditional LOC and the changes that become expensive after funds exist. It links the existing authorities below and does not create new packages or release gates. Cryptographic review follows the [owner-assigned internal review mode](DECISION_REGISTER.md#1b-owner-assigned-cryptographic-review).
+
 **Accepted direction:** Stage B first; Stage A later on the same chain. B includes the common compact PQ payment, change and reward format. The first A release adds invoice behavior over the unchanged released B consensus and relay rules.
 
-**Current result:** Detailed planning and source review. Implementation, runtime qualification and launch remain separate completion states.
+**Historical planning result:** Detailed planning and source review. Substantial B implementation and qualified runtime evidence have since landed; see the current priority map and exact-source receipts. Implementation, runtime qualification and public launch remain separate completion states.
 
 **Execution start, 6 December 2026:** use the [selected foundation and parallel assignments](execution/README.md) for the actual sync → MVP → contribution bases, current source intake, first Linux x86_64 profile and precise start/wait boundaries. The owner keeps core/mining/integration; wallet and services have separate task briefs. Earlier inspection SHAs below remain historical evidence.
 
@@ -12,10 +14,13 @@
 
 **7 December 2026 architecture research update:** [First-pass Kaspa PQ comparison and RQ-01–RQ-12](research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) plus the [second-pass security/practicality analysis with RQ-13/RQ-14](research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md). They analyze authenticated UTXO history vs snapshots, hash queue vs canonical Merkle/Utreexo, full script costs, NIST parameter limitations, unsafe legacy ZK verifiers, address hash security, wallet random batches vs deterministic keys and real throughput. **Research is not protocol approval**, is not additional MVP packages, and does not alter Stage B→A. The [RQ-01–RQ-18 criticality and C/W/N/S handoff matrix](research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md) distinguishes the actual decision deadline from a universal PR/CI gate.
 
+**13 December 2026 — implementation follow-through:** [Six prelaunch priorities: detailed implementation and qualification](PRELAUNCH_IMPLEMENTATION_PLAN.md) gives the bounded steps, invariants, consumer ownership, test/resource criteria, concrete public-parameter proposals and review corrections requested by the owner. It refines the existing packages and records implementation separately from qualification and launch.
+
 ## 1. Where each decision and step lives
 
 | Document | Responsibility |
 |---|---|
+| [Priorities and evolution](PRIORITIES_AND_EVOLUTION.md) | One current priority view: B completion, full-PQ claim, pre-genesis contracts, Mainnet, later A and conditional future features |
 | [Current status](STATUS.md) | Exact PR heads/checks, accepted directions and open research snapshot |
 | [Remaining work & acceptance ledger](REMAINING_WORK_LEDGER.md) | Residual LOC by existing package, exact acceptance order, Testnet/Mainnet split, current evidence and conditional scope |
 | [Launch readiness checklist](LAUNCH_READINESS_CHECKLIST.md) | Agent-facing checklist for Public Testnet and Mainnet, mapped to existing G0–G9 and D-items |

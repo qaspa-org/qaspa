@@ -170,6 +170,8 @@ Consequently, two valid hedged signatures over an otherwise unchanged payment ma
 
 ## 6. Wallet data and backup migration
 
+**13 December owner amendment:** [root wallet before Mainnet](execution/PQ_ROOT_WALLET_PLAN.md) is a wallet-local compatible addition. Independent-batch rules below remain for Testnet/legacy; root profiles use explicitly qualified coverage and restore semantics. Preserve old keys/backups/original operations and output meanings; no first-A consensus change or assertion of root-only private-invoice freshness.
+
 ### 6.1 Minimal foundation in B
 
 B already requires durable encrypted key storage, a shared inventory of recovery-covered independent payment keys, UTXO ownership matching and working backup/restore. Reuse the [existing wallet storage boundary][src-storage] and implement the missing guarantees there. Do not create a second database solely for A.

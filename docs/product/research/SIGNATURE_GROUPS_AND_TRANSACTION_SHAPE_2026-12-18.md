@@ -115,7 +115,7 @@ Witness sizes come from FIPS 204/205 plus ≈ 7–10 bytes of framing.
 5. **One mode.** v2 defines only ALL, with a reserved sighash byte. Any future mode must spend per input, without grouping.
 6. **Verification.**
    - Validation runs in two passes: first group by the spent scripts (this needs the UTXO context), then verify one signature per group, with groups in parallel.
-   - The signature cache key must be the full M.
+   - The signature cache key must bind the full M, the signature bytes, the verification public key and the algorithm/suite (for a hybrid, each component). M alone is not enough, because it does not cover the witness.
    - *(critique)* The current PQ path does not use the signature cache at all (`crypto/txscript/src/lib.rs:772-792`), so each PQ signature is verified twice, once in the mempool and once in the block. Fix this together with groups.
 
 ## 5. Cryptographic analysis

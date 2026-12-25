@@ -1,0 +1,20 @@
+--- a/wallet/core/src/storage/local/wallet.rs
++++ b/wallet/core/src/storage/local/wallet.rs
+@@ -148,6 +148,17 @@
+         if let Err(err) = std::fs::rename(&temp, path) {
+             let _ = std::fs::remove_file(&temp);
+             return Err(err.into());
++        }
++        // RESEARCH ONLY: pause a disposable Devnet process after rename and before directory fsync.
++        if path.file_name().is_some_and(|name| name == "wa.wallet") {
++            if let Ok(target) = std::env::var("QASPA_SPIKE_PAUSE_RENAME_INDEX") {
++                static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++                let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
++                if target.parse::<usize>().ok() == Some(n) {
++                    eprintln!("SPIKE_AFTER_RENAME_BEFORE_DIRSYNC count={n}");
++                    loop { std::thread::sleep(std::time::Duration::from_secs(60)); }
++                }
++            }
+         }
+         let after_rename = (|| -> Result<()> {
+             hook::at(Stage::Renamed)?;

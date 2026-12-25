@@ -18,7 +18,7 @@ On 5 December 2026 the owner accepted transparent PQ payments first (Stage B), r
 
 The first A release is planned to reuse the released B transaction, verification and relay contract. A feature requiring changed consensus is separate future scope. Product acceptance does not establish that this compatibility is already implemented.
 
-**13 December owner follow-up:** [the accepted direction update](OPEN_DECISIONS.md#owner-follow-up-13-december-2026) retains MuHash for the nearest standalone operational Testnet with limited state-assurance claims, ML-DSA-44, backup-covered key batches with measured finite growth, and solo-first mining. The owner delegated the state sequencing choice; bounded T32 implementation/qualification continues independently and does not become a prerequisite for that first operational launch. This does not approve public deployment or change an existing chain. Mainnet state commitment, 44-versus-65 parameters and pool disposition remain open under the existing D-items. The [source review](research/TESTNET_CHOICES_AND_MAINNET_REVIEW_2026-12-13.md) records why, what would change the choice, and the difference between published MuHash evidence and unpublished T32 work.
+**20 December owner update.** The [current directions](OPEN_DECISIONS.md#launch-decisions-of-20-december-2026) retain MuHash with limited state-assurance claims, ML-DSA-44 per input, covered key batches and solo-first mining for the first Testnet. The [13 December review](research/TESTNET_CHOICES_AND_MAINNET_REVIEW_2026-12-13.md) remains historical evidence. T32 stays isolated. For Mainnet, qualify ML-DSA-87 per input under D05/D06/D18. The [20 December owner decision in #122](https://github.com/qaspa-org/qaspa/blob/599f9300a203504e8d596cfb6d10815f7289bc50/docs/product/research/AUTHORIZATION_MODEL_AND_DEFAULT_SUITE_2026-12-18.md#owner-decision--20-december-2026--signature-groups-deferred) closes #137's group-timing question: groups are deferred after MVP, required for neither Testnet nor the first monetary Mainnet, with no activation or future implementation commitment. Assess QuHash under D19 before selecting the commitment. Pool policy remains open.
 
 Do not send the same alternatives back to the owner as unresolved. Engineers resolve ordinary implementation choices through source inspection, measurements and review. Escalate a concrete tradeoff only when evidence would change an accepted product/security property, such as a different security target, address format, monetary policy or public-launch commitment.
 
@@ -32,7 +32,7 @@ Phase files and task briefs cite packages, not D-items. Use this map to find whi
 | D02 | P0-03, P0-09, P2-01, P2-02 | C, N review | E0 candidate |
 | D03 | P0-06, P0-09 | C | E0 candidate |
 | D04 | P0-04, P0-07, P1-01 | C | E0 candidate |
-| D05 | P0-05, P0-08, P1-02 | C, W for signer | E0 candidate; external review before final G0 |
+| D05 | P0-05, P0-08, P1-02 | C, W for signer | E0 candidate; documented cryptographic review under §1b before final G0 |
 | D06 | P0-10, P1-03, P2-04, P0-15 | C formulas, N measurements | Formulas at E0; values at final G0 |
 | D07 | P0-03, P2-02, P2-03, P2-07 | N with product owner | Parameters before G1 genesis |
 | D08 | P0-11, P1-04, P1-05 | W | Before P1-04 implementation |
@@ -47,6 +47,16 @@ Phase files and task briefs cite packages, not D-items. Use this map to find whi
 | D17 | P1-05, P3-01, P3-08 | N with product owner | Policy before final G0; display/publication at B11/B16 |
 | D18 | P0-10, P1-03, P1-05, P2-04 | C formulas, N measurements, product owner target | Target before E0; measured release values at final G0 |
 | D19 | P0-07, P0-14 | C | Allocation rules at E0; future-upgrade procedure at final G0 |
+
+## 1b. Owner-assigned cryptographic review
+
+**Owner instruction, 12 December 2026:** the assistant/internal reviewers perform the project's cryptographic review. An external cryptographic reviewer or audit firm is not a prerequisite. This applies to older references to “external” or “independent” cryptographic review in the MVP, phase files, research and release ledgers; it does not remove the review work or establish a positive security result by instruction.
+
+For the affected D03–D05/D08–D10/D19 properties, record the exact source, threat model, construction and parameters, primary-source argument, dependency/errata disposition, key lifecycle, findings and limitations. Use separate critical passes for the mathematical/property argument, implementation and end-to-end composition; another agent may challenge the analysis. Label the result **internal/AI-assisted cryptographic review**, not an independent external audit or certification. Functional E2E, cross-implementation vectors and negative validation evidence do not prove the underlying cryptographic assumption or every deployment property.
+
+If a property remains unsubstantiated, either finish the applicable analysis or state the narrower supported claim and bring any material product/security tradeoff to the owner. Do not invent a full-PQ result, a release sign-off or a future algorithm choice. External-auditor availability alone is not a blocker.
+
+This clarification changes the review-provider requirement only. Existing acceptance, branch protections, ordinary PR review rules, independent node/operator measurements, reproducible genesis/supply checks, non-author runbook rehearsal and public-launch authorization remain applicable in their own scope. The [priority map](PRIORITIES_AND_EVOLUTION.md) shows the current ordering; no new gate or D-item is introduced.
 
 ## 2. What closes a decision
 
@@ -155,7 +165,7 @@ Invoice identifiers, expiry, customer identity and issuance status remain outsid
 
 ### D05 — Signing, suite, randomness and dependency lifecycle
 
-**Direction:** The accepted ML-DSA-44 candidate, chain-bound versioned signing preimage, fixed non-empty context, hedged signing and an explicitly qualified randomness profile.
+**Direction.** Use ML-DSA-44 per input for the first operational Testnet and ML-DSA-87 per input as the Mainnet default. Qualify a chain-bound versioned signing preimage, fixed non-empty context, hedged signing and the randomness profile for each. Qualify the 87 per-input path for monetary genesis. Signature groups are deferred until after MVP; they are not a Testnet or Mainnet launch requirement and carry no activation or future delivery commitment.
 
 Freeze exact serialization/domain/context and sighash behavior, including every mode exposed by a supported signer. Keep secret-key generation/signing policy separate from deterministic consensus verification. Confirm the chosen library API on every supported target; a version bump or a seed-buffer length is not assurance evidence.
 
@@ -175,7 +185,7 @@ Freeze witness element lengths, full witness length, canonical pushes, transacti
 
 Keep actual transport serialization and the protocol's deterministic size meter as distinct quantities. The inspected core computes compute/transient/storage components; wallet and generator helpers need agreement with the selected core formula, including actual script storage plurality and the final signed shape. A scalar fee-selection convenience must not replace independent consensus dimensions. The [protocol detail](details/PROTOCOL_BOUNDARIES.md) maps these consumers and measurement obligations.
 
-The current 3,739-byte witness and 4,000/2,500 policy are candidates, not timeless constants. If the format changes during P0, regenerate estimates and boundaries from the final bytes. A requirement to reject legacy B monetary paths is separate from preserving bounded legacy policy for profiles/tests that still support them.
+Source check on 12 December 2026 at `a89cbc6c9017d2319d3a18241ba0ea15ce845e49`: the implemented compact PQ witness and its PQ-specific standardness cap are **3,739 bytes** (`PQ_SIGNATURE_SCRIPT_SIZE`); the earlier 4,000-byte proposal is not the current cap. Non-PQ profiles retain separate legacy bounds. Public-profile qualification still owns the final contract: if the format changes, regenerate estimates and boundaries from the final bytes. A requirement to reject legacy B monetary paths is separate from preserving bounded legacy policy for profiles/tests that still support them.
 
 Wallet preflight, node admission and miner selection must agree. Explain an over-limit send and provide a bounded, explicitly priced plan; do not split payments or consolidate privacy-sensitive inputs invisibly.
 
@@ -187,7 +197,31 @@ Wallet preflight, node admission and miner selection must agree. Explain an over
 
 **Inherited defaults are a source snapshot, not a launch choice.** The [pinned mainnet parameters](https://github.com/qaspa-org/qaspa/blob/66aef64f3830a4b5bdc5431bdf27c54f59c43fca/consensus/core/src/config/params.rs) name Kaspa's DNS seeders and retain its subsidy-transition calculation, including its historical three-day outage adjustment. They contain a post-Crescendo 10 BPS setting, a pre-Crescendo 1,000 ms target and an inherited activation score; the 10 BPS field alone does not define a fresh chain's rate from genesis. Explicitly adopt or replace the seeders, block-rate/activation history and monetary parameters for Qaspa's independent genesis. A value may be retained after recorded review; copying it without that decision is not closure.
 
-**Direction:** Fresh independent genesis, published emission/DAA parameters and open participation, using the existing PoW direction.
+**Direction:** Fresh independent genesis, published emission/DAA parameters and open participation, using the existing PoW direction. Mainnet has an owner-accepted fixed maximum supply, with no premine or permanent minimum issuance. Testnet emission rules remain unchanged.
+
+**Owner-selected leading Mainnet baseline, 20 December 2026.** Use a fixed maximum of **69,000,000,000 coins** and nominal **23-month** periods. At the boundary after `n` periods, cumulative subsidy is `S(n) = cap × n / (n + 36)`, with `S(0) = 0`. Accrue uniformly between boundaries. After 36 periods, or 69 nominal years, `S(36) = 34,500,000,000`. The first period issues `cap / 37` and the first subsidy reduction is `1 / 19`. The 69-year point means half issued. Emission continues beyond that point and reductions do not follow a periodic halving rule. Fees paid to miners do not add to supply.
+
+The owner selected this working baseline for review before freeze. It authorizes no protocol activation or Testnet change. No premine or permanent minimum issuance is selected. Earlier alternatives remain research and are not selected.
+
+**Slow start and clock selected, 22 December 2026.** Both owners agreed the working configuration:
+
+- Six-month slow start, linear from 20% to 100% of the adjusted rate, compensated through year 23 (variant В of the [plan](execution/MAINNET_SLOW_START_PLAN.md)).
+- 10 BPS from genesis, conditional on Testnet confirmation.
+- One nominal month is 2,629,800 seconds, the inherited convention: 26,298,000 slots at 10 BPS.
+- Genesis earns nothing. The first rewarded slot is 0.
+- No special final payment of the remainder. 69 billion stays a strict ceiling.
+- Keep the inherited reward mechanism: each block is priced by its own DAA score and that announced subsidy is what is paid. Replace only the formula. Small deviations from the nominal curve are accepted; exceeding the ceiling is not.
+- Round the per-slot subsidy down. Rewards end after 10,000 periods, about 19,167 years.
+
+The [DAG measurement](execution/MAINNET_SLOW_START_PLAN.md#6-dag-measurement-22-december-2026) supports the last two points. The code carries this rule as `SubsidySchedule::Capped69B`. No network selects it: that needs the fresh Mainnet genesis at DAA score 0 and a separate approval.
+
+The [decision background and launch scenarios](research/MAINNET_ISSUANCE_AND_SLOW_START_2026-12-20.md) document the rationale, the case for each starting rate and the evidence that would change the recommendation. The [slow-start implementation plan](execution/MAINNET_SLOW_START_PLAN.md) compares the regular schedule with a six-month ramp compensated through year 23. It describes the integer reference and the measured mapping from nominal work to actual accepted BlockDAG rewards. It does not activate a ramp.
+
+**Accepted limitation, 25 December 2026.** The bound on total issuance is conditional on how far a paid block's DAA score can lie from its nominal slot, and it is not proven for every valid DAG. The owners accept this: small deviations from parallel blocks are inherited behavior, and the 10,000 periods stay. A proof is a possible later improvement, not a condition for Mainnet activation.
+
+**Remaining qualification.** Bind the schedule to the fresh Mainnet profile. Independently verify cumulative sums and boundaries using wide intermediate arithmetic. Check the approximately 29-billion-coin per-transaction amount limit separately from the 69-billion aggregate cap. Complete reward-path and load/resource evidence under the existing D07/D18 obligations before freeze.
+
+**Testnet selection, updated 20 December 2026.** Keep 10 BPS from genesis, 1,000 DAA maturity, the existing test emission without premine and ML-DSA-44 per input. Use the fresh MuHash [qualification instance](../protocol/PQ_PAYMENT_V1.md#known-profile-bindings-in-the-prelaunch-candidate) while preserving the pilot. The 6 MH/s calculation behind the initial bits is provisional. Measure permitted mining equipment before freezing parameters. The first Testnet may launch without physical ASIC qualification. The owner will confirm the date and final manifest just before launch after reviewing [the evidence](PRELAUNCH_IMPLEMENTATION_PLAN.md#71-owner-selected-public-testnet-target). Mainnet distribution should preserve participation opportunities over a horizon of centuries. This vision fixes no emission duration. The [schedule comparison](PRELAUNCH_IMPLEMENTATION_PLAN.md#distribution-over-decades) retains earlier alternatives. The leading baseline above supersedes them.
 
 Specify supply units, maximum arithmetic ranges, emission/subsidy schedule, DAA and maturity parameters, fee aggregation and every BlockDAG reward construction path. Validate merge-set reward distribution and aggregate paths, not only the block producer's requested payout script.
 
@@ -216,6 +250,8 @@ Use an explicit small migration for a real schema change. Avoid a migration fram
 **Closure:** Fault/interruption evidence, reopen and clean-machine restore, stable key ownership, and a documented safe path for unsupported older software.
 
 ### D09 — Backup coverage, key inventory and restore semantics
+**13 December owner amendment (Mainnet only):** [bounded root/mnemonic wallet plan](execution/PQ_ROOT_WALLET_PLAN.md) implements the selected RQ-13 direction before monetary genesis under existing D08–D10/G4. Random-key coverage below stays normative for Testnet/legacy. New root profiles use their separately qualified coverage, discovery and continuation rules with the same writer, signer and preserved originals; no new consensus or Testnet gate.
+
 
 **Direction:** A bounded inventory of independently generated, durably stored and backup-covered keys is shared B foundation for receive, change and reward destinations. A reuses this primitive for invoice reservations; it does not introduce a second recovery system or an unreviewed HD derivation scheme.
 
@@ -237,13 +273,15 @@ A restored snapshot can have keys but stale issuance metadata. Retain and scan t
 
 Define what information is needed to rediscover B and A funds, how scans resume, and what happens if a serving node/indexer is pruned, incomplete or unavailable. Balance discovery and full transaction history are separate capabilities.
 
+**Owner direction, 13 December 2026:** the [project-operated history policy](QASPA_MVP.md#project-operated-history-retention--owner-direction-13-december-2026) requires launch/reference/archive nodes to use `--archival` from genesis, at least two independently recoverable full native copies in separate host/storage failure domains, and consistent backups with restore/coverage evidence. The Explorer index is supplementary; source bytes and accepted ordering must be validated under the selected chain/profile. Ordinary users retain pruning. This is accepted operational scope within D10/D13, not qualified deployment, a new D-item or a change to consensus pruning rules.
+
 A checkpoint must bind chain identity and have a documented completeness boundary. A service starting from a recent tip cannot silently claim history from genesis. A restored wallet must not mark a partial scan complete or permanently miss a late invoice payment.
 
 Bind scan/subscription handoff to a stated observation point and reconcile the boundary without missing late outputs. On endpoint change, recheck trusted chain identity and resume/history capability. Funds keys, invoice metadata and outgoing transaction journals have separate coverage: a key-only stale backup can recover owned funds but cannot reconstruct a lost pending intent or prove an unobserved transaction never propagated. Never automatically recreate such sends.
 
 Current unspent discovery also cannot reconstruct already spent invoice receipts or missing business terms. State current-funds, historical-payment and metadata completeness separately. Batch retained independent destinations within declared RPC/memory limits; absence of payment or expiry never makes a possibly disclosed key safe to drop.
 
-**Closure:** Clean rescan against the supported data source, interrupted/restarted scans, reorg reconciliation and an actionable incomplete-history result.
+**Closure:** Clean rescan against the supported data source, interrupted/restarted scans, reorg reconciliation and an actionable incomplete-history result; for project launch history, prove independent native copies and genesis-to-checkpoint restoration/resumption under P2-08/P3-02/P3-07. A partial index cannot close that full-history obligation.
 
 ### D11 — RPC, SDK and service contracts
 
@@ -284,6 +322,8 @@ Keep implementation qualification separate from operational authorization:
 Planning and local development can continue before the launch venue/budget/date is chosen. A missing ASIC result is recorded as missing hardware qualification, not hidden by a software-miner PASS. Test-only parameters never silently become mainnet parameters.
 
 Distinguish disposable local networks and explicitly resettable demonstrations from public monetary history. Once public B funds exist, recovery preserves genesis/identity/old-output rules and history. A software rollback is not a genesis reset; disabling first A must retain all issued keys, pending sends and late-payment monitoring.
+
+The project-operated archive policy is part of the release profile/runbook: name archive/backup owners, independent storage locations, effective archival settings, verified coverage/checkpoint and backup cadence/lag. Public Testnet evidence does not substitute for the actual Mainnet profile's retention/restore receipt. Keep local pilot progress independent of as-yet-unqualified public storage failure domains.
 
 **Closure:** Profile-specific manifest, actual qualification evidence and, for external launch, a reviewable deployment/release decision.
 
@@ -350,13 +390,15 @@ The inputs come from the [transient factor](https://github.com/qaspa-org/qaspa/b
 
 **Reward-spending scope:** P1-05 already includes ordinary multiple-input payments; excluding an automatic intermediate-transaction flow does not exclude combining a bounded set of mature rewards in one ordinary spend. First qualify that existing path, including explicit self-payments to covered destinations where supported. A sequence of separately authorized spends using confirmed outputs may meet the agreed operating profile without a new automatic engine. Requests beyond the supported shape must fail before the first broadcast with a useful limit/cost explanation. An explicitly included existing multi-step flow, or a changed reward granularity, is a separately justified choice under P1-05/D07, not an automatic prerequisite created here.
 
-**Owner decision needed:** target sustained workload and node hardware/bandwidth profile, plus the block-rate/activation choice in D07. The target guides measurement; it does not turn the illustrative limits into frozen parameters.
+**Owner-selected measurement target, 13 December 2026 (Europe/Kiev):** **10 ordinary payments/second for 60 minutes**, native **Linux x86_64, 4 CPUs, 16 GiB RAM, SSD**, with **100 Mbit/s** as the network target. This is an experiment target, not a proven capacity/minimum specification. Node/relay measurements and durable-wallet lifetime are separate qualifications. Record actual CPU allocation, storage, bandwidth/topology, co-located processes and any difference from the target. The 80% one-input/two-output, 20% two-input/two-output mix and exact acceptance/accounting details are the engineering experiment in [the implementation plan](PRELAUNCH_IMPLEMENTATION_PLAN.md#72-owner-selected-operating-target-and-engineering-experiment-for-d18); they do not authorize automatic consolidation, a wallet-cap bypass or a new monetary policy. D07 separately records the accepted 10-BPS-from-genesis Testnet choice.
 
 **Responsible:** C lane formulas, N lane measurements, product owner for the target. **Timing:** Target before the E0 candidate; candidate implementation is measured and release values close at final G0.
 
 **Closure:** recompute the supported shapes on D01's exact source/fork/activation configuration; PR #18 is an intake plan, not itself an activated mass-rule change. Publish measured capacity and resource use for the declared workload, including actual transport bytes and retained-disk assumptions. Demonstrate bounded multi-input reward spends and reject unsupported oversized requests before submission (B05/B06/B09/B15). Check the orphan/unconfirmed admission order so an approved witness reaches the applicable class-aware limits; do not globally relax bounds to obtain a green result. If ordinary B spending cannot meet the agreed reward workload, resolve that concrete gap before qualification instead of silently adding automatic consolidation or changing rewards. R05, R20.
 
 ### D19 — PQ suite versioning and future migration path
+
+**20 December 2026 implementation disposition.** Keep MuHash for the first operational Testnet, preserve the pilot and keep T32 exclusively on its research branch. Evaluate QuHash for a separate Mainnet genesis. The [implementation plan](PRELAUNCH_IMPLEMENTATION_PLAN.md#1-post-quantum-state-binding-and-recovery) leaves D19/R21 open pending evidence for state, import and recovery.
 
 **Problem:** B freezes one reviewed authorization/commitment suite and rejects unsupported semantics. A later suite change consequently needs a separately designed protocol upgrade. This is compatible with Phase 0's exclusion of a generic activation framework and with first A remaining a wallet/service update over the exact released B contract.
 

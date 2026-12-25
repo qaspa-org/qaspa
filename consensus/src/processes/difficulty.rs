@@ -351,8 +351,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn pq_sampled_daa_stall_and_recovery() {
+    fn qualify_sampled_daa_cases(
+        params: kaspa_consensus_core::config::params::Params,
+        parent_bits: u32,
+        cases: &[(&str, usize, u32, u64, u64, u32)],
+    ) {
         use super::SampledDifficultyManager;
         use crate::{
             model::stores::{
@@ -362,7 +365,7 @@ mod tests {
             },
             processes::ghostdag::ordering::SortableBlock,
         };
-        use kaspa_consensus_core::{config::params::pq_devnet_params, header::Header};
+        use kaspa_consensus_core::header::Header;
         use kaspa_database::{
             create_temp_db,
             prelude::{CachePolicy, ConnBuilder},
@@ -370,10 +373,8 @@ mod tests {
         use kaspa_hashes::Hash;
         use std::{cmp::Reverse, sync::Arc};
 
-        // Use the selected profile's actual sampling/window parameters. Synthetic
-        // timestamps isolate DAA arithmetic without changing the profile or mining
-        // thousands of blocks. This is not a real-hashrate or network timing test.
-        let params = pq_devnet_params();
+        // Synthetic timestamp/header inputs isolate the actual manager's integer DAA arithmetic.
+        // Real selected-profile clocks/PoW are qualified separately; no real hashrate claim follows here.
         let minimum = params.min_difficulty_window_size;
         let interval = params.target_time_per_block() * params.difficulty_sample_rate();
         assert_eq!(minimum, 150);
@@ -412,30 +413,60 @@ mod tests {
             (window, GhostdagData { selected_parent: parent, ..Default::default() })
         };
 
-        // Independently fixed compact-target mantissas: all use exponent 0x20.
-        // Input 0x080000; fourfold slower sampling -> 0x200000; a fourfold
-        // faster recovery at that easier target -> the original 0x080000.
-        // A sufficiently long stall exceeds the profile maximum 2^255 - 1,
-        // whose canonical compact representation is 0x207fffff.
-        let base = 0x2008_0000;
-        let (window, context) = make_window(0, base, interval, 0);
+        let (window, context) = make_window(0, params.genesis.bits, interval, 0);
         assert_eq!(manager.calculate_difficulty_bits(&window, &context), params.genesis.bits);
-        let (window, context) = make_window(minimum - 1, base, 4 * interval, 0);
-        assert_eq!(manager.calculate_difficulty_bits(&window, &context), base);
-
-        let cases = [
-            ("nominal", minimum, base, interval, 0, base),
-            ("low-hashrate", minimum, base, 4 * interval, 0, 0x2020_0000),
-            ("stall", minimum, base, interval, (minimum - 1) as u64 * interval * 31, 0x207f_ffff),
-            ("recovery", params.difficulty_window_size, 0x2020_0000, interval / 4, 0, base),
-        ];
-        for (label, count, bits, spacing, stall, expected_bits) in cases {
+        // With 149 samples neither a slow clock nor a non-genesis parent target triggers adjustment.
+        for bits in [params.genesis.bits, parent_bits] {
+            let (window, context) = make_window(minimum - 1, bits, 4 * interval, 0);
+            assert_eq!(manager.calculate_difficulty_bits(&window, &context), bits);
+        }
+        for &(label, count, bits, spacing, stall, expected_bits) in cases {
             let (window, context) = make_window(count, bits, spacing, stall);
             let actual = manager.calculate_difficulty_bits(&window, &context);
             assert_eq!(actual, expected_bits, "{label}");
             let observed_duration = (count - 1) as u64 * spacing + stall;
             eprintln!("DAA component {label}: samples={count}, duration_ms={observed_duration}, bits={actual:#010x}");
         }
+    }
+
+    #[test]
+    fn pq_sampled_daa_stall_and_recovery() {
+        let params = kaspa_consensus_core::config::params::pq_devnet_params();
+        let minimum = params.min_difficulty_window_size;
+        let interval = params.target_time_per_block() * params.difficulty_sample_rate();
+        // Independently fixed mantissas: 4x slower -> 4x target, a faster full window recovers the initial target.
+        // The long stall reaches the existing max target's canonical compact representation.
+        let base = 0x2008_0000;
+        let cases = [
+            ("nominal", minimum, base, interval, 0, base),
+            ("low-hashrate", minimum, base, 4 * interval, 0, 0x2020_0000),
+            ("stall", minimum, base, interval, (minimum - 1) as u64 * interval * 31, 0x207f_ffff),
+            ("recovery", params.difficulty_window_size, 0x2020_0000, interval / 4, 0, base),
+        ];
+        qualify_sampled_daa_cases(params, base, &cases);
+    }
+
+    #[test]
+    fn pq_testnet_startup_target_and_sampled_daa() {
+        let params = kaspa_consensus_core::config::params::pq_testnet_params();
+        assert_eq!(params.genesis.bits, 0x1e1b_f647);
+        assert_eq!(params.target_time_per_block(), 100);
+        assert_eq!(params.coinbase_maturity(), 1_000);
+        assert!(!params.skip_proof_of_work);
+        // Python's independent unbounded-integer reference fixes these cases; do not derive expectations
+        // from this manager. Six MH/s is the owner's conservative whole-host estimate, not measured throughput.
+        assert_eq!(calc_work(params.genesis.bits), BlueWorkType::from_u64(600_000));
+        let base = params.genesis.bits;
+        let cases = [
+            ("public-nominal", 150, base, 4_000, 0, 0x1e1b_f647),
+            ("public-one-mh-sensitivity", 150, base, 24_000, 0, 0x1f00_a7c5),
+            ("public-three-mh-sensitivity", 150, base, 8_000, 0, 0x1e37_ec8e),
+            ("public-eleven-mh-rounded-spacing", 150, base, 2_182, 0, 0x1e0f_40d7),
+            ("public-fast-full-window", 661, base, 400, 0, 0x1e02_cbd3),
+            ("public-one-hour-stall", 661, base, 4_000, 3_600_000, 0x1e42_1790),
+        ];
+        qualify_sampled_daa_cases(params, 0x1e37_ec8e, &cases);
+        eprintln!("PQ_TESTNET_STARTUP_DAA PASS: bits=0x1e1bf647 cases=6 minimum_samples=150 sample_rate=40 maturity_daa=1000");
     }
 
     #[test]

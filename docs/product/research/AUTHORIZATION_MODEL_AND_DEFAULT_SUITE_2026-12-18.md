@@ -110,18 +110,20 @@ Vault and groups together, with overlap removed: about 4,500–9,500 lines. This
 
 **Note on option C.** Integrators would then have to support two signing formats.
 
-**Historical owner decision, 18 Dec 2026: option A, superseded for group timing by the 20 December decision above.** It is recorded in [OPEN_DECISIONS.md](../OPEN_DECISIONS.md#owner-follow-up-18-december-2026--mainnet-authorization-scope-mvp-first).
+**Historical owner decision, 18 Dec 2026: option A, superseded for group timing by the 20 December decision above.** It is recorded in [OPEN_DECISIONS.md](../OPEN_DECISIONS.md#owner-directions-of-18-december-2026-retained).
 
 **Consequence for the default suite.** If the vault is not in genesis, the default suite alone protects every coin at launch. Coins created under it stay under it unless their owners move them. This strengthens the case for ML-DSA-87 at genesis (reliability 7, confidence 6). Launch wallets are software wallets, and Ledger's PQ SDK is experimental until its hardened release planned for 2027, so hardware-wallet support does not block the MVP.
 
 ## 1. Decision-facing summary
+
+This table and §7 and §9 keep the alternatives as studied. Current direction: ML-DSA-87 is the Mainnet default, signature groups are deferred after MVP, and the Security+ vault is the first planned upgrade after launch, as a fixed template. See [OPEN_DECISIONS.md](../OPEN_DECISIONS.md#launch-decisions-of-20-december-2026) and the [retained 18 December directions](../OPEN_DECISIONS.md#owner-directions-of-18-december-2026-retained). Consensus details still await a freeze.
 
 | Question | Recommendation | Reliability | Confidence |
 |---|---|---:|---:|
 | Default suite | **Close call.** Settle it by measuring signing on 2–3 target hardware wallets. ML-DSA-87 if they sign it acceptably, otherwise ML-DSA-65 (§7). | 7 | 5 |
 | Security+ vault | Fixed vault template `AND(ML-DSA, SLH-DSA-SHA2-192s)`. Needs a per-suite witness cap and signature groups. | 8 | 6 |
 | Authorization model | **Superseded by §0:** a minimal fixed set at genesis. Typed policy v1 (§5) is only a later candidate. | 8 | 7 |
-| Creation sunset | Enforced at output creation, through a visible type mask in every output script. Never enforced at spend time. | 8 | 6 |
+| Creation sunset | Enforced at output creation, through a visible type mask in every policy output script (single-key outputs show their suite in the script version). Never enforced at spend time. | 8 | 6 |
 | Application signatures | Applications sign inside the payload with any scheme. Coins move only under Qaspa suites. | 9 | 8 |
 | Kaspa-style script opcodes | Not at genesis. A later "script leaf" type remains possible by planned activation. | 7 | 6 |
 

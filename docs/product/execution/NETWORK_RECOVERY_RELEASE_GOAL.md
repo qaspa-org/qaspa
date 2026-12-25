@@ -498,7 +498,7 @@ Acceptance: no source change can silently mix chains or reset history progress; 
 
 ### G7.4 — Pruning, archive and explicit history boundaries
 
-Do not turn this work into a new archive platform.
+Apply the [owner-approved project-operated history policy](../QASPA_MVP.md#project-operated-history-retention--owner-direction-13-december-2026), using existing native archival/backup and service ingestion paths. Project-operated launch/reference/archive nodes must run with `--archival` from genesis, with at least two complete copies in independent host/storage failure domains and verified restorable backups. Ordinary user nodes may prune. This refines existing G7–G9 and D10/D13; it does not create a new archive platform or consensus retention rule. The requirement is accepted; actual launch deployment/independence and restoration remain to be evidenced.
 
 1. Inspect the actual node's existing pruning/history interfaces and the available archive/indexer sources.
 2. Declare separately:
@@ -507,14 +507,15 @@ Do not turn this work into a new archive platform.
    - Address/derived-view coverage.
    - Full genesis-to-checkpoint history capability.
 3. Test a genesis-backed source and the existing non-genesis/pruned fixture.
-4. Where an existing archive source is available, verify identity, served range and continuity before using it for backfill.
-5. Test archive outage, missing old cursor, stale archive, wrong-chain archive and partial range.
+4. Verify the native archive's identity, block/body integrity, accepted ordering/effects, served range and continuity before using it for backfill. Native chain history is authoritative under the selected consensus rules; Explorer/PostgreSQL is a supplementary derived index. Neither a URL, an archival flag nor matching tips establish trusted, genesis-complete contents.
+5. Test archive outage, missing old cursor, stale archive, wrong-chain archive and partial range. A late/pruned IBD node cannot claim missing historical bodies merely because archival mode is enabled.
 6. Preserve the old database for diagnosis and recovery.
 7. Never reset the cursor to tip, invent zero balances for missing history or label a partial index as genesis-complete.
 8. If the required history cannot be obtained through an existing supported source, return an explicit incomplete/unavailable result and document the operator action. Do not implement a new archive server or snapshot protocol to force a PASS.
 9. Do not claim that current UTXO verification reconstructs every historical receipt.
+10. Record the independently stored full copies, backup owner/cadence, actual range and common protected checkpoint; retain a complete source while restoring a consistent native backup to separate storage. Verify genesis-to-checkpoint continuity and accepted effects, resume forward ingestion and rebuild the required service views. A single-host rehearsal or SQL-only backup does not establish the launch archive guarantee.
 
-Acceptance: each advertised capability has an explicit source/range and test; unsupported pruned-history behavior fails visibly and preserves verified data.
+Acceptance: each advertised capability has an explicit source/range and test; unsupported pruned-history behavior fails visibly and preserves verified data. Public launch qualification additionally includes the project-operated full native archives, independent copies and restoration receipt for the exact candidate/profile. Missing complete history remains an open launch obligation; it is not waived by a correctly displayed partial index.
 
 ### G7.5 — Three-node, restart, partition and reorg service qualification
 

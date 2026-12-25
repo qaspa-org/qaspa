@@ -128,7 +128,8 @@ impl ConsensusServices {
             params.pre_deflationary_phase_base_subsidy,
             params.bps_history(),
         )
-        .with_pq_chain_id(params.pq_chain_id);
+        .with_pq_chain_id(params.pq_chain_id)
+        .with_subsidy_schedule(params.subsidy_schedule);
 
         let mass_calculator = MassCalculator::new(
             params.mass_per_tx_byte,

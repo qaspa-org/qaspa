@@ -14,20 +14,23 @@ services:
       - qaspa_testnet_net
     restart: "no"
 
-  # db-filler для индексации блоков
+  # db-filler для индексации блоков: the Rust writer (services/indexer/rust), the only indexer writer. It accepts only
+  # a pq-devnet-1 node: the testnet stack's nodes (testnet/compose/docker-compose.devnet.yml) must run --pq-devnet.
   db-filler:
     build:
-      context: ../../indexer
-      dockerfile: Dockerfile
+      context: ../../..
+      dockerfile: services/indexer/rust/docker/Dockerfile
     container_name: e2e_db_filler
+    command: ["--log-no-color", "--log-level", "debug"]
     environment:
       KASPAD_HOST_1: "172.28.0.10:16210"
       SQL_URI: "postgresql://qaspa:qaspa_dev@172.28.0.5:5432/qaspa_testnet"
-      DATABASE_URL: "postgresql://qaspa:qaspa_dev@172.28.0.5:5432/qaspa_testnet"
-      ENABLE_STEALTH_INDEXING: "true"
+      ADDRESS_PROFILE: pq-devnet-1
+      EXPECTED_GENESIS_HASH: ${EXPECTED_GENESIS_HASH:?set EXPECTED_GENESIS_HASH to the pq-devnet-1 Genesis hash (64 lowercase hex)}
+      # the Rust writer refuses stealth indexing (D3)
+      ENABLE_STEALTH_INDEXING: "false"
       ENABLE_UTXO_TABLE: "true"
       ENABLE_ADDRESS_TX: "true"
-      LOG_LEVEL: "DEBUG"
     depends_on:
       migrate:
         condition: service_completed_successfully

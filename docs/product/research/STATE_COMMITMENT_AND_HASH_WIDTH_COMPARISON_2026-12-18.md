@@ -1,5 +1,7 @@
 # UTXO state commitment and hash width — comparison (18 Dec 2026)
 
+**Current direction, 20 December 2026.** The T32 v2 path recommended below is this study's recommendation, not an owner decision. The first Testnet uses MuHash, T32 is research-only, and QuHash is the preferred Mainnet state candidate subject to qualification. The final Mainnet state commitment is still open. See [OPEN_DECISIONS.md](../OPEN_DECISIONS.md#launch-decisions-of-20-december-2026).
+
 **2026-12-18 — owner-requested research, not a protocol activation.** The owner asked for a deeper comparison before settling on T32: how other networks commit to state, whether a wider tree (T48/T64) is better, and what the costs are. Supersedes §5 and §7 of the same-day [decision review](PQ_SUITES_STATE_SCALE_DECISION_REVIEW_2026-12-18.md) where they differ. Existing decisions (MuHash for the nearest Testnet; Mainnet open) are unchanged. Background: [Millennium QuHash assurance (14 Dec)](MILLENNIUM_QUHASH_ASSURANCE_2026-12-14.md), [UTXO commitment decision evidence (7 Dec)](UTXO_COMMITMENT_DECISION_EVIDENCE_2026-12-07.md).
 
 **Method.** Read-only code audit of PR #90 `2985c982ce27937e74a0f509d73a0b0e0cab8a5b` and its CI logs/artifacts, web primary sources, and an independent adversarial critique. Evidence labels: **[P]** primary, **[S]** secondary, **[NF]** not found. Analysis paragraphs are the reviewer's.
@@ -439,7 +441,7 @@ Other CPU limits:
 6. **Parallel region prefetch** (see §9.3).
 7. **Gap slots** (see §9.4).
 8. **No leaf-hash cache at launch.** Add it only if profiling asks for it.
-9. **Scans with `fill_cache = false`.** Rebuilds, self-checks and pruning-point checks read 8–13 GB. They must not evict the node's working set, which competes with the second pruning-point UTXO copy for the same RAM.
+9. **Scans with `fill_cache = false`.** Rebuilds, self-checks and pruning-point checks read 8–13 GB. This keeps scan blocks out of the RocksDB block cache only. Buffered reads still fill the OS page cache, so the node's working set, which competes with the second pruning-point UTXO copy for RAM, can still be evicted. A separate page-cache control (for example direct reads for scans) needs evaluation.
 10. **Memory:**
     - base ≈ 0.7–1.0 GB at 10^8;
     - live versions are bounded by their path copies;
@@ -449,7 +451,7 @@ Other CPU limits:
 
 1. **Two-implementation check before any disqualification.**
    - On `BadUTXOCommitment`, recompute the candidate root with a second, deliberately simple code path. It uses the reference function over the touched regions merged with the overlay, combined up the touched paths, with untouched hashes taken from the verified base. Its cost is ∝ |diff|.
-   - If both paths agree, the mismatch is genuine.
+   - If they agree, the incremental update path is unlikely to be at fault. Both paths reuse the untouched hashes of the base, so agreement does not prove the base: a stale cached hash would mislead both. Final disqualification therefore needs a full rebuild, or an independent check of every reused hash. That cost is not ∝ |diff| and is not measured here.
    - If they disagree, it is our bug:
      - the block becomes **pending in memory**, together with every chain descendant;
      - a full rebuild runs asynchronously on a snapshot, without holding the virtual lock;
@@ -485,11 +487,11 @@ Other CPU limits:
 | Memory amplification by txid grinding | 10^8 UTXOs (≈ 14 h of full blocks, coins locked) plus GPU hours | +3–8.5 GB RAM | Gap slots; proven bound | ≈ 1 GB per 10^8 UTXOs; growth priced by KIP-9 |
 | Flooding with scattered UTXO changes | Fees for full blocks | Cold blocks of 184 ms at 4,200 changes; nodes fall behind | Aggregate floor F ≈ 1,000–2,000 and parallel prefetch | ≈ 4× headroom on the measured host; minimum hardware to measure |
 | Mergeset burst at `mergeset_size_limit` = 248 blocks (`bps.rs:75-76`) | Withholding ≈ 25 s of network hashrate, plus fees | One chain block carrying up to 248 × 500 changes. ≈ 6 s on all nodes at once; Kaspa has the same shape with cheaper hashing | Asynchronous reference rebuild above the threshold; parallel update | Occasional multi-second stall; to test |
-| Junk blocks with a bad commitment to drain the confirmation budget | Valid PoW: one block per 10 min is ≈ 1/6000 of hashrate | With a time budget, descendants of a skipped honest block get persisted as disqualified (`processor.rs:466-472`) | Two-implementation check, pending status, commitment checked last (§9.6) | Cost ∝ diff per junk block |
+| Junk blocks with a bad commitment to drain the confirmation budget | Valid PoW: one block per 10 min is ≈ 1/6000 of hashrate | With a time budget, descendants of a skipped honest block get persisted as disqualified (`processor.rs:466-472`) | Two-implementation check, pending status, commitment checked last (§9.6) | A full rebuild before final disqualification, so cost is not ∝ diff |
 | Synchronous confirmation stalls | The same junk block reaches every node | 14 s stale templates everywhere if the rebuild runs under the virtual lock | Asynchronous on a snapshot | None material |
 | Exploiting an incremental bug to poison header roots | A real bug must exist | Roots that differ from the spec; new nodes cannot sync | Fuzzing, base invariant, deterministic self-check, divergence policy | Ordinary consensus-bug risk |
 | Deep reorgs or long IBD resolves | Hashpower bounded by finality; IBD is natural | Rebuilding versions from the base per block (quadratic) | Version chaining or chunked commits | To test with ≥ 10^5 chain blocks |
-| Page-cache eviction by scans | None (self-inflicted) | Rebuild or self-check evicts the working set | `fill_cache = false` | — |
+| Page-cache eviction by scans | None (self-inflicted) | Rebuild or self-check evicts the working set | `fill_cache = false` for the RocksDB block cache; a separate OS page-cache control to evaluate | OS page-cache eviction until measured |
 | Deep-path grinding (combs) | 2^L hashes for depth L | ≈ 1.6× honest CPU; path ≤ 288 | Bounded by structure | None material |
 | Hot-region stuffing | Cheap grinding | None: regions split by count | Built in | Measured as the easy case |
 | Disk corruption | — | Wrong hashes | RocksDB block checksums turn it into an error | Same as Kaspa |

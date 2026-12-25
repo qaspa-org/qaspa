@@ -1,0 +1,1 @@
+const a=require(process.env.ADDON);(async()=>{await a.start(process.env.NODE_URL,"devnet");try{await a.openWallet("fresh");console.log("BAL "+await a.balance())}finally{await a.stop()}})().catch(e=>{console.error(e);process.exitCode=1});

@@ -1,0 +1,42 @@
+# kaspad settings for one pq-testnet-2 host. Copy to kaspad.toml and edit the marked lines.
+# Keys are kaspad's long option names; an unknown key stops the node at startup.
+
+pq-testnet = true
+
+# Full history from the first block. Keep this on every archive host from genesis: a node started later, or
+# restarted without it, does not have the early blocks. kaspad asks before dropping archived data; in Docker there is
+# no terminal to answer, so it refuses and exits. Do not add `yes = true`.
+archival = true            # edge host: false (clients should not load an archive)
+utxoindex = true           # required for wallet UTXO queries on an edge host
+
+appdir = "/app/data"
+nologfiles = true          # logs go to `docker compose logs`
+
+# P2P on every interface inside the container (published on the host's public interface by docker-compose.yml).
+listen = "0.0.0.0:16411"
+# This host's public address is EXTERNAL_IP in .env, never here: one source for it, which preflight enforces. (Builds
+# before #159 also dropped `externalip` from a config file silently.)
+
+# RPC listens on the container network so the miner and Services can reach it; docker-compose.yml publishes it on
+# the host's loopback only.
+rpclisten = "0.0.0.0:16210"
+rpclisten-borsh = "0.0.0.0:17210"
+# Edge host only, for ws://<host>/json through nginx:
+# rpclisten-json = "0.0.0.0:18210"
+# Never set unsaferpc on a node behind the edge: it opens administrative and unbounded RPC calls to the public.
+
+# EDIT: the other hosts of this network (their public IP:16411). List every other host on every host.
+# There are no DNS seeds for pq-testnet-2 yet, so these are the only way the nodes find each other.
+# Use addpeer, not connect: connect disables normal peer discovery.
+addpeer = [
+    "203.0.113.11:16411",
+    "203.0.113.12:16411",
+]
+
+nodnsseed = true
+disable-upnp = true
+
+# Mining host only. Required at the first start of a new network, whose newest block (genesis) is too old to count as
+# synced. Keep it while this is the only miner: without it mining stops when the node has no peer or after a stall of
+# about 11 minutes. Remove it once independent miners are active, so a lagging node does not mine on a stale tip.
+# enable-unsynced-mining = true

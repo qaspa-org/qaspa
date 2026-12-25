@@ -29,7 +29,7 @@ fn delegation_sign_verify_roundtrip() {
 }
 
 #[test]
-fn delegation_nonce_monotonic_selects_latest_active() {
+fn delegation_nonce_monotonic_selects_latest_active_below_no_revocation() {
     let master = MlDsaKeypair::random(MlDsaLevel::Level2).unwrap();
     let anchor = master.anchor();
 
@@ -42,8 +42,8 @@ fn delegation_nonce_monotonic_selects_latest_active() {
     sign_with_master(&master, &mut r2).expect("sign");
     sign_with_master(&master, &mut r3).expect("sign");
 
-    let selected = select_active(&[r1.clone(), r2.clone(), r3.clone()]).expect("active record");
-    assert_eq!(selected.nonce, r2.nonce, "must pick highest active nonce");
+    assert_eq!(select_active(&[r1.clone(), r2.clone()]).map(|r| r.nonce), Some(r2.nonce), "must pick highest active nonce");
+    assert!(select_active(&[r1.clone(), r2.clone(), r3.clone()]).is_none(), "a revocation withdraws every older grant");
 }
 
 #[test]

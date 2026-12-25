@@ -68,7 +68,7 @@ class Utxo(Base):
     output_index = Column(Integer, nullable=False)
 
     # Address (NOT NULL - only for addressable outputs)
-    address = Column(String(128), nullable=False)
+    address = Column(String, nullable=False)
 
     # Value
     amount = Column(BigInteger, nullable=False)
@@ -98,7 +98,7 @@ class AddressTx(Base):
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
 
-    address = Column(String(128), nullable=False)
+    address = Column(String, nullable=False)
     transaction_id = Column(String(64), nullable=False)
 
     # Direction

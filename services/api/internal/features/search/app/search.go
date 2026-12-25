@@ -2,11 +2,11 @@ package app
 
 import (
 	"context"
-	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 	"regexp"
 	"strings"
 
 	"github.com/qaspa-org/qaspa/services/api/internal/features/search/domain"
+	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 )
 
 var (
@@ -20,17 +20,19 @@ var (
 
 // SearchUseCase handles universal search functionality.
 type SearchUseCase struct {
-	blocks BlockSearcher
-	txs    TransactionSearcher
-	addrs  AddressSearcher
+	blocks         BlockSearcher
+	txs            TransactionSearcher
+	addrs          AddressSearcher
+	addressProfile string
 }
 
 // NewSearchUseCase creates a new SearchUseCase.
-func NewSearchUseCase(blocks BlockSearcher, txs TransactionSearcher, addrs AddressSearcher) *SearchUseCase {
+func NewSearchUseCase(blocks BlockSearcher, txs TransactionSearcher, addrs AddressSearcher, addressProfile string) *SearchUseCase {
 	return &SearchUseCase{
-		blocks: blocks,
-		txs:    txs,
-		addrs:  addrs,
+		blocks:         blocks,
+		txs:            txs,
+		addrs:          addrs,
+		addressProfile: addressProfile,
 	}
 }
 
@@ -56,13 +58,16 @@ func (uc *SearchUseCase) Execute(ctx context.Context, input SearchInput) (*domai
 		return uc.searchByHash(ctx, strings.ToLower(query))
 	}
 
-	// pq-devnet-1 address: strict Core codec, never the legacy pattern
+	// Compact PQ addresses require both a valid codec and the configured profile.
 	if types.IsPQAddressCandidate(query) {
-		canonical, _, err := types.ParsePQAddress(query)
+		canonical, _, err := types.ParsePQAddressForProfile(query, uc.addressProfile)
 		if err != nil {
 			return nil, domain.ErrInvalidQueryFormat
 		}
 		return uc.searchByAddress(ctx, canonical)
+	}
+	if uc.addressProfile != "" {
+		return nil, domain.ErrInvalidQueryFormat
 	}
 
 	// Check if it's an address (normalize to lowercase for bech32 compatibility)
