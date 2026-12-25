@@ -1,0 +1,42 @@
+{
+  "reference": "2e192a3823e817d679e22849c162edc5b1bb5af2",
+  "counts": {
+    "matched": 4086,
+    "changed": 5,
+    "missing": 0,
+    "mode_changed": 0,
+    "other": 0
+  },
+  "differences": [
+    {
+      "status": "changed",
+      "path": "Cargo.lock",
+      "expected": "be50c0e6c315850609be3352dc74f42d864fd4e7",
+      "actual": "5d5a6d6fe0502aeaa0d12c0a8e4d6805d2384a9f"
+    },
+    {
+      "status": "changed",
+      "path": "Cargo.toml",
+      "expected": "0e8c4a862bef2033192e4b693174e51a8897e2af",
+      "actual": "e57971a42090b5d96e77ac5be1168095c9c28273"
+    },
+    {
+      "status": "changed",
+      "path": "wallet/core/src/storage/local/wallet.rs",
+      "expected": "f90817ad0c35282d0eb15abc88bf2f48ede50ba7",
+      "actual": "53a546561bcca02f37e2fda828b447b6ac6f2c11"
+    },
+    {
+      "status": "changed",
+      "path": "wallet/core/src/utxo/processor.rs",
+      "expected": "5af8901efcf552003548a4154cda4914712b2340",
+      "actual": "8d3087fa8d160c20e0b0c4a2c8daae89f9953155"
+    },
+    {
+      "status": "changed",
+      "path": "wallet/core/src/wallet/mod.rs",
+      "expected": "7257a6def5c4910fbc59e9872826a96b0fca8e97",
+      "actual": "37a47fd32a6bc28206dfae3a8776d2fbd83f27bc"
+    }
+  ]
+}

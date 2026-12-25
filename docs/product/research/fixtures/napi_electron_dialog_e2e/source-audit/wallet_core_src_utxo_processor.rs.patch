@@ -1,0 +1,48 @@
+--- a/wallet/core/src/utxo/processor.rs
++++ b/wallet/core/src/utxo/processor.rs
+@@ -923,15 +923,18 @@
+     }
+ 
+     pub async fn handle_disconnect(&self) -> Result<()> {
++        if std::env::var("QASPA_SPIKE_DEBUG").is_ok() { eprintln!("TRACE hd: guard wait"); }
+         let _ = self.inner.connect_disconnect_guard.lock().await;
+-
++        if std::env::var("QASPA_SPIKE_DEBUG").is_ok() { eprintln!("TRACE hd: guard got"); }
+         self.inner.is_connected.store(false, Ordering::SeqCst);
+-        // self.stop_metrics();
+ 
+         self.inner.metrics.unregister_sink();
+ 
++        if std::env::var("QASPA_SPIKE_DEBUG").is_ok() { eprintln!("TRACE hd: unregister begin"); }
+         self.unregister_notification_listener().await?;
++        if std::env::var("QASPA_SPIKE_DEBUG").is_ok() { eprintln!("TRACE hd: notify begin"); }
+         self.notify(Events::UtxoProcStop).await?;
++        if std::env::var("QASPA_SPIKE_DEBUG").is_ok() { eprintln!("TRACE hd: cleanup"); }
+         self.cleanup().await?;
+ 
+         Ok(())
+@@ -1123,11 +1126,14 @@
+                 }
+             }
+ 
++            if std::env::var("QASPA_SPIKE_DEBUG").is_ok() { eprintln!("TRACE proc.task: loop exited"); }
+             // handle power down on rpc channel that remains connected
+             if this.is_connected() {
++                if std::env::var("QASPA_SPIKE_DEBUG").is_ok() { eprintln!("TRACE proc.task: handle_disconnect begin"); }
+                 this.handle_disconnect().await.unwrap_or_else(|err| log_error!("{err}"));
+             }
+ 
++if std::env::var("QASPA_SPIKE_DEBUG").is_ok() { eprintln!("TRACE proc.task: sending stop response"); }
+             this.inner.task_is_running.store(false, Ordering::SeqCst);
+             task_ctl_sender.send(()).await.ok();
+         });
+@@ -1136,7 +1142,9 @@
+ 
+     pub async fn stop(&self) -> Result<()> {
+         if self.inner.task_is_running.load(Ordering::SeqCst) {
++            if std::env::var("QASPA_SPIKE_DEBUG").is_ok() { eprintln!("TRACE proc.stop: sync_proc.stop begin"); }
+             self.inner.sync_proc.stop().await?;
++            if std::env::var("QASPA_SPIKE_DEBUG").is_ok() { eprintln!("TRACE proc.stop: sync_proc.stop done; signal begin"); }
+             if let Err(err) = self.inner.task_ctl.signal(()).await {
+                 log_warn!("UtxoProcessor::stop_task() `signal` error: {err}");
+             }

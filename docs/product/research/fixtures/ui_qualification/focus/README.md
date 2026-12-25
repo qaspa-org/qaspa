@@ -1,0 +1,7 @@
+# Повторные циклы focus для Tamagui
+
+Тест использует ранее воспроизведённую `tamagui-focus` SPA-сборку [общего экрана](../../ui_compare/repro/README.md), вариант Dialog с доступной подписью и `FocusScope focusOnIdle={false}`. `dist-web/index.html` имел SHA-256 `1e575f01fc82c8cdd43ab172baa7db599647bc3467943c45fb16b749f463086b`. Это тот же синтетический экран, не продукт.
+
+В Linux x86_64 на отдельном Xvfb запустить обычный loopback HTTP-сервер для этого экспорта на 18894 и `DISPLAY=<отдельный display> node cycles.ts` из независимого проекта с Playwright 1.66.1 и установленными браузерами. Скрипт проверял `document.hasFocus()`, записывал `focusin/out`, затем 20 циклов при каждом значении reduced motion: открытие, начальный фокус в Dialog, Tab/Shift+Tab, вложенный Select, первый Escape и возврат фокуса на trigger, второй Escape и возврат фокуса наружу. [Трассы Chromium и Firefox](focus-chromium.log) сохранены; Firefox 162 также прошёл 40 циклов. WebKit не стартовал из-за отсутствующих библиотек хоста ([лог](focus-webkit.log)). Исходный TypeScript проверен без `skipLibCheck` в отдельном runner.
+
+Это видимое окно в виртуальном дисплее, не ручная проверка физического экрана. Сервер в этом опыте не выставлял CSP, скрипт не выполняет axe, стрелки, Home/End, typeahead, controlled refusal или тест диктора. Для CSP и axe см. прежний общий тест; не объединять разные условия в один общий PASS.

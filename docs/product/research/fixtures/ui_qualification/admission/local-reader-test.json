@@ -1,0 +1,47 @@
+{
+  "status": "incomplete",
+  "guide": "https://github.com/agent-teams-ai/.github/blob/main/docs/repository-admission.md#new-repository-bootstrap",
+  "issues": [
+    {
+      "path": "apps/universal/tsconfig.json",
+      "message": "Production compiler projects require strict, noUncheckedIndexedAccess and exactOptionalPropertyTypes without disabled semantic checking or weakening overrides."
+    }
+  ],
+  "inspected_paths": [
+    ".github/copilot-instructions.md",
+    ".github/workflows/ci.yml",
+    ".github/workflows/commit-author-identity.yml",
+    ".github/workflows/dependency-review.yml",
+    ".github/workflows/portable-docs.yml",
+    ".github/workflows/repository-admission.yml",
+    ".npmrc",
+    ".oxlintrc.type-aware.json",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    "README.md",
+    "apps/desktop/tsconfig.json",
+    "apps/universal/tsconfig.json",
+    "architecture/feature-module-standard.json",
+    "architecture/foundation/quality-source-coverage.yaml",
+    "architecture/foundation/quality-source-topology.json",
+    "architecture/foundation/source-dependencies.yaml",
+    "architecture/foundation/suppression-governance.yaml",
+    "docs/decisions/0001-portable-library-and-optional-composition.md",
+    "docs/decisions/0002-explicit-module-contracts-and-qualified-live-and-plugin-profiles.md",
+    "docs/owners/starter.md",
+    "examples/plugin-author/tsconfig.json",
+    "foundation.config.yaml",
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "scripts/tokens/tsconfig.json",
+    "scripts/tsconfig.json",
+    "tests/browser/tsconfig.json",
+    "tests/tsconfig.json",
+    "toolchain.config.json",
+    "tsconfig.base.json",
+    "tsconfig.quality.json",
+    "tsconfig.tooling.json"
+  ]
+}

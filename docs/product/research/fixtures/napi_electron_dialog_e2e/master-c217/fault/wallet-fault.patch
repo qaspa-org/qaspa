@@ -1,0 +1,47 @@
+--- a/wallet/core/src/storage/local/wallet.rs
++++ b/wallet/core/src/storage/local/wallet.rs
+@@ -120,6 +120,21 @@
+         path.with_file_name(name)
+     }
+ 
++    // RESEARCH ONLY: suspend a disposable Devnet process at one named write boundary.
++    fn spike_pause(path: &Path, stage: &str) {
++        if path.file_name().is_some_and(|name| name == "fresh.wallet")
++            && std::env::var("QASPA_SPIKE_PAUSE_STAGE").ok().as_deref() == Some(stage) {
++            if let Ok(target) = std::env::var("QASPA_SPIKE_PAUSE_RENAME_INDEX") {
++                static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++                let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
++                if target.parse::<usize>().ok() == Some(n) {
++                    eprintln!("SPIKE_STAGE {stage} count={n}");
++                    loop { std::thread::sleep(std::time::Duration::from_secs(60)); }
++                }
++            }
++        }
++    }
++
+     pub fn replace(path: &Path, write: impl FnOnce(&mut BufWriter<&File>) -> Result<()>) -> Result<()> {
+         let temp = temp_path(path);
+         let mut options = OpenOptions::new();
+@@ -139,6 +154,7 @@
+             writer.flush()?;
+             drop(writer);
+             file.sync_all()?;
++            spike_pause(path, "temp");
+             hook::at(Stage::TempSynced)
+         })();
+         if let Err(err) = before_rename {
+@@ -149,12 +165,14 @@
+             let _ = std::fs::remove_file(&temp);
+             return Err(err.into());
+         }
++        spike_pause(path, "renamed");
+         let after_rename = (|| -> Result<()> {
+             hook::at(Stage::Renamed)?;
+             // Directory fsync is the Unix durability step for the new entry; Windows cannot open a directory this way
+             // and is not a supported target of this guarantee.
+             #[cfg(unix)]
+             File::open(path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")))?.sync_all()?;
++            spike_pause(path, "dir");
+             hook::at(Stage::DirSynced)
+         })();
+         after_rename.map_err(|err| Error::WalletStorageUncertain(format!("{}: {err}", path.display())))
