@@ -80,7 +80,10 @@ docker logs -f qaspa-miner
 
 Amounts are whole sompi; 1 coin is 100,000,000 sompi.
 
+After every restart of the wallet, connect to your node again with its full address. The wallet remembers the network but not the node, and `connect` without an address looks for a public one.
+
 ```text
+connect ws://127.0.0.1:17210
 pq open me
 pq balance
 pq send <qaspa-test2 address> 100000000 1000000
