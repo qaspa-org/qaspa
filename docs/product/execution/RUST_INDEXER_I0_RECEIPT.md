@@ -2496,3 +2496,10 @@ For `v2.4.0` none of the behaviour fixes applies to the Qaspa writer: each one a
 - Live-chain, release-bundle or installed runs on the exercise tree. Its only code change removes an unused macro, and the code otherwise equals `a691f008`, whose own CI is the reference.
 - A Linux build of the exercise tree.
 - A full read of the `Cargo.lock` delta (the rusty-kaspa and other dependency upgrades). It is rejected or deferred as a whole, not reviewed line by line.
+
+## I6.4 follow-up: selective v2.4.0 adoption (18 December 2026)
+
+The owner decided to take the two items of the exercise above that matter here. The pin stays at `v2.3.1-beta1`; nothing else from `v2.4.0` is adopted.
+
+- **PORT** `macros.rs` removed (`return_on_shutdown!` was used nowhere), as in the exercise.
+- **ADAPT** the gRPC `disconnect()` in `NodeRpc::close` is bounded at 5 s (`close_within`), as upstream bounds its own. A close that does not finish is logged and the connection is abandoned instead of holding shutdown or a recycle. Regression: `a_close_that_never_finishes_is_abandoned_after_its_limit`.
