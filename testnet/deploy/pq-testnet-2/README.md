@@ -1,5 +1,7 @@
 # pq-testnet-2 nodes in Docker
 
+To join the network with your own node, read [JOIN.md](JOIN.md). This page is for the project's own hosts.
+
 Run Qaspa `pq-testnet-2` nodes and a solo miner on our own servers. This is for the closed Testnet rehearsal and the first archive nodes. It is not the public release package and does not make a launch decision. Public seeds, the release bundle, Services and the checks in [the launch checklist](../../../docs/product/LAUNCH_READINESS_CHECKLIST.md#2-before-a-public-testnet) are still separate.
 
 ## What runs where
@@ -11,6 +13,10 @@ Run Qaspa `pq-testnet-2` nodes and a solo miner on our own servers. This is for 
 | Edge host | `node` + `--profile edge` | Public wRPC for wallets through nginx. An ordinary node: `archival = false`, `utxoindex = true`. |
 
 Every host runs a complete node. The miner talks only to the node on its host.
+
+**Minimal launch (25 December 2026).** Two hosts, both `archival = true` from the first block. One of them also runs the miner. Check that the provider's terms allow mining on that plan before ordering: many forbid it on a VPS.
+
+**Disk.** Measured on 25 December 2026 with 22,358 nearly empty blocks: about 3 KB per block after RocksDB compaction. At 10 blocks per second that is about 2.7 GB a day, or 80 GB a month. Each ordinary payment adds about 4 KB (calculated). Plan for 200 GB and watch the free space; an archive cannot be shrunk. RocksDB first writes a log and compacts it later, so the size moves up and down by tens of megabytes. `--rocksdb-preset=hdd` saved nothing on a chain this short. An existing database opened with it, so it can be enabled later.
 
 | Port | Published on | Use |
 |---|---|---|
@@ -73,7 +79,16 @@ docker compose --profile mining up -d      # mining host
 docker compose logs -f node
 ```
 
-At the first start of a new network, only the mining host needs `enable-unsynced-mining = true` in `kaspad.toml`: its newest block is genesis, which is too old to count as synced. Once blocks are flowing and the other nodes follow, remove it and run `docker compose up -d` again.
+At the first start of a new network, only the mining host needs `enable-unsynced-mining = true` in `kaspad.toml`: its newest block is genesis, which is too old to count as synced.
+
+**Keep it while this is the only miner.** Without it the node refuses new blocks in two cases, both reproduced in a local rehearsal on 25 December 2026:
+
+- it has no connected peer, for example while the only other node restarts;
+- the newest block is older than about 11 minutes. After a 13-minute stop the chain did not continue until the option was set.
+
+Remove it once independent miners are active, and run `docker compose up -d` again. From then on a lagging or isolated node must not mine on a stale tip.
+
+The first blocks are slow on a small miner. Difficulty starts to adjust after about 6,000 blocks. With four threads (about 1.9 MH/s) that took half an hour at 3 blocks per second. The rate then rose to 18 for a while, because the slow start is still in the averaging window.
 
 ## Check
 
@@ -111,6 +126,18 @@ docker compose stop miner        # if this host already mines
 The miner mines against a throwaway node started by the script (no peers, database in tmpfs). Nothing reaches the network or an archive. Each thread count gets a 60 s warm-up and a 600 s window; the rate is the change of `hashes_computed` from the miner's `/stats`, so it does not depend on difficulty. Blocks per second come from the throwaway node, whose difficulty adjusts during the run: use them only as a sanity check. Set `WARMUP_SECONDS`, `WINDOW_SECONDS` and `SAMPLE_SECONDS` to change the timing; the default run of five thread counts takes about an hour.
 
 The result is a Markdown table and `bench-miner-<sha>-<host>-<time>.csv` with the commit, image architecture, CPU model and core counts. Changing the starting difficulty changes genesis, so measure before genesis is frozen.
+
+## Copy and restore an archive
+
+Blocks below the pruning point cannot be downloaded again from ordinary nodes, so keep a copy of the archive on another host. The copy must be taken from a stopped node:
+
+```sh
+docker compose stop node
+sudo rsync -a --delete /srv/qaspa/pq-testnet-2/ <backup-host>:/srv/qaspa/pq-testnet-2-copy/
+docker compose start node
+```
+
+To check the copy, start a node on it on the backup host (owner 65532:65532, `archival = true`, another `EXTERNAL_IP`). It must reach the same tip as the others. A local rehearsal of this passed on a chain of about 17,000 blocks. Repeat it once on the live network after two days, when old blocks have started to fall below the pruning point.
 
 ## Stop and update
 

@@ -36,7 +36,7 @@ addpeer = [
 nodnsseed = true
 disable-upnp = true
 
-# Mining host only, for the first start of a new network: the chain's newest block is genesis, which is older than
-# the "synced" window, so the node refuses templates until a recent block exists. Remove it once blocks are flowing
-# and restart, so a lagging node does not mine on a stale tip.
+# Mining host only. Required at the first start of a new network, whose newest block (genesis) is too old to count as
+# synced. Keep it while this is the only miner: without it mining stops when the node has no peer or after a stall of
+# about 11 minutes. Remove it once independent miners are active, so a lagging node does not mine on a stale tip.
 # enable-unsynced-mining = true
