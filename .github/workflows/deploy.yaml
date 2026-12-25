@@ -1,10 +1,17 @@
 name: Build and upload assets
+# Inherited release assets: kaspad, rothschild, kaspa-wallet and stratum-bridge for three systems, and the WASM SDK.
+# They contain neither miner-agent nor the PQ wallet and are not what the Testnet runs, so publishing a release must not
+# attach them: manual start only. pq-testnet-2 releases come from testnet-release.yml.
 on:
-  release:
-    types: [ published ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build and attach the assets to
+        type: string
+        required: true
 
 env:
-  RELEASE_TAG: ${{ github.event.release.tag_name }}
+  RELEASE_TAG: ${{ inputs.tag }}
 
 jobs:
   build:
@@ -23,6 +30,8 @@ jobs:
 
       - name: Checkout sources
         uses: actions/checkout@v3
+        with:
+          ref: refs/tags/${{ inputs.tag }}
 
       - name: Install Protoc
         uses: arduino/setup-protoc@v3
@@ -106,6 +115,7 @@ jobs:
       - name: Upload release asset
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag }}
           files: ./${{ env.archive }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -119,6 +129,8 @@ jobs:
     steps:
       - name: Checkout sources
         uses: actions/checkout@v3
+        with:
+          ref: refs/tags/${{ inputs.tag }}
 
       - name: Install Protoc
         uses: arduino/setup-protoc@v3
@@ -187,6 +199,7 @@ jobs:
       - name: Upload release asset
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag }}
           files: ./${{ env.archive }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
