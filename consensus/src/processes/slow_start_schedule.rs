@@ -1,11 +1,9 @@
-//! Proposed Mainnet cumulative subsidy schedule with a six-month slow start.
+//! Mainnet subsidy schedule with a six-month slow start (D07).
 //!
-//! Engineering proposal only: docs/product/execution/MAINNET_SLOW_START_PLAN.md
-//! sections 1-2 and section 3 row 2 ("Arithmetic"). Nothing here is approved or
-//! activated. It is not bound to any params, profile, network or CoinbaseManager
-//! path (rows 3-5 need separate approval), so it is dead code for the node and
-//! is exercised only by tests against the independent exact-rational reference
-//! testing/fixtures/mainnet_slow_start_reference.py.
+//! `block_subsidy` is the rule behind `SubsidySchedule::Capped69B`, which no network selects yet.
+//! The cumulative functions are its reference, used only by tests and checked against the independent
+//! exact-rational testing/fixtures/mainnet_slow_start_reference.py. See
+//! docs/product/execution/MAINNET_SLOW_START_PLAN.md.
 //!
 //! Definitions (atomic units, t in nominal months, T slots per month):
 //! C = 6.9e18, M = C/851, k = 4255/4207, F(23n) = C*n/(n+36) with F linear
@@ -18,15 +16,40 @@
 //! C*2^64*2^66 < 2^193; in the regular branches 23*T*n <= i < 2^64 bounds
 //! base < 2^130, 4255*base*C < 2^206 and 4207*den < 2^153. Every step is still
 //! checked, and narrowing to u64 is checked against C.
-#![allow(dead_code)] // Not selected by any network; see the plan referenced above.
+#![cfg_attr(not(test), allow(dead_code))] // The cumulative reference is used by tests only.
 
+use kaspa_consensus_core::config::params::SubsidySchedule;
 use kaspa_math::Uint256;
 
-/// Proposed cap: 69,000,000,000 coins in atomic units.
-pub(crate) const SLOW_START_CAP: u64 = 6_900_000_000_000_000_000;
+/// 69,000,000,000 coins in atomic units.
+pub(crate) const SLOW_START_CAP: u64 = SubsidySchedule::Capped69B.max_supply();
+/// Issuance ends after this many 23-month periods, about 19,167 years.
+pub(crate) const REWARDED_PERIODS: u64 = 10_000;
 const PERIOD_MONTHS: u128 = 23;
 const RAMP_END_MONTHS: u128 = 6;
 const COMPENSATION_END_MONTHS: u128 = 276;
+
+/// Subsidy of a block whose DAA score is `slot`: the curve's rate per slot, rounded down.
+///
+/// Rounding down and the final period keep total issuance below the cap even though parallel
+/// blocks share a price (plan section 6). With T < 2^56 every product stays below 2^127:
+/// the ramp numerator is under C*15T, its denominator under 2^14*T^2.
+pub(crate) fn block_subsidy(slot: u64, slots_per_month: u64) -> u64 {
+    let (cap, i, t) = (SLOW_START_CAP as u128, slot as u128, slots_per_month as u128);
+    let period = PERIOD_MONTHS * t;
+    let n = i / period;
+    let subsidy = if i < RAMP_END_MONTHS * t {
+        // k*M/T * (1/5 + 2i/(15T))
+        cap * (3 * t + 2 * i) / (12_621 * t * t)
+    } else if n < REWARDED_PERIODS as u128 {
+        // (F(23(n+1)) - F(23n)) / 23T, times k during compensation
+        let (k_num, k_den) = if i < COMPENSATION_END_MONTHS * t { (4255, 4207) } else { (1, 1) };
+        cap * 36 * k_num / (k_den * period * (n + 36) * (n + 37))
+    } else {
+        0
+    };
+    subsidy as u64
+}
 
 fn wide(value: u128) -> Uint256 {
     Uint256::from_u128(value)
@@ -189,20 +212,21 @@ mod tests {
     /// Plan section 2 steps 3-4, analysis only (reward reconstruction is not
     /// changed). DAA scores follow consensus/src/processes/difficulty.rs:
     /// selected-parent score plus the DAA merge-set size, which includes the
-    /// selected parent. Genesis G has score 0; A and B are parallel children of
-    /// G (score 1 each); D has selected parent A and merges B (score 1 + 2 = 3).
-    /// Pricing each eligible source by its own score pays slots 1, 1, 3 while
-    /// the three sources span slots 1, 2, 3: score 1 repeats and score 2 is
-    /// skipped, so per-score pricing does not telescope to a nominal range.
+    /// selected parent but never genesis. Genesis G has score 0; A and B are
+    /// parallel children of G (score 0 each); D has selected parent A and merges
+    /// B (score 0 + 2 = 2). Pricing each eligible source by its own score pays
+    /// slots 0, 0, 2 while the three sources span slots 0, 1, 2: score 0 repeats
+    /// and score 1 is skipped, so per-score pricing does not telescope to a
+    /// nominal range. virtual_processor/tests/emission.rs measures this on real DAGs.
     #[test]
     fn daa_score_pricing_counterexample() {
         let price = |score: u64, t: u64| slot_subsidy(score, t).unwrap();
-        let fixture = [("A", 1u64), ("B", 1), ("D", 3)];
-        // T = 1 puts the ramp's rising slots at scores 1-3 (underpayment).
-        // T = 1 with an offset of 21 straddles the first reduction (overpayment).
-        for (offset, overpays) in [(0u64, false), (21, true)] {
+        let fixture = [("A", 0u64), ("B", 0), ("D", 2)];
+        // T = 1 puts the ramp's rising slots at scores 0-2 (underpayment).
+        // T = 1 with an offset of 22 straddles the first reduction (overpayment).
+        for (offset, overpays) in [(0u64, false), (22, true)] {
             let paid: u64 = fixture.iter().map(|(_, score)| price(score + offset, 1)).sum();
-            let nominal = range_subsidy(1 + offset, 4 + offset, 1).unwrap();
+            let nominal = range_subsidy(offset, 3 + offset, 1).unwrap();
             assert_ne!(paid, nominal, "offset {offset}");
             assert_eq!(paid > nominal, overpays, "offset {offset}");
         }

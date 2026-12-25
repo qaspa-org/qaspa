@@ -1,6 +1,6 @@
 # Mainnet emission and six-month slow start
 
-**21 December 2026 · Engineering proposal for [D07](../DECISION_REGISTER.md#d07--monetary-parameters-and-all-reward-paths) and D17.** No activation is approved. Leave the pilot, Public Testnet and all historical profiles unchanged. The owner chose a fixed ceiling and prefers six months of lower early issuance. The 69 billion / 69 years / 23 months reference still needs review before freeze. The initial percentage and compensation rule remain open.
+**21 December 2026 · Engineering proposal for [D07](../DECISION_REGISTER.md#d07--monetary-parameters-and-all-reward-paths) and D17.** No activation is approved. Leave the pilot, Public Testnet and all historical profiles unchanged. The owner chose a fixed ceiling and prefers six months of lower early issuance. The 69 billion / 69 years / 23 months reference still needs review before freeze. On 22 December the owners selected the 20% start, variant В, the 2,629,800-second month and the inherited reward mechanism in D07. [Section 6](#6-dag-measurement-22-december-2026) reports the DAG fixture from section 2, step 4.
 
 ## 1. What to test first
 
@@ -69,3 +69,31 @@ The [29-billion-coin constant](../../../consensus/core/src/constants.rs) current
 | **From the current inherited schedule, including both rows** | **220–380** | **400–650** | **620–1,030** |
 
 Planning confidence 6/10. Count additions and deletions once. Assumes the existing reward attribution can satisfy the approved mapping. Excludes a redesign of BlockDAG payouts, generated data, an independent audit, a genesis ceremony, new RPCs and deployment. Re-estimate immediately after the DAG fixture. The calendar and validation effort cannot be inferred from the line count.
+
+## 6. DAG measurement, 22 December 2026
+
+The [fixture](../../../consensus/src/pipeline/virtual_processor/tests/emission.rs) runs real parallel blocks through the unchanged inherited mechanism with only the formula replaced. An auditor recomputes each reward from headers, colors and fees, then compares it with the validated coinbases and the live UTXO total.
+
+**What holds on every tested chain.** The number of subsidized sources merged by a chain block equals its DAA score increment. Each source is paid once, and receives exactly what it announced. Only the price can differ from the nominal slot, because parallel blocks share a score.
+
+| Case, 10 BPS slot numbering | Deviation from the nominal curve |
+|---|---:|
+| Launch, 30 blocks in rows of three | −49 units |
+| Month 3 and end of the ramp, same shape | −49 and −24 units |
+| First reduction, two blocks past the boundary at the old price | +0.32824662 coins |
+| Compensation end, year 23, same shape | +0.19014186 coins |
+| Three blocks withheld across the first reduction, still inside the difficulty window | +0.49236993 coins |
+| The same three blocks below the window | 0: they earn no subsidy |
+| Reorg that later merges the abandoned blocks | +0.49236993 coins, one payment per source |
+
+Blue-only and mixed blue/red DAGs give the same numbers. Fees stay separate from issuance.
+
+**Upper bound.** Let every paid block's score lie within `lag` below and `lead` above its nominal slot. The curve rises once and then never rises again, so over the whole history `paid ≤ nominal + (lag + lead) × 3.11834284 coins`. Deviations at successive reductions do not add up without limit.
+
+**Selected on 22 December.** Round the per-slot rate down (the inherited table rounds up) and end rewards after 10,000 periods, about 19,167 years. At least 247,539,085 coins are then never issued, which covers a sustained `lag + lead` of about 79 million slots, or 92 days. The control totals fall by about 110 coins at year 69. No reserve and no change to the curve are needed.
+
+**Why the end period.** Rounding down alone also ends issuance, after about 1.2 million years, but leaves only 5,660,493 coins, or about 50 hours of lag. The lag of an arbitrary adversarial DAG is not proven here. A deliberately harsh figure, 248-block mergesets on every chain block down to the merge depth, gives about 27.8 million coins. The selected end covers it more than eight times.
+
+**Implemented, not selected.** `SubsidySchedule::Capped69B` in the network parameters applies the rule in templates, body validation and reward verification. A subsidy wrong by one unit is rejected. `GetCoinSupply` reports the schedule's ceiling. Every existing network keeps the inherited schedule, node overrides cannot change it, and existing profile reports stay byte-identical. The rule needs a genesis at DAA score 0 and one block rate from genesis; construction refuses a block-rate transition.
+
+**Not run.** Distributing `B(end) − B(start)` in acceptance order was not built, following the decision to keep the inherited mechanism. The nominal column of the fixture is what it would pay. Excluded reds, a multi-node network and simulated centuries were not run.

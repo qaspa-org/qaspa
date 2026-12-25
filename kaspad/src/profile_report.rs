@@ -32,7 +32,7 @@ mod tests {
     use super::*;
     use kaspa_consensus_core::config::{
         genesis::PQ_TESTNET_CHAIN_ID,
-        params::{ForkActivation, pq_devnet_params, pq_testnet_params},
+        params::{ForkActivation, SubsidySchedule, pq_devnet_params, pq_testnet_params},
     };
     use kaspa_hashes::Hash;
 
@@ -52,6 +52,16 @@ mod tests {
         assert_eq!(report["monetary_inputs"]["deflationary_phase_daa_score"], "9007199254740993");
         assert_eq!(timing["mldsa_master_activation"]["mode"], "never");
         assert_eq!(timing["mldsa_master_activation"]["daa_score"], u64::MAX.to_string());
+    }
+
+    #[test]
+    fn only_a_new_subsidy_schedule_adds_report_fields() {
+        let mut params = pq_testnet_params();
+        assert!(effective_profile(&params)["monetary_inputs"].get("subsidy_schedule").is_none());
+        params.subsidy_schedule = SubsidySchedule::Capped69B;
+        let report = effective_profile(&params);
+        assert_eq!(report["monetary_inputs"]["subsidy_schedule"], "Capped69B");
+        assert_eq!(report["monetary_inputs"]["max_supply_atoms"], "6900000000000000000");
     }
 
     #[test]

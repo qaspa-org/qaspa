@@ -1,14 +1,14 @@
 use kaspa_consensus_core::{
     BlockHashMap, BlockHashSet,
     coinbase::*,
-    config::params::ForkedParam,
+    config::params::{ForkActivation, ForkedParam, SubsidySchedule},
     errors::coinbase::{CoinbaseError, CoinbaseResult},
     subnets,
     tx::{ScriptPublicKey, ScriptVec, Transaction, TransactionOutput},
 };
 use std::convert::TryInto;
 
-use crate::{constants, model::stores::ghostdag::GhostdagData};
+use crate::{constants, model::stores::ghostdag::GhostdagData, processes::slow_start_schedule};
 
 const LENGTH_OF_BLUE_SCORE: usize = size_of::<u64>();
 const LENGTH_OF_SUBSIDY: usize = size_of::<u64>();
@@ -25,6 +25,10 @@ const SECONDS_PER_MONTH: u64 = 2629800;
 pub const SUBSIDY_BY_MONTH_TABLE_SIZE: usize = 426;
 pub type SubsidyByMonthTable = [u64; SUBSIDY_BY_MONTH_TABLE_SIZE];
 
+/// Subsidy by DAA score, for unit tests only
+#[cfg(test)]
+pub(crate) type TestSchedule = fn(u64) -> u64;
+
 #[derive(Clone)]
 pub struct CoinbaseManager {
     coinbase_payload_script_public_key_max_len: u8,
@@ -33,6 +37,7 @@ pub struct CoinbaseManager {
     pre_deflationary_phase_base_subsidy: u64,
     bps_history: ForkedParam<u64>,
     pq_chain_id: Option<[u8; 32]>,
+    subsidy_schedule: SubsidySchedule,
 
     /// Precomputed subsidy by month tables (for before and after the Crescendo hardfork)
     subsidy_by_month_table_before: SubsidyByMonthTable,
@@ -42,6 +47,11 @@ pub struct CoinbaseManager {
     /// This score is required here long-term (and not only for the actual forking), in
     /// order to correctly determine the subsidy month from the live DAA score of the network   
     crescendo_activation_daa_score: u64,
+
+    /// Replaces the subsidy schedule in unit tests only (see virtual_processor/tests/emission.rs).
+    /// Shared by all clones, so one `set` covers templates, body validation and reward verification.
+    #[cfg(test)]
+    pub(crate) test_subsidy: std::sync::Arc<std::sync::OnceLock<TestSchedule>>,
 }
 
 /// Struct used to streamline payload parsing
@@ -65,6 +75,16 @@ impl<'a> PayloadParser<'a> {
 impl CoinbaseManager {
     pub fn with_pq_chain_id(mut self, chain_id: Option<[u8; 32]>) -> Self {
         self.pq_chain_id = chain_id;
+        self
+    }
+
+    pub fn with_subsidy_schedule(mut self, schedule: SubsidySchedule) -> Self {
+        let rate = self.bps_history;
+        assert!(
+            schedule == SubsidySchedule::Inherited || rate.before() == rate.after() || rate.activation() == ForkActivation::always(),
+            "the capped schedule needs one block rate from genesis"
+        );
+        self.subsidy_schedule = schedule;
         self
     }
 
@@ -97,9 +117,12 @@ impl CoinbaseManager {
             pre_deflationary_phase_base_subsidy,
             bps_history,
             pq_chain_id: None,
+            subsidy_schedule: SubsidySchedule::Inherited,
             subsidy_by_month_table_before,
             subsidy_by_month_table_after,
             crescendo_activation_daa_score: bps_history.activation().daa_score(),
+            #[cfg(test)]
+            test_subsidy: Default::default(),
         }
     }
 
@@ -241,6 +264,15 @@ impl CoinbaseManager {
     }
 
     pub fn calc_block_subsidy(&self, daa_score: u64) -> u64 {
+        #[cfg(test)]
+        if let Some(schedule) = self.test_subsidy.get() {
+            return schedule(daa_score);
+        }
+
+        if self.subsidy_schedule == SubsidySchedule::Capped69B {
+            return slow_start_schedule::block_subsidy(daa_score, SECONDS_PER_MONTH * self.bps_history.after());
+        }
+
         if daa_score < self.deflationary_phase_daa_score {
             return self.pre_deflationary_phase_base_subsidy;
         }

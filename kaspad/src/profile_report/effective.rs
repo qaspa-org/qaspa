@@ -2,7 +2,7 @@
 //! This source has no daemon runtime, build-feature, or storage dependencies.
 
 use kaspa_consensus_core::{
-    config::params::{ForkActivation, Params, PqProfile},
+    config::params::{ForkActivation, Params, PqProfile, SubsidySchedule},
     constants::{
         BLOCK_VERSION, MAX_SOMPI, PQ_PAYMENT_COMMITMENT_SIZE, PQ_PAYMENT_CONTRACT_VERSION, PQ_PAYMENT_MAX_INPUTS,
         PQ_PAYMENT_MAX_OUTPUTS, PQ_PAYMENT_SCRIPT_VERSION, PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE, SOMPI_PER_KASPA,
@@ -52,6 +52,7 @@ pub fn effective_profile(params: &Params) -> Value {
         storage_mass_parameter,
         deflationary_phase_daa_score,
         pre_deflationary_phase_base_subsidy,
+        subsidy_schedule,
         skip_proof_of_work,
         max_block_level,
         pruning_proof_m,
@@ -116,7 +117,7 @@ pub fn effective_profile(params: &Params) -> Value {
         "dimensions": ["compute_mass", "transient_mass", "contextual_storage_mass"],
         "estimated_serialized_size_is_transport_bytes": false
     });
-    json!({
+    let mut report = json!({
         "schema": "qaspa.pq-effective-profile.v1", "scope": "compiled Params; not live-node attestation or public-launch approval",
         "identity": identity, "timing_and_consensus": timing, "resource_rules": resource_rules,
         "monetary_inputs": {
@@ -149,5 +150,11 @@ pub fn effective_profile(params: &Params) -> Value {
         },
         "hash_widths": {"header_id_bytes": Hash::default().as_bytes().len(), "transaction_id_bytes": Hash::default().as_bytes().len()},
         "integer_encoding": "atomic amounts, DAA/depth scores and nonces are decimal strings; limits/counts are JSON integers"
-    })
+    });
+    // Reported only when it differs from the inherited rule, so existing profile reports stay byte-identical.
+    if *subsidy_schedule != SubsidySchedule::Inherited {
+        report["monetary_inputs"]["subsidy_schedule"] = json!(format!("{subsidy_schedule:?}"));
+        report["monetary_inputs"]["max_supply_atoms"] = json!(subsidy_schedule.max_supply().to_string());
+    }
+    report
 }

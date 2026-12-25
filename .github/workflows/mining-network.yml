@@ -272,7 +272,7 @@ jobs:
           cargo test --release --locked -p kaspa-consensus-core --lib config::genesis::pq_profile_tests -- --nocapture 2>&1 | tee mining-network-logs/profile-contract.log
           grep -F 'test result: ok. 4 passed; 0 failed; 0 ignored;' mining-network-logs/profile-contract.log
           cargo test --release --locked -p kaspad --lib profile_report::tests -- --nocapture 2>&1 | tee mining-network-logs/effective-profile-owner.log
-          grep -F 'test result: ok. 2 passed; 0 failed; 0 ignored;' mining-network-logs/effective-profile-owner.log
+          grep -F 'test result: ok. 3 passed; 0 failed; 0 ignored;' mining-network-logs/effective-profile-owner.log
       - name: Immutable directory and local network guards
         run: |
           set -o pipefail
