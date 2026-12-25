@@ -27,7 +27,7 @@ done
 docker network create qaspa
 docker run -d --name qaspa-node --network qaspa --restart unless-stopped --stop-timeout 180 \
   -p 16411:16411 -p 127.0.0.1:17210:17210 -v qaspa-data:/app/data qaspa-node \
-  /app/kaspad --pq-testnet --archival --utxoindex --appdir=/app/data --nologfiles \
+  /app/kaspad --pq-testnet --utxoindex --appdir=/app/data --nologfiles \
   --listen=0.0.0.0:16411 --rpclisten=0.0.0.0:16210 --rpclisten-borsh=0.0.0.0:17210 \
   --nodnsseed --disable-upnp --addpeer=<NODE1_IP>:16411 --addpeer=<NODE2_IP>:16411
 docker logs -f qaspa-node
@@ -35,7 +35,7 @@ docker logs -f qaspa-node
 
 - The log must show `P2P Connected to outgoing peer` and then accepted blocks.
 - Never publish ports 16210 and 17210 on a public address.
-- `--archival` keeps the whole history, about 80 GB a month. Without it the node deletes old blocks and needs less space.
+- By default the node deletes old blocks, which is enough to mine and pay. To keep the whole history, add `--archival` after `--pq-testnet`; it grows by about 80 GB a month.
 - To accept incoming connections, open TCP 16411 and add `--externalip=<YOUR_PUBLIC_IP>:16411`. Without that the node still works through outgoing connections.
 
 ## 2. Create a wallet (Linux x86_64)
