@@ -69,6 +69,15 @@ Bring up a network only from a merged candidate commit. A change to the transact
 
 5. **Get a payout address** (mining hosts). Create a PQ wallet with `kaspa-cli` on the `testnet-2` network, export and verify its backup, then take `pq payout` (`qaspa-test2...`) and put it in `.env` as `PAYOUT_ADDRESS`. Keep the wallet and backup off the server. A reward is evidence only when that wallet spends it after maturity (1,000 DAA).
 
+## Release build
+
+The `pq-testnet-2 release` workflow ([testnet-release.yml](../../../.github/workflows/testnet-release.yml)) builds both images on Linux x86_64 from one commit on master, runs `preflight.sh --mining` and then `check-images.sh`: mining, a second node syncing, a restart. It is started by hand in Actions.
+
+- **Commit only:** the checked images are kept as a workflow artifact. Nothing is published.
+- **Commit and tag:** the same images are pushed to `ghcr.io/qaspa-org/kaspad` and `ghcr.io/qaspa-org/miner-agent`, and a pre-release gets them as one file, together with the programs from that commit's verified release bundle and `SHA256SUMS`. The bundle workflow must have succeeded for exactly that commit; it does not run for commits that change only `docs/`. Create the tag first: `git tag -s pq-testnet-2-<version> <commit>` and push it.
+
+To use the file instead of building on a host: `sha256sum -c SHA256SUMS --ignore-missing && docker load -i qaspa-pq-testnet-2-images-amd64.tar.gz`. The image names are the ones Compose expects, so continue with step 3. The images are for x86_64; on ARM64 build them as in step 2.
+
 ## Start
 
 Start the archive nodes first, so they hold the chain from block one, then the mining host.

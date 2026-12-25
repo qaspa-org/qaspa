@@ -1,0 +1,192 @@
+name: pq-testnet-2 release
+
+# Node and miner images for pq-testnet-2 (testnet/deploy/pq-testnet-2), built from one commit and run before anything
+# is published.
+#
+# Manual start (Actions, "Run workflow", from master):
+#   commit only       build, check, keep the images as a workflow artifact; publish nothing
+#   commit and tag    the same, then push exactly the checked images to ghcr.io and create a pre-release with the
+#                     programs from that commit's verified release bundle
+# The tag must already exist and point to the commit: a maintainer creates it (`git tag -s`), this workflow never does.
+# A pull request that changes these files runs the build and the checks on its own head and publishes nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full commit hash on master to release
+        type: string
+        required: true
+      tag:
+        description: Existing tag at that commit. Empty = build and check only
+        type: string
+        default: ''
+  pull_request:
+    paths:
+      - .github/workflows/testnet-release.yml
+      - testnet/deploy/pq-testnet-2/Dockerfile
+      - testnet/deploy/pq-testnet-2/Dockerfile.dockerignore
+      - testnet/deploy/pq-testnet-2/docker-compose.yml
+      - testnet/deploy/pq-testnet-2/preflight.sh
+      - testnet/deploy/pq-testnet-2/check-images.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testnet-release-${{ github.event.pull_request.number || inputs.commit }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  COMMIT: ${{ inputs.commit || github.event.pull_request.head.sha }}
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  images:
+    name: Build and check the images
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: The commit is on master and the tag points to it
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::commit must be a full hash"; exit 1; }
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$COMMIT...master" -q .status)"
+          case "$status" in ahead|identical) ;; *) echo "::error::$COMMIT is not on master ($status)"; exit 1 ;; esac
+          if [ -n "$TAG" ]; then
+            [[ "$TAG" =~ ^pq-testnet-2-[0-9A-Za-z.-]+$ ]] || { echo "::error::the tag must look like pq-testnet-2-<version>"; exit 1; }
+            # A signed tag is an object of its own; the ^{} line is the commit it points to, and it sorts last.
+            tagged="$(git ls-remote "https://github.com/$GITHUB_REPOSITORY" "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -1 | cut -f1)"
+            [ "$tagged" = "$COMMIT" ] || { echo "::error::tag $TAG points to '${tagged:-nothing}', not to $COMMIT"; exit 1; }
+            if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "::error::release $TAG already exists"; exit 1; fi
+          fi
+      # The check script comes from this workflow's revision, so an older commit can be released with it.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: tooling
+          persist-credentials: false
+          sparse-checkout: testnet/deploy/pq-testnet-2
+      # The image is built from this clone's .git, which must hold no credentials.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build
+        working-directory: source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          for t in node:kaspad miner:miner-agent; do
+            docker build --progress=plain -f testnet/deploy/pq-testnet-2/Dockerfile --target "${t%%:*}" \
+              --build-arg QASPA_SOURCE_SHA="$COMMIT" -t "qaspa/${t#*:}:$COMMIT" .
+          done
+          docker images | grep qaspa/
+      - name: Preflight (network identity, configuration, provenance)
+        run: |
+          set -euo pipefail
+          cd source/testnet/deploy/pq-testnet-2
+          # Documentation addresses and a fixture payout address: this configuration never joins a network.
+          payout="$(python3 -I -c 'import json, sys
+          profile, = [p for p in json.load(open(sys.argv[1]))["profiles"] if p["profile"] == "pq-testnet-2"]
+          print(profile["addresses"][1]["address"])' ../../../testing/fixtures/pq_address_profiles_v1.json)"
+          echo "PAYOUT=$payout" >>"$GITHUB_ENV"
+          mkdir "$RUNNER_TEMP/data" && sudo chown 65532:65532 "$RUNNER_TEMP/data"
+          sed -e "s|^QASPA_SOURCE_SHA=.*|QASPA_SOURCE_SHA=$COMMIT|" -e "s|^QASPA_DATA_DIR=.*|QASPA_DATA_DIR=$RUNNER_TEMP/data|" \
+              -e "s|^EXTERNAL_IP=.*|EXTERNAL_IP=198.51.100.10:16411|" -e "s|^PAYOUT_ADDRESS=.*|PAYOUT_ADDRESS=$payout|" .env.example >.env
+          sed -e 's/203\.0\.113\./198.51.100./' kaspad.toml.example >kaspad.toml
+          ./preflight.sh --mining
+      - name: Run the images (mine, sync a second node, restart)
+        run: tooling/testnet/deploy/pq-testnet-2/check-images.sh "$COMMIT" "$PAYOUT"
+      - name: Save the checked images
+        run: |
+          set -euo pipefail
+          mkdir out
+          docker save "qaspa/kaspad:$COMMIT" "qaspa/miner-agent:$COMMIT" | gzip -n >"out/qaspa-pq-testnet-2-images-amd64.tar.gz"
+          (cd out && sha256sum -- *.tar.gz | tee SHA256SUMS)
+          { echo "### Images for \`$COMMIT\` (linux/amd64)"; echo '```'; cat out/SHA256SUMS; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pq-testnet-2-images-${{ env.COMMIT }}
+          path: out/
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: Publish the checked images and the pre-release
+    needs: images
+    if: github.event_name == 'workflow_dispatch' && inputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+          path: source
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pq-testnet-2-images-${{ env.COMMIT }}
+          path: out
+      # Before anything becomes public: without a successful bundle for this commit nothing is published.
+      - name: Programs from the commit's verified release bundle
+        run: |
+          set -euo pipefail
+          run="$(gh run list -R "$GITHUB_REPOSITORY" --workflow services-release-bundle.yml --commit "$COMMIT" --status success \
+            --json databaseId -q '.[0].databaseId // empty')"
+          [ -n "$run" ] || { echo "::error::no successful release bundle run for $COMMIT"; exit 1; }
+          mkdir bundle programs
+          gh run download "$run" -R "$GITHUB_REPOSITORY" -n "qaspa-release-bundle-$COMMIT" -D bundle-tar
+          tar -xf bundle-tar/qaspa-release-bundle.tar -C bundle
+          python3 -B source/services/release-bundle/release.py verify --bundle bundle --repo source --expect-commit "$COMMIT"
+          cp bundle/built-cli/{kaspad,miner-agent,kaspa-cli,stratum-bridge} source/LICENSE programs/
+          chmod 755 programs/{kaspad,miner-agent,kaspa-cli,stratum-bridge}
+          tar -C programs --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git -C source log -1 --format=%ct)" -cf - . \
+            | gzip -n >out/qaspa-pq-testnet-2-programs-linux-x86_64.tar.gz
+          (cd out && sha256sum -c SHA256SUMS && sha256sum -- *.tar.gz | tee SHA256SUMS)
+      - name: Push the images
+        run: |
+          set -euo pipefail
+          gunzip -c out/qaspa-pq-testnet-2-images-amd64.tar.gz | docker load
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for image in kaspad miner-agent; do
+            name="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$image"
+            for t in "$COMMIT" "$TAG"; do
+              docker tag "qaspa/$image:$COMMIT" "$name:$t"
+              docker push "$name:$t"
+            done
+            digest="$(docker buildx imagetools inspect "$name:$TAG" --format '{{.Manifest.Digest}}')"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            echo "docker pull $name@$digest" >>pull.txt
+          done
+          docker logout ghcr.io
+      - name: Create the pre-release
+        run: |
+          set -euo pipefail
+          genesis="$(python3 -I -c 'import json
+          print(*[p["genesis_hash"] for p in json.load(open("source/testing/fixtures/pq_address_profiles_v1.json"))["profiles"] if p["profile"] == "pq-testnet-2"])')"
+          {
+            echo "**Test coins have no value. The network can be reset at any time, and balances are then lost. Nothing carries over to Mainnet.**"
+            echo
+            echo "- Network: \`pq-testnet-2\`, genesis \`$genesis\`"
+            echo "- Source commit: \`$COMMIT\`"
+            echo "- How to join: [JOIN.md](https://github.com/$GITHUB_REPOSITORY/blob/master/testnet/deploy/pq-testnet-2/JOIN.md)"
+            echo
+            echo "Images, Linux x86_64 only:"
+            echo '```'; cat pull.txt; echo '```'
+            echo "The same images are attached as one file for \`docker load\`. The programs need Linux x86_64 with glibc 2.39 or newer (Ubuntu 24.04)."
+          } >notes.md
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --prerelease --title "$TAG" --notes-file notes.md out/*
