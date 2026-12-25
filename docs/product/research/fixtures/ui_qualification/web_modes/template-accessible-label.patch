@@ -1,0 +1,10 @@
+--- a/apps/universal/src/components/DocumentEditor/DocumentEditor.tsx
++++ b/apps/universal/src/components/DocumentEditor/DocumentEditor.tsx
+@@ -54,6 +54,7 @@
+                   testID="document-title"
+                   disabled={saving}
+                   accessibilityLabel="Document title"
++                  aria-label="Document title"
+                   value={title}
+                   onChangeText={(value) => {
+                     if (!saving) {

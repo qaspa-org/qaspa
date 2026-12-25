@@ -506,8 +506,8 @@ service is not declared restored. (Automated equivalent: the integrated scenario
 Unsupported here: automatic node failover, a pruned node as the source of a full-history index, restoring a dump into
 the live database, editing `vars`, schema downgrades other than an upgrade's own rollback, multi-host layouts, public
 RPC exposure, mixing bundles of different commits. A services upgrade across a schema change (PILOT.md, upgrade) is
-taken back only by its own tool, `$QASPA_HOME/upgrades/<op>/tool/upgrade.py`, whatever bundle is installed: `recover
-<op>` before `DONE`, `rollback <op>` after it while its window is open (the earliest of 24 hours, the nodes keeping the
+taken back only by its own tool, `$QASPA_HOME/upgrades/<op>/tool/upgrade.py`, whatever bundle is installed:
+`recover <op>` before `DONE`, `rollback <op>` after it while its window is open (the earliest of 24 hours, the nodes keeping the
 history after the copy's cursor, and the previous indexer's catch-up). Outside the window there is only the forward
 path: a fixed candidate, upgraded again. Restoring the pre-upgrade dump does not help there: the nodes no longer serve
 the history after it. Never rename or drop the `__prev_`/`__failed_` databases by hand. Record every deviation and

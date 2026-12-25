@@ -1,0 +1,1 @@
+{"name":"ui-qual-axe-runner","version":"0.0.0","private":true,"type":"module","dependencies":{"@axe-core/playwright":"4.14.1","playwright":"1.66.1","typescript":"7.1.2","@types/node":"24.19.5"}}

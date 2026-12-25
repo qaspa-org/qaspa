@@ -1,0 +1,35 @@
+{
+  "name": "@qaspa-research/ui-prototype",
+  "version": "0.0.2",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./selection": {
+      "types": "./dist/selection/index.d.ts",
+      "import": "./dist/selection/index.js"
+    }
+  },
+  "peerDependencies": {
+    "react": "19.3.0",
+    "react-native": "0.88.2",
+    "tamagui": "3.3.3"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.4",
+    "react": "19.3.0",
+    "react-native": "0.88.2",
+    "tamagui": "3.3.3",
+    "typescript": "7.1.2"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  }
+}
