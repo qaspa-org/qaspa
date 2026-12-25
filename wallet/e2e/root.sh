@@ -3,8 +3,9 @@
 # supported CLI path: an empty wallet gets a 24-word root (no address before confirmation), mined rewards reach its
 # derived payout, the words alone recover the root over its whole range into a new wallet whose balance equals the
 # node's, and after the explicit reuse acknowledgement that wallet pays with change to its recovery change address.
-# Every amount is checked against the node by observe.py. The root is a disposable test root (candidate derivation
-# v1): its words stay in the work directory, never in a transcript or an artifact.
+# A recovered wallet also shows a reward it cannot spend before maturity, and follows a reorg that removes rewards and
+# a payment of its own. Every amount is checked against the node by observe.py. The root is a disposable test root
+# (candidate derivation v1): its words stay in the work directory, never in a transcript or an artifact.
 #
 # Needs: KASPAD_BIN, MINER_BIN (host builds), CLI_LINUX_BIN (linux/amd64 kaspa-cli), OBSERVER_PYTHON, Docker.
 # Optional: QASPA_OLD_CLI_BIN, QASPA_OLD_CLI_SOURCE, QASPA_OLD_CLI_SHA256 (an older linux/amd64 kaspa-cli whose newest
@@ -20,6 +21,8 @@ wallet_select_profile pq-devnet-1
 RPC_PORT=${RPC_PORT:-26910}
 BORSH_PORT=${BORSH_PORT:-27910}
 P2P_PORT=${P2P_PORT:-26911}
+B_RPC=$((RPC_PORT + 10)); B_BORSH=$((BORSH_PORT + 10)); B_P2P=$((P2P_PORT + 10)); B_P2P_ALONE=$((P2P_PORT + 12))
+MATURITY_DAA=10   # pq-devnet-1
 PW=${WALLET_E2E_PASSWORD:-disposable-e2e-password}
 work="$(mktemp -d)"
 ctr="qaspa-wallet-root-$$"
@@ -46,8 +49,8 @@ for _ in $(seq 60); do observe dag >/dev/null 2>&1 && break; sleep 1; done
 observe dag >/dev/null || fail "node did not start"
 start_cli_container
 NODE_URL="ws://host.docker.internal:$BORSH_PORT"
-mine() { # seconds to the given payout address
-    "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$1" --threads 2 --target-bps 1 \
+mine() { # seconds to the given payout address [on the node with this RPC port]
+    "$MINER_BIN" --node-url "grpc://127.0.0.1:${3:-$RPC_PORT}" --payout-address "$1" --threads 2 --target-bps 1 \
         --stats-port 0 >>"$work/miner.log" 2>&1 &
     local miner=$!
     sleep "$2"
@@ -120,6 +123,16 @@ owned = {m for m in re.findall(r"^utxo \w+:\d+ \d+ (\S+)", out, re.M)}
 assert sys.argv[2] in owned and sys.argv[3] in owned, owned
 PY
 
+echo "== the newest late reward is still immature in the recovered wallet"
+maturity_matches_rule r4b "$MATURITY_DAA" >/dev/null || fail "the recovered wallet's maturity differs from the consensus rule"
+read -r YOUNG YOUNG_DAA <<<"$("$OBSERVER_PYTHON" - "$work/r4b.out" <<'PY'
+import json, re, sys
+out = "\n".join(json.loads(l)["output"] for l in open(sys.argv[1]))
+daa, outpoint = max((int(d), o) for o, d in re.findall(r"^utxo (\w+:\d+) \d+ \S+ daa=(\d+) immature", out, re.M))
+print(outpoint, daa)
+PY
+)"
+
 echo "== the export made before those funds, restored as a file, watches them too"
 session r4c dave "$NODE_URL" "pq restore /work/offline/alice-root.wallet" "restored" "pq keys list" "recovery mode" \
     "pq balance" "^balance total="
@@ -136,6 +149,7 @@ session r5 carol "$NODE_URL" \
     "pq send-all $DEST 1000000" "pq root confirm" \
     "pq send $DEST 123456789 1000000" "pq root confirm" \
     "pq root confirm test: recovery reuse acknowledged" "recovery confirmed" \
+    "pq send $DEST 23456789 1000000 from=$YOUNG" "Insufficient funds" \
     "pq send $DEST 123456789 1000000" "^operation $ID [a-z]"
 P1_ID=$(grab r5 "^operation ($ID) [a-z]")
 mine "$PAYOUT" 8
@@ -148,8 +162,10 @@ dest, change = (json.loads(v) for v in sys.argv[1:])
 assert any(v[0] == 123456789 and not v[2] for v in dest.values()), dest
 assert change and all(not v[2] for v in change.values()), change
 PY
-echo "== a second payment reuses the same recovery change address"
-session r7 carol "$NODE_URL" "pq open carol" "opened carol" "pq send $DEST 23456789 1000000" "^operation $ID [a-z]"
+echo "== a second payment spends the reward refused above, now mature, and reuses the same recovery change address"
+virtual_daa() { observe dag | "$OBSERVER_PYTHON" -c 'import json,sys; print(json.load(sys.stdin)["virtual_daa"])'; }
+for _ in $(seq 10); do [ "$(virtual_daa)" -ge $((YOUNG_DAA + MATURITY_DAA)) ] && break; mine "$PAYOUT" 5; done
+session r7 carol "$NODE_URL" "pq open carol" "opened carol" "pq send $DEST 23456789 1000000 from=$YOUNG" "^operation $ID [a-z]"
 P2_ID=$(grab r7 "^operation ($ID) [a-z]")
 mine "$PAYOUT" 8
 session r8 carol "$NODE_URL" "pq open carol" "opened carol" "pq status $P2_ID" "^operation $P2_ID accepted"
@@ -159,6 +175,60 @@ dest, change = (json.loads(v) for v in sys.argv[1:])
 assert any(v[0] == 23456789 for v in dest.values()), dest
 assert len(change) >= 2, change
 PY
+
+echo "== reorg after the recovery: node B forks, A gives the recovered wallet rewards and accepts its payment, B's heavier branch wins"
+LOSING=$(grab r4 "^\s*batch \d+ Recovered slot 5 ($ADDR) ")
+WINNING=$(grab r4 "^\s*batch \d+ Recovered slot 6 ($ADDR) ")
+start_b $B_P2P --connect=127.0.0.1:$P2P_PORT
+for _ in $(seq 120); do same_dag && break; sleep 1; done
+same_dag || fail "node B did not sync"
+stop_b
+session g1 carol "$NODE_URL" "pq open carol" "opened carol" "pq send $DEST 345678901 1000000" "^operation $ID submitted"
+P3_ID=$(grab g1 "^operation ($ID) submitted")
+P3=$(grab g1 'submitted: txid=(\w+)')
+mine "$LOSING" 8
+session g2 carol "$NODE_URL" "pq open carol" "opened carol" "pq status $P3_ID" "^operation $P3_ID accepted" \
+    "pq keys list" "recovery mode" "pq balance" "^balance total="
+balance_matches_node g2
+observe utxos "$LOSING" >"$work/losing-before.json"
+
+start_b $B_P2P_ALONE   # A cannot dial this port: B mines alone
+for _ in $(seq 60); do sink $B_RPC >/dev/null 2>&1 && break; sleep 1; done
+mine "$WINNING" 40 $B_RPC
+stop_b
+start_b $B_P2P_ALONE --connect=127.0.0.1:$P2P_PORT
+for _ in $(seq 180); do same_dag && break; sleep 1; done
+same_dag || fail "A and B did not converge after the reorg"
+session g3 carol "$NODE_URL" "pq open carol" "opened carol" "pq status $P3_ID" "^operation $P3_ID [a-z]" \
+    "pq keys list" "recovery mode" "pq balance" "^balance total="
+balance_matches_node g3
+"$OBSERVER_PYTHON" - "$work/losing-before.json" "$(observe utxos "$LOSING")" "$(observe utxos "$WINNING")" \
+    "$(observe selected --current "$P3")" "$P3" "$(op_state g3 "$P3_ID")" <<'PY' || fail "the reorg did not remove the rewards, or the payment state differs from the node"
+import json, sys
+before, after, winning, selected = json.load(open(sys.argv[1])), *map(json.loads, sys.argv[2:5])
+txid, state = sys.argv[5:]
+assert before and winning and not before.keys() & after.keys(), (before, after, winning)
+assert (state == "accepted") == (txid in selected["accepted"]), (state, selected)
+print(f"   {len(before)} rewards of the losing branch are gone, {len(winning)} of the winning one count; payment {state}")
+PY
+
+echo "== after the reorg: the words alone find the same balance, and the payment is accepted with its original transaction"
+session g4 grace "$NODE_URL" "pq create grace" "created wallet" "pq root restore" "2048 slots retained" \
+    "pq keys list" "recovery mode" "pq balance" "^balance total="
+balance_matches_node g4
+mine "$PAYOUT" 10
+session g5 carol "$NODE_URL" "pq open carol" "opened carol" "pq status $P3_ID" "^operation $P3_ID accepted" \
+    "pq keys list" "recovery mode" "pq balance" "^balance total="
+balance_matches_node g5
+[ "$(grab g5 'txid=(\w+)')" = "$P3" ] || fail "the reorg changed the payment's transaction"
+"$OBSERVER_PYTHON" - "$work/g3.out" "$work/g4.out" "$(observe utxos "$DEST")" "$P3" <<'PY' || fail "balance or payment after the reorg"
+import json, re, sys
+total = lambda path: re.search(r"^balance total=(\d+)", "\n".join(json.loads(l)["output"] for l in open(path)), re.M)[1]
+assert total(sys.argv[1]) == total(sys.argv[2]) != "0", (total(sys.argv[1]), total(sys.argv[2]))
+dest = json.loads(sys.argv[3])
+assert dest[f"{sys.argv[4]}:0"][0] == 345678901 and [v[0] for v in dest.values()].count(345678901) == 1, dest
+PY
+echo "== ROOT_RECOVERY_REORG_PASS: a reward refused before maturity was spent after it; rewards and payment $P3_ID followed the reorg, same balance from the words"
 if [ -z "${QASPA_OLD_CLI_BIN:-}" ]; then
     echo "== OLD_READER_ROOT_NOT_RUN: no older CLI was given"
 else
