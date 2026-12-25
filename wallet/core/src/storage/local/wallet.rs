@@ -23,7 +23,7 @@ pub struct WalletStorageFormat {
     pub payment_material_version: u8,
     pub payment_suite: u8,
     pub payment_seed_bytes: usize,
-    /// the PQ root derivation this release reads and writes (candidate v1, docs/product/details/WALLET_PQ_ROOT_V1.md)
+    /// the PQ root derivation this release reads and writes (v1, docs/product/details/WALLET_PQ_ROOT_V1.md)
     pub root_derivation_version: u8,
     /// slots of that derivation's supported range, all of which a recovery retains
     pub root_slot_count: u32,

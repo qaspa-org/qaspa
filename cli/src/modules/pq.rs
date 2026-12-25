@@ -16,7 +16,7 @@ const USAGE: &str = "\
 pq create <name>                      create an empty wallet (asks the password twice)
 pq open <name>                        open a wallet
 pq restore <backup-file>              import a verified backup into this wallet folder, then open it
-pq root create                        (candidate) a 24-word root for this EMPTY wallet: shows the words once
+pq root create                        a 24-word root for this EMPTY wallet: shows the words once
 pq root show                          the words again, only while the root awaits confirmation
 pq root restore                       recover a root into this EMPTY wallet from its 24 words (hidden): every
                                       supported slot is retained and watched; no fresh address is issued
@@ -103,7 +103,7 @@ impl Pq {
                     } else {
                         wallet.pq_pending_root_words(&secret).await?
                     };
-                    tprintln!(ctx, "CANDIDATE root (derivation v1, not frozen): use only on test networks, never for real funds");
+                    tprintln!(ctx, "Testnet root (derivation v1): use only on test networks, never for real funds");
                     tprintln!(
                         ctx,
                         "write these 24 words down and keep them offline; anyone with them controls every address of this root:"
@@ -118,7 +118,7 @@ impl Pq {
                     let profile = wallet.pq_profile()?;
                     tprintln!(
                         ctx,
-                        "recovering a CANDIDATE root (derivation v1) on {} (chain {}): the same words on another chain derive another wallet",
+                        "recovering a Testnet root (derivation v1) on {} (chain {}): the same words on another chain derive another wallet",
                         profile.name(),
                         faster_hex::hex_string(&profile.params().pq_chain_id.unwrap_or_default())
                     );
@@ -202,7 +202,7 @@ impl Pq {
                         let end = kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_SLOT_COUNT;
                         tprintln!(
                             ctx,
-                            "root (candidate derivation v{}): {state}; ordinary slots issued {} of {}, derived keys retained {}",
+                            "root (derivation v{}): {state}; ordinary slots issued {} of {}, derived keys retained {}",
                             root.derivation_version,
                             root.next_slot() - first,
                             end - first,

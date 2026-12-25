@@ -76,7 +76,8 @@ impl NetworkParams {
         match value.network_type {
             NetworkType::Mainnet => &MAINNET_NETWORK_PARAMS,
             NetworkType::Testnet => match value.suffix {
-                Some(10) => &TESTNET10_NETWORK_PARAMS,
+                // pq-testnet-2 has the same 10 BPS and 1,000 DAA coinbase maturity
+                Some(2 | 10) => &TESTNET10_NETWORK_PARAMS,
                 Some(x) => {
                     log_warn!("Testnet suffix {x} is not explicitly supported; using testnet-10 network params");
                     &TESTNET10_NETWORK_PARAMS
@@ -128,6 +129,12 @@ mod tests {
         let params_10 = NetworkParams::from(NetworkId::with_suffix(NetworkType::Testnet, 10));
         let params_11 = NetworkParams::from(NetworkId::with_suffix(NetworkType::Testnet, 11));
         assert_eq!(params_11.coinbase_transaction_stasis_period_daa(), params_10.coinbase_transaction_stasis_period_daa());
+    }
+
+    #[test]
+    fn pq_testnet_coinbase_maturity_matches_consensus() {
+        let consensus = kaspa_consensus_core::config::params::pq_testnet_params();
+        assert_eq!(NetworkParams::from(consensus.net).coinbase_transaction_maturity_period_daa(), consensus.coinbase_maturity());
     }
 
     #[test]

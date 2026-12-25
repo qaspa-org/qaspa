@@ -1,8 +1,8 @@
 //!
 //! The optional PQ root of a payment inventory (docs/product/execution/PQ_ROOT_WALLET_PLAN.md A3): the 24-word root's
 //! entropy, the derivation descriptor it is bound to, its custody coverage, its mode and the slot of every derived
-//! key the inventory retains. Candidate, not frozen: no command creates a root yet (A4) and no address of a root is
-//! exposed.
+//! key the inventory retains. Derivation version 1 is frozen for Testnet
+//! (docs/product/details/WALLET_PQ_ROOT_V1.md).
 //!
 //! The derived keys stay ordinary [`PaymentKeyRecord`]s, so signing and scanning are unchanged; the root is the
 //! recovery authority and each retained child is a verified derivative of it, checked on every load.
