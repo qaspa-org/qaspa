@@ -12,8 +12,8 @@
 //!     paid <= nominal + (lag + lead) * peak
 //!
 //! `nominal_margin_covers_the_stress_scenario` compares that excess with what the curve never issues,
-//! for one chosen `lag + lead`. A limit on `lag + lead` for every valid DAG is not proven here and is
-//! required before Mainnet activation.
+//! for one chosen `lag + lead`. A limit on `lag + lead` for every valid DAG is not proven here. The
+//! owners accept that; a proof is a possible later improvement (D07).
 
 use super::*;
 use crate::model::stores::{daa::DaaStoreReader, headers::HeaderStoreReader};
