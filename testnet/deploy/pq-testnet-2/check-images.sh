@@ -7,8 +7,9 @@
 # connected to the real network. preflight.sh checks configuration and identity; this checks that the images work:
 # 1. a node starts and the miner extends its chain with real proof of work;
 # 2. a second node downloads the chain from the first and reports the same tip;
-# 3. the first node stops cleanly, and after a restart it has the same chain;
-# 4. mining continues.
+# 3. the first node stops cleanly and, restarted with no other node running, still has the same chain: it can only
+#    come from its own database;
+# 4. the second node returns, mining continues and both nodes agree again.
 # Needs Docker and Node.js 22 or newer (its built-in WebSocket reads the nodes' JSON RPC).
 set -euo pipefail
 [ $# -eq 2 ] && [[ "$1" =~ ^[0-9a-f]{40}$ ]] || { echo "usage: $0 <full commit hash> <payout address>" >&2; exit 2; }
@@ -100,16 +101,26 @@ state=$(same_state) || fail "the nodes differ: '$(dag "$rpc1" || true)' and '$(d
 [ "${state%% *}" -gt $((start + 10)) ] || fail "the common chain is too short: $state"
 say "ok: the second node has the same chain: $state"
 
+# The second node stays down until the first has shown its chain, or it could hand a lost chain back.
+docker stop "$p-node2" >/dev/null
 docker stop "$p-node1" >/dev/null
-code=$(docker inspect -f '{{.State.ExitCode}}' "$p-node1")
-[ "$code" = 0 ] || fail "the first node stopped with exit code $code"
+for n in 1 2; do
+    code=$(docker inspect -f '{{.State.ExitCode}}' "$p-node$n")
+    [ "$code" = 0 ] || fail "node $n stopped with exit code $code"
+done
 docker start "$p-node1" >/dev/null
 wait_rpc "$rpc1"
-after=$(same_state) || fail "the nodes differ after the restart"
-[ "$after" = "$state" ] || fail "the chain changed during the restart: '$state' became '$after'"
-say "ok: the chain survived a restart"
+after=$(dag "$rpc1") || fail "the first node stopped answering after the restart"
+[ "$after" = "$state" ] || fail "the first node lost its chain: '$state' became '$after'"
+[ "$(docker inspect -f '{{.State.Running}}' "$p-node2")" = false ] || fail "the second node was running during the restart check"
+say "ok: the first node kept its chain through a restart, with no peer"
 
+docker start "$p-node2" >/dev/null
+wait_rpc "$rpc2"
 docker start "$p-miner" >/dev/null
 wait_more_than "$rpc1" "${state%% *}"
-say "ok: mining continued: $(blocks "$rpc1") blocks"
+docker stop "$p-miner" >/dev/null
+final=$(same_state) || fail "the nodes differ after mining continued: '$(dag "$rpc1" || true)' and '$(dag "$rpc2" || true)'"
+[ "${final%% *}" -gt "${state%% *}" ] || fail "the common chain did not grow: $final"
+say "ok: mining continued and both nodes agree: $final"
 echo "IMAGE_CHECK_PASS $sha"

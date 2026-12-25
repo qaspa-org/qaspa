@@ -28,6 +28,7 @@ on:
       - testnet/deploy/pq-testnet-2/docker-compose.yml
       - testnet/deploy/pq-testnet-2/preflight.sh
       - testnet/deploy/pq-testnet-2/check-images.sh
+      - testnet/deploy/pq-testnet-2/check-tag.sh
 
 permissions:
   contents: read
@@ -47,6 +48,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
+      # The check scripts come from this workflow's revision, so an older commit can be released with them.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: tooling
+          persist-credentials: false
+          sparse-checkout: testnet/deploy/pq-testnet-2
       - name: The commit is on master and the tag points to it
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -57,19 +65,10 @@ jobs:
           status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$COMMIT...master" -q .status)"
           case "$status" in ahead|identical) ;; *) echo "::error::$COMMIT is not on master ($status)"; exit 1 ;; esac
           if [ -n "$TAG" ]; then
-            [[ "$TAG" =~ ^pq-testnet-2-[0-9A-Za-z.-]+$ ]] || { echo "::error::the tag must look like pq-testnet-2-<version>"; exit 1; }
-            # A signed tag is an object of its own; the ^{} line is the commit it points to, and it sorts last.
-            tagged="$(git ls-remote "https://github.com/$GITHUB_REPOSITORY" "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -1 | cut -f1)"
-            [ "$tagged" = "$COMMIT" ] || { echo "::error::tag $TAG points to '${tagged:-nothing}', not to $COMMIT"; exit 1; }
+            [ "$GITHUB_REF" = refs/heads/master ] || { echo "::error::publishing runs only from master, not $GITHUB_REF"; exit 1; }
+            tooling/testnet/deploy/pq-testnet-2/check-tag.sh "https://github.com/$GITHUB_REPOSITORY" "$TAG" "$COMMIT"
             if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "::error::release $TAG already exists"; exit 1; fi
           fi
-      # The check script comes from this workflow's revision, so an older commit can be released with it.
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          path: tooling
-          persist-credentials: false
-          sparse-checkout: testnet/deploy/pq-testnet-2
       # The image is built from this clone's .git, which must hold no credentials.
       - uses: actions/checkout@v4
         with:
@@ -122,7 +121,10 @@ jobs:
   publish:
     name: Publish the checked images and the pre-release
     needs: images
-    if: github.event_name == 'workflow_dispatch' && inputs.tag != ''
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/master' &&
+      inputs.tag != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -132,6 +134,12 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: tooling
+          persist-credentials: false
+          sparse-checkout: testnet/deploy/pq-testnet-2
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.COMMIT }}
@@ -160,6 +168,8 @@ jobs:
       - name: Push the images
         run: |
           set -euo pipefail
+          # The build took a while: the tag must still point to the commit, here and again before the release.
+          tooling/testnet/deploy/pq-testnet-2/check-tag.sh "https://github.com/$GITHUB_REPOSITORY" "$TAG" "$COMMIT"
           gunzip -c out/qaspa-pq-testnet-2-images-amd64.tar.gz | docker load
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           for image in kaspad miner-agent; do
@@ -189,4 +199,5 @@ jobs:
             echo '```'; cat pull.txt; echo '```'
             echo "The same images are attached as one file for \`docker load\`. The programs need Linux x86_64 with glibc 2.39 or newer (Ubuntu 24.04)."
           } >notes.md
+          tooling/testnet/deploy/pq-testnet-2/check-tag.sh "https://github.com/$GITHUB_REPOSITORY" "$TAG" "$COMMIT"
           gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --prerelease --title "$TAG" --notes-file notes.md out/*

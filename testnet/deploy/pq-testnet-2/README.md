@@ -71,7 +71,7 @@ Bring up a network only from a merged candidate commit. A change to the transact
 
 ## Release build
 
-The `pq-testnet-2 release` workflow ([testnet-release.yml](../../../.github/workflows/testnet-release.yml)) builds both images on Linux x86_64 from one commit on master, runs `preflight.sh --mining` and then `check-images.sh`: mining, a second node syncing, a restart. It is started by hand in Actions.
+The `pq-testnet-2 release` workflow ([testnet-release.yml](../../../.github/workflows/testnet-release.yml)) builds both images on Linux x86_64 from one commit on master, runs `preflight.sh --mining` and then `check-images.sh`: mining, a second node syncing, a restart without any peer. It is started by hand in Actions; publishing works only from master.
 
 - **Commit only:** the checked images are kept as a workflow artifact. Nothing is published.
 - **Commit and tag:** the same images are pushed to `ghcr.io/qaspa-org/kaspad` and `ghcr.io/qaspa-org/miner-agent`, and a pre-release gets them as one file, together with the programs from that commit's verified release bundle and `SHA256SUMS`. The bundle workflow must have succeeded for exactly that commit; it does not run for commits that change only `docs/`. Create the tag first: `git tag -s pq-testnet-2-<version> <commit>` and push it.
