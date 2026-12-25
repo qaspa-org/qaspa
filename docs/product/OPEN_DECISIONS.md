@@ -37,6 +37,14 @@ This owner update takes precedence over the 13 December alternatives below and t
 - **Before public testing** — confirm operators, Qaspa bootstrap endpoints, independent archive locations, deployment target and budget. Approve the final manifest and date for the permitted first software-only Public Testnet. Pending physical-miner evidence does not block that limited milestone and grants no ASIC-support claim or Mainnet exemption.
 - **Before monetary genesis** — settle the commitment and its assurance claim, review and freeze the working monetary baseline under D07, rate, startup/slow-start policy and starting difficulty, maturity, fee and reward policy, hardware and throughput targets, confirmation guidance and launch mining participation including pools. Use the [existing decision register](DECISION_REGISTER.md) and [remaining work ledger](REMAINING_WORK_LEDGER.md). Recovery from 24 words is already required before Mainnet.
 
+## Owner directions of 18 December 2026 retained
+
+Two directions from 18 December remain: a Security+ vault is the first planned upgrade after launch, and genesis carries only a minimal, closed, versioned suite list with no general policy language and no script engine. The vault stays outside launch scope. The [launch decisions of 20 December 2026](#launch-decisions-of-20-december-2026) take precedence over everything else proposed on 18 December, including signature groups and the v2 signing format in genesis.
+
+## Owner follow-up: 14 December 2026 — millennium design horizon
+
+The owner sets the long-term objective of a monetary network designed to endure for millennia. Prioritize cryptographic assurance, preservation of ownership including dormant funds, independent historical verification and accessible decentralized validation over peak TPS or minimum signature bytes. Minimize foreseeable compulsory migration, while retaining explicit, owner-respecting evolution and recovery before a security break. This is a design priority, not a guarantee that any primitive is secure for thousands of years. See [the D19/R21 comparative research](research/MILLENNIUM_QUHASH_ASSURANCE_2026-12-14.md). The current Testnet selection, isolated T32 qualification, deferred Stage A, and open Mainnet scheme decisions remain unchanged; no new production algorithm, activation, or release gate is approved by this note. The [launch decisions of 20 December 2026](#launch-decisions-of-20-december-2026) take precedence over this note.
+
 ## Owner follow-up: 13 December 2026
 
 The owner reaffirmed the Testnet directions below and delegated the MuHash/T32 sequencing choice after reviewing PR #90's separate-profile proposal. The source/research review and its counterarguments are in [Testnet choices and the pre-Mainnet review](research/TESTNET_CHOICES_AND_MAINNET_REVIEW_2026-12-13.md). This update supersedes older decision-status wording for these choices; historical measurements retain their own scope and dates.

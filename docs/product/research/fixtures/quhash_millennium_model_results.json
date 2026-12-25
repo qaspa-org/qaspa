@@ -1,0 +1,177 @@
+{
+  "scope": "symbolic structural model plus deliberately tiny hash reduction; not native performance, proof kernel, or cryptographic assurance",
+  "exhaustive": 88572,
+  "reinserts": 41232,
+  "maxHashes": 8,
+  "tightDeleteHashes": 14,
+  "maxRatio": 1,
+  "permutations": 40320,
+  "stats": [
+    {
+      "budget": 6,
+      "checks": 20000,
+      "peak": 1.418367,
+      "hashes": 140099,
+      "restart": 207,
+      "tamper": 207
+    },
+    {
+      "budget": 7,
+      "checks": 20000,
+      "peak": 1.339286,
+      "hashes": 160080,
+      "restart": 207,
+      "tamper": 207
+    },
+    {
+      "budget": 8,
+      "checks": 20000,
+      "peak": 1.285714,
+      "hashes": 180084,
+      "restart": 207,
+      "tamper": 207
+    }
+  ],
+  "witness": {
+    "trace": [
+      "+a",
+      "+b",
+      "+c",
+      "+d",
+      "+e",
+      "+f",
+      "+g",
+      "+h",
+      "+i",
+      "+j",
+      "+k",
+      "+l",
+      "-l",
+      "+l",
+      "-a"
+    ],
+    "correct": [
+      [
+        false,
+        "l"
+      ],
+      [
+        true,
+        "a"
+      ],
+      [
+        true,
+        "b"
+      ],
+      [
+        true,
+        "c"
+      ],
+      [
+        true,
+        "d"
+      ],
+      [
+        true,
+        "e"
+      ],
+      [
+        true,
+        "f"
+      ],
+      [
+        true,
+        "l"
+      ],
+      [
+        false,
+        "a"
+      ],
+      [
+        true,
+        "g"
+      ],
+      [
+        true,
+        "h"
+      ],
+      [
+        true,
+        "i"
+      ],
+      [
+        true,
+        "j"
+      ],
+      [
+        true,
+        "k"
+      ]
+    ],
+    "shortcut": [
+      [
+        false,
+        "l"
+      ],
+      [
+        true,
+        "a"
+      ],
+      [
+        true,
+        "b"
+      ],
+      [
+        true,
+        "c"
+      ],
+      [
+        true,
+        "d"
+      ],
+      [
+        true,
+        "e"
+      ],
+      [
+        true,
+        "f"
+      ],
+      [
+        true,
+        "l"
+      ],
+      [
+        false,
+        "a"
+      ],
+      [
+        true,
+        "g"
+      ],
+      [
+        true,
+        "h"
+      ],
+      [
+        true,
+        "i"
+      ],
+      [
+        true,
+        "j"
+      ],
+      [
+        true,
+        "k"
+      ],
+      [
+        true,
+        "l"
+      ]
+    ]
+  },
+  "collisions": 385,
+  "rootExtract": 376,
+  "linkExtract": 9
+}
