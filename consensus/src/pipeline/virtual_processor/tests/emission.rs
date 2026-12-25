@@ -3,7 +3,7 @@
 //! Every block is priced by its own DAA score, exactly as in the inherited code; only the
 //! formula differs. No network selects this schedule yet.
 //!
-//! Why the total stays bounded. Along any selected chain the number of subsidized sources
+//! What bounds the total, and under which condition. Along any selected chain the number of subsidized sources
 //! merged by a chain block equals its DAA score increment, so paid sources and nominal slots
 //! match one to one. Only prices can differ. If every paid source's score lies within `lag`
 //! below and `lead` above its slot, the sum is at most that of a sliding maximum. For a curve
@@ -11,7 +11,9 @@
 //!
 //!     paid <= nominal + (lag + lead) * peak
 //!
-//! `cap_holds_with_a_wide_margin` compares that excess with what the rounded-down curve never issues.
+//! `nominal_margin_covers_the_stress_scenario` compares that excess with what the curve never issues,
+//! for one chosen `lag + lead`. A limit on `lag + lead` for every valid DAG is not proven here. The
+//! owners accept that; a proof is a possible later improvement (D07).
 
 use super::*;
 use crate::model::stores::{daa::DaaStoreReader, headers::HeaderStoreReader};
@@ -51,7 +53,7 @@ fn rate_is_the_rounded_down_reference_curve() {
 }
 
 #[test]
-fn cap_holds_with_a_wide_margin() {
+fn nominal_margin_covers_the_stress_scenario() {
     let peak = rate(PEAK_SLOT) as u128;
     let cap = SLOW_START_CAP as u128;
     // Upper bound of the ramp: its exact integral, V(6) = C * 6 * 9 / 12621.
@@ -67,7 +69,7 @@ fn cap_holds_with_a_wide_margin() {
     let margin = cap - issued;
     assert_eq!(margin / 100_000_000, 247_539_085);
 
-    // Harsh structural figure: full mergesets on every chain block down to the merge depth.
+    // One harsh scenario, not a proven maximum: full mergesets on every chain block down to the merge depth.
     let bps = &MAINNET_PARAMS.blockrate;
     let harsh = (bps.mergeset_size_limit * (bps.merge_depth + 1)) as u128 * peak;
     assert!(harsh * 8 < margin);

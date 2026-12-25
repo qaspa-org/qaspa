@@ -1,6 +1,6 @@
-# PQ root wallet recovery descriptor — derivation version 1 (candidate)
+# PQ root wallet recovery descriptor — derivation version 1
 
-**Status: candidate, not frozen.** Proposed by the [PQ root wallet plan](../execution/PQ_ROOT_WALLET_PLAN.md) (§2.1, A1.4) for review of F1–F3. The wallet commands and storage below implement it on `pq-devnet-1` and `pq-testnet-2`. Do not issue a public root address on this version until it is frozen; the [freeze status](#freeze-status-f1f8) lists what is still open. A published version is a permanent recovery obligation: later releases must keep deriving it byte for byte.
+**Status: frozen for Testnet on 25 December 2026 (F1, F2, F3 and F5); not selected for Mainnet.** Proposed by the [PQ root wallet plan](../execution/PQ_ROOT_WALLET_PLAN.md) (§2.1, A1.4). The wallet commands and storage below implement it on `pq-devnet-1` and `pq-testnet-2`. The [freeze status](#freeze-status-f1f8) lists what is still open. Mainnet gets its own decision together with ML-DSA-87. A published version is a permanent recovery obligation: later releases must keep deriving it byte for byte.
 
 This descriptor is public, non-secret information. The 24 words do not encode the network, the suite or this version; a user recovering funds needs the words plus the values below and an explicit choice of chain.
 
@@ -75,21 +75,21 @@ The encrypted wallet and its export were 225,723 bytes; peak RSS of the whole te
 
 ## Freeze status (F1–F8)
 
-Items of [plan §8.3](../execution/PQ_ROOT_WALLET_PLAN.md#83-decisions-to-freeze-before-the-first-public-root-address), evidence as of 22 December 2026 (master `c9b699f1`). "Ready" means the evidence exists and the freeze decision can be taken; nothing here is frozen by this table.
+Items of [plan §8.3](../execution/PQ_ROOT_WALLET_PLAN.md#83-decisions-to-freeze-before-the-first-public-root-address), evidence as of 25 December 2026 (master `20ba1d02` and the root E2E of this revision). "Frozen for Testnet" records the owners' decision of 25 December 2026. It does not cover Mainnet.
 
 | Item | Status | Evidence | Still open |
 |---|---|---|---|
-| F1 — words and entropy | Ready | Published BIP39 vectors; count, checksum, case and separator refusals without secret output; generation fails closed | Decision |
-| F2 — KDF and encoding | Ready | Child seeds equal the independent standard-library reference for both profiles and slots 0, 1, 2, 3, 1024, 2047; contexts and slots separate; refusal before derivation | Decision |
-| F3 — range and slots | Decision needed | The measurements above; restored funds at slots 1024 and 2047 found and matched to the node | Whether 2,048 is enough. One new address per payment change and per receive uses 2,045 ordinary slots in about 205 days at ten a day, about 5.6 years at one a day; afterwards addresses are reused. 8,192 slots were not measured. |
+| F1 — words and entropy | Frozen for Testnet | Published BIP39 vectors; count, checksum, case and separator refusals without secret output; generation fails closed | Mainnet decision |
+| F2 — KDF and encoding | Frozen for Testnet | Child seeds equal the independent standard-library reference for both profiles and slots 0, 1, 2, 3, 1024, 2047; contexts and slots separate; refusal before derivation | Mainnet decision |
+| F3 — range and slots | Frozen for Testnet: 2,048 slots | The measurements above; restored funds at slots 1024 and 2047 found and matched to the node | The Mainnet range. One new address per payment change and per receive uses 2,045 ordinary slots in about 205 days at ten a day, about 5.6 years at one a day; afterwards addresses are reused. 8,192 slots were not measured. |
 | F4 — restore and reuse | Partly evidenced | E2E on a real node: words-only recovery, refusal before the acknowledgement, two payments with change to slot 1, late funds, an older export | Reorg after a recovery, refusal of an immature reward after a recovery, UX review |
-| F5 — storage | Partly evidenced | Payload 4 round trips, export, import, rekey and in-place opening of a copy; versions 0–3 stay readable | A dedicated run of the actual older CLI against a file that holds a root |
+| F5 — storage | Frozen for Testnet | Payload 4 round trips, export, import, rekey and in-place opening of a copy; versions 0–3 stay readable. Every consumer takes the versions from `WalletStorage::format`. In the root E2E the actual older CLI (built from `2f46444e`, newest readable payload 3) refuses a root wallet and its backup without writing, and this CLI opens a wallet and a backup written by that older CLI with the same keys and funds | Mainnet decision |
 | F6 — operation limit | Open | Journal sizes measured to 2,048 records (about 48 MB) | The continuation at the limit (RQ-15), which a root does not solve |
 | F7 — Mainnet chain and suite | Open | None: this version covers ML-DSA-44 only | Mainnet Chain ID and ML-DSA-87, with their own descriptor and vectors |
 | F8 — platform and packaged tool | Partly evidenced | The wallet format report and the release bundle state the root version and slot count | Root recovery with the CLI installed from a verified release bundle |
 
-F1 and F2 can be decided now. F3 can be decided for Testnet separately from Mainnet, because the ML-DSA-87 descriptor sets its own range. A frozen range is permanent: a later version may add to it, never shrink it.
+The Mainnet range is decided separately, because the ML-DSA-87 descriptor sets its own. A frozen range is permanent: a later version may add to it, never shrink it.
 
 ## Not part of version 1
 
-No optional passphrase, other word counts or languages, secret splitting, xpub or public derivation, account tree, gap discovery, multiple roots or a second namespace. Suite 1 (ML-DSA-44) only: the Mainnet ML-DSA-87 suite will need its own reviewed descriptor and vectors. The final slot range, the recovery-slot policy (plan §2.3) and the storage format remain open until frozen.
+No optional passphrase, other word counts or languages, secret splitting, xpub or public derivation, account tree, gap discovery, multiple roots or a second namespace. Suite 1 (ML-DSA-44) only: the Mainnet ML-DSA-87 suite will need its own reviewed descriptor and vectors. The Mainnet slot range and the recovery-slot policy (plan §2.3) remain open.

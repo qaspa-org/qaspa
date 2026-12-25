@@ -8,7 +8,8 @@
 #
 # Needs: KASPAD_BIN, MINER_BIN (host builds), CLI_LINUX_BIN (linux/amd64 kaspa-cli), OBSERVER_PYTHON, Docker.
 # Optional: QASPA_OLD_CLI_BIN, QASPA_OLD_CLI_SOURCE, QASPA_OLD_CLI_SHA256 (an older linux/amd64 kaspa-cli whose newest
-# readable payload is 3): it must refuse a wallet that holds a root and a backup of it without writing anything (F5).
+# readable payload is 3): it must refuse a wallet that holds a root and a backup of it without writing anything, and
+# this CLI must open a wallet and a backup that the older one wrote, with every key and its funds (F5).
 set -euo pipefail
 unset PYTHONOPTIMIZE
 : "${KASPAD_BIN:?}" "${MINER_BIN:?}" "${CLI_LINUX_BIN:?}" "${OBSERVER_PYTHON:?}"
@@ -169,20 +170,24 @@ else
     file_sha() { sha256sum "$1" | cut -d' ' -f1; }
     live="$work/alice/.kaspa/alice.wallet"
     live_sha=$(file_sha "$live"); backup_sha=$(file_sha "$work/offline/alice-root.wallet")
-    # old_refuses <name> <home> <command>: the older CLI answers the command with its payload-version refusal
-    old_refuses() {
-        "$OBSERVER_PYTHON" - "$work/r2b.json" "$work/$1.json" "$3" <<'PY'
+    # old_session <name> <home> <scope> [<command> <expected regex>]...: one session of the older CLI
+    old_session() {
+        local name=$1 home=$2 scope=$3; shift 3
+        "$OBSERVER_PYTHON" - "$work/r2b.json" "$work/$name.json" "$@" <<'PY'
 import json, sys
-connect = json.load(open(sys.argv[1]))[:2]   # the same network and node as every other session
-json.dump(connect + [[sys.argv[3], r"expected\s+version\s+at\s+most\s+'3'\s+received\s+'4'"]], open(sys.argv[2], "w"))
+steps = json.load(open(sys.argv[1]))[:2]   # the same network and node as every other session
+rest = sys.argv[3:]
+json.dump(steps + [[rest[i], rest[i + 1]] for i in range(0, len(rest), 2)], open(sys.argv[2], "w"))
 PY
-        docker exec "$ctr" python3 /drv/reader_resources.py /work/cli/old-kaspa-cli "/work/$2" "$PW" "/work/$1.json" \
-            "/work/$1-resources.json" 2 "refusal of a root wallet; no downgrade support" "$QASPA_OLD_CLI_SOURCE" 0 \
-            >"$work/$1.out" 2>&1 || { cat "$work/$1.out"; fail "the older CLI did not refuse: $3"; }
-        echo "   session $1 ok"
+        docker exec "$ctr" python3 /drv/reader_resources.py /work/cli/old-kaspa-cli "/work/$home" "$PW" "/work/$name.json" \
+            "/work/$name-resources.json" 2 "$scope" "$QASPA_OLD_CLI_SOURCE" 0 \
+            >"$work/$name.out" 2>&1 || { cat "$work/$name.out"; fail "older CLI session $name"; }
+        echo "   session $name ok"
     }
-    old_refuses old1 alice "pq open alice"
-    old_refuses old2 oldreader "pq restore /work/offline/alice-root.wallet"
+    refusal="expected\s+version\s+at\s+most\s+'3'\s+received\s+'4'"
+    old_session old1 alice "refusal of a root wallet; no downgrade support" "pq open alice" "$refusal"
+    old_session old2 oldreader "refusal of a root wallet; no downgrade support" \
+        "pq restore /work/offline/alice-root.wallet" "$refusal"
     [ "$(file_sha "$live")" = "$live_sha" ] || fail "the older CLI changed the live root wallet"
     [ "$(file_sha "$work/offline/alice-root.wallet")" = "$backup_sha" ] || fail "the older CLI changed the backup"
     [ -z "$(find "$work/oldreader" -name '*.wallet' -print)" ] || fail "the refused restore left a wallet file"
@@ -190,5 +195,38 @@ PY
         "pq balance" "^balance total="
     balance_matches_node r9
     echo "== OLD_READER_ROOT_REFUSAL_PASS: source=$QASPA_OLD_CLI_SOURCE sha256=$QASPA_OLD_CLI_SHA256; live wallet and backup unchanged"
+
+    echo "== this CLI: opens a wallet and a backup that the older CLI wrote, with every key, and receives on them"
+    old_session old3 erin "writes a payload 3 wallet and its backup" \
+        "pq create erin" "created wallet" \
+        "pq keys generate 2 1 1" "batch 0 generated" \
+        "pq backup export /work/offline/erin-old.wallet" "sha256 [0-9a-f]{64}" \
+        "pq keys list" " Payout $ADDR "
+    old_backup_sha=$(file_sha "$work/offline/erin-old.wallet")
+    session r10 erin "$NODE_URL" "pq open erin" "opened erin" "pq keys list" "batch 0" \
+        "pq backup verify 0 /work/offline/erin-old.wallet" "restores exactly" \
+        "pq backup custody 0 $old_backup_sha test: disposable copy written by the older CLI" "batch 0 covered" \
+        "pq payout" "^($ADDR)"
+    OLD_PAYOUT=$(grab r10 "^($ADDR)")
+    mine "$OLD_PAYOUT" 6
+    [ "$(observe utxos "$OLD_PAYOUT")" != "{}" ] || fail "no reward reached the key made by the older CLI"
+    session r11 erin "$NODE_URL" "pq open erin" "opened erin" "pq keys list" "batch 0" "pq balance" "^balance total="
+    balance_matches_node r11
+    session r12 frank "$NODE_URL" "pq restore /work/offline/erin-old.wallet" "restored" "pq keys list" "batch 0" \
+        "pq balance" "^balance total="
+    balance_matches_node r12
+    "$OBSERVER_PYTHON" - "$ADDR" "$OLD_PAYOUT" "$work"/{old3,r10,r11,r12}.out <<'PY' || fail "keys or funds written by the older CLI differ"
+import json, re, sys
+pattern, payout, paths = sys.argv[1], sys.argv[2], sys.argv[3:]
+outs = ["\n".join(json.loads(l)["output"] for l in open(p) if l.startswith("{")) for p in paths]
+keys = [set(re.findall(r"^\s*batch (\d+) (\w+) (" + pattern + ") ", out, re.M)) for out in outs]
+assert sorted(role for _, role, _ in keys[0]) == ["Change", "Payout", "Receive", "Receive"], keys[0]
+assert all(k == keys[0] for k in keys), keys
+assert ("0", "Payout", payout) in keys[0], payout
+totals = [re.search(r"^balance total=(\d+)", out, re.M)[1] for out in outs[2:]]
+assert totals[0] == totals[1] != "0", totals
+PY
+    [ "$(file_sha "$work/offline/erin-old.wallet")" = "$old_backup_sha" ] || fail "this CLI changed the older backup"
+    echo "== OLD_WALLET_READ_PASS: source=$QASPA_OLD_CLI_SOURCE; same 4 keys, funded payout, backup restored with the same balance"
 fi
 echo "== PQ_ROOT_WALLET_PASS: root created and confirmed, rewards to its payout, words-only recovery over 2048 slots with the node's balance, late funds at slots 1024/2047, a pre-funding export restored with the same balance, send-all and send refused before the reuse acknowledgement, payments $P1_ID and $P2_ID with change to recovery slot 1 accepted"
