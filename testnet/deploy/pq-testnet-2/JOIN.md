@@ -87,10 +87,12 @@ connect ws://127.0.0.1:17210
 pq open me
 pq balance
 pq send <qaspa-test2 address> 100000000 1000000
-pq status
+pq status <operation>
 ```
 
-The last number is the highest fee you accept. If a payment is interrupted, use `pq status` and `pq resume <operation>`; do not send it again.
+The last number is the highest fee you accept. `pq send` prints the operation id. `pq status <operation>` asks the node: `accepted` means the payment is in the chain. Without the id, `pq status` lists saved payments and does not ask the node.
+
+If a payment is interrupted, use `pq status` and `pq resume <operation>`; do not send it again.
 
 ## Stop, update, reset
 
