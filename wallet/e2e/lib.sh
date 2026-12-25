@@ -96,3 +96,31 @@ print(f"   wallet = node: {len(wallet)} outputs, {sum(wallet.values())} sompi ov
 PY
 }
 
+# maturity_matches_rule <session> <maturity daa>: the session ran `pq balance` over coinbase rewards only (miner
+# stopped); exactly the rewards inside the maturity window are flagged and left out of spendable. Prints spendable + 1
+maturity_matches_rule() {
+    "$OBSERVER_PYTHON" - "$work/$1.out" "$(observe dag)" "$2" <<'PY'
+import json, re, sys
+out = "\n".join(json.loads(l)["output"] for l in open(sys.argv[1]))
+virtual = json.loads(sys.argv[2])["virtual_daa"]
+utxos = re.findall(r"^utxo \w+:\d+ (\d+) \S+ daa=(\d+) ?(\S*)", out, re.M)
+immature = [u for u in utxos if "immature" in u[2]]
+assert immature, "expected rewards still inside the maturity window"
+for amount, daa, flags in utxos:  # every output here is a coinbase reward
+    assert ("immature" in flags) == (int(daa) + int(sys.argv[3]) > virtual), (amount, daa, flags, virtual)
+total, spendable = map(int, re.search(r"^balance total=(\d+) spendable=(\d+)", out, re.M).groups())
+assert spendable == sum(int(a) for a, _, f in utxos if "immature" not in f) and spendable < total
+print(spendable + 1)
+PY
+}
+
+# A second node B for reorgs. The caller sets RPC_PORT, B_RPC, B_BORSH and the array pids.
+start_b() { # p2p port, extra kaspad args
+    "$KASPAD_BIN" "$WALLET_NODE_FLAG" --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
+        --appdir="$work/nodeB" --rpclisten=127.0.0.1:$B_RPC --rpclisten-borsh=127.0.0.1:$B_BORSH \
+        --listen=127.0.0.1:$1 "${@:2}" >>"$work/nodeB.log" 2>&1 &
+    b=$!; pids+=($b)
+}
+stop_b() { kill "$b"; wait "$b" 2>/dev/null || true; }
+sink() { "$OBSERVER_PYTHON" "$here/observe.py" "127.0.0.1:$1" dag | "$OBSERVER_PYTHON" -c 'import json,sys; d=json.load(sys.stdin); print(d["blocks"], *d["tips"])'; }
+same_dag() { local a b_; a=$(sink $RPC_PORT 2>/dev/null) b_=$(sink $B_RPC 2>/dev/null); [ -n "$a" ] && [ "$a" = "$b_" ]; }

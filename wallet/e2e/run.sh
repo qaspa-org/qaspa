@@ -286,19 +286,7 @@ fi
 balance_matches_node a3
 
 echo "== maturity: coinbase outputs inside the maturity window ($MATURITY_DAA DAA) are not spendable"
-"$OBSERVER_PYTHON" - "$work/a3.out" "$(observe dag)" "$MATURITY_DAA" <<'PY' >"$work/over" || fail "wallet maturity differs from the consensus rule"
-import json, re, sys
-out = "\n".join(json.loads(l)["output"] for l in open(sys.argv[1]))
-virtual = json.loads(sys.argv[2])["virtual_daa"]
-utxos = re.findall(r"^utxo \w+:\d+ (\d+) \S+ daa=(\d+) ?(\S*)", out, re.M)
-immature = [u for u in utxos if "immature" in u[2]]
-assert immature, "expected rewards still inside the maturity window"
-for amount, daa, flags in utxos:  # every output here is a coinbase reward
-    assert ("immature" in flags) == (int(daa) + int(sys.argv[3]) > virtual), (amount, daa, flags, virtual)
-total, spendable = map(int, re.search(r"^balance total=(\d+) spendable=(\d+)", out, re.M).groups())
-assert spendable == sum(int(a) for a, _, f in utxos if "immature" not in f) and spendable < total
-print(spendable + 1)
-PY
+maturity_matches_rule a3 "$MATURITY_DAA" >"$work/over" || fail "wallet maturity differs from the consensus rule"
 session a3c alice "$NODE_URL" "pq open alice" "opened alice" "pq send $BOB $(cat "$work/over") 1000000" "Insufficient funds"
 session a3d alice "$NODE_URL" "pq open alice" "opened alice" "pq status" "opened|operation|\\$"
 grep -q 'operation ' "$work/a3d.out" && fail "a refused send left an operation behind"
@@ -667,15 +655,6 @@ balance_matches_node w2
 
 echo "== reorg: node B forks from A before a wallet payment, mines a heavier branch alone, then reconnects"
 B_RPC=$((RPC_PORT + 10)); B_BORSH=$((BORSH_PORT + 10)); B_P2P=$((P2P_PORT + 10)); B_P2P_ALONE=$((P2P_PORT + 12))
-start_b() { # p2p port, extra kaspad args
-    "$KASPAD_BIN" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
-        --appdir="$work/nodeB" --rpclisten=127.0.0.1:$B_RPC --rpclisten-borsh=127.0.0.1:$B_BORSH \
-        --listen=127.0.0.1:$1 "${@:2}" >>"$work/nodeB.log" 2>&1 &
-    b=$!; pids+=($b)
-}
-stop_b() { kill "$b"; wait "$b" 2>/dev/null || true; }
-sink() { "$OBSERVER_PYTHON" "$here/observe.py" "127.0.0.1:$1" dag | "$OBSERVER_PYTHON" -c 'import json,sys; d=json.load(sys.stdin); print(d["blocks"], *d["tips"])'; }
-same_dag() { local a b_; a=$(sink $RPC_PORT 2>/dev/null) b_=$(sink $B_RPC 2>/dev/null); [ -n "$a" ] && [ "$a" = "$b_" ]; }
 start_b $B_P2P --connect=127.0.0.1:$P2P_PORT
 for _ in $(seq 120); do same_dag && break; sleep 1; done
 same_dag || fail "node B did not sync"
