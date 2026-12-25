@@ -189,10 +189,11 @@ async fn a_loaded_selected_master_is_replaced_by_the_rotated_one() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_master_that_is_not_loaded_stays_unloaded() {
     let f = populate(create_wallet(Wallet::resident_store().unwrap()).await).await;
-    // `Wallet::deactivate_accounts` locks the wallet guard its caller already holds and never returns (inherited, out
-    // of scope here), so the master is stopped directly.
-    f.wallet.active_accounts().get(&f.master_id).expect("master is loaded").stop().await.expect("stop");
-    assert!(f.wallet.active_accounts().get(&f.master_id).is_none(), "stop removes the master from the active map");
+    tokio::time::timeout(std::time::Duration::from_secs(30), f.wallet.clone().accounts_deactivate(Some(vec![f.master_id])))
+        .await
+        .expect("deactivation returns instead of waiting on the wallet guard (#113)")
+        .expect("deactivate");
+    assert!(f.wallet.active_accounts().get(&f.master_id).is_none(), "deactivation removes the master from the active map");
 
     let new_seed = master_seed(1);
     f.wallet.rotate_master_account(&secret(), &f.master_id, None, Some(new_seed.clone())).await.expect("rotate");

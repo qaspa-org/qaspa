@@ -6,9 +6,10 @@ contract with real nodes, real PoW, matured rewards and ordinary PQ payments. It
 faucet: coins come from mining to your own covered address. They have no value.
 
 This file covers the Services/Wallet side. The node and miner lifecycle (three `kaspad` processes, the software
-miner, their data directories, H3 evidence) belongs to the C/N launcher supplied by the owner. `pilot_harness.sh` is
-only the CI test harness that stands in for that launcher. Its node arguments are the bundle's documented ones from
-`ops.sh`. It is not the supported node lifecycle.
+miner, their data directories, H3 evidence) belongs to the existing `testnet/pilot/pilot.py` C/N launcher.
+`pilot_harness.sh` is a CI adapter that delegates to that launcher, using the verified external node binaries. The
+node lifecycle and arguments stay owned by [the existing pilot launcher](../../testnet/pilot/README.md).
+The adapter itself is not an operator entry point.
 
 Nodes and miners never run from the Services bundle. They run verified copies of the node binaries in their own
 versioned directory, `$QASPA_HOME/node-bin/<commit>`, which the C/N launcher's `binary_dir` names (§3, node
@@ -19,7 +20,7 @@ separate, controlled procedure of the C/N launcher.
 |---|---|
 | `pilot.env.example` | The one pilot configuration: instance name, node endpoints, log directory, harness pacing |
 | `pilot.sh` | Services launcher: `configure`, `start`, `stop`, `status`, `logs`, `reset` |
-| `pilot_harness.sh` | CI only: 3 nodes and 1 paced miner (to be replaced by the C/N launcher) |
+| `pilot_harness.sh` | CI adapter to the actual C/N launcher: 3 nodes, 2 paced miners, retained external binaries |
 | `pilot_rehearse.sh`, `pilot_wallet.py` | CI rehearsal (job `pilot-rehearsal` in `services-release-bundle.yml`) |
 
 ## 1. What stays where
@@ -69,11 +70,18 @@ $P start      # PostgreSQL -> nodes identity-checked (preflight) -> migrate -> i
               # /ready -> Socket.IO -> Explorer; already running services are left alone
 $P status     # processes, the 3 nodes, /ready checks + coverage, cursor vs node-1 sink, socket.io handshake, Explorer
 $P logs       # the tail of every log; `$P logs indexer 500` for one
+$P doctor     # one verdict with the next action of every check (read-only; --json for the qaspa.doctor.v1 document)
 $P stop       # Explorer, Socket.IO, API, indexer; the nodes keep running
 ```
 
 `status` exits 0 only with `STATUS=OK`: every service runs, `/ready` is `ready`, Socket.IO answers a handshake and
-the Explorer serves.
+the Explorer serves. `status`, `logs` and `doctor` create nothing in `$QASPA_HOME`.
+
+`doctor` judges the same report as `status` and is never better: `STATUS=DEGRADED` is never `ok`. Exit 0 ok, 10 warn,
+11 fail, 12 incomplete (something could not be observed). It runs as the owner of `$QASPA_HOME` (it refuses root) and
+reads no credentials, so the database's own volume is not checked (`services.db_disk` is `not_applicable`). The
+pilot's miners are checked only when `PILOT_LAUNCHER` and `PILOT_LAUNCHER_HOME` in `pilot.env` name the C/N
+launcher's `pilot.py` and its home on this host.
 
 While the miner runs, the cursor trails node 1's sink by a few chain blocks. `/ready` stays `ready` within the lag
 bound (`READY_MAX_DAA_LAG`, 600 DAA by default).
@@ -81,8 +89,10 @@ bound (`READY_MAX_DAA_LAG`, 600 DAA by default).
 The indexer uses only a synced node. A node is synced while its newest block is less than about 10 minutes old.
 Keep the paced miner running. After a longer pause, or on a fresh chain that has only Genesis, `$P start` waits
 for the indexer ("No usable kaspad ... lagging" in `logs indexer`) until mining resumes, then fails with a hint.
-If the indexer process exits during start (database, schema or node identity), `$P start` fails at once and prints
-the process state and the indexer log of that start.
+`$P start` treats the indexer as started once `logs indexer` shows
+`Indexer writer ready: chain identity verified, indexing started.` (after its Genesis or stored-chain check); a
+graceful stop ends with `Indexer writer stopped cleanly.`. If the indexer process exits during start (database,
+schema or node identity), `$P start` fails at once and prints the process state and the indexer log of that start.
 
 - **Crash of a service:** run `$P start`. It starts only the services that are missing; the indexer resumes from
   its stored cursor.
@@ -174,6 +184,14 @@ processes are untouched, but Services stop has already run and `bundle.next` rem
 Inspect status, remove the staged candidate after inspection (not the installed bundle), and restart the old
 Services through `$P start` if needed before retrying with the maintenance window in place.
 
+**Which release is installed.** The install step (RUNBOOK.md §2) and this update write `$QASPA_HOME/bundle.installed`
+(seal, commit, time) for the bundle they installed, and an update or rollback moves each record together with its
+bundle directory (`bundle.prev-<time>.installed`, `bundle.failed-<time>.installed`). `verify_installed` (ops.sh)
+checks the installed bundle in place against that record with the same checks as `verify_bundle`; for an installation
+from before this record, give the release with `INSTALLED_SEAL=<seal> INSTALLED_COMMIT=<commit> verify_installed`.
+The commands here pass the database URL to `psql` and `pg_dump` through `pg` (ops.sh, `pgconn.py`): the connection
+goes into libpq's environment variables, never into argv, so the password does not show in `/proc/<pid>/cmdline`.
+
 <!-- step: update -->
 ```bash
 ( set -euo pipefail
@@ -187,7 +205,9 @@ schema=$(python3.11 -c 'import json, sys; a, b = (json.load(open(f"{d}/release-m
 assert a == b, f"not compatible: db_schema {a} -> {b}; only the same schema is supported (new instance, PILOT.md §4)"
 print(b)' "$QASPA_HOME/bundle" "$QASPA_HOME/bundle.next")
 load_services_env
-live=$(PGCONNECT_TIMEOUT=5 psql "$DATABASE_URL" -X -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied') \
+# the verified candidate's pgconn.py: the connection goes to psql in libpq's environment, not in argv
+live=$(PGCONNECT_TIMEOUT=5 python3.11 -I -B "$QASPA_HOME/bundle.next/services/release-bundle/pgconn.py" exec -- \
+    psql -X -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied') \
     || { echo "update refused: cannot read the schema of the service database; nothing stopped" >&2; exit 1; }
 [ "$live" = "$schema" ] || {
     echo "update refused: the service database has schema ${live:-none}, the bundles have $schema; nothing stopped" >&2
@@ -205,12 +225,25 @@ if ! runbook_step backup; then   # RUNBOOK.md §6 `backup` of the installed bund
     echo "update refused: the backup failed; Services stopped, installed bundle unchanged; pilot.sh start restarts them" >&2
     exit 1
 fi
+pg_restore --list "$BACKUPS/latest.dump" >/dev/null
+test "$(wc -l <"$BACKUPS/latest-identity.txt")" = 4
+load_services_env
+python3.11 -I -B "$QASPA_HOME/bundle.next/services/release-bundle/pgconn.py" exec -- \
+    psql -X -v ON_ERROR_STOP=1 -tAc "SELECT key || '=' || value FROM vars WHERE key IN
+    ('network_name', 'history_start_hash', 'history_from_genesis', 'vspc_last_start_hash') AND value IS NOT NULL" \
+    | LC_ALL=C sort | diff - "$BACKUPS/latest-identity.txt"
 if ! require_bundle_unused; then
     echo "late update refusal: Services stop already ran; installed bundle unchanged; inspect status and bundle.next" >&2
     exit 1
 fi
-mv "$QASPA_HOME/bundle" "$QASPA_HOME/bundle.prev-$(date -u +%Y%m%dT%H%M%SZ)"
+prev=$QASPA_HOME/bundle.prev-$(date -u +%Y%m%dT%H%M%SZ)
+mv "$QASPA_HOME/bundle" "$prev"
 mv "$QASPA_HOME/bundle.next" "$QASPA_HOME/bundle"
+# bundle.installed goes with its bundle; the new bundle's helpers record the new release
+[ ! -e "$QASPA_HOME/bundle.installed" ] || mv "$QASPA_HOME/bundle.installed" "$prev.installed"
+. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+record_installed "$NEW_SEAL" "$NEW_COMMIT"
+# Candidate placed; dependency changes and Services restart have not begun.
 "$QASPA_HOME/venv-indexer/bin/pip" install --quiet --no-cache-dir -r "$B/services/indexer/requirements.txt"
 "$QASPA_HOME/venv-socket/bin/pip" install --quiet --no-cache-dir --require-hashes -r "$B/services/socket/requirements.txt"
 rm -rf "$QASPA_HOME/explorer" && cp -R "$B/services/explorer" "$QASPA_HOME/explorer" && chmod -R u+w "$QASPA_HOME/explorer"
@@ -225,6 +258,15 @@ bash "$B/services/release-bundle/pilot.sh" start || {   # migrates, resumes from
 Nodes, miners and wallets are not affected. The new bundle's node binaries are rolled out only through the node
 binary update above.
 
+**Interruption at candidate placement.** If execution stopped immediately after the two renames, before any
+dependency installation, Explorer replacement or migration, keep Services stopped and retain the interrupted
+candidate separately. Move the retained `bundle.prev-...` back to `bundle`. RUNBOOK §7 restores the verified
+pre-update dump into a **new** database; compare its identity with `backups/latest-identity.txt`. Retain the
+original database and `services.env`, adopt `services.restore.env` as described in §8, and start the retained
+Services through `$P start`. Confirm the retained cursor and balances before retrying the ordinary update.
+This narrow recovery uses the unchanged A dependencies and Explorer. If dependency installation or a migration
+has started, inspect that actual boundary and use a compatible retained runtime/data backup; blindly renaming
+the bundle is not an arbitrary-version rollback procedure. Nodes, miners and wallet homes remain untouched.
 **If the update fails after the swap** (a `pip`/`npm` install or `pilot.sh start` fails), the candidate bundle is
 installed and the service database keeps the same schema, so the previous bundle can open it again. The Services are
 not necessarily stopped: `pilot.sh start` launches the indexer, then the API, Socket.IO and the Explorer one by one
@@ -263,7 +305,7 @@ done
 schema=$(python3.11 -c 'import json, sys; print(json.load(open(sys.argv[1]))["db_schema"]["version"])' \
     "$prev/release-manifest.json")
 load_services_env
-live=$(PGCONNECT_TIMEOUT=5 psql "$DATABASE_URL" -X -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied') \
+live=$(PGCONNECT_TIMEOUT=5 pg psql -X -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied') \
     || { echo "rollback refused: cannot read the schema of the service database; installed bundle unchanged" >&2; exit 1; }
 [ "$live" = "$schema" ] || {
     echo "rollback refused: the service database has schema ${live:-none}, $prev has $schema; installed bundle" \
@@ -271,8 +313,12 @@ live=$(PGCONNECT_TIMEOUT=5 psql "$DATABASE_URL" -X -tAc 'SELECT max(version_id) 
     exit 1
 }
 require_bundle_unused
-mv "$QASPA_HOME/bundle" "$QASPA_HOME/bundle.failed-$(date -u +%Y%m%dT%H%M%SZ)"
+failed=$QASPA_HOME/bundle.failed-$(date -u +%Y%m%dT%H%M%SZ)
+mv "$QASPA_HOME/bundle" "$failed"
 mv "$prev" "$QASPA_HOME/bundle"
+# bundle.installed goes with its bundle: the failed candidate's aside, the previous one's back (if it had one)
+[ ! -e "$QASPA_HOME/bundle.installed" ] || mv "$QASPA_HOME/bundle.installed" "$failed.installed"
+[ ! -e "$prev.installed" ] || mv "$prev.installed" "$QASPA_HOME/bundle.installed"
 "$QASPA_HOME/venv-indexer/bin/pip" install --quiet --no-cache-dir -r "$B/services/indexer/requirements.txt"
 "$QASPA_HOME/venv-socket/bin/pip" install --quiet --no-cache-dir --require-hashes -r "$B/services/socket/requirements.txt"
 rm -rf "$QASPA_HOME/explorer" && cp -R "$B/services/explorer" "$QASPA_HOME/explorer" && chmod -R u+w "$QASPA_HOME/explorer"
@@ -285,6 +331,149 @@ If the service database itself is in doubt, restore the dump this update wrote (
 isolated database (RUNBOOK.md §7) and make it the live one (RUNBOOK.md §8). Never restore over the live database and
 never run an older bundle against a newer schema: a schema downgrade is unsupported (RUNBOOK.md §15).
 
+**Upgrade across a schema change: the check.** A candidate with a newer `db_schema.version` cannot use the update
+above. It needs the upgrade (docs/product/execution/SERVICES_UPGRADE_TECH_PLAN.md) in three steps: `check`, `prepare`,
+`apply`; then `rollback` or `cleanup` (below). The
+first step, `upgrade.py check`, judges every condition the upgrade checks before it stops anything (plan §4.1 S0),
+and it changes nothing. Run it ahead of a maintenance window, as the services user. It verifies the candidate with the
+installed bundle's `verify_bundle` and runs the candidate's own `upgrade.py` from that verified extraction, then
+removes the extraction. Each line is `OK`, `WARN` or `FAIL`, followed by `UPGRADE_CHECK=OK` or `UPGRADE_CHECK=FAIL`.
+
+- `installed`: the installed bundle is exactly its release, by `bundle.installed`. For an installation from before
+  that record, set `INSTALLED_SEAL` and `INSTALLED_COMMIT` of the installed release.
+- `identity`, `schema`: the same chain, and plan rule 3.1. The installed bundle's schema is the live one, the applied
+  migrations are the bundle's, the live schema is within the candidate's `supported_from`, and no applied migration
+  differs.
+- `connection`: `DATABASE_URL` names a server on this host and sets no `sslpassword`, `options` or `application_name`.
+- `role`, `service_db`, `db_properties`: the services role has `CREATEDB` and owns the database, it can connect to the
+  `postgres` database of the same cluster (`pg_hba.conf`), and the owner can restore every database setting. A
+  failure names the command a superuser runs. The rights are granted on the host by its owner.
+- `names`, `wal`, `space`: `<database>__failed_<op>` fits in 63 bytes and no `__prev_` copy of an earlier operation
+  is left. WAL is neither archived nor held by an inactive slot. Every file system keeps `max(5 GB, 15 %)` free after
+  the copy, the rebuilt relations, their WAL and the dump. The check needs `UPGRADE_PG_DATA_FS` and
+  `UPGRADE_PG_WAL_FS` in `pilot.env`.
+- `readers`: every external reader of the database is declared in `$QASPA_HOME/upgrade.readers` with the schema range
+  of the binary that will run after the upgrade, for example
+  `{"readers": [{"name": "production api", "stop": "systemctl stop api", "schema": [3, 6]}]}`. Use `{"readers": []}`
+  if there is none. `"unknown"` fails.
+- `sessions` (`WARN` only here): the foreign sessions now open on the database. The upgrade itself will refuse while
+  any remains, so stop those readers first.
+- `marker`, `pg_tools`, `rename_exchange`: no unfinished upgrade operation, `pg_dump`/`pg_restore` of the server's
+  major version, and a `$QASPA_HOME` file system that exchanges two directories in one `renameat2` call.
+
+<!-- step: upgrade-check -->
+```bash
+( set -euo pipefail
+. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+mkdir -p "$QASPA_HOME/upgrades"
+check=$QASPA_HOME/upgrades/check-$(date -u +%Y%m%dT%H%M%SZ)
+trap 'chmod -R u+w "$check" 2>/dev/null; rm -rf "$check"' EXIT
+verify_bundle "$NEW_BUNDLE_TAR" "$check" "$NEW_SEAL" "$NEW_COMMIT"
+python3.11 -I -B "$check/services/release-bundle/upgrade.py" check --home "$QASPA_HOME" --candidate "$check" )
+```
+
+**Upgrade: prepare (S0) and recover.** `upgrade.py prepare` runs the same checks, but a foreign session on the
+database now refuses too. It then writes the operation; the Services keep running throughout. The operation id is
+`YYYYmmddTHHMMSSZ-<8 hex>`. It writes:
+- `upgrades/<op>/state.json`, the journal: each step as intent and done, the processes it started;
+- `upgrades/<op>/tool/`, the files recovery needs, checked against the candidate's seal list;
+- the hot dump `backups/qaspa-<instance>-pre-upgrade-<op>.dump`. Its chain and history identity rows are compared
+  to the live database; the cursor is not, since the indexer moves it on after the snapshot. The journal records the
+  snapshot's cursor and the dump's SHA-256;
+- the wheels of both venvs, the only network step;
+- `explorer.next`, prepared with `npm ci`.
+
+It ends in `PREPARED`. Until the operation is finished or recovered, `pilot.sh configure/start/stop/reset` and
+preflight refuse and print the command that closes it. `recover` of a `PREPARED` operation gives `ABORTED`: it removes
+`bundle.next`, `explorer.next` and the wheels and keeps the dump and the journal. `prepare`, `apply`, `recover`,
+`rollback` and `cleanup` take `upgrades/.lock` before reading the journal; while one runs, another refuses and changes
+nothing. Exit codes of `prepare`:
+- `1`: refused before anything was written; the step then removes `bundle.next`;
+- `3`: failed with an open operation; run the printed `recover`.
+
+<!-- step: upgrade-prepare -->
+```bash
+( set -euo pipefail
+. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+verify_bundle "$NEW_BUNDLE_TAR" "$QASPA_HOME/bundle.next" "$NEW_SEAL" "$NEW_COMMIT"
+rc=0
+python3.11 -I -B "$QASPA_HOME/bundle.next/services/release-bundle/upgrade.py" prepare --home "$QASPA_HOME" \
+    --candidate "$QASPA_HOME/bundle.next" || rc=$?
+if [ "$rc" = 1 ]; then chmod -R u+w "$QASPA_HOME/bundle.next"; rm -rf "$QASPA_HOME/bundle.next"; fi
+exit "$rc" )
+```
+
+**Upgrade: apply.** Stop the external readers declared in `upgrade.readers` first. `upgrade.py apply <op>` then runs
+S1 to S7 of plan §4.1, journaling each step. Nodes and miners keep running.
+- S1: a lock holder takes `pilot.lock`, so no `pilot.sh` of any version can start, stop or reset the instance; the
+  Services stop; no other session may remain on the database.
+- S2: fingerprint, properties, identity and cursor of the database.
+- S3: a closed, marked copy `<database>__prev_<op>`.
+- S4: the candidate's `api migrate` on the live database, holding the writer lock, with `lock_timeout` 10 s and
+  `statement_timeout` from the migration's measurement. Then the applied migrations and the fingerprint are checked.
+- S5: bundle, Explorer and venvs exchanged (`*.prev-<op>` kept), and `bundle.installed`.
+- S6, S7: the candidate's `pilot.sh start`, its status, the same identity and a cursor at or past S2's. Then `DONE`.
+
+Any failure before `DONE` returns by itself to the previous release (`recover`), and so does running `recover` after a
+crash or a reboot. `recover` restores the copy as the live database with its recorded properties, keeping the
+migrated one as `__failed_<op>`, switches the files back and starts the previous release. The result is `RESTORED`,
+`RESTORED_STOPPED` (database and files restored, start not ready; see `upgrades/<op>/RECOVERY.txt`) or
+`RESTORE_INCOMPLETE` (something would not stop; the lock stays; run `recover` again). Once the migration has begun,
+`recover` first checks that the nodes still hold the history after the copy's cursor. If they do not, it refuses
+before renaming anything: only the forward path remains (plan §4.3). After `DONE`, start the external readers with
+binaries that support the new schema.
+
+<!-- step: upgrade-apply -->
+```bash
+python3.11 -I -B "$QASPA_HOME/upgrades/$UPGRADE_OP/tool/upgrade.py" apply --home "$QASPA_HOME" "$UPGRADE_OP"
+```
+
+<!-- step: upgrade-recover -->
+```bash
+python3.11 -I -B "$QASPA_HOME/upgrades/$UPGRADE_OP/tool/upgrade.py" recover --home "$QASPA_HOME" "$UPGRADE_OP"
+```
+
+**Upgrade: rollback after DONE and cleanup.** `DONE` prints until when the rollback is possible (plan §4.3): the
+earliest of 24 hours, the nodes pruning the history after the copy's cursor, and the previous indexer's catch-up
+passing `PILOT_CATCHUP_SECONDS`. Inside that window `upgrade.py rollback <op>` takes the operation back. Stop the
+external readers first; they must return to binaries for the previous schema.
+- Before changing anything, it checks the window: `__prev_<op>` closed and marked, `bundle.prev-<op>`,
+  `explorer.prev-<op>` and `venv-*.prev-<op>` in place, the nodes' pruning point and the catch-up time.
+- The catch-up time is estimated from the candidate's own catch-up in S6. If the estimate exceeds the limit (or was not
+  measured), it refuses and asks for `--catchup-seconds <s>`, which the previous `pilot.sh start` then uses. The API
+  starts only after the catch-up, so the downtime grows with it. With `PILOT_CATCHUP_SECONDS` set in `pilot.env`,
+  change it there instead.
+- Then the same steps as `recover`, with the same results (`RESTORED`, `RESTORED_STOPPED`, `RESTORE_INCOMPLETE`). The
+  migrated database stays as `__failed_<op>`, with everything the candidate's indexer wrote since S6. The previous
+  indexer derives those blocks again from the nodes; until it catches up, the API and the Explorer show the S2 state.
+- If it is cut short, `recover <op>` finishes it, or leaves the operation `DONE` if the window closed before anything
+  stopped.
+- Outside the window it refuses: only the forward path remains (a fixed candidate through `upgrade` again).
+
+`upgrade.py cleanup <op>` removes what a finished operation keeps.
+- After `DONE`: `__prev_<op>` and the previous release's `*.prev-<op>` files. This happens only once the window has
+  ended, or earlier with `--no-rollback`, which ends the rollback for good.
+- After a return: `__failed_<op>` and the candidate's `*.failed-<op>` files.
+- Always the wheels; the pre-upgrade dump only after 30 days.
+- A database is dropped only under its exact name, with this operation's mark and the expected oid (plan §4.11), never
+  with `FORCE`.
+- The next `upgrade.py check` refuses while a `__prev_` copy is left.
+- `pilot.sh status` names every operation that still keeps something: the end of a `DONE` operation's window (a
+  warning once it has passed), the `__failed_` database of a returned one, an unfinished one.
+- `rollback` and `cleanup` exclude each other through `pilot.lock`, as does any `pilot.sh`. Each takes it before
+  reading the journal. `cleanup` refuses while it is held, including by the holder of a rollback cut short;
+  `recover` first.
+
+<!-- step: upgrade-rollback -->
+```bash
+python3.11 -I -B "$QASPA_HOME/upgrades/$UPGRADE_OP/tool/upgrade.py" rollback --home "$QASPA_HOME" "$UPGRADE_OP"
+```
+
+<!-- step: upgrade-cleanup -->
+```bash
+python3.11 -I -B "$QASPA_HOME/upgrades/$UPGRADE_OP/tool/upgrade.py" cleanup --home "$QASPA_HOME" "$UPGRADE_OP"
+```
+
 ## 4. Reset
 
 `configure`, `start`, `stop` and `reset` of one instance hold one lifecycle lock (`$QASPA_HOME/pilot.lock`, `flock`).
@@ -294,20 +483,24 @@ A second such command on the same instance is refused while one runs, and change
 - It refuses unless the argument and a typed confirmation both equal `PILOT_INSTANCE`, and while any service runs.
 - The per-home lock and pid checks cover only this installation, so it also checks the database itself. Before the
   prompt it shows the database it would empty (name, oid, server address and port) and refuses while an indexer of
-  any installation holds that database's writer lock, or while another session is connected to it at that moment
-  (for example another installation's API configured with the same database; a sample, see below).
+  any installation holds that database's writer lock, a supported API migration holds its Goose lock, or any other
+  session uses that database (for example another installation's API configured with the same database).
 - It first copies logs, pid files, `services.env`/`pilot.env`, the node DAG states, `vars` and the schema version into
   `$QASPA_HOME/reset-<instance>-<time>/`.
-- It then writes a `pg_dump` into `backups/` and checks that the dump is readable.
-- Only then, after checking again that every service is stopped, does it drop and recreate the `public` schema of
-  that database, in one transaction. That transaction first checks again that it is the confirmed database, that no
-  other session is connected at that moment, and takes the indexer writer lock, which it holds until the DDL commits. If any check or
-  the DDL fails, nothing is dropped and the dump is kept. That removes every
-  index row and the cursor. The session check is a sample taken inside that transaction, not an admission lock:
-  only indexers are excluded until the commit (writer lock). A client that connects after the sample, such as the
-  API of another installation wrongly configured with this database, is not refused; it waits for the DDL and then
-  sees the empty schema. Keep the service database private to this instance (RUNBOOK §0); the dump stays. The lifecycle lock is held from before the confirmation to the end. (PostgreSQL 15 or newer, database owned by the service role, RUNBOOK §0.)
-- Run `$P start` afterwards. It migrates and re-indexes from Genesis.
+- After checking again that every service is stopped, one database transaction verifies the confirmed target
+  and exclusivity, holds both the indexer writer and Goose migration locks, writes a `pg_dump` into `backups/`
+  and checks that the dump is readable. It rechecks exclusivity before dropping and recreating `public`.
+  The locks remain held through commit or rollback. A confirmed SQL failure rolls back the transaction; any
+  dump is retained. A connection/client failure can lose the COMMIT response after the reset completed: the
+  launcher reports an unconfirmed outcome, preserves diagnostics in `RESET_UNCONFIRMED.txt`, and leaves Services
+  stopped. Do not retry reset, restore, or start Services until you have verified the confirmed database target,
+  schema and data; preserve the dump and diagnostics. A successful reset removes every index row and the cursor.
+  The per-home lifecycle lock
+  is held from before confirmation to the end. (PostgreSQL 15 or newer, database owned by the service role, RUNBOOK §0.)
+- Before reset, the operator must stop other installations and exclude legacy migration binaries, direct SQL
+  writers and third-party maintenance for the entire window; they need not honor these advisory locks.
+- After `RESET=DONE`, run `$P start`. It migrates and re-indexes from Genesis. An unconfirmed outcome requires
+  operator inspection first; a retained dump alone does not prove the reset rolled back.
 
 Use it for a corrupt or abandoned index. It is not needed after an ordinary stop or crash.
 
@@ -361,10 +554,12 @@ $ pq payout                             # your covered payout address (only afte
 Keep the backup file outside `$QASPA_HOME`, and keep a copy off the server. Each new key batch (`pq keys generate`)
 needs its own export, verify and custody before its keys are used.
 
-**Get coins by mining to your own covered address.** Until the C/N launcher provides miner control, the operator
-switches the one pilot miner to your payout address. In the harness these commands are
-`pilot_harness.sh miner-stop; pilot_harness.sh miner-start <your payout>`. The pacing comes from `pilot.env`
-(`PILOT_MINER_THREADS`, `PILOT_MINER_TARGET_BPS`).
+**Get coins by mining to your own covered address.** Use the actual C/N launcher `testnet/pilot/pilot.py`:
+put the two distinct, backed-up payout addresses in its existing `payout_addresses` configuration, run
+`pilot.py --home <node-home> miner stop`, then `pilot.py --home <node-home> miner start --count 2`.
+The launcher's `target_bps` is the aggregate pacing target and `mining_threads` is the total thread budget.
+`pilot_harness.sh` is CI glue, not an operator command. For its disposable rehearsal it translates the explicitly
+recorded `PILOT_MINER_THREADS` and `PILOT_MINER_TARGET_BPS` values into that same configuration.
 
 Coinbase outputs mature after 10 DAA score on `pq-devnet-1`.
 
@@ -406,27 +601,57 @@ A restored wallet then pays normally. Spending recovered outputs is part of the 
 
 ## 7. Evidence and limitations
 
-The CI job `pilot-rehearsal` runs on a GitHub-hosted Ubuntu 24.04 runner with PostgreSQL 16. It installs the
-verified bundle per RUNBOOK.md, starts 3 nodes and 1 paced miner with `pilot_harness.sh`, and runs `pilot.sh`
-through these steps:
-1. Mining at `pilot.env.example` pacing. The cadence goes to `pilot-measurements.json`.
-2. Maturity and a refused premature spend.
-3. Owner (node 1) -> Artem (node 2) and back, confirmed on the node, in SQL and in REST.
-4. `stop`/`start` with an identical cursor, rows and balances.
-5. A simulated host restart (SIGKILL of every node and service, PostgreSQL restarted), with the same check.
-6. The owner's restore from her offline backup and a payment spending recovered outputs.
-7. `reset` on a copy of the instance: the refusals; the dump and diagnostics written first; wallet backups and the
-   live database unchanged; re-index from Genesis to the identical cursor, rows and REST balances.
-8. History coverage from `/ready`.
+The `pilot-rehearsal` job in `services-release-bundle.yml` now exercises **two different installed releases**:
+predecessor source `2f46444e058528e0c2a5041ac01e2f8fc12334a7` (workflow `48892887327`, artifact `16578504270`)
+and the exact current candidate. Their source identities, separate seals, closed file sets and predecessor tar
+hash are verified before any bundle code is used. A same-source independent rebuild remains a separate G9.2 job.
+The predecessor input is a retained GitHub Actions artifact; if its retention expires, restore that exact trusted
+input or qualify an explicitly pinned predecessor build. Do not silently use the current bundle twice.
 
-Not covered by that receipt:
-- the C/N node/miner launcher and H3 (the harness stands in);
-- the concrete server, SSH accounts and a run by the two participants;
-- a compatible bundle update with an actually different bundle;
-- the Explorer in a browser;
-- long-running operation;
-- deep-history pruning (slow pacing stretches maturity/pruning in wall time).
+Runtime Services and each wallet CLI come from the installed bundle. The job's exact candidate checkout supplies
+only `testnet/pilot/pilot.py`, its existing RPC observers and locked Playwright dependencies. `pilot_harness.sh` is
+a thin CI adapter to that actual launcher; it no longer starts substitute node/miner processes. Three nodes and
+two paced software miners use the predecessor's verified read-only `node-bin` directory outside the Services bundle.
+The two mining destinations belong to the owner's independently backed-up batch. They are disposable pilot keys.
 
-A single-host pilot does not qualify independent operators or failure domains, public bootstrap or propagation,
-physical ASICs, Public Testnet or any public security claim. Private pilot keys and state never become public
-launch state.
+The executable rehearsal covers:
+
+1. Literal RUNBOOK installation and PILOT `node-bin` placement; real launcher start, peer identity and process ownership.
+2. Reward maturity, a refused overspend, owner (node 1) → recipient (node 2), and a spend of the received payment.
+3. Services stop/start and a simulated host crash with PostgreSQL restart; persisted cursor, rows and wallet totals.
+4. Restore from the owner's offline backup and a real payment from recovered outputs.
+5. The literal update executes RUNBOOK §6's pre-update backup and validates its archive/identity before rename.
+   One controlled SIGKILL immediately after candidate placement stops the updater before dependency changes or
+   Services restart. Retained A and RUNBOOK §7's isolated restoration recover the exact cursor, rows and atomic
+   per-address balances; the original database/configuration and every wallet/key/backup file are preserved.
+6. The ordinary literal A → B update then runs. **All three nodes and both miners remain the same live processes
+   across the interruption, recovery and successful update**: PID, boot/start identity, executable path/hash and
+   launcher instance match. The interruption receipt and final successful browser update use distinct epochs.
+7. Indexer resume from the retained non-genesis prefix; unchanged table identities/files and preserved raw rows.
+   Mining continues, so the cursor and accepted rewards may advance. The receipt does not require identical tips.
+8. One installed Explorer document survives the final update, its real Socket.IO channel reconnects and receives
+   another block hint after B completes, and a subsequent **successful application balance response** has a higher
+   indexed payout balance than the baseline. The unchanged document renders that exact atomic amount; failed,
+   pre-update and in-flight requests cannot satisfy recovery. Then the current installed CLI submits a new payment;
+   node, SQL, REST and Explorer agree on the exact recipient amount and fee.
+9. The existing independent selected-chain oracle compares all three nodes, SQL and REST at the closed final
+   checkpoint (five checks, zero skipped). The real launcher's controlled restart then preserves the confirmed payment.
+10. Services reset on an isolated copy: refusals, diagnostic snapshot and readable PostgreSQL dump first, wallet
+   backups and live DB preserved, and reindex to the same checkpoint. This is distinct from the update, which never resets.
+
+Receipts include `update-recovery-receipt.json`, `update-backup-identity.txt`, `balances-update-backup.txt`,
+`installed-update-receipt.json`, `processes-before-update.json`, `processes-after-update.json`,
+`checkpoint-before-update.json`, `checkpoint-after-update.json`, `update-oracle.xml`,
+`browser-update-receipt.json`, screenshots, exact source hashes and redacted process/service logs.
+`== PILOT_INSTALLED_UPDATE_PASS` is emitted only after the different-release update, browser recovery, post-update
+payment, independent oracle and launcher restart succeed; `== PILOT REHEARSAL PASS` additionally requires the
+remaining isolated reset and final bundle verification. Adding these checks is **not** an executed PASS: record
+candidate SHA and successful run ID in the evidence ledger after execution.
+
+This is still a single hosted Linux x86_64 runner with PostgreSQL 16 and loopback networking. It does not qualify
+independent human operators/failure domains, the actual private server and SSH accounts, physical ASICs,
+long-duration resource performance, deep-history pruning, public bootstrap or propagation, Public Testnet or
+Mainnet. Nodes retain A's binary/data format during the Services update; this run does not claim arbitrary node-DB
+upgrade/rollback compatibility or interruptions after dependency/schema changes. Private pilot keys and state
+never become public launch state. Dumps and credential-bearing configuration stay in the disposable operator
+home; evidence contains their identities/hashes, never their contents.

@@ -22,7 +22,6 @@ impl TransactionValidator {
                 || tx.outputs.len() > PQ_PAYMENT_MAX_OUTPUTS
                 || !tx.subnetwork_id.is_native()
                 || tx.gas != 0
-                || !tx.payload.is_empty()
             {
                 return Err(TxRuleError::UnsupportedPqShape);
             }

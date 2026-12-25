@@ -1,11 +1,12 @@
 import { isValidKaspaAddressSyntax } from "../utils/kaspa";
-import { parsePQAddress } from "./pqAddress";
+import { isPQAddressCandidate, parsePQAddress } from "./pqAddress";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 // the shared Core corpus, not an explorer copy
 const corpus = JSON.parse(readFileSync(resolve(__dirname, "../../../../testing/fixtures/pq_payment_v1.json"), "utf8"));
+const profiles = JSON.parse(readFileSync(resolve(__dirname, "../../../../testing/fixtures/pq_address_profiles_v1.json"), "utf8"));
 
 describe("parsePQAddress (Core corpus pq-payment-v1-r1)", () => {
   it("is the expected corpus", () => {
@@ -29,5 +30,27 @@ describe("parsePQAddress (Core corpus pq-payment-v1-r1)", () => {
     }
     expect(parsePQAddress("qaspa:" + "q".repeat(61))).toBeNull();
     expect(parsePQAddress("")).toBeNull();
+  });
+});
+
+describe("fixed PQ profile address vectors", () => {
+  it("uses the independent reviewed profile corpus", () => {
+    expect(profiles.revision).toBe("pq-address-profiles-v1-r1");
+    expect(profiles.profiles).toHaveLength(2);
+    expect(profiles.reject).toHaveLength(9);
+    for (const profile of profiles.profiles) {
+      expect(profile.addresses).toHaveLength(3);
+      for (const sample of profile.addresses) {
+        expect(sample.address.length).toBe(profile.hrp.length + 60);
+        expect(isPQAddressCandidate(sample.address)).toBe(true);
+        expect(parsePQAddress(sample.address)).toEqual({ address: sample.address, commitmentHex: sample.commitment_hex });
+        expect(parsePQAddress(sample.address.toUpperCase())?.address).toBe(sample.address);
+        expect(isValidKaspaAddressSyntax(sample.address)).toBe(true);
+      }
+    }
+    for (const sample of profiles.reject) {
+      expect(parsePQAddress(sample.text), sample.reason).toBeNull();
+      expect(isValidKaspaAddressSyntax(sample.text), sample.reason).toBe(false);
+    }
   });
 });

@@ -1,5 +1,5 @@
-use kaspa_addresses::{Address, Prefix};
-use kaspa_consensus_core::{config::params::pq_devnet_params, header::Header};
+use kaspa_addresses::Address;
+use kaspa_consensus_core::{config::params::PqProfile, header::Header};
 use kaspa_grpc_client::GrpcClient;
 use kaspa_hashes::Hash;
 use kaspa_pow::State as PowState;
@@ -31,8 +31,8 @@ pub(crate) async fn connect_verified(url: &str, payout: &Address) -> anyhow::Res
             return Err(error.into());
         }
     };
-    if payout.prefix == Prefix::PqDevnet {
-        let params = pq_devnet_params();
+    if let Some(profile) = PqProfile::from_prefix(payout.prefix) {
+        let params = profile.params();
         if let Err(error) = server_info.verify_pq_identity(Hash::from_bytes(params.pq_chain_id.unwrap()), params.genesis.hash) {
             let _ = client.disconnect().await;
             return Err(IdentityMismatch(error).into());
@@ -110,7 +110,7 @@ impl Miner {
         }
 
         let extra_data: RpcExtraData = self.config.extra_data.as_bytes().to_vec();
-        let pq = self.payout_address.prefix == Prefix::PqDevnet;
+        let pq = PqProfile::from_prefix(self.payout_address.prefix).is_some();
         let mut client = Some(self.client.clone());
 
         loop {
@@ -313,13 +313,14 @@ mod tests {
     use super::*;
     use crate::config::MiningMode;
     use kaspa_addresses::Version;
-    use kaspa_consensus_core::config::params::DEVNET_PARAMS;
+    use kaspa_consensus_core::config::params::{DEVNET_PARAMS, pq_devnet_params};
     use kaspa_testing_integration::common::daemon::{ClientManager, Daemon};
     use kaspad_lib::args::Args;
     use tokio::time::timeout;
 
     async fn wait_for_blocks(miner: &Miner, rpc: &GrpcClient, minimum: u64, previous_daa: u64) {
-        timeout(Duration::from_secs(20), async {
+        // Allow the unchanged Testnet2 target to be solved on slower CI hosts.
+        timeout(Duration::from_secs(120), async {
             loop {
                 if miner.stats.blocks_found.load(Ordering::Acquire) >= minimum
                     && rpc.get_block_dag_info().await.unwrap().virtual_daa_score > previous_daa
@@ -337,16 +338,24 @@ mod tests {
     async fn pq_solo_miner_reconnects_and_refuses_wrong_identity() {
         // Keep the daemon-owning future alive until panic so failed DB evidence
         // is preserved by the shared harness on a timeout too.
-        let mut scenario = Box::pin(run_lifecycle());
+        let mut scenario = Box::pin(run_lifecycle(PqProfile::Devnet1));
         let completed = timeout(Duration::from_secs(90), scenario.as_mut()).await;
         assert!(completed.is_ok(), "PQ solo miner lifecycle exceeded its bounded budget");
     }
 
-    async fn run_lifecycle() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pq_testnet_solo_miner_reconnects_and_refuses_wrong_identity() {
+        let mut scenario = Box::pin(run_lifecycle(PqProfile::Testnet2));
+        let completed = timeout(Duration::from_secs(300), scenario.as_mut()).await;
+        assert!(completed.is_ok(), "Testnet solo miner lifecycle exceeded its bounded budget");
+    }
+
+    async fn run_lifecycle(profile: PqProfile) {
         kaspa_alloc::init_allocator_with_default_settings();
-        assert!(!pq_devnet_params().skip_proof_of_work);
+        assert!(!profile.params().skip_proof_of_work);
         let args = Args {
-            pq_devnet: true,
+            pq_devnet: profile == PqProfile::Devnet1,
+            pq_testnet: profile == PqProfile::Testnet2,
             enable_unsynced_mining: true,
             disable_dns_seeding: true,
             disable_upnp: true,
@@ -364,13 +373,14 @@ mod tests {
             node_url: format!("grpc://127.0.0.1:{}", node.rpc_port),
             stratum_url: String::new(),
             stratum_worker: String::new(),
-            payout_address: Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[7; 32]).unwrap().to_string(),
+            payout_address: Address::try_new(profile.prefix(), Version::PubKeyMLDSAHash, &[7; 32]).unwrap().to_string(),
             threads: 1,
             target_bps: Some(20.0),
             extra_data: "pq-miner-reconnect-test".into(),
             bridge_node_oracle: None,
             stats_host: std::net::Ipv4Addr::LOCALHOST.into(),
             stats_port: 0,
+            check_payout: false,
         };
         let miner = Arc::new(Miner::new(config.clone()).await.unwrap());
         let running = tokio::spawn({
@@ -386,7 +396,10 @@ mod tests {
         rpc.get_block(checkpoint.sink, false).await.expect("the pre-restart accepted block must persist");
         let before = miner.stats.blocks_found.load(Ordering::Acquire);
         wait_for_blocks(&miner, &rpc, before + 2, checkpoint.virtual_daa_score).await;
-        eprintln!("PQ_SOLO_MINER_RECONNECT PASS: accepted real-PoW blocks before and after same-directory node restart");
+        eprintln!(
+            "PQ_SOLO_MINER_RECONNECT PASS: profile={} accepted real-PoW blocks before and after same-directory node restart",
+            profile.name()
+        );
 
         // A long pacing interval must not delay an explicit miner stop.
         let mut slow_config = config.clone();
@@ -401,16 +414,22 @@ mod tests {
         timeout(Duration::from_secs(2), slow_running).await.expect("stop must interrupt pacing").unwrap().unwrap();
 
         let mut replacement_args = node.args.read().clone();
-        replacement_args.pq_devnet = false;
-        replacement_args.devnet = true;
+        replacement_args.pq_devnet = profile != PqProfile::Devnet1;
+        replacement_args.pq_testnet = false;
+        replacement_args.devnet = profile == PqProfile::Devnet1;
         rpc.disconnect().await.unwrap();
         node.shutdown();
         drop(node);
         let mut replacement = Daemon::with_manager(Arc::new(ClientManager::new(replacement_args)), 32);
         let rpc = replacement.start().await;
         let identity = rpc.get_server_info().await.unwrap();
-        assert_eq!(identity.network_id, network, "a matching legacy network name alone must not authorize PQ mining");
-        assert!(identity.pq_chain_id.is_none());
+        if profile == PqProfile::Devnet1 {
+            assert_eq!(identity.network_id, network, "a matching legacy network name alone must not authorize PQ mining");
+            assert!(identity.pq_chain_id.is_none());
+        } else {
+            assert_ne!(identity.network_id, network);
+            assert_eq!(identity.pq_chain_id, pq_devnet_params().pq_chain_id.map(Hash::from_bytes));
+        }
         let startup_error = match Miner::new(config).await {
             Ok(_) => panic!("startup must reject a wrong PQ identity"),
             Err(error) => error,
@@ -422,9 +441,14 @@ mod tests {
             .unwrap()
             .expect_err("wrong identity must stop the miner");
         assert!(reconnect_error.is::<IdentityMismatch>(), "unexpected reconnect error: {reconnect_error:#}");
-        assert_eq!(rpc.get_block_dag_info().await.unwrap().sink, DEVNET_PARAMS.genesis.hash);
+        let replacement_genesis =
+            if profile == PqProfile::Devnet1 { DEVNET_PARAMS.genesis.hash } else { pq_devnet_params().genesis.hash };
+        assert_eq!(rpc.get_block_dag_info().await.unwrap().sink, replacement_genesis);
         rpc.disconnect().await.unwrap();
         replacement.shutdown();
-        eprintln!("PQ_SOLO_MINER_IDENTITY PASS: startup and reconnect reject the same-name legacy profile before mining");
+        eprintln!(
+            "PQ_SOLO_MINER_IDENTITY PASS: profile={} startup and reconnect reject a different identity before mining",
+            profile.name()
+        );
     }
 }

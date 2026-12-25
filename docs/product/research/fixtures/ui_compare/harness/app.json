@@ -1,0 +1,4 @@
+{ "expo": { "name":"spike","slug":"spike","scheme":"qaspa","version":"1.0.0","orientation":"portrait","userInterfaceStyle":"dark",
+  "ios":{"bundleIdentifier":"org.spike.shell"},"android":{"package":"org.spike.shell"},
+  "web":{"bundler":"metro","output":"single"},
+  "plugins":["expo-router"],"experiments":{"typedRoutes":true} } }

@@ -1,0 +1,24 @@
+--- a/apps/universal/app/index.tsx
++++ b/apps/universal/app/index.tsx
+@@ -1,8 +1,11 @@
++import type { Metadata } from "expo-router/server";
+ import { useState } from "react";
+ import { createDocument } from "@starter/document";
+ import { createMemoryDocumentStore } from "@starter/document/memory";
+ import { DocumentEditor } from "../src/components/DocumentEditor/DocumentEditor";
+ 
++export function generateMetadata(): Metadata { return { title: "Document Studio" }; }
++
+ export default function Index() {
+   const [document] = useState(() => createDocument(createMemoryDocumentStore()));
+   return <DocumentEditor document={document} />;
+--- a/apps/universal/src/components/DocumentEditor/DocumentEditor.tsx
++++ b/apps/universal/src/components/DocumentEditor/DocumentEditor.tsx
+@@ -19,6 +19,7 @@
+     <Theme name={theme}>
+       <ScrollView backgroundColor="surface" flex={1} contentContainerStyle={{ flexGrow: 1 }}>
+         <YStack
++          role="main"
+           width="100%"
+           maxWidth={1040}
+           alignSelf="center"

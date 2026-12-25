@@ -11,6 +11,7 @@ pub mod error;
 mod imports;
 pub mod keypair;
 pub mod keypair_mldsa;
+pub mod pq_payment_derivation;
 pub mod prelude;
 pub mod privatekey;
 pub mod privkeygen;

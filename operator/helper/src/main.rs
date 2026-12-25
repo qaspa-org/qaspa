@@ -6,6 +6,8 @@
 //! operations. It never opens a wallet, prompts or signs.
 
 mod bridge;
+mod collect;
+mod doctor;
 mod install;
 mod observe;
 mod settings;
@@ -47,6 +49,13 @@ struct Cli {
 enum Cmd {
     /// One-shot structured status: target, service, chain, disk, settings, installation and latest operation
     Status,
+    /// One verdict for this host's node: each check with its reason and next action. Read-only. Exit 0 ok, 10 warn,
+    /// 11 fail, 12 incomplete (something could not be observed; sudo shows more), 2 invalid configuration
+    Doctor {
+        /// JSON (schema qaspa.doctor.v1) even on a terminal; without a terminal JSON is the default
+        #[arg(long)]
+        json: bool,
+    },
     /// Start, stop or restart the configured unit under the operation lock
     Act {
         action: UnitAction,
@@ -494,7 +503,8 @@ fn reservation_alive(p: &BTreeMap<String, String>) -> bool {
 /// and also while the host lock is held: between persisting the reservation and `systemd-run` returning, the
 /// dispatcher holds the lock and the worker unit does not exist yet (review 4900754865). Only a free lock with no
 /// live worker unit means the reservation was lost; a genuine dispatch failure is closed by the dispatcher itself. A
-/// lock state that cannot be observed (`None`, an unprivileged view of the root-only lock) is no evidence of loss.
+/// lock state that cannot be observed (`None`, an unprivileged view of the root-only lock) is no evidence of loss for a
+/// reservation; an operation its dispatched worker has taken is then judged by that worker unit.
 fn reconcile(store: &mut Store, worker_active: Option<bool>, boot: &str, unit_alive: impl Fn(&str) -> bool) -> bool {
     let mut changed = false;
     for op in store.recent.iter_mut().filter(|op| op.state == "pending") {
@@ -503,7 +513,12 @@ fn reconcile(store: &mut Store, worker_active: Option<bool>, boot: &str, unit_al
         } else if op.submitted {
             worker_active == Some(false) && !op.worker_unit.as_deref().is_some_and(&unit_alive)
         } else {
-            worker_active == Some(false)
+            match worker_active {
+                Some(active) => !active,
+                // An unprivileged view cannot see the root-only lock. A dispatched operation its worker has taken runs
+                // inside that worker unit, which anyone can observe: the unit observed ended is the same evidence.
+                None => op.worker_unit.as_deref().is_some_and(|unit| !unit_alive(unit)),
+            }
         };
         if gone {
             op.state = "uncertain".into();
@@ -1187,13 +1202,17 @@ fn config_view(config: &Config, service: &Value) -> Value {
 }
 
 async fn status(config: &Config) -> Value {
+    status_from(config, &collect::collect(config, tokio::time::Instant::now() + collect::DEADLINE).await)
+}
+
+/// `status.v1` from the bounded collector: the same sections as before, a source past the deadline is `unavailable`.
+fn status_from(config: &Config, obs: &collect::Observation) -> Value {
     let (chain_id, genesis) = observe::expected_identity(&config.profile).expect("validated profile");
-    let observed = now_ms();
-    let latest = view_store(config).map(|s| json!(s.recent.first())).unwrap_or_else(observe::unavailable);
-    let service = observe::service_view(&config.unit);
-    let mut install = install::status_view(&config.state_dir);
+    let observed = obs.observed_ms;
+    let service = collect::shown(&obs.service);
+    let mut install = collect::shown(&obs.install);
     if install["status"] == "ok" {
-        install["running"] = install::running_view(&service, &install["artifact"]);
+        install["running"] = collect::shown(&obs.running);
     }
     json!({
         "schema": "qaspa.operator.status.v1",
@@ -1207,15 +1226,15 @@ async fn status(config: &Config) -> Value {
             "profile": config.profile,
             "rpc_url": config.rpc_url,
             "appdir": config.appdir,
-            "expected_identity": { "network_id": "devnet", "pq_chain_id": chain_id.to_string(), "genesis_hash": genesis.to_string(), "pq_payment_version": 1 },
+            "expected_identity": { "network_id": "devnet", "pq_chain_id": chain_id.to_string(), "genesis_hash": genesis.to_string(), "pq_payment_version": kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION },
         },
-        "config": config_view(config, &service),
+        "config": collect::shown(&obs.config),
         "install": install,
         "service": service,
-        "chain": observe::chain_view(&config.rpc_url, &config.profile).await,
-        "disk": observe::disk_view(&config.appdir),
-        "operation": latest,
-        "bridge": bridge::status_view(config),
+        "chain": collect::shown(&obs.chain),
+        "disk": collect::shown(&obs.disk),
+        "operation": collect::shown(&obs.operation),
+        "bridge": collect::shown(&obs.bridge),
     })
 }
 
@@ -1282,7 +1301,7 @@ async fn run(cli: &Cli) -> (Value, u8) {
         Err(e) => return (response("invalid_config", e, json!({})), 2),
     };
     match &cli.command {
-        Cmd::Install { .. } | Cmd::ActivationCheck { .. } => unreachable!("handled above"),
+        Cmd::Install { .. } | Cmd::ActivationCheck { .. } | Cmd::Doctor { .. } => unreachable!("handled above"),
         Cmd::Status => (status(&config).await, 0),
         Cmd::Journal { lines, service } => (observe::journal_view(&service.unit(&config), *lines), 0),
         Cmd::Op { id } => operation_view(&config, id.as_deref()),
@@ -1327,10 +1346,39 @@ async fn run(cli: &Cli) -> (Value, u8) {
     }
 }
 
+/// Prints and exits at once: a source past the deadline may still hold a thread (a stuck read), and the runtime would wait
+/// for it on return (doctor plan §2.4).
+fn print_and_exit(text: &str, code: u8) -> ! {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{text}");
+    let _ = out.flush();
+    std::process::exit(code.into())
+}
+
+async fn doctor_command(cli: &Cli, as_json: bool) -> ! {
+    let config = match load_config(&cli.config) {
+        Ok(config) => config,
+        Err(e) => print_and_exit(&response("invalid_config", e, json!({})).to_string(), 2),
+    };
+    // SAFETY: isatty only inspects the descriptor.
+    let terminal = unsafe { libc::isatty(libc::STDOUT_FILENO) } == 1;
+    // A panic inside doctor is its own error (exit 1), never a verdict.
+    match tokio::spawn(async move { doctor::doctor(&config, as_json || !terminal).await }).await {
+        Ok((text, code)) => print_and_exit(&text, code),
+        Err(e) => print_and_exit(&json!({ "schema": doctor::SCHEMA, "error": format!("doctor failed: {e}") }).to_string(), 1),
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Cmd::Doctor { json } = cli.command {
+        doctor_command(&cli, json).await;
+    }
     let (value, code) = run(&cli).await;
+    if matches!(cli.command, Cmd::Status) {
+        print_and_exit(&value.to_string(), code);
+    }
     println!("{value}");
     ExitCode::from(code)
 }
@@ -1548,10 +1596,40 @@ mod tests {
         assert_eq!(store.recent[0].state, "uncertain");
     }
 
+    /// Run 50551623479 (step 5): since the host lock is root-only, an unprivileged `op --id` cannot see it. A taken
+    /// operation whose worker unit was killed must still become uncertain for that view, as it does for root; one whose
+    /// worker unit lives, or cannot be observed, stays pending, and an operation without a worker unit (run in the
+    /// caller's own process) gives no evidence without the lock.
+    #[test]
+    fn an_unprivileged_view_judges_a_taken_operation_by_its_worker_unit() {
+        let taken = |unit: Option<&str>| {
+            let mut op = op("op-00000008", "boot-a");
+            op.worker_unit = unit.map(String::from);
+            Store { schema: String::new(), recent: vec![op] }
+        };
+        let unit = Some("qaspa-operator-op-op-00000008.service");
+        let mut killed = taken(unit);
+        assert!(reconcile(&mut killed, None, "boot-a", |_| false));
+        assert_eq!(killed.recent[0].state, "uncertain");
+        assert_eq!(exit_for(&killed.recent[0]), 5);
+        let mut running = taken(unit);
+        assert!(!reconcile(&mut running, None, "boot-a", |_| true));
+        let mut unobservable = taken(unit);
+        let failed_show = |_: &str| observed_alive(Err("systemctl show: timed out".into()));
+        assert!(!reconcile(&mut unobservable, None, "boot-a", failed_show));
+        let mut in_process = taken(None);
+        assert!(!reconcile(&mut in_process, None, "boot-a", |_| false));
+        assert_eq!(in_process.recent[0].state, "pending");
+        // The privileged view still decides by the lock alone.
+        let mut held = taken(unit);
+        assert!(!reconcile(&mut held, Some(true), "boot-a", |_| false));
+    }
+
     /// Review of the readable host lock (CWE-732): the lock is created root-only, an existing readable one is narrowed
     /// before it is taken, and a lock file that cannot be opened is an unknown, not a free, lock.
     #[test]
     fn the_host_lock_is_root_only_and_an_unobservable_lock_is_unknown() {
+        let _serial = observe::PROCESS_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("qaspa-operator-lock-mode-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();

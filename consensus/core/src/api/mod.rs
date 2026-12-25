@@ -436,6 +436,12 @@ pub trait ConsensusApi: Send + Sync {
         unimplemented!()
     }
 
+    /// Process-local identity of the materialized UTXO state between destructive resets.
+    /// Internal queued notifications carry this value; it is not a consensus or wire field.
+    fn utxo_set_generation(&self) -> u64 {
+        unimplemented!()
+    }
+
     fn intrusive_pruning_point_update(&self, new_pruning_point: Hash, syncer_sink: Hash) -> ConsensusResult<()> {
         unimplemented!()
     }

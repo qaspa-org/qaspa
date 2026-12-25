@@ -1,0 +1,10 @@
+const fs=require("fs"),crypto=require("crypto"),addon=require(process.env.ADDON);
+const fileHash=()=>crypto.createHash("sha256").update(fs.readFileSync(process.env.SPIKE_WALLET_FILE)).digest("hex");
+(async()=>{await addon.start(process.env.NODE_URL,"devnet");await addon.openWallet("wa");
+ const before=JSON.parse(await addon.listOperations()).length;
+ process.env.QASPA_SPIKE_PAUSE_RENAME_INDEX=process.env.SPIKE_TARGET_INDEX;
+ process.env.QASPA_SPIKE_PAUSE_STAGE=process.env.SPIKE_TARGET_STAGE;
+ console.log("ARMED "+JSON.stringify({pid:process.pid,before,index:process.env.SPIKE_TARGET_INDEX,stage:process.env.SPIKE_TARGET_STAGE,amount:process.env.SPIKE_AMOUNT,fileHash:fileHash()}));
+ const op=JSON.parse(await addon.send(process.env.SPIKE_DEST,process.env.SPIKE_AMOUNT,"50000000"));
+ console.log("UNEXPECTED_RETURN "+JSON.stringify(op));await addon.stop();process.exitCode=2;
+})().catch(e=>{console.error("SEND_ERROR "+e.message);process.exitCode=1});

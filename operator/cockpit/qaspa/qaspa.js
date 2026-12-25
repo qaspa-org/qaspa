@@ -331,7 +331,9 @@ function renderBridge(b) {
     }
     const own = b.ownership;
     const foreign = own && typeof own === "object" ? own.foreign : null;
-    setText("bridge-ownership", own === "owned" ? "owned by this installation" : own === "not_set_up" ? "not set up" : `FOREIGN: ${foreign}`);
+    const unknown = own && typeof own === "object" ? own.unavailable : null;
+    setText("bridge-ownership", own === "owned" ? "owned by this installation" : own === "not_set_up" ? "not set up"
+        : unknown ? `UNKNOWN: ${unknown}` : `FOREIGN: ${foreign}`);
     const svc = b.service || {};
     if (own === "not_set_up")
         setBadge("bridge-state", "not set up", "warn");
@@ -747,7 +749,66 @@ function applySettings(t) {
                     r => settingsOutcome(t, r));
 }
 
+/* Diagnose: qaspa-operator doctor --json, read-only, with the session's access ("try": an administrative session sees
+ * every check, a limited one gets `incomplete` with the checks that need it). The checks, reasons and next actions
+ * come from the helper's JSON (qaspa.doctor.v1); the page keeps no texts of its own for them (doctor plan §4). */
+const DOCTOR_TONES = { ok: "good", warn: "warn", fail: "bad", incomplete: "warn", unavailable: "warn" };
+const DOCTOR_ORDER = { fail: 0, unavailable: 1, warn: 2, info: 3, ok: 4, not_applicable: 5 };
+let diagnosing = false;
+
+function renderDoctor(d) {
+    const body = $("doctor-checks");
+    body.replaceChildren();
+    if (!d || d.schema !== "qaspa.doctor.v1" || !Array.isArray(d.checks)) {
+        setBadge("doctor-verdict", "error", "bad");
+        setText("doctor-message", "doctor gave no result: " + (d ? `${d.result || d.schema || "unexpected"}: ${d.message || ""}`
+            : "no JSON result"));
+        return;
+    }
+    setBadge("doctor-verdict", d.verdict, DOCTOR_TONES[d.verdict]);
+    const limited = d.verdict === "incomplete" && !adminSession() ? "; some checks need administrative access" : "";
+    setText("doctor-message", `${d.checks.length} checks in ${d.elapsed_ms} ms at ${d.observed_at}${limited}`);
+    [...d.checks].sort((a, b) => (DOCTOR_ORDER[a.status] ?? 9) - (DOCTOR_ORDER[b.status] ?? 9)).forEach(c => {
+        const row = document.createElement("tr");
+        row.setAttribute("data-qa-check", c.id);
+        const cell = text => {
+            const td = document.createElement("td");
+            td.textContent = text || "";
+            row.appendChild(td);
+            return td;
+        };
+        cell(c.id).className = "mono";
+        const badge = document.createElement("span");
+        badge.className = "badge" + (DOCTOR_TONES[c.status] ? " " + DOCTOR_TONES[c.status] : "");
+        badge.textContent = c.status + (c.cause ? ` (${c.cause})` : "");
+        cell("").appendChild(badge);
+        cell(c.reason);
+        cell(c.next_action ? `${c.next_action} (${c.doc})` : "");
+        body.appendChild(row);
+    });
+}
+
+function diagnose() {
+    if (diagnosing)
+        return;
+    diagnosing = true;
+    $("diagnose").disabled = true;
+    setBadge("doctor-verdict", "running", "");
+    setText("doctor-message", "collecting (at most 15 s)");
+    helper(["doctor", "--json"], "try")
+        .then(renderDoctor, ex => {
+            $("doctor-checks").replaceChildren();
+            setBadge("doctor-verdict", "error", "bad");
+            setText("doctor-message", "doctor did not answer: " + (ex.message || ex.problem || String(ex)));
+        })
+        .finally(() => {
+            diagnosing = false;
+            $("diagnose").disabled = false;
+        });
+}
+
 document.addEventListener("DOMContentLoaded", () => {
+    $("diagnose").addEventListener("click", diagnose);
     ["start", "stop", "restart"].forEach(verb => $(verb).addEventListener("click", () => nodeAction(verb)));
     $("settings-apply").addEventListener("click", () => applySettings(TABLES.node));
     $("bridge-settings-apply").addEventListener("click", () => applySettings(TABLES.bridge));

@@ -1,0 +1,1 @@
+[{"case": "case1", "successfulWalletRenames": 1, "tempFsyncsBefore": 1, "directoryFsyncAfterTarget": 0, "sigkillObserved": true}, {"case": "case2", "successfulWalletRenames": 2, "tempFsyncsBefore": 2, "directoryFsyncAfterTarget": 0, "sigkillObserved": true}]

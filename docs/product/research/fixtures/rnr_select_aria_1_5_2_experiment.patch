@@ -1,0 +1,22 @@
+--- a/dist/select.web.mjs
++++ b/dist/select.web.mjs
+@@ -104,7 +104,7 @@
+   return <Select.Trigger disabled={disabled ?? void 0} asChild>
+       <Component
+     ref={composedRef}
+-    role='button'
++    role='combobox'
+     disabled={disabled}
+     onTouchStart={onTouchStart}
+     {...props}
+--- a/dist/select.web.js
++++ b/dist/select.web.js
+@@ -148,7 +148,7 @@
+   return <Select.Trigger disabled={disabled ?? void 0} asChild>
+       <Component
+     ref={composedRef}
+-    role='button'
++    role='combobox'
+     disabled={disabled}
+     onTouchStart={onTouchStart}
+     {...props}

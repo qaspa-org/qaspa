@@ -2181,6 +2181,118 @@ Several receipts above list "Linux x86_64 and the pinned 1.96.0 toolchain" as NO
 
 **Harness fix found while reading these logs.** `run.sh` printed `line 126: …/indexer.log: No such file or directory` before the writer's first run: in `wc -c <"$work/indexer.log" 2>/dev/null`, the failing input redirection is reported before `2>/dev/null` takes effect. The fallback (`echo 0`) already gave the right offset, so only the message was wrong. The redirection is now grouped (`{ wc -c <…; } 2>/dev/null`). Checked in bash: missing file → offset 1, a 4-byte file → offset 5.
 
+## I6.5 (draft): the Python writer retired from the launch and artifact paths (16 December 2026)
+
+Branch `feat/retire-python-writer`, stacked on #98 (`feat/rust-indexer` at `3ae9346d`). This is a draft prepared before the owner's adoption decision; it is not pushed. Owner decisions applied: (a) retire the Python writer from the launch and artifact paths, keep every read-only probe; (b) the operator markers become Rust-native, changed in the same commit as every consumer; (c) Compose keeps the Python writer (its node runs `--testnet`, the Rust writer accepts only `pq-devnet-1`; a C/N decision).
+
+### Commits (signed, not pushed)
+
+| Commit | Change |
+|---|---|
+| `24c9b19c` | `run.sh` and `integrated.sh` require `INDEXER_BIN` (an executable). Without it they exit 2 before anything is created. The `main.py` fallback and the Python genesis-refusal branch are removed. `services-live-chain.yml` drops the `indexer_writer` input and always builds the Rust writer. New `test_indexer_writer.py`. |
+| `53ca1386` | Rust-native markers in `indexer/src/markers.rs`, together with every consumer (below). |
+| `9508b357` | `release.py` LIMITATIONS, the release README and `services/README.md` describe the current state. |
+| (this section) | Receipt. |
+
+### Marker wording
+
+| Constant (`indexer/src/markers.rs`) | Text | Was | Consumers changed in the same commit |
+|---|---|---|---|
+| `READY` | `Indexer writer ready: chain identity verified, indexing started.` | `Indexer loop ready.` | `run.sh`: the start wait, the restart count after the node restart, and the refused-genesis negative check. `integrated.sh`: the lagging-only negative check, the failover start, and the replacement start and restart count. `pilot.sh indexer_ready`; `PILOT.md`; the release README; `tests/startup.rs` (reads the constant). |
+| `STOPPED` | `Indexer writer stopped cleanly.` | `Shutdown complete.` | `run.sh` (both graceful-stop checks); `PILOT.md`. |
+
+Each consumer matches the whole text as a fixed string (`grep -F`). `main.rs` logs each marker once, from its constant. `test_indexer_writer.py` checks that:
+- `markers.rs` defines exactly these two markers;
+- no Rust source repeats their text;
+- every consumer contains the wording it waits for;
+- no consumer, launch path or writer source still uses the Python wording.
+
+As a mutation check, putting the old `pilot.sh` grep back makes 3 cases fail.
+
+Each bundle's `pilot.sh` matches its own writer: an update or a rollback runs the `pilot.sh` of the bundle it starts. An older bundle (P or A of G7) keeps the old wording, and so does its own `pilot.sh`.
+
+The other Python-compatible lines are unchanged and out of this step's scope: `Node has the expected genesis`, `Refusing kaspad … not on the indexed chain`, `No usable kaspad: {…}`, `No verified synced indexed node yet`, `… resuming from cursor`, and `Start hash:`. RUNBOOK `start-indexer` and the scripts still read them.
+
+### Inventory
+
+| Item | Decision | Reason |
+|---|---|---|
+| `run.sh`, `integrated.sh` writer selection (`INDEXER_BIN` unset → `main.py`) | CHANGE | `INDEXER_BIN` is required; there is no Python fallback. |
+| `integrated.sh` provenance `indexer_writer` | CHANGE | Always the Rust path and its sha256. |
+| `services-live-chain.yml` `indexer_writer` input and python branches | CHANGE | Removed; both jobs always build and export the Rust writer. |
+| `run.sh`/`integrated.sh`/`pilot.sh` markers, `PILOT.md`, release README | CHANGE | Rust-native wording, in the same commit. |
+| `release.py` LIMITATIONS, `services/README.md`, release README contents | CHANGE | Text only. |
+| `release.py` COMPONENTS / SOURCE_COMPONENTS / LOCKFILES | KEEP | The writer is already `services/bin/qaspa-indexer`. `services/indexer` is sealed whole as a `git archive`, and its identity is the git tree id that `verify` recomputes offline. Dropping the writer-only files would need a new identity scheme, which is not a narrow change. The bundled probes also import writer-shared helpers (`helper.KeyValueStore` → `dbsession`, `models`). No bundle step runs `main.py`, and LIMITATIONS now says so. |
+| `services/indexer/requirements.txt`, `Pipfile.lock` in LOCKFILES | KEEP | The probe venv (`venv-indexer`) is installed from `requirements.txt`. |
+| `test_release.py` (`services/indexer/main.py` as a sample source file) | KEEP | The file is still in the sealed tree. The tamper test stays valid. |
+| `services-release-bundle.yml` negative case that patches `services/indexer/main.py` | KEEP | Same reason. |
+| Read-only probes: `preflight.py` (`KaspadClient`), `ops.sh`/`pilot.sh`/RUNBOOK/`rehearse.sh`/`pilot_*.sh` (`tests.live_check`, `helper.KeyValueStore`), `wallet_demo.py`, `tests/oracle.py`, the `test_live_*` modules | KEEP | Owner decision (a). |
+| `run.sh` schema wipe and `db_state` (`dbsession`), `integrated.sh` restored-copy probe (`dbsession`, `KeyValueStore`, `VirtualChainProcessor.durable_cursor`), `tests/test_live_integrated.py` (`durable_cursor`) | KEEP | These are read-only probes that import modules shared with the writer. Those modules cannot be deleted while the probes use them. |
+| Python writer modules (`main.py`, `BlocksProcessor.py`, `VirtualChainProcessor.py`, `TxAddrMappingUpdater.py`, `SourceFollower.py`, `stealth_enricher.py`), their unit tests and the CI `indexer` job | KEEP | Compose uses them (decision c), and some probes import from them. |
+| `services/docker-compose.yml` `db-filler`, `e2e-tests/explorer/docker-compose.e2e.yml` `db-filler`, `indexer/Dockerfile`, `Makefile` db-filler targets | OPEN (C/N) | This is the one remaining Python-writer launch path. It needs a decision on Compose's `--testnet` node versus the Rust writer's single trusted profile. |
+| `indexer/docker/Dockerfile`, `indexer/Procfile` | KEEP / OPEN | Legacy upstream launch files that nothing in CI or the docs uses. They are left for the Compose cleanup. |
+| Historical goal docs (`SERVICES_GOAL.md`, `SERVICES_RELEASE.md`, `NETWORK_RECOVERY_RELEASE_GOAL.md`), `api/…/dto.go` comment, Rust port comments naming Python sources | KEEP | Historical references or provenance, not launch paths. |
+
+### Results (macOS arm64, local)
+
+| Check | Result |
+|---|---|
+| Rust (`cargo test --locked --workspace -- --include-ignored`, `QASPA_TEST_DATABASE_URL` on the disposable PostgreSQL) | **160 passed, 0 failed**. |
+| Rust `cargo clippy --locked --workspace --all-targets -- -D warnings` | Clean. |
+| `rustfmt --edition 2024 --check` on the changed Rust files | Clean. |
+| Root `Cargo.lock` and nested `Cargo.lock` | Unchanged. |
+| Python indexer (`pytest -q tests`, `INDEXER_TEST_DATABASE_URL`) | **180 passed, 7 skipped**. The skipped cases are the six `test_live_*` modules, which need a node, and `test_backup_restore_db`, because no `INDEXER_TEST_PG_TOOLS` was set. |
+| Release-bundle tests (`python -m unittest discover`, Python 3.11 venv with PyYAML) | **126 tests OK, 44 skipped**. The skips are Linux-only cases on macOS. |
+| New `test_indexer_writer.py` | 6 of 6 pass. These 6 are counted in the 126 above. |
+| `bash -n` on `run.sh`, `integrated.sh`, `pilot.sh` | OK. |
+
+The base `run.sh` (`3ae9346d`) without `INDEXER_BIN` continued to node startup and exited 1. The new one exits 2 at once.
+
+### NOT RUN
+
+- The live harness (`run.sh` with money, reorg and browser; `integrated.sh`) with the new markers. It needs a node and is run by CI.
+- `release.py build` and a sealed bundle with the new writer.
+- `pilot.sh start`/`stop` and the RUNBOOK steps on Linux with the new markers.
+- The 44 Linux-only release-bundle cases. CI runs them with no skips allowed.
+- Compose: unchanged, so not exercised.
+
+### Left for the owner
+
+1. Compose's `db-filler` (both Compose files) is the one remaining Python-writer path. Switching it needs the C/N profile decision. **Decided (second round, below): Compose moves to pq-devnet-1 and the Rust writer.**
+2. The bundle still carries the inert Python writer files inside the whole-tree `services/indexer` source component. Should they be dropped from the artifact? That would need a filtered-tree identity (or moving the probes to their own directory) and a change to the verifier. **Decided (second round, below): the Python writer is deleted, so the sealed tree no longer contains it; no identity change was needed.**
+3. Should the remaining Python-compatible lines (genesis, refusal, `No usable kaspad: {…}`, resume) also become Rust-native? This step changed only the two lifecycle markers.
+
+### Second round: Compose on pq-devnet-1, the Python writer deleted (owner decision, 16 December 2026)
+
+The owner decided both open items: Compose moves to `pq-devnet-1` with the Rust writer, and the Python writer is deleted.
+
+**Commits:** `dda2fb6d` (Compose on pq-devnet-1 and the Rust writer image), `a7cd03ba` (`durable_cursor` moves into `tests/live_check.py`, the restored-copy probe's only need from `VirtualChainProcessor`), `d6ee6d93` (the Python writer deleted), and the Compose topology commit below.
+
+**Compose topology.** kaspad refuses a `pq-devnet-1` node whose RPC, wRPC or P2P listener is not loopback (`kaspad/src/args.rs`, C/N code, unchanged). A node on the Compose bridge network is therefore refused at startup. Instead:
+- the node listens on `127.0.0.1`;
+- every service that calls it (`db-filler`, `rest-api`, `socket-server`, and the opt-in `miner`) runs in the node container's network namespace (`network_mode: "service:qaspad"`) and reaches it at `127.0.0.1:16110`;
+- the node container publishes the API (8080) and socket (8081) ports; the node's own RPC is not published to the host;
+- the API now has the node check enabled (`KASPAD_ENABLED=true`, `KASPAD_RPC_ADDRESS=127.0.0.1:16110`), as in the live-chain harness. Before this change Compose ran the API without a node (`kaspad_enabled: false`), so its `/ready` could never report `node_chain: ok`.
+- A fresh chain has only Genesis, so the indexer waits until a miner makes the newest block recent. A new opt-in `miner` service (profile `mining`, `services/docker/Dockerfile.miner`) runs the harness's `miner-agent` (`--threads 2 --target-bps 1`) to `PAYOUT_ADDRESS`, by default the public test corpus key 0 address.
+- PostgreSQL runs with TCP keepalive (`tcp_keepalives_idle=10`, `interval=5`, `count=3`). Found in the run below: when the node container is recreated, the namespace its callers share disappears, no FIN/RST reaches PostgreSQL, and the old writer-lock session kept the lock. The restarted indexer was refused ("another indexer process is writing this database") and would have been for about 2 h, the kernel default. The stale session (pid 67, from the previous writer) was seen in `pg_locks` holding lock `0x7161737061_00`.
+- The CI Compose check (`services-python.yml`) asserts this contract with the same strictness: loopback listeners, the namespace for all four callers, the API node check, the miner profile and the keepalive settings. Run locally, it fails on `dda2fb6d`'s bridge topology.
+
+**Live Compose run (macOS arm64, Docker Desktop, images built from this tree):**
+- `docker compose --profile mining up`: node, migrate (schema 4), Rust writer, API, socket, explorer and miner all start.
+- The writer logs the READY marker and stores and accepts the mined blocks (227 blocks, 226 accepted transactions at the end).
+- API `/ready`: `ready`, every check `ok` including `node_chain` and `freshness`. Socket `/ready`: `ready`, `node_subscription: ok`. Explorer: HTTP 200 on port 3000.
+- Recovery: a Compose-ordered recreate of the node brought the writer back to READY in 13 s; `docker rm -f` of the node container under a running writer, then `up`, in 55 s (including an explorer build). Neither had a writer-lock refusal. With the default keepalive, the first recreate left the writer refused until PostgreSQL was restarted.
+- Cleanup: every container, volume, network and image of the run was removed.
+
+**Python writer deletion.** Removed: `main.py`, `BlocksProcessor.py`, `VirtualChainProcessor.py`, `TxAddrMappingUpdater.py`, `SourceFollower.py`, `stealth_enricher.py`, `config.py`, `utils/`, `kaspad/KaspadMultiClient.py`, both Python Dockerfiles, `Procfile`, `Pipfile`, `Pipfile.lock`, the upstream image workflows under `services/indexer/.github`, and 7 writer test modules (the Rust workspace holds their ported cases). Kept, because a harness, pilot, RUNBOOK or preflight step imports them: `tests/live_check.py`, `tests/oracle.py`, the `test_live_*` modules, `dbsession.py`, `helper/KeyValueStore.py`, `models/`, `kaspad/KaspadClient.py`, `KaspadThread.py` and the generated stubs. The sealed bundle tree no longer contains the writer; the tamper cases now edit `tests/live_check.py`. The Services Python `indexer` job is probe-only and is now named "Indexer probe tests (gRPC client, models; live-node modules skip)"; master has no branch protection or ruleset, so no required check changes.
+
+**Tests:** release bundle 128 OK, 44 skipped (Linux-only on macOS), including `test_indexer_writer.py` 8/8; Python indexer probes 9 passed, 6 skipped (live-node modules); the CI Compose check passes on this tree and fails on the bridge topology.
+
+**Still open / NOT RUN:**
+- `services/e2e-tests/explorer/docker-compose.e2e.yml` builds on `testnet/compose`, whose nodes run `--devnet` on bridge addresses (C/N). Its `db-filler` is the Rust image now, but the stack cannot index until those nodes run `pq-devnet-1` on loopback. It is a manual stack, not run in CI. OPEN for the C/N owner.
+- The live-chain harness, `integrated.sh` and a sealed `release.py build` on this tree (CI runs them); the 44 Linux-only bundle cases.
+- #106 and #107 (stacked on #98) also edit Python writer files: after this deletion their `BlocksProcessor.py`, `TxAddrMappingUpdater.py`, `tests/test_accepted_state_db.py` and `tests/test_recovery_db.py` hunks are moot, and #106's `BLOCK_TIME_LOCK_ID` in `dbsession.py` would be unused.
+
 ## G8 independent review: first pass (16 December 2026)
 
 A fresh reviewer read the writer cold at `3ae9346d`. It was given only the code and the review areas, not the author's conclusions. It found the money path (acceptance, reorg, spends, UTXO, address history, replay and crash idempotency) and single-writer safety (lock, write fence, epoch) sound, with no defects. SQL has no injection, and the 65535-parameter limit and amount/score conversions are respected.

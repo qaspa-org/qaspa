@@ -449,6 +449,30 @@ update --artifact "$fix_tar" --expect-seal "$fix_seal" --expect-commit "$B_COMMI
 expect_refused_unchanged lower-db "$B_COMMIT" "unsupported DB transition" "$before"
 pass "3) a B declaring node DB v$((a_db - 1)) over data v$a_db is refused as an unsupported DB transition; A unchanged"
 
+# --- 3b. admission contract transition (PR 93) ------------------------------------------------------------
+# B of another admission contract refuses A's node directory by design, so the helper must refuse the update before
+# anything stops. The rest of this file is a same-contract update and is then NOT_RUN (no B can start on A's data).
+a_contract=$(sudo -n cat "$INSTANCE" | field artifact.admission_contract)
+a_contract=${a_contract:-1}   # records before the field: contract 1
+b_contract=$(python3 -I -c 'import json, sys, tarfile
+with tarfile.open(sys.argv[1]) as t:
+    m = next(x for x in t.getmembers() if x.name.endswith("release-manifest.json"))
+    print(json.load(t.extractfile(m)).get("admission_contract", 1))' "$B_TAR")
+if [ "$a_contract" != "$b_contract" ]; then
+    # The update runs A's installed helper. Only a helper that records admission contracts (A from this change on)
+    # refuses the transition; an older A's helper would switch to a B that cannot open A's data. Never run that.
+    if [ -n "$(sudo -n cat "$INSTANCE" | field artifact.admission_contract)" ]; then
+        before=$(fingerprint)
+        update --artifact "$B_TAR" --expect-seal "$B_SEAL" --expect-commit "$B_COMMIT" --op-id "$(new_id)"
+        expect_refused_unchanged admission-transition "$B_COMMIT" "unsupported admission transition" "$before"
+        pass "3b) B (admission contract $b_contract) over A and its data (contract $a_contract) is refused before anything stops; A unchanged"
+    else
+        log "NOT_RUN 3b: A's installed helper predates admission contracts, so it cannot refuse B (contract $b_contract) over data of contract $a_contract; not attempted"
+    fi
+    log "NOT_RUN 4-11: the same-contract update scenarios need a B of A's admission contract $a_contract"
+    exit 0
+fi
+
 # --- 4. SYNTHETIC failing B (kaspad = /usr/bin/false), same node DB: A restored -------------------------
 synthetic=$(printf 'qaspa-fit-failing-b' | sha1sum | cut -c1-40)
 resealed synthetic-failing-b failing-kaspad "$synthetic"
@@ -495,14 +519,21 @@ pre_kill=$out
 sudo -n systemctl kill --signal=SIGKILL "qaspa-operator-op-$x_id.service" || fail "5) could not kill the worker unit (already gone?)"
 obs interrupted step kill pre_kill "$(tail -n 1 <<<"$pre_kill")" instance "$(sudo -n cat "$INSTANCE")"
 deadline=$((SECONDS + 60))
+# Root sees the root-only host lock; the unprivileged view is asserted right after, from the same A helper.
 while :; do
-    run "$H" op --id "$x_id"
+    run sudo -n "$H" op --id "$x_id"
     [ "$code" = 5 ] && [ "$(field operation.state <<<"$out")" = uncertain ] && break
     [ "$(field operation.state <<<"$out")" != final ] || fail "5) killed update recorded as final: $out"
     [ "$SECONDS" -lt "$deadline" ] || fail "5) killed update not uncertain within 60s: $code $out"
     sleep 1
 done
 pass "5) a worker killed at update.stage=switching leaves operation $x_id uncertain (exit 5)"
+# An account that cannot read the root-only host lock judges the taken operation by its worker unit (#138):
+# the killed worker's operation is uncertain for it too, never pending.
+run "$H" op --id "$x_id"
+[ "$code" = 5 ] && [ "$(field operation.state <<<"$out")" = uncertain ] \
+    || fail "5) the unprivileged view of the killed update is not uncertain: $code $out"
+pass "5) without root, the same operation $x_id is uncertain too (exit 5)"
 settle interrupted
 inv5=$(inv)
 restarts5=$(systemctl show "$UNIT" -p NRestarts --value)

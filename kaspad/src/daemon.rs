@@ -87,11 +87,20 @@ pub fn get_app_dir() -> PathBuf {
 }
 
 pub fn validate_args(args: &Args) -> ConfigResult<()> {
-    if args.pq_devnet && (args.devnet || args.testnet || args.simnet || args.override_params_file.is_some()) {
+    let selected_profiles = [args.pq_devnet, args.pq_testnet].into_iter().filter(|selected| *selected).count();
+    if selected_profiles > 1
+        || (selected_profiles == 1
+            && (args.devnet
+                || args.testnet
+                || args.simnet
+                || args.override_params_file.is_some()
+                || args.testnet_suffix != Args::default().testnet_suffix))
+        || (args.testnet && args.testnet_suffix == 1)
+    {
         return Err(ConfigError::InvalidPqProfile);
     }
     #[cfg(feature = "devnet-prealloc")]
-    if args.pq_devnet && (args.num_prealloc_utxos.is_some() || args.prealloc_address.is_some()) {
+    if args.pq_profile().is_some() && (args.num_prealloc_utxos.is_some() || args.prealloc_address.is_some()) {
         return Err(ConfigError::InvalidPqProfile);
     }
     #[cfg(feature = "devnet-prealloc")]
@@ -128,7 +137,7 @@ pub fn validate_args(args: &Args) -> ConfigResult<()> {
 pub fn validate_startup(args: &Args) -> io::Result<()> {
     args.validate_pq_network()?;
     validate_args(args).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    let expected = args.pq_devnet.then(|| profile::identity(&kaspa_consensus_core::config::params::pq_devnet_params()).unwrap());
+    let expected = args.pq_profile().map(|selected| profile::identity(&selected.params()).unwrap());
     profile::check(&data_dir(args), expected.as_deref()).map(|_| ())
 }
 
@@ -385,7 +394,7 @@ pub fn try_create_core_with_runtime(
     let (rocksdb_preset, cache_budget, wal_dir) = configure_rocksdb(args);
 
     let params = {
-        let params: Params = if args.pq_devnet { kaspa_consensus_core::config::params::pq_devnet_params() } else { network.into() };
+        let params: Params = args.pq_profile().map(|selected| selected.params()).unwrap_or_else(|| network.into());
         match &args.override_params_file {
             Some(path) => {
                 if network.is_mainnet() {
@@ -950,16 +959,24 @@ mod pq_startup_tests {
         let mut args = Args { pq_devnet: true, appdir: Some(temp.path().to_str().unwrap().into()), ..Default::default() };
         let directory = data_dir(&args);
         fs::create_dir_all(&directory).unwrap();
-        fs::write(directory.join("pq-profile"), b"wrong immutable identity").unwrap();
         fs::write(directory.join("existing-data"), b"preserve me").unwrap();
-        for (yes, reset_db) in [(false, false), (true, false), (false, true), (true, true)] {
-            args.yes = yes;
-            args.reset_db = reset_db;
-            assert!(validate_startup(&args).is_err());
-            assert_eq!(fs::read(directory.join("pq-profile")).unwrap(), b"wrong immutable identity");
-            assert_eq!(fs::read(directory.join("existing-data")).unwrap(), b"preserve me");
-            assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
-            assert!(!directory.parent().unwrap().join(DEFAULT_LOG_DIR).exists());
+        let params = kaspa_consensus_core::config::params::pq_devnet_params();
+        let old_contract = format!(
+            "chain-id={}\ngenesis-hash={}\npayment-version=1\n",
+            kaspa_hashes::Hash::from_bytes(params.pq_chain_id.unwrap()),
+            params.genesis.hash
+        );
+        for marker in ["wrong immutable identity", old_contract.as_str()] {
+            fs::write(directory.join("pq-profile"), marker).unwrap();
+            for (yes, reset_db) in [(false, false), (true, false), (false, true), (true, true)] {
+                args.yes = yes;
+                args.reset_db = reset_db;
+                assert!(validate_startup(&args).is_err());
+                assert_eq!(fs::read(directory.join("pq-profile")).unwrap(), marker.as_bytes());
+                assert_eq!(fs::read(directory.join("existing-data")).unwrap(), b"preserve me");
+                assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+                assert!(!directory.parent().unwrap().join(DEFAULT_LOG_DIR).exists());
+            }
         }
     }
 

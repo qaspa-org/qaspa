@@ -22,6 +22,11 @@ on:
       - 'testnet/miner_agent/**'
       - 'testing/fixtures/pq_mining_h2_payout.json'
       - '.github/workflows/operator-fit.yml'
+  # Doctor plan 10.10: every PR that touches the operator slice runs the installed fit too.
+  pull_request:
+    paths:
+      - 'operator/**'
+      - '.github/workflows/operator-fit.yml'
 
 permissions:
   contents: read
@@ -293,6 +298,8 @@ jobs:
             | tee -a "$EVIDENCE/environment.txt"
       - name: Bridge settings refusals and the sealed running Bridge (after the browser journey)
         run: bash operator/fit/bridge_checks.sh post "$EVIDENCE"
+      - name: doctor scenarios (running role with and without sudo, stopped Bridge, node killed and restarted)
+        run: bash operator/fit/doctor_checks.sh "$EVIDENCE"
       - name: Collect host logs
         if: always()
         shell: bash
@@ -456,8 +463,14 @@ jobs:
           a=$(git rev-parse HEAD^)
           git worktree add --detach "$RUNNER_TEMP/a" "$a"
           echo "A_DIR=$RUNNER_TEMP/a" >> "$GITHUB_ENV"
-          # A must itself be able to perform the update (A's installed helper verifies and switches to B).
-          if [ -f "$RUNNER_TEMP/a/operator/release/build-node-role.py" ] && grep -q 'mod update;' "$RUNNER_TEMP/a/operator/helper/src/main.rs"; then
+          # A must itself be able to perform the update (A's installed helper verifies and switches to B), and serve B's
+          # admission contract: B refuses the node directory of another contract (PR 93), so no A -> B update can run.
+          contract() { sed -nE 's/^pub const PQ_PAYMENT_CONTRACT_VERSION: u16 = ([0-9]+);$/\1/p' "$1/consensus/core/src/constants.rs"; }
+          a_contract="$(contract "$RUNNER_TEMP/a")"; b_contract="$(contract "$PWD")"
+          if [ -n "$b_contract" ] && [ "${a_contract:-1}" != "$b_contract" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "### Update A -> B and reboot rounds: NOT RUN (A = $a serves admission contract ${a_contract:-1}, B serves $b_contract; an update across contracts is unsupported)" >> "$GITHUB_STEP_SUMMARY"
+          elif [ -f "$RUNNER_TEMP/a/operator/release/build-node-role.py" ] && grep -q 'mod update;' "$RUNNER_TEMP/a/operator/helper/src/main.rs"; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"

@@ -27,7 +27,7 @@ Later commits adapt this tree. They do not alter the pin. To review the local de
 
 ## Inert upstream files
 
-`.github/workflows/*.yml` under this prefix are not repository-root workflows, so GitHub never runs them. `docker/` and `examples/` are reference only. `database/migrations/schema/*.sql` are never executed or shipped: the Go API's Goose migrations remain the single schema owner.
+`.github/workflows/*.yml` under this prefix are not repository-root workflows, so GitHub never runs them. `docker/` (except `docker/Dockerfile`, the Compose writer image since I6.5) and `examples/` are reference only. `database/migrations/schema/*.sql` are never executed or shipped: the Go API's Goose migrations remain the single schema owner.
 
 ## Build
 
@@ -120,7 +120,7 @@ The dispositions are planned, from implementation-and-sync §8. A disposition is
 | `database/src/query/select.rs` | ADAPT AT SQL SEAM | F17,F34–F45 |
 | `database/src/query/upsert.rs` | ADAPT AT SQL SEAM | F17,F34–F45 |
 | `docker/.gitignore` | REFERENCE ONLY | F53–F55 |
-| `docker/Dockerfile` | REFERENCE ONLY | F53–F55 |
+| `docker/Dockerfile` | ADAPT (I6.5: the Compose `db-filler` image; repository-root context, `--locked`, pinned 1.96.0, Debian runtime) | F53–F55 |
 | `docker/build.sh` | REFERENCE ONLY | F53–F55 |
 | `examples/light-integrator/docker-compose.yaml` | REFERENCE ONLY | F53–F55 |
 | `examples/light-integrator/postgresql.conf` | REFERENCE ONLY | F53–F55 |

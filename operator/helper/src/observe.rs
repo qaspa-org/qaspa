@@ -14,7 +14,9 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const RPC_TIMEOUT: Duration = Duration::from_secs(5);
-const UNIT_PROPERTIES: &str = "LoadState,ActiveState,SubState,UnitFileState,Result,MainPID,InvocationID,NRestarts,ExecMainStatus,ActiveEnterTimestamp,Job,FragmentPath";
+/// `systemctl show` answers in milliseconds; past this the manager is stuck and the answer is unknown (#127).
+pub const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(5);
+const UNIT_PROPERTIES: &str = "LoadState,ActiveState,SubState,UnitFileState,Result,MainPID,InvocationID,NRestarts,ExecMainStatus,ActiveEnterTimestamp,ActiveEnterTimestampMonotonic,Job,FragmentPath";
 
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or_default()
@@ -35,6 +37,16 @@ thread_local! {
     /// Test-only: the boot ID a unit test observes instead of the host's (which a non-Linux test host does not have).
     pub static BOOT_ID: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
+
+/// Test-only: units with this name prefix are reported absent without asking systemd, so unit tests give the same
+/// answer on hosts with and without systemd.
+#[cfg(test)]
+pub const TEST_ABSENT_UNIT: &str = "qaspa-operator-test-absent";
+
+/// Test-only: held by tests that spawn processes and by tests that check `flock` state. A child between fork and exec
+/// still holds a copy of every descriptor, so a lock released by the test can look held for that moment.
+#[cfg(test)]
+pub static PROCESS_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn boot_id() -> String {
     #[cfg(test)]
@@ -59,16 +71,74 @@ pub fn parse_unit_show(text: &str) -> BTreeMap<String, String> {
     text.lines().filter_map(|line| line.split_once('=')).map(|(k, v)| (k.to_owned(), v.to_owned())).collect()
 }
 
-/// Raw systemd properties of the unit, read without privilege.
+/// Raw systemd properties of the unit, read without privilege. An error, a timeout or an answer without `LoadState` is
+/// an `Err`: none of them says anything about the unit (#127).
 pub fn unit_properties(unit: &str) -> Result<BTreeMap<String, String>, String> {
-    let output = Command::new("systemctl")
-        .args(["show", unit, "--all", "--property", UNIT_PROPERTIES])
-        .output()
-        .map_err(|e| format!("systemctl unavailable: {e}"))?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    #[cfg(test)]
+    if unit.starts_with(TEST_ABSENT_UNIT) {
+        return unit_answer(unit, "LoadState=not-found\n");
     }
-    Ok(parse_unit_show(&String::from_utf8_lossy(&output.stdout)))
+    let mut command = Command::new("systemctl");
+    command.args(["show", unit, "--all", "--property", UNIT_PROPERTIES]);
+    let stdout = run_bounded(command, SYSTEMCTL_TIMEOUT).map_err(|e| format!("systemctl show {unit}: {e}"))?;
+    unit_answer(unit, &stdout)
+}
+
+fn unit_answer(unit: &str, stdout: &str) -> Result<BTreeMap<String, String>, String> {
+    let props = parse_unit_show(stdout);
+    if !props.contains_key("LoadState") {
+        return Err(format!("systemctl show {unit}: no LoadState in the answer"));
+    }
+    Ok(props)
+}
+
+/// Runs a short read-only command and returns its stdout. A failed start, a non-zero exit and a run longer than `limit`
+/// are errors; on timeout the child is killed and reaped.
+pub fn run_bounded(mut command: Command, limit: Duration) -> Result<String, String> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    // Its own process group, so a timeout kills whatever the command started too.
+    let mut child = command
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run: {e}"))?;
+    let kill_group = |child: &mut std::process::Child| {
+        // SAFETY: signals the group this child leads; it was created above and is not reaped yet.
+        unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+        let _ = child.wait();
+    };
+    // Read both pipes on their own threads so a full pipe never blocks the child past the deadline.
+    let pipe = |mut r: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = r.read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    };
+    let out = pipe(Box::new(child.stdout.take().expect("piped stdout")));
+    let err = pipe(Box::new(child.stderr.take().expect("piped stderr")));
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                kill_group(&mut child);
+                return Err(format!("timed out after {} ms", limit.as_millis()));
+            }
+            Err(e) => {
+                kill_group(&mut child);
+                return Err(format!("cannot wait: {e}"));
+            }
+        }
+    };
+    let stdout = out.join().unwrap_or_default();
+    let stderr = err.join().unwrap_or_default();
+    if status.success() { Ok(stdout) } else { Err(format!("{status}: {}", stderr.trim())) }
 }
 
 /// Service state is the unit's lifecycle only. A running process is not chain readiness.
@@ -94,10 +164,15 @@ fn job_active(props: &BTreeMap<String, String>) -> Option<bool> {
 }
 
 pub fn service_view(unit: &str) -> Value {
+    service_view_from(unit, &unit_properties(unit))
+}
+
+/// `service_view` on properties already read, so `collect` reads the unit once for the view and for `doctor`.
+pub fn service_view_from(unit: &str, props: &Result<BTreeMap<String, String>, String>) -> Value {
     let observed = now_ms();
-    let props = match unit_properties(unit) {
+    let props = match props {
         Ok(props) => props,
-        Err(reason) => return unavailable(reason),
+        Err(reason) => return unavailable(reason.clone()),
     };
     let text = |k: &str| match props.get(k).map(String::as_str) {
         None | Some("") => Value::Null,
@@ -111,7 +186,7 @@ pub fn service_view(unit: &str) -> Value {
         "observed_at": timestamp(observed),
         "observed_at_ms": observed,
         "unit": unit,
-        "state": service_state(&props),
+        "state": service_state(props),
         "load_state": text("LoadState"),
         "active_state": text("ActiveState"),
         "sub_state": text("SubState"),
@@ -120,7 +195,7 @@ pub fn service_view(unit: &str) -> Value {
         "main_pid": main_pid,
         "invocation_id": text("InvocationID"),
         "restarts": number("NRestarts"),
-        "job_active": job_active(&props),
+        "job_active": job_active(props),
         "active_since": text("ActiveEnterTimestamp"),
     })
 }
@@ -287,6 +362,39 @@ pub fn journal_view(unit: &str, lines: u32) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sh(script: &str) -> Command {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    /// #127: the bounded runner returns stdout, an error for a failed start or exit, and a timeout for a stuck child,
+    /// which it kills.
+    #[test]
+    fn bounded_commands_report_errors_timeouts_and_empty_output() {
+        let _serial = PROCESS_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(run_bounded(sh("echo LoadState=loaded"), Duration::from_secs(5)), Ok("LoadState=loaded\n".into()));
+        assert_eq!(run_bounded(sh("true"), Duration::from_secs(5)), Ok(String::new()));
+        let failed = run_bounded(sh("echo nope >&2; exit 3"), Duration::from_secs(5)).unwrap_err();
+        assert!(failed.contains("nope"), "{failed}");
+        let missing = run_bounded(Command::new("/nonexistent/qaspa-systemctl"), Duration::from_secs(5)).unwrap_err();
+        assert!(missing.starts_with("cannot run"), "{missing}");
+        let started = Instant::now();
+        let stuck = run_bounded(sh("exec sleep 30"), Duration::from_millis(200)).unwrap_err();
+        assert!(stuck.contains("timed out"), "{stuck}");
+        assert!(started.elapsed() < Duration::from_secs(5), "the stuck child is killed, not waited for");
+        // a child that fills its pipe beyond the kernel buffer still finishes
+        assert_eq!(run_bounded(sh("head -c 1000000 /dev/zero"), Duration::from_secs(5)).map(|o| o.len()), Ok(1_000_000));
+    }
+
+    /// #127: an answer without LoadState says nothing about the unit and is an error, not "not installed".
+    #[test]
+    fn an_empty_unit_answer_is_an_error() {
+        assert!(unit_answer("x.service", "").unwrap_err().contains("no LoadState"));
+        assert!(unit_answer("x.service", "ActiveState=active\n").is_err());
+        assert_eq!(unit_answer("x.service", "LoadState=not-found\n").map(|p| service_state(&p)), Ok("not_installed"));
+    }
 
     /// Review 4907401994: a detail query that outlives the observation budget is unavailable on its own, with its own
     /// error otherwise; it never takes the server info obtained before it with it.

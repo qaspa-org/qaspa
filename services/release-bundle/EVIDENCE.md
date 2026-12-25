@@ -30,7 +30,7 @@ the final head supersedes both for that head.
 | 9 | Explorer shows the checkpoint | `start-explorer`: serves; its build targets the checked API | 48335210210 | **Partial**: no browser on the installed bundle (Playwright/Chromium are dev dependencies, not bundle contents); exact browser amounts only in live/integrated on source builds |
 | 10 | Wallet directly against its source | `wallet-cli-direct`: bundled `kaspa-cli` over wRPC with indexer/API/Socket/Explorer stopped; block count, pruning point, Genesis = node; `pq` present when `wallet_pq` | 48335210210 (`WALLET_CLI=OK pq=True block_count 100`) | — |
 | 11 | Every manual action recorded | only runbook blocks run; host prerequisites = RUNBOOK §0 | 48335210210 | — |
-| — | Second operator repeats it | — | — | **NOT RUN**: no human execution; brief and result sheet in [`RUNBOOK_PASS.md`](RUNBOOK_PASS.md) |
+| — | Second operator repeats it | — | — | **Historical PASS with defects** (18 December 2026, bundle `9523acb2`, native x86_64, non-author operator session; wallet restore and payment PASS): result sheet in [`RUNBOOK_PASS.md`](RUNBOOK_PASS.md). A repeat by a human is still open |
 
 ## G9.6 Stage B demonstration on the installed bundle
 
@@ -67,6 +67,7 @@ exactly once on the node's selected chain = SQL `transactions.is_accepted` and `
 | Browser reload after missed events | live and integrated browser suites (missed socket hints, reload) | integrated dispatch 48351012282 at `14bb5335` (job 148471269082; 47 steps, 84/84 tests, browser 8/8) | — |
 | Reorg after the checkpoint | integrated, live | live-chain dispatch 48351012282 at `14bb5335` | — |
 | Reacceptance after reconnect | integrated `reaccept_pr` | live-chain dispatch 48351012282 at `14bb5335` | — |
+| Services upgrade across a schema change (`upgrade.py`, upgrade plan) | pilot-rehearsal on the installed bundle, real nodes, miners and Services: synthetic candidate C = B + migration 006; `prepare`, the PILOT.md marker refusing `pilot.sh start`, `apply` killed in S5, `recover` → RESTORED (B, schema 5, the same chain identity, `/ready`), `cleanup`; a second `apply` failing in S6 (B's binaries refuse schema 6) returns by itself; no URL or password in any sampled argv or in `upgrades/`. Simulated (real PostgreSQL, stand-in Services and node): `test_upgrade_run.py` kill matrix over every journal point, rollback after DONE inside and outside the window, cleanup and the DROP guard | not yet qualified (this table is updated after the first green run on master) | **NOT RUN**: a real 4→5 upgrade (PR-4: needs the schema-4 fixture, decision 12.2 (4)); DONE and `rollback` on real Services (no compatible schema-6 binaries; simulated only); pilot data (about 12 GB), cold cache, a hard VM reset for `fsync` (plan 8.4); the real pilot |
 | Post-recovery real PQ payment | integrated p3; clean-install demo p3 (restored wallet, installed bundle) | live-chain dispatch 48351012282 at `14bb5335` (integrated); bundle: 48352628417 at `bbd672f5` (p3) | — |
 
 ## G9.2 rebuild comparison
@@ -107,4 +108,37 @@ capacity, latency or TPS statement. Run 48335210210 (`e17cb46f`, no demo) gave t
 
 ## G9.9
 
-The runbook covers all 15 items (index at the top of `RUNBOOK.md`). Execution by a non-author human: **NOT RUN**.
+The runbook covers all 15 items (index at the top of `RUNBOOK.md`). The non-author operator session on
+18 December 2026 recorded **PASS with defects**, including wallet restore and a real post-recovery payment,
+for bundle `9523acb22b8021a7c5ad03736f8c2b2843100b06` ([`RUNBOOK_PASS.md`](RUNBOOK_PASS.md), #117).
+That historical result does not qualify this candidate, its changed runbook or its installed A-to-B path.
+A repeat by an independent human remains open.
+
+## Installed different-release update — candidate implementation, execution pending
+
+The `pilot-rehearsal` job now consumes the independently verified retained predecessor
+`fc86494d8010ef9609e541f8e27a442bf041043a` / run `50419882586` / artifact `17282162825` and the current
+candidate's separately sealed bundle. It uses the real `testnet/pilot/pilot.py` launcher with retained external
+binaries, and the existing literal PILOT update while three nodes and two miners continue running. The old
+same-release A→A′ replacement is no longer counted as this scenario. The earlier predecessor pin
+`2f46444e058528e0c2a5041ac01e2f8fc12334a7` / run `48892887327` / artifact `16578504270` used schema 4
+and is historical, not an input for this schema-5-compatible update.
+
+| Acceptance | Implemented evidence | Qualification |
+|---|---|---|
+| Two distinct source revisions and seals | predecessor provenance, trusted tar SHA, both closed-set verifiers, `installed-update-receipt.json` | NOT RUN on the new candidate |
+| Actual launcher and unchanged live node/miner processes during Services update | external `node-bin` seals, before/after process fingerprints, actual `pilot.py status` | NOT RUN |
+| Pre-update backup and interruption before dependency/schema changes | literal installed RUNBOOK backup, readable archive and stopped-DB identity; controlled placement interruption; isolated restore with identical cursor/rows/atomic balances and preserved original wallet files | NOT RUN |
+| Resume without reset/reindex while rewards advance | retained table/file identities and raw rows; non-genesis startup cursor in the retained prefix | NOT RUN |
+| API/Socket/Explorer recovery | same browser document and final-update epoch; socket close/reconnect/new hints followed by a successful application response with increased indexed payout balance, rendered exactly and matched to the independent API observation | NOT RUN |
+| New real post-update payment | current installed CLI; four-payment retained records; independent node/SQL/REST oracle; exact browser amount/fee | NOT RUN |
+| Actual launcher control after Services update | controlled node restart, preserved p4 and status | NOT RUN |
+
+The independent same-head build comparison, clean installation without a checkout, and earlier receipts above
+remain separate evidence. The update job has a candidate checkout only for the real launcher and read-only
+observers; it does not build or serve a replacement application from source. This remains an automated controlled
+single-runner rehearsal, not a claim of independent human operation, public deployment or arbitrary node-DB rollback.
+The interrupted-update receipt covers candidate placement before dependency installation, Explorer replacement or
+schema changes. It does not qualify arbitrary interruption points or old binaries against newly incompatible data.
+A coordinator who did not author this update implementation must inspect the exact receipt and complete the
+requested runbook review; historical run IDs do not qualify this new candidate.

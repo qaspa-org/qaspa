@@ -7,9 +7,10 @@ procedure. Every block marked `<!-- step: NAME -->` is executable as written; th
 the first failing command then ends that shell and with it the procedure. If you need a command that is not here,
 that is a runbook defect: record it (section 15).
 
-**Acceptance status of this runbook: an end-to-end execution by a person who did not write it is NOT RUN.**
-Only the automated literal execution in CI exists. The brief and result sheet for that pass are in
-[`RUNBOOK_PASS.md`](RUNBOOK_PASS.md).
+**Historical acceptance:** a non-author operator session at the owner's request recorded **PASS with defects**
+on 18 December 2026 for bundle `9523acb22b8021a7c5ad03736f8c2b2843100b06`, on native Ubuntu 24.04 x86_64.
+The result and deviations are in [`RUNBOOK_PASS.md`](RUNBOOK_PASS.md). This does not qualify the current candidate
+or its revised runbook. A repeat by an independent human who has never seen the project is still open.
 
 Responsibilities stay separate: the service operator backs up PostgreSQL and service configuration; each wallet
 owner backs up their own wallet. Service recovery never collects wallet backups, seeds or private keys.
@@ -60,6 +61,21 @@ the source components. A bundle that fails here is not installed.
 
 <!-- step: fetch -->
 ```bash
+verify_tree() (
+    set -euo pipefail
+    tree=$1 seal=$2 commit=$3
+    [ "$(sha256sum <"$tree/artifact-inputs.sha256" | cut -d' ' -f1)" = "$seal" ] \
+        || { echo "bundle trust-anchor mismatch" >&2; exit 1; }
+    (cd "$tree" && sha256sum --strict --quiet -c artifact-inputs.sha256) || exit 1
+    # closed set before any bundle Python runs: only directories and regular files, each listed in the seal
+    other=$(find "$tree" ! -type d ! -type f -print) || exit 1
+    [ -z "$other" ] || { echo "not a regular file or directory: $other" >&2; exit 1; }
+    unlisted=$(cd "$tree" && { find . -type f ! -path ./artifact-inputs.sha256 -printf '%P\0'
+        sed -E 's/^[0-9a-f]{64}  //' artifact-inputs.sha256 artifact-inputs.sha256 | tr '\n' '\0'
+    } | LC_ALL=C sort -z | LC_ALL=C uniq -zu | tr '\0' '\n') || exit 1
+    [ -z "$unlisted" ] || { echo "unlisted bundle file(s): $unlisted" >&2; exit 1; }
+    python3.11 -I -B "$tree/services/release-bundle/release.py" verify --bundle "$tree" --expect-commit "$commit"
+)
 verify_bundle() (
     set -euo pipefail
     archive=$1 destination=$2 seal=$3 commit=$4
@@ -105,17 +121,7 @@ with tarfile.open(archive, "r:*") as bundle:
             shutil.copyfileobj(source, output)
         os.chmod(target, 0o755 if member.mode & 0o111 else 0o644)
 PY
-    [ "$(sha256sum <"$destination/artifact-inputs.sha256" | cut -d' ' -f1)" = "$seal" ] \
-        || { echo "bundle trust-anchor mismatch" >&2; exit 1; }
-    (cd "$destination" && sha256sum --strict --quiet -c artifact-inputs.sha256) || exit 1
-    # closed set before any bundle Python runs: only directories and regular files, each listed in the seal
-    other=$(find "$destination" ! -type d ! -type f -print) || exit 1
-    [ -z "$other" ] || { echo "not a regular file or directory: $other" >&2; exit 1; }
-    unlisted=$(cd "$destination" && { find . -type f ! -path ./artifact-inputs.sha256 -printf '%P\0'
-        sed -E 's/^[0-9a-f]{64}  //' artifact-inputs.sha256 artifact-inputs.sha256 | tr '\n' '\0'
-    } | LC_ALL=C sort -z | LC_ALL=C uniq -zu | tr '\0' '\n') || exit 1
-    [ -z "$unlisted" ] || { echo "unlisted bundle file(s): $unlisted" >&2; exit 1; }
-    python3.11 -I -B "$destination/services/release-bundle/release.py" verify --bundle "$destination" --expect-commit "$commit"
+    verify_tree "$destination" "$seal" "$commit"
 )
 mkdir -p "$QASPA_HOME"
 verify_bundle "$QASPA_BUNDLE_TAR" "$QASPA_HOME/bundle" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"
@@ -139,7 +145,10 @@ for l in m["limitations"]: print("  limitation:", l)' "$QASPA_HOME/bundle/releas
 chmod -R a-w "$QASPA_HOME/bundle"
 ```
 
-The bundle stays read-only from here on; re-running `verify` at any time must still pass.
+The bundle stays read-only from here on; re-running `verify` at any time must still pass. The first line of
+`install` below records which release this bundle is in `$QASPA_HOME/bundle.installed` (seal, commit, time), only
+when the bundle's own seal and commit are the expected ones; `verify_installed` (ops.sh) later checks the installed
+bundle in place against it, with the same checks as `verify_bundle`.
 
 ## 2. Install supported artifacts
 
@@ -150,6 +159,7 @@ dependencies.
 <!-- step: install -->
 ```bash
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+record_installed "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"   # bundle.installed: which release this bundle is
 mkdir -p "$RUN" "$LOGS" "$BACKUPS"
 python3.11 -m venv "$QASPA_HOME/venv-indexer"
 "$QASPA_HOME/venv-indexer/bin/pip" install --quiet --no-cache-dir -r "$B/services/indexer/requirements.txt"
@@ -203,8 +213,10 @@ wait_until 120 "node gRPC on $NODE_RPC" node_dag
 node_dag
 ```
 
-Live preflight: node identity and Genesis, PostgreSQL reachability and schema, stored index identity and cursor,
-and that the node still has history from Genesis. It is read-only and must pass before the first migration.
+Live preflight: node identity (the chain id, Genesis and payment contract the node reports in `getServerInfo`, which
+still holds after the node prunes the Genesis block), PostgreSQL reachability and schema, stored index identity and
+cursor, and, for an empty database, that the node still has history from Genesis. It is read-only and must pass
+before the first migration.
 
 <!-- step: preflight -->
 ```bash
@@ -231,7 +243,7 @@ node_dag
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
 load_services_env
 MIGRATIONS_DIR="$B/services/migrations" "$B/services/bin/api" migrate
-psql "$DATABASE_URL" -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied'
+pg psql -tAc 'SELECT max(version_id) FROM goose_db_version WHERE is_applied'
 ```
 
 <!-- step: start-indexer -->
@@ -306,7 +318,7 @@ The wallet CLI connects to the node's wRPC Borsh endpoint; the indexer, API and 
 interactively with your own wallet home (not under `$QASPA_HOME`):
 
 ```text
-$B/built-cli/kaspa-cli
+$B/built-cli/kaspa-cli          # needs a terminal (TTY); with piped input it exits with "No such device or address"
 $ network devnet
 $ connect ws://127.0.0.1:17610
 $ rpc get-block-dag-info          # block_count / sink / pruning_point_hash match node_dag
@@ -344,7 +356,7 @@ load_services_env
 umask 077
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 pg_tools_match "$DATABASE_URL" || exit 1   # pg_dump/pg_restore of the server's major version; nothing written
-pg_dump --format=custom --file="$BACKUPS/qaspa-$stamp.dump" "$DATABASE_URL"
+pg pg_dump --format=custom --file="$BACKUPS/qaspa-$stamp.dump"
 cp "$QASPA_HOME/services.env" "$BACKUPS/services-$stamp.env"
 curl -sS "$API_URL/ready" >"$BACKUPS/ready-$stamp.json" || true
 pg_restore --data-only --table=vars --file=- "$BACKUPS/qaspa-$stamp.dump" | awk -F'\t' '
@@ -367,14 +379,16 @@ checked by the same preflight (schema, chain identity, the node knows its cursor
 ```bash
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
 load_services_env
-# the database name of the URL: the path without its ?options, percent-decoded (as libpq reads it)
-restore_db=$(python3.11 -I -c 'import sys, urllib.parse as u; print(u.unquote(u.urlsplit(sys.argv[1]).path[1:]))' \
-    "$QASPA_RESTORE_DATABASE_URL")
+# the database name of the URL, as libpq reads it; the URL goes through the environment, not argv
+restore_db=$(QASPA_PG_URL_ENV=QASPA_RESTORE_DATABASE_URL pg_dbname) || exit 1
 [ -n "$restore_db" ] || { echo "QASPA_RESTORE_DATABASE_URL names no database; nothing created" >&2; exit 1; }
 pg_tools_match "$DATABASE_URL" || exit 1   # the restore target's server; nothing created
-psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -v restore_db="$restore_db" <<<'CREATE DATABASE :"restore_db"'
-pg_restore --exit-on-error --no-owner --dbname="$QASPA_RESTORE_DATABASE_URL" "$BACKUPS/latest.dump"
-psql "$QASPA_RESTORE_DATABASE_URL" -tAc "SELECT key || '=' || value FROM vars WHERE key IN
+pg psql -X -v ON_ERROR_STOP=1 -v restore_db="$restore_db" <<<'CREATE DATABASE :"restore_db"'
+# pg_restore needs --dbname to restore rather than print SQL; a conninfo without dbname takes every connection field,
+# the database included, from the environment pg built from QASPA_RESTORE_DATABASE_URL
+QASPA_PG_URL_ENV=QASPA_RESTORE_DATABASE_URL pg pg_restore --exit-on-error --no-owner \
+    --dbname=application_name=qaspa-restore "$BACKUPS/latest.dump"
+QASPA_PG_URL_ENV=QASPA_RESTORE_DATABASE_URL pg psql -tAc "SELECT key || '=' || value FROM vars WHERE key IN
     ('network_name', 'history_start_hash', 'history_from_genesis', 'vspc_last_start_hash') AND value IS NOT NULL" \
     | LC_ALL=C sort | diff - "$BACKUPS/latest-identity.txt"
 umask 077
@@ -430,12 +444,23 @@ themselves. Run `wait-indexed` and `check` afterwards.
 | Message | Meaning | Action |
 |---|---|---|
 | preflight `2:`/`3:` Genesis, indexer `not on the expected chain` | the node serves another chain | stop; fix `KASPAD_HOST_n`/node flags; never change `EXPECTED_GENESIS_HASH` to match a node |
+| preflight `3: node reports no PQ chain identity`, `/ready` `node_chain: unverified` | the node binary predates the PQ identity in `getServerInfo` | run the node binary of this bundle |
 | indexer `not on the indexed chain`, preflight `5: index belongs to network` | the database was built for another network | use the right database, or rebuild into an empty one |
 | preflight `10: source history starts at ...` / `/ready` `incomplete_history` | the node is pruned past Genesis; a full-history view is impossible from it | use an archive node that retains Genesis, or accept that this view is not served |
 | preflight `5: source does not know the index cursor` | the node lacks the block the index stopped at | let it sync further, or use another same-chain node, or rebuild |
-| preflight `4: PostgreSQL schema N is not M` | the database is older/newer than this bundle | older: back up, then `migrate`; newer: use the matching bundle |
+| preflight `4: PostgreSQL schema N is not M` | the database is older/newer than this bundle | older: the upgrade (PILOT.md: check, prepare, apply; while an operation is open, its `recover`); newer: use the matching bundle |
 
 ## 11. Diagnose stale API/Socket/Explorer views
+
+Start with `doctor`: one verdict, and for every check that is not ok what was seen, the next action and the section
+of this runbook. It runs as the owner of `QASPA_HOME` (it refuses root), reads no credentials and changes nothing.
+Exit 0 ok, 10 warn, 11 fail, 12 incomplete (something could not be observed).
+
+<!-- step: doctor -->
+```bash
+. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+python3.11 -I -B "$B/services/release-bundle/doctor.py" --home "$QASPA_HOME" --layout runbook -- "$NODE_RPC"
+```
 
 1. `check` step. `not_ready` with `freshness: stale` -> the indexer lags: inspect `$LOGS/indexer.log`, then
    `wait-indexed`. `node_chain: unverified` -> the API cannot verify its node. `index_progress` -> the indexer has
@@ -463,6 +488,11 @@ The wallet owner, not the service operator, restores into a clean wallet profile
 wallet's documented restore procedure (Wallet `pq` CLI), connected directly to a node of this profile
 (section 4.4). The operator never receives the backup file, the password or the seed.
 
+Before the post-recovery payment, the owner checks for an available covered Change key. If none remains,
+use `pq keys generate` to create enough change keys, then `pq backup export`, `pq backup verify` and
+`pq backup custody` for that batch before sending. Preserve the restored profile and its original keys/backups.
+An observed balance alone does not establish that another payment can be created.
+
 ## 14. Verify a real post-recovery transaction before declaring service restored
 
 After any recovery: the wallet owner sends a real PQ payment from a recovered output through the ordinary wallet
@@ -473,8 +503,14 @@ service is not declared restored. (Automated equivalent: the integrated scenario
 
 ## 15. Unsupported recovery cases and escalation
 
-Unsupported here: automatic node failover, a pruned node as the source of a full-history index, restoring a dump
-into the live database, editing `vars`, schema downgrades, multi-host layouts, public RPC exposure, mixing bundles of
-different commits. Record every deviation and missing step with the time, the exact command and output, and the
-bundle commit, and escalate to the Services owner (the Network Recovery release-goal owner listed in
-`docs/product/execution/NETWORK_RECOVERY_RELEASE_GOAL.md` §4). A step that had to be improvised is a runbook defect.
+Unsupported here: automatic node failover, a pruned node as the source of a full-history index, restoring a dump into
+the live database, editing `vars`, schema downgrades other than an upgrade's own rollback, multi-host layouts, public
+RPC exposure, mixing bundles of different commits. A services upgrade across a schema change (PILOT.md, upgrade) is
+taken back only by its own tool, `$QASPA_HOME/upgrades/<op>/tool/upgrade.py`, whatever bundle is installed:
+`recover <op>` before `DONE`, `rollback <op>` after it while its window is open (the earliest of 24 hours, the nodes keeping the
+history after the copy's cursor, and the previous indexer's catch-up). Outside the window there is only the forward
+path: a fixed candidate, upgraded again. Restoring the pre-upgrade dump does not help there: the nodes no longer serve
+the history after it. Never rename or drop the `__prev_`/`__failed_` databases by hand. Record every deviation and
+missing step with the time, the exact command and output, and the bundle commit, and escalate to the Services owner (the
+Network Recovery release-goal owner listed in `docs/product/execution/NETWORK_RECOVERY_RELEASE_GOAL.md` §4). A step that
+had to be improvised is a runbook defect.

@@ -73,7 +73,7 @@ fn pay_to_stealth_output(output: &EphemeralOutput) -> ScriptVec {
 /// Note: For stealth addresses (Version::Stealth), use `pay_to_stealth` instead,
 /// as stealth outputs require the ephemeral key data, not just the address payload.
 pub fn pay_to_address_script(address: &Address) -> Result<ScriptPublicKey, TxScriptError> {
-    if address.version == Version::PubKeyMLDSAHash || address.prefix == Prefix::PqDevnet {
+    if address.version == Version::PubKeyMLDSAHash || address.prefix.is_compact_pq() {
         Address::try_new(address.prefix, address.version, &address.payload).map_err(|_| TxScriptError::PubKeyFormat)?;
     }
     let script = match address.version {
@@ -196,7 +196,7 @@ pub fn extract_script_pub_key_address(script_public_key: &ScriptPublicKey, prefi
         return Err(TxScriptError::PubKeyFormat);
     }
     let class = ScriptClass::from_script(script_public_key);
-    if (prefix == Prefix::PqDevnet) != (class == ScriptClass::PubKeyMLDSAHash) {
+    if prefix.is_compact_pq() != (class == ScriptClass::PubKeyMLDSAHash) {
         return Err(TxScriptError::PubKeyFormat);
     }
     if script_public_key.version() > class.version() {

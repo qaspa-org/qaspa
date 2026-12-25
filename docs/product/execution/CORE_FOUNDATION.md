@@ -6,6 +6,45 @@ Read [execution start](README.md), [Phase 0](../phases/PHASE_0_PROTOCOL_FREEZE.m
 
 **7 December 2026 architecture intake, non-blocking:** [RQ-01–14 severity, owner, component impact and actual decision times](../research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md), with [Kaspa alternative designs](../research/KASPA_PQ_ARCHITECTURE_COMPARISON_2026-12-07.md) and [deeper security comparisons](../research/KASPA_PQ_DEEP_TRADEOFFS_2026-12-07.md). Core continues its narrow current `pq-devnet-1` payment/consensus/vector work; **do not** make an unselected UTXO accumulator, new signature suite or wallet key KDF a prerequisite to #33. The public full-PQ state claim/Genesis and public backup format have separate later owner/reviewer decisions. Keep the already implemented B contract the only source of bytes passed to W/N/S.
 
+## Owner-approved payload increment — 13 December 2026
+
+The owner selected signed native application payload before the public B
+contract is frozen, together with archival retention in the
+[MVP launch policy](../QASPA_MVP.md#project-operated-history-retention--owner-direction-13-december-2026).
+This increment uses existing D04/D06/D13/D19, P0-08/10/12–14 and P1-01–03;
+token engines, new script classes, storage protocols and public deployment are
+outside it. Payload uses existing native SDK generator/signer and RPC surfaces;
+the PQ CLI retains its empty-payload interface. New CLI input and persistent
+payment-intent schema changes are outside this increment. The original
+foundation assignment below is retained for provenance.
+
+**Bounded plan:**
+
+1. Remove only the ordinary-PQ empty-payload restrictions. Keep native/zero-gas,
+   compact monetary outputs, witness, input/output and authoritative-prevout rules.
+2. Retain the existing signing-v1 length-and-bytes encoding and empty corpus;
+   check length conversion and charge actual bytes through existing transaction
+   compute/transient/storage budgets and wallet fee selection. No independent
+   unlimited-data route or arbitrary new byte cap is introduced.
+3. Advertise admission contract revision 2 through existing P2P/RPC identity
+   fields and the persistent node-directory marker. Reject old empty-only
+   peers/endpoints and incompatible directories; retain Chain ID, genesis,
+   signing domain/context, keys, addresses and old valid transaction bytes.
+4. Qualify real signatures and payload mutation, size/fee boundaries and wallet
+   generation, then real three-node RPC/P2P relay, PoW inclusion, accepted effects
+   and persisted archive reopen. Re-run the unchanged empty-payload corpus.
+5. Review the exact source, publish actual test results and keep old receipts
+   attributed to their original source. A later operational pilot upgrade needs
+   matching node/client binaries and a separately qualified retained-data
+   upgrade/import; replacing binaries alone does not authorize marker rewriting.
+   This increment does not deploy, reset or silently upgrade the running pilot.
+
+Estimated changed implementation/tests: 300–550 LOC; documentation: 100–180 LOC.
+Complexity 5/10, expected maintainability/reliability 8/10, implementation
+confidence 8/10; these are planning judgments, not cryptographic assurance or
+test evidence. Existing launch gates still require actual archive coverage,
+independent copies and recovery; a short payload test does not close G7–G9.
+
 ## 1. Observable result and bounded first PR
 
 Deliver one agreed compact PQ payment/change/reward contract and real implementations of its output/address conversion, verifier, signer and resource/relay primitives. Consumers receive settled definitions and small callable operations in existing modules. The first later A must work over the actual released B contract without changing node consensus or relay behavior.

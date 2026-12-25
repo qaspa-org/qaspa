@@ -59,6 +59,11 @@ pub struct Config {
     #[arg(long, env = "STATS_HOST", default_value = "0.0.0.0")]
     pub stats_host: IpAddr,
 
+    /// Check PAYOUT_ADDRESS with the standard decoder (Qaspa PQ profile, PQ reward type), print it as JSON and exit
+    /// without connecting to a node or mining.
+    #[arg(long)]
+    pub check_payout: bool,
+
     /// Port for stats HTTP API (0 to disable)
     #[arg(long, env = "STATS_PORT", default_value = "9090")]
     pub stats_port: u16,

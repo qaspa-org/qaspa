@@ -12,6 +12,9 @@ from urllib.parse import urlsplit
 
 from pq_payment_v1 import bech32m
 
+# Matches the compiled node's admission contract, not its signing format.
+PQ_PAYMENT_CONTRACT_VERSION = 2
+
 
 def require(condition, message):
     if not condition:
@@ -104,8 +107,10 @@ def verify_snapshot(h3, data, receipt):
                 "node-data file does not match node-data.sha256: " + name)
     markers = [path for name, path in files.items() if path.name == "pq-profile"]
     require(len(markers) == 1, "node-data must hold exactly one pq-profile marker")
-    expected = f"chain-id={receipt['chain_id']}\ngenesis-hash={receipt['genesis_hash']}\npayment-version=1\n"
-    require(markers[0].read_bytes() == expected.encode(), "node-data profile marker does not match the receipt identity")
+    expected = (f"chain-id={receipt['chain_id']}\ngenesis-hash={receipt['genesis_hash']}\n"
+                f"payment-version={PQ_PAYMENT_CONTRACT_VERSION}\n")
+    require(markers[0].read_bytes() == expected.encode(),
+            "node-data profile marker does not match the receipt identity and current admission contract")
 
 
 def endpoint(value, websocket):

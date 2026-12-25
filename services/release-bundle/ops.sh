@@ -39,12 +39,91 @@ with_database_url() {
         { print }' "$1"
 }
 
+# upgrade_open: "<op> <state>" of the first upgrade operation of $QASPA_HOME that is not in a final state (upgrade plan
+# 4.8 marker); exit 1 when there is none. An unreadable state file counts as open. The operation that runs this very
+# command does not count: QASPA_UPGRADE_OP names it, and its lock holder is alive (the same pid, start time and boot)
+# or the operation has RETURNED the previous release and starts it (4.6 step 7).
+upgrade_open() {
+    python3.11 -I - "$QASPA_HOME" "${QASPA_UPGRADE_OP:-}" <<'PY'
+import json, sys
+from pathlib import Path
+home, own = sys.argv[1:]
+def alive(h):
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        fields = Path(f"/proc/{h['pid']}/stat").read_text().rsplit(")", 1)[1].split()
+        return fields[0] != "Z" and h.get("boot") == boot and h.get("start") == fields[19]
+    except (OSError, KeyError, IndexError, TypeError):
+        return False
+for path in sorted(Path(home, "upgrades").glob("*/state.json")):
+    try:
+        record = json.loads(path.read_text())
+        state = record.get("state")
+    except (OSError, ValueError):
+        record, state = {}, "unreadable"
+    if state in ("DONE", "ABORTED", "RESTORED", "RESTORED_STOPPED"):
+        continue
+    if own and path.parent.name == own and (state == "RETURNED" or alive(record.get("holder") or {})):
+        continue
+    print(path.parent.name, state)
+    sys.exit(0)
+sys.exit(1)
+PY
+}
+
+# upgrade_notes: one line per upgrade operation that still keeps something (upgrade plan 4.3, 4.11): a DONE operation's
+# rollback window and __prev_ copy, a returned one's __failed_ database, an unfinished one. Information only; pilot.sh
+# status prints it. Operations already cleaned up, ABORTED ones and unreadable journals print nothing more than a line.
+upgrade_notes() {
+    [ -d "$QASPA_HOME/upgrades" ] || return 0
+    python3.11 -I - "$QASPA_HOME" <<'PY'
+import json, sys, time
+from pathlib import Path
+home = Path(sys.argv[1])
+utc = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+for path in sorted((home / "upgrades").glob("*/state.json")):
+    op = path.parent.name
+    tool = f"python3.11 -I -B {home}/upgrades/{op}/tool/upgrade.py"
+    try:
+        r = json.loads(path.read_text())
+        state = r["state"]
+    except (OSError, ValueError, KeyError):
+        print(f"  WARNING: upgrade {op}: unreadable journal {path}")
+        continue
+    if r.get("cleaned") or state == "ABORTED":
+        continue
+    if state == "DONE":
+        end = r.get("window_end") or r.get("done_at", 0) + 24 * 3600
+        if time.time() < end:
+            print(f"  upgrade {op} DONE: rollback possible until {utc(end)}; then only forward "
+                  f"({tool} rollback|cleanup --home {home} {op})")
+        else:
+            print(f"  WARNING: upgrade {op}: the rollback window ended at {utc(end)}, its __prev_ copy and *.prev-{op} "
+                  f"files still use space: {tool} cleanup --home {home} {op}")
+    elif state in ("RESTORED", "RESTORED_STOPPED"):
+        print(f"  upgrade {op} {state}: __failed_{op} and *.failed-{op} kept for inspection; remove them with "
+              f"{tool} cleanup --home {home} {op}")
+    else:
+        print(f"  WARNING: upgrade {op} is {state}, not finished: {tool} recover --home {home} {op}")
+PY
+}
+
+# pg <program> [args]: a PostgreSQL client (psql, pg_dump, pg_restore) with the connection from DATABASE_URL (or the
+# variable QASPA_PG_URL_ENV names) in libpq's environment variables, never in argv, where the password would show in
+# /proc/<pid>/cmdline. pgconn.py parses the URL with libpq and refuses one that a client cannot take from the
+# environment (sslpassword); upgrade plan §6.
+# pgconn.py is the one next to this ops.sh, so a command uses the tool of its own bundle.
+PGCONN=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pgconn.py
+pg() { python3.11 -I -B "$PGCONN" exec --url-env "${QASPA_PG_URL_ENV:-DATABASE_URL}" -- "$@"; }
+# pg_dbname: the database that URL names, as libpq reads it (empty if none); the URL stays out of argv too.
+pg_dbname() { python3.11 -I -B "$PGCONN" dbname --url-env "${QASPA_PG_URL_ENV:-DATABASE_URL}"; }
+
 # pg_tools_match <database url>: pg_dump and pg_restore on PATH are of that server's major version. PostgreSQL does
 # not promise that a newer client's dump restores into an older server (a PostgreSQL 17 dump sets
 # transaction_timeout, which 15 and 16 reject) nor that an older client reads a newer server. Fails closed.
 pg_tools_match() {
     local server tool client
-    server=$(psql "$1" -X -tAc 'SHOW server_version_num') \
+    server=$(QASPA_PG_URL=$1 QASPA_PG_URL_ENV=QASPA_PG_URL pg psql -X -tAc 'SHOW server_version_num') \
         || { echo "cannot read the PostgreSQL server version" >&2; return 1; }
     server=$((server / 10000))
     for tool in pg_dump pg_restore; do
@@ -56,12 +135,31 @@ pg_tools_match() {
     done
 }
 
+# verify_tree <directory> <expected seal> <expected commit>: the checks of an extracted bundle tree, shared by
+# verify_bundle and verify_installed (one text with RUNBOOK.md `fetch` and the CI jobs, test_runbook_steps.py): the
+# seal against the out-of-band value, every file against the seal, no file the seal does not list (before any bundle
+# Python runs), then the bundled verifier in isolated mode.
+verify_tree() (
+    set -euo pipefail
+    tree=$1 seal=$2 commit=$3
+    [ "$(sha256sum <"$tree/artifact-inputs.sha256" | cut -d' ' -f1)" = "$seal" ] \
+        || { echo "bundle trust-anchor mismatch" >&2; exit 1; }
+    (cd "$tree" && sha256sum --strict --quiet -c artifact-inputs.sha256) || exit 1
+    # closed set before any bundle Python runs: only directories and regular files, each listed in the seal
+    other=$(find "$tree" ! -type d ! -type f -print) || exit 1
+    [ -z "$other" ] || { echo "not a regular file or directory: $other" >&2; exit 1; }
+    unlisted=$(cd "$tree" && { find . -type f ! -path ./artifact-inputs.sha256 -printf '%P\0'
+        sed -E 's/^[0-9a-f]{64}  //' artifact-inputs.sha256 artifact-inputs.sha256 | tr '\n' '\0'
+    } | LC_ALL=C sort -z | LC_ALL=C uniq -zu | tr '\0' '\n') || exit 1
+    [ -z "$unlisted" ] || { echo "unlisted bundle file(s): $unlisted" >&2; exit 1; }
+    python3.11 -I -B "$tree/services/release-bundle/release.py" verify --bundle "$tree" --expect-commit "$commit"
+)
+
 # verify_bundle <tar> <new directory> <expected seal> <expected commit>: the one verified extraction of a release
 # bundle (RUNBOOK.md §1 `fetch` and the CI jobs carry the same text, checked by test_runbook_steps.py). Only regular
-# files and directories inside the new directory are written; then the seal against the out-of-band value, every file
-# against the seal, no file the seal does not list (before any bundle Python runs), and the bundled verifier in
-# isolated mode. On any failure the new directory is removed, so nothing unverified can
-# be used by a later command even in a shell without `set -e`. Used here for a compatible update (PILOT.md).
+# files and directories inside the new directory are written; then verify_tree checks them. On any failure the new
+# directory is removed, so nothing unverified can be used by a later command even in a shell without `set -e`. Used
+# here for a compatible update (PILOT.md).
 verify_bundle() (
     set -euo pipefail
     archive=$1 destination=$2 seal=$3 commit=$4
@@ -107,17 +205,65 @@ with tarfile.open(archive, "r:*") as bundle:
             shutil.copyfileobj(source, output)
         os.chmod(target, 0o755 if member.mode & 0o111 else 0o644)
 PY
-    [ "$(sha256sum <"$destination/artifact-inputs.sha256" | cut -d' ' -f1)" = "$seal" ] \
-        || { echo "bundle trust-anchor mismatch" >&2; exit 1; }
-    (cd "$destination" && sha256sum --strict --quiet -c artifact-inputs.sha256) || exit 1
-    # closed set before any bundle Python runs: only directories and regular files, each listed in the seal
-    other=$(find "$destination" ! -type d ! -type f -print) || exit 1
-    [ -z "$other" ] || { echo "not a regular file or directory: $other" >&2; exit 1; }
-    unlisted=$(cd "$destination" && { find . -type f ! -path ./artifact-inputs.sha256 -printf '%P\0'
-        sed -E 's/^[0-9a-f]{64}  //' artifact-inputs.sha256 artifact-inputs.sha256 | tr '\n' '\0'
-    } | LC_ALL=C sort -z | LC_ALL=C uniq -zu | tr '\0' '\n') || exit 1
-    [ -z "$unlisted" ] || { echo "unlisted bundle file(s): $unlisted" >&2; exit 1; }
-    python3.11 -I -B "$destination/services/release-bundle/release.py" verify --bundle "$destination" --expect-commit "$commit"
+    verify_tree "$destination" "$seal" "$commit"
+)
+
+# record_installed <seal> <commit>: $QASPA_HOME/bundle.installed names the installed bundle (seal, commit, time;
+# upgrade plan 3.1), written right after a verified installation or update. It is written only when the installed
+# bundle's own seal and commit are those values, atomically (temporary file, fsync, rename, fsync of the directory).
+record_installed() {
+    python3.11 -I - "$QASPA_HOME" "$1" "$2" <<'PY'
+import hashlib, json, os, sys, time
+home, seal, commit = sys.argv[1:]
+bundle = os.path.join(home, "bundle")
+with open(os.path.join(bundle, "artifact-inputs.sha256"), "rb") as f:
+    actual = hashlib.sha256(f.read()).hexdigest()
+if actual != seal:
+    raise SystemExit(f"bundle.installed not written: the installed bundle's seal is {actual}, not {seal}")
+with open(os.path.join(bundle, "release-manifest.json")) as f:
+    built = json.load(f).get("source", {}).get("commit")
+if built != commit:
+    raise SystemExit(f"bundle.installed not written: the installed bundle is commit {built}, not {commit}")
+stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+tmp = os.path.join(home, ".bundle.installed.tmp")
+with open(tmp, "w") as f:
+    f.write(f"seal={seal}\ncommit={commit}\ninstalled_at={stamp}\n")
+    f.flush()
+    os.fsync(f.fileno())
+os.replace(tmp, os.path.join(home, "bundle.installed"))
+directory = os.open(home, os.O_RDONLY)
+os.fsync(directory)
+os.close(directory)
+print(f"bundle.installed: seal {seal} commit {commit}")
+PY
+}
+
+# verify_installed: the installed bundle is still exactly the release that bundle.installed names, checked in place
+# with verify_tree (upgrade plan 3.1). An installation from before that record names its release with INSTALLED_SEAL
+# and INSTALLED_COMMIT; both given with a record, they must agree with it. Fails closed and changes nothing.
+verify_installed() (
+    set -euo pipefail
+    seal=${INSTALLED_SEAL:-} commit=${INSTALLED_COMMIT:-}
+    record=$QASPA_HOME/bundle.installed
+    if [ -f "$record" ]; then
+        recorded_seal=$(sed -n 's/^seal=\([0-9a-f]\{64\}\)$/\1/p' "$record")
+        recorded_commit=$(sed -n 's/^commit=\([0-9a-f]\{40\}\)$/\1/p' "$record")
+        [ -n "$recorded_seal" ] && [ -n "$recorded_commit" ] || { echo "$record is malformed; nothing verified" >&2; exit 1; }
+        if [ -n "$seal$commit" ] && [ "$seal $commit" != "$recorded_seal $recorded_commit" ]; then
+            echo "INSTALLED_SEAL/INSTALLED_COMMIT differ from $record; nothing verified" >&2
+            exit 1
+        fi
+        seal=$recorded_seal commit=$recorded_commit
+    fi
+    [ -n "$seal" ] && [ -n "$commit" ] || {
+        echo "no $record: set INSTALLED_SEAL and INSTALLED_COMMIT to the installed release's seal and commit" >&2
+        exit 1
+    }
+    verify_tree "$B" "$seal" "$commit" || {
+        echo "INSTALLED BUNDLE REJECTED: $B is not release $commit with seal $seal" >&2
+        exit 1
+    }
+    echo "INSTALLED BUNDLE VERIFIED: $B is release $commit with seal $seal"
 )
 
 # proc_identity <pid>: "<boot id> <start time in clock ticks>" of that live process (Linux /proc), else fails.
@@ -193,7 +339,7 @@ service_state() {
 # start_service <name> <workdir> <command...>: detached, logs appended to $LOGS/<name>.log, pid in $RUN/<name>.pid and
 # its identity in $RUN/<name>.id. A stale pid file is replaced; a running or unverified one is refused.
 start_service() {
-    local name=$1 dir=$2 pid id
+    local name=$1 dir=$2 pid id monitor=0
     shift 2
     case $(service_state "$name") in
         running) echo "$name is already running (pid $(cat "$RUN/$name.pid"))" >&2; return 1 ;;
@@ -204,8 +350,12 @@ start_service() {
     esac
     rm -f "$RUN/$name.pid" "$RUN/$name.id"
     # fd 9 is pilot.sh's lifecycle lock: a service must not inherit (and so hold) it
+    # With job control enabled, a background child is a process group leader and setsid forks.
+    # Preserve the caller's setting while ensuring $! is the detached service itself.
+    if [[ $- == *m* ]]; then monitor=1; set +m; fi
     (cd "$dir" && exec setsid nohup "$@" >>"$LOGS/$name.log" 2>&1 </dev/null 9>&-) &
     pid=$!
+    if [ "$monitor" = 1 ]; then set -m; fi
     if id=$(proc_identity "$pid"); then echo "$name $pid $id" >"$RUN/$name.id"; fi
     echo "$pid" >"$RUN/$name.pid"
     echo "started $name pid $pid"
@@ -274,6 +424,21 @@ bundle_processes() {
         fi
         case $exe in "$root"/*) echo "$pid $exe" ;; esac
     done
+}
+
+# services_report <node rpc>...: the JSON report of this installation's Services (doctor plan 2.7), the one observer
+# that `pilot.sh status` prints and `doctor.py` judges: processes (service_state), processes running from the bundle
+# (bundle_processes), the given nodes, /ready, Socket.IO and the Explorer. Read-only; it reads no credentials.
+services_report() {
+    local s extra=
+    [ -d "$RUN" ] && extra=$(cd "$RUN" && ls -- *.pid 2>/dev/null | sed 's/\.pid$//' | grep -vxE 'indexer|api|socket|explorer')
+    {
+        for s in indexer api socket explorer $extra; do
+            printf 'process %s %s %s\n' "$s" "$(cat "$RUN/$s.pid" 2>/dev/null || echo -)" "$(service_state "$s")"
+        done
+        bundle_processes | sed 's/^/resident /' || echo resident-error
+    } | "$PY_INDEXER" -B "$B/services/release-bundle/services_report.py" collect --bundle "$B" --home "$QASPA_HOME" \
+        --api "$API_URL" --socket "http://$SOCKET_HOST:$SOCKET_PORT" --explorer "http://$EXPLORER_HOST:$EXPLORER_PORT" -- "$@"
 }
 
 # require_bundle_unused: fails, naming each pid and binary, while any process other than the Services runs from $B

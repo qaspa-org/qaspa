@@ -1,0 +1,1 @@
+{"name":"@spike/desktop","version":"0.0.0","private":true,"main":"dist/main.js","scripts":{"build":"tsc -p ."},"devDependencies":{"@axe-core/playwright":"4.14.1","@types/node":"^26.6.12","electron":"45.8.2","playwright":"1.66.1","typescript":"7.1.2"}}

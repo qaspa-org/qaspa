@@ -169,8 +169,15 @@ impl LocalStoreInner {
         let lock = if held.is_none() { Some(ProfileLock::try_acquire(storage.filename())?) } else { None };
 
         let wallet = WalletStorage::try_load(&storage).await?;
-        let cache = Cache::from_wallet(wallet, wallet_secret)?;
-        cache.payment_keys.decrypt::<PaymentKeyInventory>(wallet_secret)?.validate()?;
+        let mut cache = Cache::from_wallet(wallet, wallet_secret)?;
+        let mut payment_keys = cache.payment_keys.decrypt::<PaymentKeyInventory>(wallet_secret)?;
+        payment_keys.validate()?;
+        // a recovery-mode copy opened in place of a wallet (not imported) may predate later issuance: watch the whole
+        // supported range from the first scan; the next durable update writes it (root wallet plan A5)
+        if payment_keys.materialize_root_range_if_recovery()? > 0 {
+            payment_keys.validate()?;
+            cache.payment_keys.replace(payment_keys.encrypt(wallet_secret, cache.encryption_kind)?);
+        }
         let cache = Arc::new(RwLock::new(cache));
 
         let transactions: Arc<dyn TransactionRecordStore> = if !is_web() {
@@ -218,6 +225,10 @@ impl LocalStoreInner {
         payment_keys.validate()?;
         payment_keys.retire_fresh_keys();
         payment_keys.restore_operations(rand::random::<u64>() | 1);
+        if payment_keys.materialize_root_range_if_recovery()? > 0 {
+            // a root backup may predate later issuance: retain its whole supported range (root wallet plan A5)
+            payment_keys.validate()?;
+        }
         cache.payment_keys.replace(payment_keys.encrypt(wallet_secret, cache.encryption_kind)?);
         let cache = Arc::new(RwLock::new(cache));
 
@@ -296,6 +307,9 @@ impl LocalStoreInner {
             let mut cache = self.cache.write().unwrap();
             let mut inventory = cache.payment_keys.decrypt::<PaymentKeyInventory>(secret)?;
             let out = update(&mut inventory)?;
+            if let Some(root) = inventory.root() {
+                root.validate(inventory.keys())?; // never publish an inconsistent root
+            }
             let previous = cache.payment_keys.clone();
             let encrypted = inventory.encrypt(secret, cache.encryption_kind)?;
             cache.payment_keys.replace(encrypted);
@@ -384,6 +398,8 @@ impl LocalStoreInner {
         let mut payload = wallet.payload(wallet_secret)?;
         payload.payment_keys.retire_fresh_keys();
         payload.payment_keys.restore_operations(0); // each copy draws its scope at its first new operation
+        // the copy is a recovery-mode root: it carries the whole supported range, whoever opens it (plan A5)
+        payload.payment_keys.materialize_root_range_if_recovery()?;
         wallet.payload = payload.encrypt(wallet_secret, wallet.encryption_kind)?;
         Ok(borsh::to_vec(&wallet)?)
     }
@@ -1457,6 +1473,327 @@ mod tests {
             Ok(artifact)
         }
 
+        fn originals_digest(inventory: &PaymentKeyInventory) -> [u8; 32] {
+            use sha2::{Digest, Sha256};
+            let mut hash = Sha256::new();
+            for operation in inventory.operations() {
+                hash.update(operation.id.as_bytes());
+                hash.update(borsh::to_vec(&operation.transaction).unwrap());
+            }
+            hash.finalize().into()
+        }
+
+        /// Cross-check the actual CLI restore against the fixture, independently of its first transcript.
+        /// Canonical ASCII rows: operation ID, txid, full hash and witness SHA-256, separated by one space,
+        /// followed by LF; sort lexicographically by operation ID. The Borsh-original digest remains separate.
+        fn cli_originals_digest(inventory: &PaymentKeyInventory) -> [u8; 32] {
+            use sha2::{Digest, Sha256};
+            let mut operations = inventory.operations().iter().collect::<Vec<_>>();
+            operations.sort_unstable_by(|left, right| left.id.cmp(&right.id));
+            let mut hash = Sha256::new();
+            for operation in operations {
+                let row = format!(
+                    "{} {} {} {}\n",
+                    operation.id,
+                    operation.txid().expect("capacity fixture retains its signed transaction"),
+                    operation.full_hash().expect("capacity fixture retains its full transaction hash"),
+                    operation.witness_sha256().expect("capacity fixture retains its witnesses").as_slice().to_hex()
+                );
+                hash.update(row.as_bytes());
+            }
+            hash.finalize().into()
+        }
+
+        /// Optional artifact for capacity.sh. The password and every seed are public test material. Only the normal
+        /// CLI spends actual mined funds; all 1024 retained originals here are explicitly synthetic and Cancelled.
+        async fn emit_capacity_fixture(
+            store: &LocalStore,
+            secret: &Secret,
+            covering_artifact: &[u8],
+            retained_cap: bool,
+        ) -> Result<()> {
+            use std::io::Write;
+            let Some(folder) = std::env::var_os("QASPA_CAPACITY_FIXTURE_DIR") else { return Ok(()) };
+            let folder = if retained_cap { PathBuf::from(folder).join("retained-cap") } else { PathBuf::from(folder) };
+            std::fs::create_dir_all(&folder)?;
+            super::super::super::wallet::durable::publish_new(&folder.join("coverage.wallet"), |file| {
+                Ok(file.write_all(covering_artifact)?)
+            })?;
+            let sha = store.verify_payment_key_backup(secret, 0, covering_artifact).await?;
+            store
+                .acknowledge_payment_key_custody(secret, 0, sha, "disposable fixture: coverage.wallet in a separate test directory")
+                .await?;
+            let payout = store.reserve_payment_key(secret, KeyRole::Payout, "payout").await?;
+            let receive = store.reserve_payment_key(secret, KeyRole::Receive, "receive:legacy").await?;
+            let artifact = store.wallet_export(secret, WalletExportOptions { include_transactions: false }).await?;
+            super::super::super::wallet::durable::publish_new(&folder.join("capacity.wallet"), |file| Ok(file.write_all(&artifact)?))?;
+            let inventory = store.payment_keys(secret).await?;
+            let keys = inventory
+                .keys()
+                .iter()
+                .map(|key| {
+                    let state = match key.state() {
+                        KeyState::Fresh => "fresh".to_string(),
+                        KeyState::Retired => "retired".to_string(),
+                        KeyState::Allocated(operation) => format!("allocated to {operation}"),
+                    };
+                    Ok(serde_json::json!([
+                        key.address(&inventory.batch(key.batch)?.chain)?.to_string(),
+                        format!("{:?}", key.role),
+                        key.batch,
+                        state
+                    ]))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let batches = inventory
+                .batches()
+                .iter()
+                .map(|batch| serde_json::json!([batch.id, batch.digest().as_slice().to_hex()]))
+                .collect::<Vec<_>>();
+            let manifest = serde_json::json!({
+                "profile": payment_keys::pq_profile().network_name(),
+                "cli_keys_projection": { "keys": keys, "batches": batches },
+                "synthetic_cancelled_records": 1024,
+                "key_count": inventory.keys().len(),
+                "next_batch": inventory.batches().iter().map(|batch| batch.id + 1).max().unwrap_or(0),
+                "password": "a",
+                "payout": payout.to_string(),
+                "old_receive": receive.to_string(),
+                "originals_sha256": originals_digest(&inventory).as_slice().to_hex(),
+                "cli_originals_sha256": cli_originals_digest(&inventory).as_slice().to_hex(),
+                "format": WalletStorage::format(),
+                "scope": "public disposable keys; synthetic cancelled history; real mined payments required separately"
+            });
+            let bytes = serde_json::to_vec_pretty(&manifest)?;
+            super::super::super::wallet::durable::publish_new(&folder.join("capacity.json"), |file| Ok(file.write_all(&bytes)?))?;
+            Ok(())
+        }
+
+        /// Measures the ordinary encrypted outer file, durable writer, reopening, export and import. The retained
+        /// originals are synthetic; the separate CLI scenario must prove continuation with actual mined funds.
+        /// These fixture budgets are not universal import limits or a production hardware/latency promise.
+        #[test]
+        fn h2_native_capacity_snapshot_measurements() -> Result<()> {
+            futures::executor::block_on(async {
+                for (keys, payments) in [(5, 1024), (1024, 1024), (1024, 2048), (2048, 1024), (2048, 2048)] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let store = create_a(dir.path()).await?;
+                    let secret = pw("a");
+                    let inventory = payment_keys::capacity_fixture(keys, payments);
+                    let expected_keys = summary(&inventory);
+                    let originals = originals_digest(&inventory);
+                    let start = Instant::now();
+                    store
+                        .inner()?
+                        .update_payment_keys(&secret, |current| {
+                            *current = inventory;
+                            Ok(())
+                        })
+                        .await?;
+                    let populate_ms = start.elapsed().as_millis();
+                    let file_bytes = std::fs::metadata(wallet_path(dir.path()))?.len();
+                    assert!(file_bytes < 64 * 1024 * 1024, "encrypted fixture {keys}/{payments}: {file_bytes} bytes");
+                    let start = Instant::now();
+                    store
+                        .inner()?
+                        .update_payment_keys(&secret, |current| {
+                            current.operations.last_mut().unwrap().attempts += 1;
+                            Ok(())
+                        })
+                        .await?;
+                    let update_ms = start.elapsed().as_millis();
+                    assert!(temp_paths(&wallet_path(dir.path())).is_empty());
+                    store.close().await?;
+                    let start = Instant::now();
+                    let store = open(dir.path(), &secret).await?;
+                    let reopen_ms = start.elapsed().as_millis();
+                    let reopened = store.payment_keys(&secret).await?;
+                    assert_eq!(summary(&reopened), expected_keys);
+                    assert_eq!(originals_digest(&reopened), originals);
+                    drop(reopened);
+                    let start = Instant::now();
+                    let artifact = store.wallet_export(&secret, WalletExportOptions { include_transactions: false }).await?;
+                    let export_ms = start.elapsed().as_millis();
+                    assert!(artifact.len() < 64 * 1024 * 1024, "export fixture {keys}/{payments}: {} bytes", artifact.len());
+                    let restore_dir = tempfile::tempdir().unwrap();
+                    let restored = store_at(restore_dir.path());
+                    let start = Instant::now();
+                    let descriptor = restored.wallet_import(&secret, &artifact).await?;
+                    restored.open(&secret, OpenArgs::new(Some(descriptor.filename))).await?;
+                    let import_open_ms = start.elapsed().as_millis();
+                    let recovered = restored.payment_keys(&secret).await?;
+                    let mut expected_restored = expected_keys.clone();
+                    for (_, _, _, state) in &mut expected_restored.0 {
+                        if *state == KeyState::Fresh {
+                            *state = KeyState::Retired;
+                        }
+                    }
+                    assert_eq!(summary(&recovered), expected_restored);
+                    assert_eq!(originals_digest(&recovered), originals);
+                    assert!(recovered.keys().iter().all(|key| key.state == KeyState::Retired));
+                    assert!(
+                        recovered.operations().iter().all(|op| op.restored && op.state == payment_keys::OperationState::Cancelled)
+                    );
+                    assert_eq!(recovered.capacity().remaining_payments(), payment_keys::MAX_OPERATIONS.saturating_sub(payments));
+                    drop(recovered);
+                    restored.close().await?;
+                    let peak_rss_kib = std::fs::read_to_string("/proc/self/status").ok().and_then(|status| {
+                        status
+                            .lines()
+                            .find(|line| line.starts_with("VmHWM:"))
+                            .and_then(|line| line.split_whitespace().nth(1)?.parse::<u64>().ok())
+                    });
+                    println!(
+                        "WALLET_CAPACITY_MEASUREMENT {}",
+                        serde_json::json!({
+                            "keys": keys, "synthetic_cancelled_records": payments, "full_wallet_bytes": file_bytes,
+                            "export_bytes": artifact.len(), "replacement_two_file_bytes": file_bytes * 2,
+                            "populate_ms": populate_ms, "update_ms": update_ms, "reopen_ms": reopen_ms,
+                            "export_ms": export_ms, "import_open_ms": import_open_ms,
+                            "process_peak_rss_kib": peak_rss_kib, "format": WalletStorage::format()
+                        })
+                    );
+                    if payments == 1024 && (keys == 5 || keys == 1024) {
+                        emit_capacity_fixture(&store, &secret, &artifact, keys == 1024).await?;
+                    }
+                    store.close().await?;
+                }
+                Ok(())
+            })
+        }
+
+        /// Root wallet plan A7: the full candidate range (2,048 root-derived keys, words-only recovery) through the real
+        /// encrypted store. Prints WALLET_ROOT_MEASUREMENT for the Wallet Stage B evidence; release builds measure, the
+        /// assertions only bound the file and check the round trips. Public disposable test root.
+        #[test]
+        fn root_full_range_resources() -> Result<()> {
+            use kaspa_wallet_keys::pq_payment_derivation::{PQ_ROOT_SLOT_COUNT, PqRoot};
+            use std::time::Instant;
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+                let secret = pw("a");
+                let words = PqRoot::from_entropy(&[0x5a; 32]).unwrap().words().unwrap();
+                let start = Instant::now();
+                let retained = store.inner()?.update_payment_keys(&secret, |inv| inv.restore_root(&words, &devnet())).await?;
+                let restore_ms = start.elapsed().as_millis();
+                assert_eq!(retained, PQ_ROOT_SLOT_COUNT as usize);
+                let file_bytes = std::fs::metadata(wallet_path(dir.path()))?.len();
+                assert!(file_bytes < 64 * 1024 * 1024, "encrypted full-range root wallet: {file_bytes} bytes");
+                let start = Instant::now();
+                store.inner()?.update_payment_keys(&secret, |inv| inv.confirm_root(&words, "measurement", 1)).await?;
+                let update_ms = start.elapsed().as_millis();
+                store.close().await?;
+                let start = Instant::now();
+                let store = open(dir.path(), &secret).await?;
+                let reopen_ms = start.elapsed().as_millis();
+                let start = Instant::now();
+                let addresses = store.payment_keys(&secret).await?.addresses()?.len();
+                let addresses_ms = start.elapsed().as_millis();
+                assert_eq!(addresses, PQ_ROOT_SLOT_COUNT as usize);
+                let start = Instant::now();
+                let artifact = store.wallet_export(&secret, WalletExportOptions { include_transactions: false }).await?;
+                let export_ms = start.elapsed().as_millis();
+                store.close().await?;
+                let restore_dir = tempfile::tempdir().unwrap();
+                let restored = store_at(restore_dir.path());
+                let start = Instant::now();
+                let descriptor = restored.wallet_import(&secret, &artifact).await?;
+                restored.open(&secret, OpenArgs::new(Some(descriptor.filename))).await?;
+                let import_open_ms = start.elapsed().as_millis();
+                let recovered = restored.payment_keys(&secret).await?;
+                assert_eq!(recovered.root().unwrap().slots().len(), PQ_ROOT_SLOT_COUNT as usize);
+                assert!(recovered.root().unwrap().coverage().is_none(), "the copy is acknowledged anew");
+                drop(recovered);
+                restored.close().await?;
+                let peak_rss_kib = std::fs::read_to_string("/proc/self/status").ok().and_then(|status| {
+                    status
+                        .lines()
+                        .find(|line| line.starts_with("VmHWM:"))
+                        .and_then(|line| line.split_whitespace().nth(1)?.parse::<u64>().ok())
+                });
+                println!(
+                    "WALLET_ROOT_MEASUREMENT {}",
+                    serde_json::json!({
+                        "root_slots": retained, "full_wallet_bytes": file_bytes, "export_bytes": artifact.len(),
+                        "words_restore_ms": restore_ms, "update_ms": update_ms, "reopen_ms": reopen_ms,
+                        "addresses_ms": addresses_ms, "export_ms": export_ms, "import_open_ms": import_open_ms,
+                        "process_peak_rss_kib": peak_rss_kib, "build": if cfg!(debug_assertions) { "debug" } else { "release" },
+                        "format": WalletStorage::format()
+                    })
+                );
+                Ok(())
+            })
+        }
+
+        #[test]
+        fn unsupported_wallet_formats_leave_existing_file_unchanged() -> Result<()> {
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+                let secret = pw("a");
+                let original = std::fs::read(wallet_path(dir.path()))?;
+                let mut future_outer = original.clone();
+                future_outer[4..8].copy_from_slice(&(WalletStorage::STORAGE_VERSION + 1).to_le_bytes());
+                let mut future_payload = WalletStorage::try_from_slice(&original)?;
+                let mut bytes = borsh::to_vec(&future_payload.payload(&secret)?.unwrap())?;
+                bytes[4..8].copy_from_slice(&(Payload::STORAGE_VERSION + 1).to_le_bytes());
+                future_payload.payload =
+                    Encrypted::new(EncryptionKind::XChaCha20Poly1305, crate::encryption::encrypt_xchacha20poly1305(&bytes, &secret)?);
+                for artifact in [future_outer, borsh::to_vec(&future_payload)?] {
+                    let importer = store_at(dir.path());
+                    assert!(importer.wallet_import(&secret, &artifact).await.is_err());
+                    assert_eq!(std::fs::read(wallet_path(dir.path()))?, original);
+                }
+                store.close().await?;
+                Ok(())
+            })
+        }
+
+        #[test]
+        fn h2_last_payment_slot_is_atomic_and_failed_admission_keeps_retry_scope() -> Result<()> {
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+                let secret = pw("a");
+                store
+                    .inner()?
+                    .update_payment_keys(&secret, |inventory| {
+                        *inventory = payment_keys::capacity_fixture(5, payment_keys::MAX_OPERATIONS - 1);
+                        Ok(())
+                    })
+                    .await?;
+                let inner = store.inner()?;
+                let admit = || {
+                    inner.update_payment_keys(&secret, |inventory| {
+                        let id = inventory.new_operation_id();
+                        inventory.begin_sweep(&id, &devnet(), "qaspa-dev1x", 10, 1)?;
+                        Ok(id)
+                    })
+                };
+                let (first, second) = futures::join!(admit(), admit());
+                assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
+                let winner = first.or(second).unwrap();
+                let before = std::fs::read(wallet_path(dir.path()))?;
+                let inventory = store.payment_keys(&secret).await?;
+                assert_eq!(inventory.operations().len(), payment_keys::MAX_OPERATIONS);
+                assert_eq!(inventory.next_operation, payment_keys::MAX_OPERATIONS as u64);
+                assert_eq!(inventory.operation(&winner)?.state, payment_keys::OperationState::Preparing);
+                let before_keys = summary(&inventory);
+                let error = admit().await.unwrap_err();
+                assert!(error.to_string().contains("retained payment records"), "{error}");
+                assert_eq!(std::fs::read(wallet_path(dir.path()))?, before);
+                let inventory = store.payment_keys(&secret).await?;
+                assert_eq!(inventory.next_operation, payment_keys::MAX_OPERATIONS as u64);
+                assert_eq!(summary(&inventory), before_keys);
+                let artifact = store.wallet_export(&secret, WalletExportOptions { include_transactions: false }).await?;
+                assert!(!artifact.is_empty(), "capacity does not block backup export");
+                drop(inner);
+                store.close().await?;
+                Ok(())
+            })
+        }
+
         #[cfg_attr(
             not(all(target_os = "linux", target_arch = "x86_64")),
             ignore = "Core's PaymentKey::generate supports Linux x86_64 only"
@@ -1719,6 +2056,156 @@ mod tests {
                 let store = open(dir.path(), &pw("a")).await?;
                 assert_eq!(store.inner()?.payment_keys(&pw("a"))?.operation_chain("s-1"), Some(&record));
                 store.close().await?;
+                Ok(())
+            })
+        }
+
+        /// Root wallet plan A3.3–A3.6: the root lives in the one encrypted inventory and survives every real path;
+        /// an export copy and an import are recovery-mode copies while the live root stays as it was.
+        #[test]
+        fn a_payment_root_survives_reopen_rekey_export_and_import() -> Result<()> {
+            use crate::storage::payment_root::{PaymentRoot, RootMode};
+            use kaspa_wallet_keys::pq_payment_derivation::{PQ_ROOT_DERIVATION_VERSION, PqRoot, PqRootContext};
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+                let context = PqRootContext::new(PQ_ROOT_DERIVATION_VERSION, devnet(), kaspa_mldsa::PAYMENT_SUITE).unwrap();
+                let root = PqRoot::from_entropy(&[0x5a; 32]).unwrap(); // public disposable test root
+                store
+                    .inner()?
+                    .update_payment_keys(&pw("a"), |inv| {
+                        inv.set_root(PaymentRoot::new(&root, &context, RootMode::Normal))?;
+                        inv.materialize_root_slots(&[(0, KeyRole::Receive), (1, KeyRole::Change), (3, KeyRole::Receive)])
+                    })
+                    .await?;
+                let live = |inv: &PaymentKeyInventory| {
+                    let r = inv.root().expect("the root is retained");
+                    (r.mode(), r.next_slot(), r.slots().to_vec(), summary(inv))
+                };
+                let committed = live(&disk_inventory(dir.path(), &pw("a")).await?);
+                assert_eq!((committed.0, committed.1, committed.2.len()), (RootMode::Normal, 4, 3));
+
+                // an inconsistent root is never published: the update fails and the file keeps the committed root
+                let err = store
+                    .inner()?
+                    .update_payment_keys(&pw("a"), |inv| {
+                        inv.root.as_mut().unwrap().next_slot = 3;
+                        Ok(())
+                    })
+                    .await
+                    .expect_err("slot 3 is above a counter of 3");
+                assert!(err.to_string().contains("issued range"), "{err}");
+                assert_eq!(live(&disk_inventory(dir.path(), &pw("a")).await?), committed);
+
+                store.close().await?;
+                let store = open(dir.path(), &pw("a")).await?;
+                assert_eq!(live(&store.inner()?.payment_keys(&pw("a"))?), committed, "an ordinary reopen is not a restore");
+                store.change_secret(&pw("a"), &pw("b")).await?;
+                store.close().await?;
+                assert!(open(dir.path(), &pw("a")).await.is_err());
+                let store = open(dir.path(), &pw("b")).await?;
+                assert_eq!(live(&store.inner()?.payment_keys(&pw("b"))?), committed, "a new password keeps the root");
+
+                let artifact = store.wallet_export(&pw("b"), WalletExportOptions { include_transactions: false }).await?;
+                assert_eq!(live(&disk_inventory(dir.path(), &pw("b")).await?), committed, "export leaves the live root alone");
+                store.close().await?;
+                let other = tempfile::tempdir().unwrap();
+                let imported = store_at(other.path());
+                let descriptor = imported.wallet_import(&pw("b"), &artifact).await?;
+                imported.open(&pw("b"), OpenArgs::new(Some(descriptor.filename))).await?;
+                let restored = imported.payment_keys(&pw("b")).await?;
+                let root = restored.root().expect("the copy keeps the root");
+                // A5: the import retains the whole supported range; the known associations stay as they were
+                assert_eq!(root.mode(), RootMode::Recovery);
+                assert_eq!(root.slots().len(), kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_SLOT_COUNT as usize);
+                assert!(committed.2.iter().all(|known| root.slots().contains(known)));
+                assert!(restored.keys().iter().all(|k| k.state() == &KeyState::Retired));
+                restored.validate()?;
+                imported.close().await?;
+                Ok(())
+            })
+        }
+
+        /// Root wallet plan A4: a root created and confirmed through the durable writer derives a receive address that
+        /// a reopen and a retry of the same operation return again; a pending root exposes none.
+        #[test]
+        fn a_confirmed_root_issues_durable_addresses_across_reopen() -> Result<()> {
+            use kaspa_wallet_keys::pq_payment_derivation::PqRoot;
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+                let root = PqRoot::from_entropy(&[0x5a; 32]).unwrap(); // public disposable test root
+                store.inner()?.update_payment_keys(&pw("a"), |inv| inv.create_root(&root, &devnet())).await?;
+                let pending = store
+                    .inner()?
+                    .update_payment_keys(&pw("a"), |inv| inv.reserve(KeyRole::Receive, "receive:x").map(|k| k.commitment))
+                    .await;
+                assert!(pending.is_err(), "a pending root exposes no address");
+                let words = root.words().unwrap();
+                store.inner()?.update_payment_keys(&pw("a"), |inv| inv.confirm_root(&words, "test: disposable", 1)).await?;
+                let first = store
+                    .inner()?
+                    .update_payment_keys(&pw("a"), |inv| inv.reserve(KeyRole::Receive, "receive:x").map(|k| k.commitment))
+                    .await?;
+                assert_eq!(
+                    disk_inventory(dir.path(), &pw("a")).await?.find_key(&first).map(|k| k.state().clone()),
+                    Some(KeyState::Allocated("receive:x".into())),
+                    "durable before it is returned"
+                );
+                store.close().await?;
+                let store = open(dir.path(), &pw("a")).await?;
+                let again = store
+                    .inner()?
+                    .update_payment_keys(&pw("a"), |inv| inv.reserve(KeyRole::Receive, "receive:x").map(|k| k.commitment))
+                    .await?;
+                assert_eq!(again, first);
+                let inventory = store.inner()?.payment_keys(&pw("a"))?;
+                assert_eq!(inventory.root().unwrap().next_slot(), 4);
+                inventory.validate()?;
+                store.close().await?;
+                Ok(())
+            })
+        }
+
+        /// Review of #161: a root copy opened in place of the wallet file (never imported) still watches the whole
+        /// range: the export carries it, and a recovery inventory loaded without it is completed on open.
+        #[test]
+        fn a_root_copy_opened_in_place_watches_the_whole_range() -> Result<()> {
+            use kaspa_wallet_keys::pq_payment_derivation::{PQ_ROOT_SLOT_COUNT, PqRoot};
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+                let root = PqRoot::from_entropy(&[0x5a; 32]).unwrap(); // public disposable test root
+                let words = root.words().unwrap();
+                store.inner()?.update_payment_keys(&pw("a"), |inv| inv.create_root(&root, &devnet())).await?;
+                store.inner()?.update_payment_keys(&pw("a"), |inv| inv.confirm_root(&words, "test", 1)).await?;
+                for op in ["receive:a", "receive:b"] {
+                    store.inner()?.update_payment_keys(&pw("a"), |inv| inv.reserve(KeyRole::Receive, op).map(|_| ())).await?;
+                }
+                let artifact = store.wallet_export(&pw("a"), WalletExportOptions { include_transactions: false }).await?;
+                let exported = WalletStorage::try_from_slice(&artifact)?.payload(&pw("a"))?.unwrap().payment_keys.clone();
+                assert_eq!(exported.root().unwrap().slots().len(), PQ_ROOT_SLOT_COUNT as usize, "the export carries the range");
+                // an older copy without the range: the live wallet itself turned into a recovery copy with 2 slots
+                store
+                    .inner()?
+                    .update_payment_keys(&pw("a"), |inv| {
+                        inv.retire_fresh_keys();
+                        Ok(())
+                    })
+                    .await?;
+                assert_eq!(disk_inventory(dir.path(), &pw("a")).await?.root().unwrap().slots().len(), 2);
+                store.close().await?;
+                let reopened = open(dir.path(), &pw("a")).await?;
+                let inventory = reopened.inner()?.payment_keys(&pw("a"))?;
+                assert_eq!(inventory.root().unwrap().slots().len(), PQ_ROOT_SLOT_COUNT as usize, "completed on open");
+                assert_eq!(inventory.addresses()?.len(), PQ_ROOT_SLOT_COUNT as usize);
+                reopened.close().await?;
+                // the exported file copied in place of a wallet, opened directly
+                let elsewhere = tempfile::tempdir().unwrap();
+                std::fs::write(wallet_path(elsewhere.path()), &artifact)?;
+                let copied = open(elsewhere.path(), &pw("a")).await?;
+                assert_eq!(copied.inner()?.payment_keys(&pw("a"))?.root().unwrap().slots().len(), PQ_ROOT_SLOT_COUNT as usize);
+                copied.close().await?;
                 Ok(())
             })
         }

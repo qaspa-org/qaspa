@@ -97,6 +97,7 @@ impl Keypair {
         prv_key_data_id: PrvKeyDataId,
         ecdsa: bool,
     ) -> Result<Self> {
+        wallet.ensure_ordinary_account_profile()?;
         let storable = Payload::new(public_key, ecdsa);
         let settings = AccountSettings { name, ..Default::default() };
 
@@ -144,12 +145,12 @@ impl Account for Keypair {
 
     fn receive_address(&self) -> Result<Address> {
         let (xonly_public_key, _) = self.public_key.x_only_public_key();
-        Ok(Address::new(self.inner().wallet.network_id()?.into(), Version::PubKey, &xonly_public_key.serialize()))
+        Ok(Address::try_new(self.inner().wallet.network_id()?.into(), Version::PubKey, &xonly_public_key.serialize())?)
     }
 
     fn change_address(&self) -> Result<Address> {
         let (xonly_public_key, _) = self.public_key.x_only_public_key();
-        Ok(Address::new(self.inner().wallet.network_id()?.into(), Version::PubKey, &xonly_public_key.serialize()))
+        Ok(Address::try_new(self.inner().wallet.network_id()?.into(), Version::PubKey, &xonly_public_key.serialize())?)
     }
 
     fn to_storage(&self) -> Result<AccountStorage> {

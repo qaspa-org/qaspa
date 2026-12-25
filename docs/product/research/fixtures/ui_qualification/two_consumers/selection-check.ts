@@ -1,0 +1,18 @@
+import { cancelSelection, confirmSelection, highlight, initialSelection, openSelection } from '@qaspa-research/ui-prototype/selection';
+const choices = [{ id: 'a', label: 'same' }, { id: 'b', label: 'same' }, { id: 'c', label: 'disabled', disabled: true }] as const;
+const check = (condition: boolean, label: string) => { if (!condition) throw new Error(label); };
+let state = openSelection(initialSelection('a'));
+state = highlight(state, 'b', choices);
+check(state.value === 'a' && state.draft === 'b', 'highlight changed selected ID');
+state = cancelSelection(state);
+check(state.value === 'a' && state.draft === 'a', 'cancel did not restore');
+state = highlight(openSelection(state), 'c', choices);
+check(state.draft === 'a', 'disabled accepted');
+state = highlight(state, 'b', choices);
+let result = confirmSelection(state, choices);
+check(result.changed && result.state.value === 'b', 'confirm did not change exactly once');
+result = confirmSelection(openSelection(result.state), choices);
+check(!result.changed && result.state.value === 'b', 'repeat emitted change');
+result = confirmSelection(openSelection(result.state), [choices[0], choices[2]]);
+check(!result.changed && result.state.value === 'b', 'missing selected ID silently replaced');
+console.log(JSON.stringify({ duplicateLabels: 'PASS', highlight: 'PASS', cancel: 'PASS', disabled: 'PASS', confirm: 'PASS', repeat: 'PASS', missingID: 'PASS' }));

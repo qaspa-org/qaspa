@@ -1,0 +1,40 @@
+name: Qaspa product documentation
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'ladning/product-docs/**'
+      - 'operator/README.md'
+      - 'operator/RUNBOOK.md'
+      - 'bridge/docs/README.md'
+      - 'services/release-bundle/RUNBOOK.md'
+      - 'docs/protocol/PQ_PAYMENT_V1.md'
+      - 'docs/explorer/05_go_rest_api_endpoints_contract.md'
+      - 'docs/DEVELOPMENT.md'
+      - 'docs/product/STATUS.md'
+      - 'docs/product/QASPA_MVP.md'
+      - 'docs/product/LAUNCH_READINESS_CHECKLIST.md'
+      - '.github/workflows/qaspa-product-docs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docs-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '26.11.1'
+      - name: Build documentation
+        working-directory: ladning/product-docs
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build

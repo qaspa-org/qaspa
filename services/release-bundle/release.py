@@ -25,7 +25,7 @@ import subprocess
 import sys
 import tarfile
 
-SCHEMA = "qaspa.services.release-bundle.v1"
+SCHEMA = "qaspa.services.release-bundle.v2"
 MANIFEST, SEAL = "release-manifest.json", "artifact-inputs.sha256"
 TARGET, PLATFORM = "x86_64-unknown-linux-gnu", {"os": "linux", "arch": "x86_64"}
 SUPPORTED_FEATURES = frozenset()  # default features only; kaspad refuses devnet-prealloc on the PQ profile
@@ -34,14 +34,20 @@ RELEASE_CLASS = "development"
 MIGRATIONS = "services/api/db/migrations"
 LOCKFILES = ("Cargo.lock", "services/api/go.sum", "services/explorer/package-lock.json",
              "services/explorer/shared/live-ui/kgi/package-lock.json",
-             "services/indexer/Pipfile.lock", "services/indexer/requirements.txt", "services/indexer/rust/Cargo.lock",
+             "services/indexer/requirements.txt", "services/indexer/rust/Cargo.lock",
              "services/socket/Pipfile.lock", "services/socket/requirements.txt")
 PROTOCOL = {"spec": "docs/protocol/PQ_PAYMENT_V1.md", "corpus": "testing/fixtures/pq_payment_v1.json",
             "corpus_schema": "testing/fixtures/pq_payment_v1.schema.json"}
 PROFILE_SOURCES = ("testing/fixtures/pq_genesis_reference.py", "consensus/core/src/config/genesis.rs",
-                   "consensus/core/src/config/params.rs", "kaspad/src/daemon.rs", "kaspad/src/args.rs")
+                   "consensus/core/src/config/params.rs", "kaspad/src/daemon.rs", "kaspad/src/args.rs",
+                   "kaspad/src/profile_report.rs", "kaspad/src/profile_report/effective.rs",
+                   "crypto/muhash/src/lib.rs")
+FORMAT_SOURCES = ("wallet/core/src/storage/local/wallet.rs", "wallet/core/src/storage/local/payload.rs",
+                  "wallet/core/src/storage/payment_keys.rs", "crypto/mldsa/src/payment.rs",
+                  "consensus/src/consensus/factory.rs", "cli/src/main.rs", "wallet/keys/src/pq_payment_derivation.rs")
+COMPILED_REPORTS = {"node_profile": "compiled-node-profile.json", "wallet_format": "compiled-wallet-format.json"}
 METADATA = ("source.txt", "source-tree.txt", "toolchain.txt", "source-inputs.sha256", "genesis.json",
-            "artifact-scope.txt", MANIFEST)
+            "artifact-scope.txt", MANIFEST, *COMPILED_REPORTS.values())
 # name, bundle path, kind, existing locked build command (from the Mining/Wallet/Services workflows), output
 CARGO = "cargo build --release --locked -p kaspad -p kaspa-cli -p miner-agent -p kaspa-stratum-bridge " \
         "--bin kaspad --bin kaspa-cli --bin miner-agent --bin stratum-bridge"
@@ -85,7 +91,7 @@ LIMITATIONS = (
     "Byte-for-byte rebuild reproducibility is not demonstrated; Go VCS stamps and npm build metadata may vary",
     "The indexer writer is the bundled Rust executable services/bin/qaspa-indexer (nested workspace"
     " services/indexer/rust, its own Cargo.lock and pinned toolchain); the bundled services/indexer source tree only"
-    " serves read-only probes (preflight, live checks)",
+    " serves read-only probes (preflight, live checks); the Python writer is deleted from it",
     "Socket.IO and the indexer probes run from the bundled source trees (git tree ids recorded); their Python packages"
     " are installed from PyPI: Socket.IO with --require-hashes, the probes from version ranges (not hash-locked)",
     "Explorer bakes VITE_API_BASE=http://127.0.0.1:8080 and VITE_SOCKET_URL=http://127.0.0.1:8081 at build time;"
@@ -94,6 +100,12 @@ LIMITATIONS = (
     "Unsupported: other OS/architectures, non-default Cargo features, UTXO preallocation, public RPC exposure,"
     " multi-host deployment, automatic node failover, pruned-history sources for a full-history index",
     "DB schema compatibility is local storage compatibility, separate from consensus/relay compatibility",
+    "Compiled reports describe these normal release executables; they do not attest running node state,"
+    " prove binary reproducibility, or authorize an upgrade of a different profile",
+    "Wallet capacity is finite; retaining and reading old data does not guarantee that an older writer can"
+    " create another payment. Only the separately recorded installed A-to-B exercise qualifies continuation",
+    "The 24-word PQ root (pq root ...) is frozen for Testnet only (derivation version 1, 2,048 slots) and is"
+    " for test networks only; keys of existing random-key wallets are not derived from any root",
 )
 _LINE = re.compile(r"([0-9a-f]{64})  (\S.*)")
 
@@ -169,6 +181,104 @@ def genesis_from_source(repo):
     return json.loads(out)
 
 
+def data_dir_from_source(repo, profile):
+    """The node's data directory name for `profile`, read from `Args::data_network_name` (kaspad/src/args.rs; older
+    trees had it inline in daemon.rs). Two source forms name the same directory: the literal of the single-profile
+    node (`if self.pq_devnet { "qaspa-pq-devnet-1".into() }`) and the profile-derived name of the multi-profile node
+    (`format!("qaspa-{}", profile.name())`). Any other form is refused rather than guessed."""
+    for f in ("kaspad/src/args.rs", "kaspad/src/daemon.rs"):
+        path = repo / f
+        if not path.is_file():
+            continue
+        text = path.read_text()
+        if m := re.search(r'(?:args|self)\.pq_devnet \{ "([^"]+)"', text):
+            return m[1]
+        if re.search(r'format!\("qaspa-\{\}", profile\.name\(\)\)', text):
+            return f"qaspa-{profile}"
+    require(False, "pq profile data directory not found in kaspad/src/args.rs or daemon.rs")
+
+
+# Migration metadata (upgrade plan 3.4). Migrations up to MIGRATION_BASELINE are applied on the live pilot and their
+# files are frozen byte for byte (plan 3.1: an upgrade requires every migration <= N to be equal), so their metadata
+# lives here; every later migration declares it in one header line of its own file:
+#   -- qaspa-migration: {"rebuilds": [...], "changes": [...], "measured": null | {...}[, "supported_from": N]}
+# rebuilds: tables and indexes the migration rebuilds (space estimate); changes: tables or table.column whose values
+# it changes on purpose (fingerprint, plan 4.4); measured: time, space, WAL and locks on the pilot's volume, required
+# for a migration that writes to or rebuilds a large table; supported_from: the oldest live schema an upgrade to a
+# bundle whose newest migration this is accepts, default version - 1. A file stays byte-identical once released, so an
+# older migration keeps its declaration; only the newest one's applies.
+MIGRATION_BASELINE = 5
+LEGACY_MIGRATIONS = {5: {"rebuilds": ["idx_tx_outputs_address", "idx_tx_outputs_unspent"], "changes": [],
+                         "measured": None}}
+MIGRATION_HEADER = "-- qaspa-migration: "
+MIGRATION_KEYS = {"rebuilds", "changes", "measured", "supported_from"}
+MEASURED_KEYS = {"seconds": (int, float), "bytes": int, "wal_bytes": int, "locks": list, "volume": str}
+# Tables that do not grow with the chain; every other existing table is large.
+SMALL_TABLES = {"vars", "network_info", "goose_db_version"}
+NAME = r"[a-z_][a-z0-9_]*"
+WRITES = re.compile(r"\b(?:ALTER\s+TABLE|UPDATE|DELETE\s+FROM|INSERT\s+INTO|TRUNCATE(?:\s+TABLE)?|CLUSTER|"
+                    r"REINDEX\s+TABLE|VACUUM\s+FULL|CREATE\s+(?:UNIQUE\s+)?INDEX(?:\s+CONCURRENTLY)?"
+                    r"(?:\s+IF\s+NOT\s+EXISTS)?(?:\s+\w+)?\s+ON)\s+(?:ONLY\s+)?(?:public\.)?(\w+)", re.I)
+
+
+def large_tables_written(up, existing):
+    """The large existing tables an Up section writes to or rebuilds (SQL comments ignored)."""
+    code = re.sub(r"--[^\n]*", "", up)
+    return sorted({t.lower() for t in WRITES.findall(code)} & (existing - SMALL_TABLES))
+
+
+def migrations_metadata(texts):
+    """{supported_from, migration_metadata} from the migration files ({version: text}), validated. Build and verify
+    both derive it from the files, so the manifest cannot disagree with them."""
+    require(texts, "no migrations")
+    newest, existing, entries = max(texts), set(), []
+    for version in sorted(texts):
+        text = texts[version]
+        up = text.split("-- +goose Down")[0]
+        headers = [line[len(MIGRATION_HEADER):] for line in text.splitlines() if line.startswith(MIGRATION_HEADER)]
+        if version <= MIGRATION_BASELINE:
+            require(not headers, f"migration {version} is frozen; its metadata is LEGACY_MIGRATIONS")
+            meta = LEGACY_MIGRATIONS.get(version)
+        else:
+            require(len(headers) == 1, f"migration {version} needs exactly one '{MIGRATION_HEADER.strip()}' header line")
+            try:
+                meta = json.loads(headers[0])
+            except ValueError:
+                raise Rejected(f"migration {version}: its metadata header is not JSON") from None
+            require(isinstance(meta, dict) and set(meta) <= MIGRATION_KEYS and {"rebuilds", "changes", "measured"} <= set(meta),
+                    f"migration {version}: metadata keys must be rebuilds, changes, measured[, supported_from]")
+            declared = meta.get("supported_from", version - 1)
+            require(isinstance(declared, int) and not isinstance(declared, bool) and 1 <= declared < version,
+                    f"migration {version}: supported_from {declared!r} must be an integer with 1 <= supported_from "
+                    f"< {version}")
+        if meta is not None:
+            require(isinstance(meta["rebuilds"], list) and all(isinstance(n, str) and re.fullmatch(NAME, n)
+                                                               for n in meta["rebuilds"]),
+                    f"migration {version}: rebuilds must be table or index names")
+            require(isinstance(meta["changes"], list) and all(isinstance(n, str) and re.fullmatch(rf"{NAME}(\.{NAME})?", n)
+                                                              for n in meta["changes"]),
+                    f"migration {version}: changes must be table or table.column names")
+            measured = meta["measured"]
+            require(measured is None or (isinstance(measured, dict) and set(measured) == set(MEASURED_KEYS)
+                                         and all(isinstance(measured[k], t) and not isinstance(measured[k], bool)
+                                                 for k, t in MEASURED_KEYS.items())
+                                         and measured["seconds"] > 0 and min(measured["bytes"], measured["wal_bytes"]) >= 0),
+                    f"migration {version}: measured needs {', '.join(MEASURED_KEYS)} on the pilot's volume")
+            if version > MIGRATION_BASELINE:
+                large = large_tables_written(up, existing)
+                require(measured is not None or not large,
+                        f"migration {version} writes to or rebuilds large tables ({', '.join(large)}) without a "
+                        "'measured' declaration (upgrade plan 3.4)")
+            entries.append({"version": version, **{k: meta[k] for k in ("rebuilds", "changes", "measured")}})
+        existing |= {t.lower() for t in re.findall(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?(\w+)", up, re.I)}
+        if version == newest:
+            declared = (meta or {}).get("supported_from")
+    supported_from = newest - 1 if declared is None else declared
+    require(isinstance(supported_from, int) and not isinstance(supported_from, bool) and 1 <= supported_from < newest,
+            f"supported_from {supported_from!r} must be an integer with 1 <= supported_from < {newest}")
+    return {"supported_from": supported_from, "migration_metadata": entries}
+
+
 def schema_from_source(root, migrations):
     """Expected goose version (newest migration) and the writer/reader minimums compiled into the services."""
     versions = [int(m[1]) for p in Path(migrations).glob("*.sql") if (m := re.match(r"(\d+)_", p.name))]
@@ -180,14 +290,97 @@ def schema_from_source(root, migrations):
     reader = [re.search(rf"\b{name} = (\d+)", ready) for name in ("requiredSchemaVersion", "knownSchemaVersion")]
     require(len(writer) == 1 and all(reader),
             "schema range (indexer SCHEMA_VERSIONS, API required/knownSchemaVersion) not found in source")
+    texts = {int(m[1]): p.read_text() for p in Path(migrations).glob("*.sql") if (m := re.match(r"(\d+)_", p.name))}
     return {"version": max(versions), "migrations": len(versions),
             "indexer_writer_min": int(writer[0][0]), "indexer_writer_max": int(writer[0][1]),
-            "api_reader_min": int(reader[0][1]), "api_reader_max": int(reader[1][1]), "table": "goose_db_version"}
+            "api_reader_min": int(reader[0][1]), "api_reader_max": int(reader[1][1]), "table": "goose_db_version",
+            **migrations_metadata(texts)}
 
 
 def profile_digest(genesis, inputs):
     material = {"genesis": genesis, "sources": {p: inputs[p] for p in PROFILE_SOURCES}}
     return hashlib.sha256(json.dumps(material, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def storage_from_source(root):
+    """Cross-check the compiled report against its existing numeric owners, without executing a verifier's input.
+
+    These are compatibility observations, not another configuration registry. If an owner stops using a literal
+    constant, require an explicit update to this narrow check rather than silently guessing a supported range.
+    """
+    def constant(path, name):
+        matches = re.findall(rf"\bpub const {name}: [^=;]+ = ([0-9_]+);", (root / path).read_text())
+        require(len(matches) == 1, f"literal format owner not found: {path}::{name}")
+        return int(matches[0].replace("_", ""))
+
+    wallet, payload, keys, payment, node, _, derivation = FORMAT_SOURCES
+    container = constant(wallet, "STORAGE_VERSION")
+    payload_version = constant(payload, "STORAGE_VERSION")
+    return {
+        "wallet_formats": {
+            "container_read_max": container, "container_write": container,
+            "payload_read_max": payload_version, "payload_write": payload_version,
+            "pq_payload_read_min": constant(payload, "FIRST_PAYMENT_KEYS_VERSION"),
+            "payment_material_kind": constant(keys, "MATERIAL_ML_DSA_SEED"),
+            "payment_material_version": constant(payment, "PAYMENT_SEED_VERSION"),
+            "payment_suite": constant(payment, "PAYMENT_SUITE"),
+            "payment_seed_bytes": constant(payment, "PAYMENT_SEED_LEN"),
+            "root_derivation_version": constant(derivation, "PQ_ROOT_DERIVATION_VERSION"),
+            "root_slot_count": constant(derivation, "PQ_ROOT_SLOT_COUNT"),
+        },
+        "wallet_capacity": {
+            "max_batch_keys": constant(keys, "MAX_BATCH_KEYS"),
+            "max_inventory_keys": constant(keys, "MAX_INVENTORY_KEYS"),
+            "max_payment_records": constant(keys, "MAX_OPERATIONS"),
+        },
+        "node_write_version": constant(node, "LATEST_DB_VERSION"),
+    }
+
+
+def capture_compiled_reports(bundle):
+    """Run only the builder's newly built, normal executables. Offline `verify` never executes bundled code."""
+    commands = {
+        "node_profile": [str(bundle / "built-cli/kaspad"), "--pq-devnet", "--print-pq-profile"],
+        "wallet_format": [str(bundle / "built-cli/kaspa-cli"), "--print-pq-wallet-format"],
+    }
+    reports = {}
+    for key, command in commands.items():
+        require(Path(command[0]).is_file(), f"missing build output for {Path(command[0]).name}")
+        result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=30)
+        reports[key] = json.loads(result.stdout)
+    return reports
+
+
+def check_compiled_reports(reports, genesis, source_storage=None):
+    node, wallet = reports["node_profile"], reports["wallet_format"]
+    require(node.get("schema") == "qaspa.pq-effective-profile.v1"
+            and wallet.get("schema") == "qaspa.pq-wallet-format.v1", "unsupported compiled report schema")
+    identity = node["identity"]
+    require((identity["profile_name"], identity["chain_id"], identity["genesis"]["hash"])
+            == (genesis["profile"], genesis["chain_id"], genesis["genesis_hash"]),
+            "compiled node profile differs from Genesis/Chain ID")
+    require(identity["genesis"]["spendable_outputs"] == 0, "funded genesis is outside this bundle")
+    require(type(identity.get("admission_contract_version")) is int and identity["admission_contract_version"] >= 1,
+            "compiled node profile has no admission contract version")
+    require(node["build_features"] == {"devnet_prealloc": False, "heap": False,
+                                        "semaphore_trace": False, "debug_assertions": False},
+            "compiled executable has unsupported build features")
+    formats, capacity = wallet["format"], wallet["capacity"]
+    require(all(type(v) is int and v >= 0 for v in formats.values()), "invalid compiled wallet format number")
+    require(all(type(v) is int and v > 0 for v in capacity.values()), "invalid compiled wallet capacity")
+    require(formats["container_write"] <= formats["container_read_max"]
+            and formats["pq_payload_read_min"] <= formats["payload_write"] <= formats["payload_read_max"],
+            "compiled wallet reader cannot read its PQ writer")
+    require(capacity["max_batch_keys"] <= capacity["max_inventory_keys"], "compiled wallet batch exceeds capacity")
+    storage = node["node_storage"]
+    require(type(storage["write_version"]) is int and storage["write_version"] >= 0
+            and storage["data_directory_name"] == "qaspa-" + identity["profile_name"],
+            "invalid compiled node storage contract")
+    if source_storage is not None:
+        require(formats == source_storage["wallet_formats"] and capacity == source_storage["wallet_capacity"]
+                and storage["write_version"] == source_storage["node_write_version"],
+                "compiled storage report differs from source owners")
+    return formats, capacity, storage
 
 
 def parse_toolchain(text):
@@ -247,17 +440,19 @@ def generate(repo, bundle):
     for path in EXPLORER_RUNTIME:
         (bundle / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(repo / path, bundle / path)
-    tracked = list(LOCKFILES) + list(PROTOCOL.values()) + list(PROFILE_SOURCES) + \
+    tracked = list(LOCKFILES) + list(PROTOCOL.values()) + list(PROFILE_SOURCES) + list(FORMAT_SOURCES) + \
         [f"{MIGRATIONS}/{p.name}" for p in (repo / MIGRATIONS).glob("*.sql")] + \
         [p for p in EXPLORER_RUNTIME if p not in LOCKFILES]
     write_sums(bundle / "source-inputs.sha256", repo, tracked)
     inputs = read_sums(bundle / "source-inputs.sha256")
     genesis = genesis_from_source(repo)
     (bundle / "genesis.json").write_text(json.dumps(genesis, indent=2, sort_keys=True) + "\n")
-    # Args::data_network_name (kaspad/src/args.rs); older trees had it inline in daemon.rs
-    data_dir = next(filter(None, (re.search(r'(?:args|self)\.pq_devnet \{ "([^"]+)"', (repo / f).read_text())
-                                  for f in ("kaspad/src/args.rs", "kaspad/src/daemon.rs"))), None)
-    require(data_dir, "pq profile data directory not found in kaspad/src/args.rs or daemon.rs")
+    reports = capture_compiled_reports(bundle)
+    formats, capacity, node_storage = check_compiled_reports(reports, genesis, storage_from_source(repo))
+    require(node_storage["data_directory_name"] == data_dir_from_source(repo, genesis["profile"]),
+            "compiled node data directory differs from source")
+    for key, path in COMPILED_REPORTS.items():
+        (bundle / path).write_text(json.dumps(reports[key], indent=2, sort_keys=True) + "\n")
     # The PQ wallet commands exist only when the commit contains the Wallet module (master after #37).
     wallet_pq = (repo / "cli/src/modules/pq.rs").is_file()
     limitations = list(LIMITATIONS) + [
@@ -289,8 +484,13 @@ def generate(repo, bundle):
         "lockfiles": {p: inputs[p] for p in LOCKFILES},
         "protocol": {k: {"path": p, "sha256": inputs[p]} for k, p in PROTOCOL.items()},
         "profile": {"name": genesis["profile"], "chain_id": genesis["chain_id"], "genesis_hash": genesis["genesis_hash"],
-                    "node_flag": "--pq-devnet", "data_dir": data_dir[1], "digest": profile_digest(genesis, inputs)},
+                    "admission_contract": reports["node_profile"]["identity"]["admission_contract_version"],
+                    "node_flag": "--pq-devnet", "data_dir": node_storage["data_directory_name"],
+                    "digest": profile_digest(genesis, inputs)},
         "db_schema": schema_from_source(repo, repo / MIGRATIONS),
+        "compiled_contracts": {key: {"path": path, "sha256": sha256(bundle / path)}
+                               for key, path in COMPILED_REPORTS.items()},
+        "wallet_formats": formats, "wallet_capacity": capacity, "node_storage": node_storage,
         "platform": PLATFORM,
         "components": components,
         "config_inputs": [{"name": n, "components": c, "secret": s} for n, c, s in CONFIG_INPUTS],
@@ -308,8 +508,10 @@ def generate(repo, bundle):
 def require_explorer_build(files):
     """The package files alone are not a runnable Explorer: the server entry point and client assets are required."""
     entry, client = EXPLORER_BUILD
-    require(entry in files and any(f.startswith(client) for f in files),
-            f"missing Explorer build: {entry} and files under {client} are required")
+    require(entry in files and files[entry].stat().st_size > 0,
+            "missing Explorer build: missing Explorer server build entry point")
+    require(any(f.startswith(client) and f.endswith(".js") and files[f].stat().st_size > 0 for f in files),
+            "missing Explorer build: missing Explorer client JavaScript build output")
     # Vite inlines VITE_* as string literals; assets built without them use other endpoints (app/config.ts)
     assets = [files[f].read_bytes() for f in files if f.startswith(client)]
     for name, url in EXPLORER_ENV.items():
@@ -345,12 +547,29 @@ def verify(bundle, repo=None, expect_commit=None):
     require((genesis["profile"], genesis["chain_id"], genesis["genesis_hash"])
             == (profile["name"], profile["chain_id"], profile["genesis_hash"]), "Genesis/Chain ID disagrees with manifest")
     require(profile_digest(genesis, inputs) == profile["digest"], "profile digest mismatch")
+    require(set(manifest["compiled_contracts"]) == set(COMPILED_REPORTS), "compiled contract set differs")
+    reports = {}
+    for key, path in COMPILED_REPORTS.items():
+        require(manifest["compiled_contracts"][key] == {"path": path, "sha256": sha256(files[path])},
+                f"compiled report binding differs: {key}")
+        reports[key] = json.loads(files[path].read_text())
+    formats, capacity, node_storage = check_compiled_reports(reports, genesis)
+    require(formats == manifest["wallet_formats"] and capacity == manifest["wallet_capacity"]
+            and node_storage == manifest["node_storage"], "compiled storage differs from manifest")
+    require(profile["data_dir"] == node_storage["data_directory_name"], "profile data directory differs from executable")
+    require(profile.get("admission_contract") == reports["node_profile"]["identity"]["admission_contract_version"],
+            "profile admission contract differs from executable")
+    require(all(p in inputs for p in FORMAT_SOURCES), "format source owners incomplete")
     schema = manifest["db_schema"]
     bundled = {f: f"{MIGRATIONS}/{Path(f).name}" for f in files if f.startswith("services/migrations/")}
     require(bundled == {f"services/migrations/{Path(p).name}": p for p in inputs if p.startswith(MIGRATIONS + "/")}
             and all(sha256(files[f]) == inputs[p] for f, p in bundled.items()), "bundled migrations differ from source")
     versions = [int(re.match(r"(\d+)_", Path(f).name)[1]) for f in bundled]
     require(versions and max(versions) == schema["version"], "bundled migrations disagree with schema version")
+    texts = {int(re.match(r"(\d+)_", Path(f).name)[1]): files[f].read_text() for f in bundled}
+    require({k: schema.get(k) for k in ("supported_from", "migration_metadata")} == migrations_metadata(texts),
+            "db_schema supported_from or migration metadata disagrees with the bundled migrations")
+    require(len(versions) == len(set(versions)) == schema["migrations"], "bundled migration count disagrees with schema")
     for side in ("indexer_writer", "api_reader"):
         require(schema[f"{side}_min"] <= schema["version"] <= schema[f"{side}_max"],
                 f"incompatible PostgreSQL schema {schema['version']} for {side} "
@@ -362,9 +581,12 @@ def verify(bundle, repo=None, expect_commit=None):
     listed = set()
     for c in manifest["components"]:
         require(c["files"] and all(f in files for f in c["files"]), f"component {c['name']} incomplete")
-        if c["kind"] == "source":
+        if c["kind"] == "elf":
+            require(c["files"] == [c["path"]], f"binary component {c['name']} file set differs")
+        if c["kind"] in ("source", "tree"):
             require(set(c["files"]) == {f for f in files if f.startswith(c["path"] + "/")},
-                    f"source component {c['name']} file set differs")
+                    f"{c['kind']} component {c['name']} file set differs")
+        if c["kind"] == "source":
             require(tree_hex(bundle / c["path"]) == c["git_tree"], f"{c['name']} source does not match its git tree")
         listed.update(c["files"])
     require(set(files) - listed - set(METADATA) == set(), "artifact not owned by any component")
@@ -377,7 +599,12 @@ def verify(bundle, repo=None, expect_commit=None):
             require(sha256(repo / path) == digest, f"source input differs from bundle: {path}")
         require(git(repo, "rev-parse", "HEAD^{tree}") == source["tree"], "source tree mismatch")
         require(genesis_from_source(repo) == genesis, "Genesis/Chain ID differs from the canonical source")
+        check_compiled_reports(reports, genesis, storage_from_source(repo))
+        require(profile["data_dir"] == data_dir_from_source(repo, genesis["profile"]),
+                "node data directory differs from source")
         require(schema_from_source(repo, repo / MIGRATIONS) == schema, "PostgreSQL schema differs from source")
+        require(set(bundled.values()) == {p.relative_to(repo).as_posix() for p in (repo / MIGRATIONS).glob("*.sql")},
+                "bundled migration filenames differ from source")
         for c in manifest["components"]:
             if c["kind"] == "source":
                 require(git(repo, "rev-parse", f"HEAD:{c['path']}") == c["git_tree"], f"{c['name']} tree mismatch")
@@ -387,7 +614,8 @@ def verify(bundle, repo=None, expect_commit=None):
 
 # Manifest fields that identify what was built; an independent rebuild must reproduce them exactly.
 IDENTITY_FIELDS = ("schema", "release_class", "repository", "source", "build", "lockfiles", "protocol", "profile",
-                   "db_schema", "platform", "components", "config_inputs", "wallet_pq", "limitations")
+                   "db_schema", "compiled_contracts", "wallet_formats", "wallet_capacity", "node_storage",
+                   "platform", "components", "config_inputs", "wallet_pq", "limitations")
 
 
 def compare(bundle, other, explained=()):
@@ -488,7 +716,7 @@ def main():
             require(args.repo, "--repo is required")
             m = (build if args.command == "build" else generate)(args.repo, args.bundle)
             print(f"RELEASE_BUNDLE=GENERATED {m['source']['commit']} ({len(m['components'])} components)")
-    except (Rejected, OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError) as exc:
+    except (Rejected, OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         parser.exit(1, f"RELEASE_BUNDLE=REJECTED {exc}\n")
 
 

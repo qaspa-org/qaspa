@@ -80,6 +80,13 @@ public monetary-policy decision.
 
 Use only an exact-source **successful** Mining Network Baseline run. An
 `always()` upload from a failed/cancelled run is diagnostic, not H3 qualification.
+The current converter and node require the admission-2 `payment-version=2` marker.
+Revision-1 snapshots remain historical evidence for their original converter and
+binaries; they cannot be reused by replacing binaries or rewriting the marker.
+A retained-data upgrade/import needs separate explicit implementation and tests.
+Use a new admission-2 snapshot for this candidate's H4 qualification and preserve
+older artifacts unchanged.
+
 Extract the artifact and run from its root:
 
 ```sh

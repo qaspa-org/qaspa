@@ -60,11 +60,11 @@ def step(document, name):
     return "\n".join(lines) + "\n"
 
 
-def functions(text, indent=""):
-    """Every `verify_bundle() (` ... `)` definition in text, without the given indentation."""
+def functions(text, indent="", name="verify_bundle"):
+    """Every `NAME() (` ... `)` definition in text, without the given indentation."""
     found, current = [], None
     for line in text.splitlines():
-        if current is None and line == indent + "verify_bundle() (":
+        if current is None and line == indent + f"{name}() (":
             current = []
         if current is not None:
             current.append(line[len(indent):] if line.startswith(indent) else line.lstrip(" "))
@@ -100,9 +100,17 @@ class VerifiedExtractionIsShared(unittest.TestCase):
         self.assertEqual(len(workflow), 2, "the clean-install and the pilot-rehearsal jobs")
         for other in ops + workflow:
             self.assertEqual(other, runbook[0])
+        # verify_tree: the checks of an extracted tree, shared by verify_bundle and ops.sh verify_installed
+        trees = [functions(text, indent, "verify_tree") for text, indent in
+                 ((step(HERE / "RUNBOOK.md", "fetch"), ""), ((HERE / "ops.sh").read_text(), ""),
+                  (WORKFLOW.read_text(), " " * 10))]
+        self.assertEqual([len(t) for t in trees], [1, 1, 2])
+        for other in trees[1] + trees[2]:
+            self.assertEqual(other, trees[0][0])
+        self.assertIn('\n    verify_tree "$destination" "$seal" "$commit"\n)', runbook[0])
         self.assertIn('verify_bundle "$NEW_BUNDLE_TAR"', step(HERE / "PILOT.md", "update"))
         # defense in depth: the bundled verifier never has its own directory on the import path
-        self.assertIn('\n    python3.11 -I -B "$destination/services/release-bundle/release.py" verify', runbook[0])
+        self.assertIn('\n    python3.11 -I -B "$tree/services/release-bundle/release.py" verify', trees[0][0])
         self.assertTrue(step(HERE / "RUNBOOK.md", "verify").startswith(
             'python3.11 -I -B "$QASPA_HOME/bundle/services/release-bundle/release.py" verify'))
 
@@ -113,6 +121,97 @@ class VerifiedExtractionIsShared(unittest.TestCase):
         lines = [line for line in WORKFLOW.read_text().splitlines() if "tar -x" in line]
         self.assertEqual(len(lines), 1)
         self.assertIn("a-full", lines[0])
+
+
+@unittest.skipUnless(LINUX and shutil.which("python3.11") and shutil.which("sha256sum"),
+                     "Linux with python3.11 and sha256sum required (the bundle's platform)")
+class InstalledBundleRecord(unittest.TestCase):
+    """bundle.installed and verify_installed (upgrade plan 3.1): the record names the release only when the installed
+    bundle is that release, and verify_installed checks the installed tree in place with the shared verify_tree."""
+    COMMIT = "e" * 40
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.home = self.tmp / "home"
+        files = {"services/release-bundle/release.py": b"pass\n",  # the verifier stand-in
+                 "services/release-bundle/ops.sh": (HERE / "ops.sh").read_bytes(),
+                 "release-manifest.json": f'{{"source": {{"commit": "{self.COMMIT}"}}}}\n'.encode(),
+                 "payload.txt": b"payload\n"}
+        sums = "".join(f"{hashlib.sha256(d).hexdigest()}  {n}\n" for n, d in sorted(files.items())).encode()
+        files["artifact-inputs.sha256"] = sums
+        self.seal = hashlib.sha256(sums).hexdigest()
+        archive = self.tmp / "bundle.tar"
+        make_tar(archive, files)
+        r = subprocess.run(["bash", "-euo", "pipefail", "-c", step(HERE / "RUNBOOK.md", "fetch")],
+                           env={**os.environ, "QASPA_HOME": str(self.home), "QASPA_BUNDLE_TAR": str(archive),
+                                "QASPA_EXPECT_SEAL": self.seal, "QASPA_EXPECT_COMMIT": self.COMMIT},
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def tearDown(self):
+        subprocess.run(["chmod", "-R", "u+w", str(self.tmp)])
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def ops(self, script, **env):
+        return subprocess.run(["bash", "-c", '. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"\n' + script],
+                              env={**os.environ, "QASPA_HOME": str(self.home), **env},
+                              capture_output=True, text=True, timeout=60)
+
+    def test_the_install_step_records_the_verified_release(self):
+        self.assertIn('\nrecord_installed "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"',
+                      "\n" + step(HERE / "RUNBOOK.md", "install"))
+        r = self.ops(f"record_installed {self.seal} {self.COMMIT}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        record = (self.home / "bundle.installed").read_text().splitlines()
+        self.assertEqual(record[:2], [f"seal={self.seal}", f"commit={self.COMMIT}"])
+        self.assertRegex(record[2], r"^installed_at=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertFalse((self.home / ".bundle.installed.tmp").exists())
+        r = self.ops("verify_installed")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"INSTALLED BUNDLE VERIFIED: {self.home}/bundle is release {self.COMMIT}", r.stdout)
+
+    def test_a_record_is_never_written_for_another_release(self):
+        for seal, commit, reason in (("0" * 64, self.COMMIT, "seal is"), (self.seal, "f" * 40, "is commit")):
+            r = self.ops(f"record_installed {seal} {commit}")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn(reason, r.stderr)
+            self.assertFalse((self.home / "bundle.installed").exists())
+
+    def test_verify_installed_rejects_a_changed_or_grown_tree(self):
+        self.assertEqual(self.ops(f"record_installed {self.seal} {self.COMMIT}").returncode, 0)
+        bundle = self.home / "bundle"
+        cache = bundle / "services/release-bundle/__pycache__/release.cpython-311.pyc"
+        cache.parent.mkdir()
+        cache.write_bytes(b"x")
+        r = self.ops("verify_installed")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("unlisted bundle file(s): services/release-bundle/__pycache__/release.cpython-311.pyc", r.stderr)
+        self.assertIn("INSTALLED BUNDLE REJECTED", r.stderr)
+        shutil.rmtree(cache.parent)
+        (bundle / "payload.txt").write_bytes(b"patched\n")
+        r = self.ops("verify_installed")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("INSTALLED BUNDLE REJECTED", r.stderr)
+        self.assertTrue(bundle.exists(), "verify_installed never removes the installed bundle")
+
+    def test_an_installation_without_a_record_names_its_release(self):
+        r = self.ops("verify_installed")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("set INSTALLED_SEAL and INSTALLED_COMMIT", r.stderr)
+        r = self.ops("verify_installed", INSTALLED_SEAL=self.seal, INSTALLED_COMMIT=self.COMMIT)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.ops("verify_installed", INSTALLED_SEAL="0" * 64, INSTALLED_COMMIT=self.COMMIT)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("trust-anchor mismatch", r.stderr)
+        # with a record, other values are refused rather than preferred
+        self.assertEqual(self.ops(f"record_installed {self.seal} {self.COMMIT}").returncode, 0)
+        r = self.ops("verify_installed", INSTALLED_SEAL="0" * 64, INSTALLED_COMMIT=self.COMMIT)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("differ from", r.stderr)
+        (self.home / "bundle.installed").write_text("seal=nonsense\n")
+        r = self.ops("verify_installed")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("malformed", r.stderr)
 
 
 @unittest.skipUnless(LINUX and shutil.which("python3.11") and shutil.which("sha256sum"),
@@ -242,11 +341,13 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
     # RUNBOOK.md of the installed bundle: a `backup` stand-in that records which bundle was installed when it ran
     RUNBOOK = (b"<!-- step: backup -->\n```bash\n"
                b'[ -z "${STUB_BACKUP_FAIL:-}" ] || exit 1\n'
-               b'cat "$QASPA_HOME/bundle/marker" >>"$QASPA_HOME/backup-ran"\n```\n')
+               b'cat "$QASPA_HOME/bundle/marker" >>"$QASPA_HOME/backup-ran"\n'
+               + step(HERE / "RUNBOOK.md", "backup").encode() + b"```\n")
 
     @staticmethod
     def manifest(schema):
-        return f'{{"db_schema": {{"version": {schema}}}, "profile": {{"genesis_hash": "g", "chain_id": "c"}}}}\n'.encode()
+        return (f'{{"db_schema": {{"version": {schema}}}, "profile": {{"genesis_hash": "g", "chain_id": "c"}}, '
+                f'"source": {{"commit": "{"d" * 40}"}}}}\n').encode()
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -256,6 +357,7 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         sleep = Path(shutil.which("sleep")).read_bytes()
         installed = {
             "services/release-bundle/ops.sh": (HERE / "ops.sh").read_bytes(),
+            "services/release-bundle/pgconn.py": (HERE / "pgconn.py").read_bytes(),
             "services/release-bundle/pilot.sh": self.STUB,
             "services/release-bundle/RUNBOOK.md": self.RUNBOOK,
             "release-manifest.json": manifest,
@@ -276,15 +378,61 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
             stub.parent.mkdir(parents=True, exist_ok=True)
             stub.write_text("#!/bin/sh\nexit 0\n")
             stub.chmod(0o755)
-        # the live service database: services.env and a psql stand-in that answers its applied schema version
-        (self.home / "services.env").write_text("DATABASE_URL=postgresql://stub@127.0.0.1:1/qaspa\n")
+        # The installed layout is created by RUNBOOK.md install, before its backup/update steps.
+        (self.home / "backups").mkdir()
         (self.home / "live-schema").write_text(f"{self.SCHEMA}\n")
-        (self.tmp / "bin/psql").write_text('#!/bin/sh\ncat "$QASPA_HOME/live-schema"\n')
-        (self.tmp / "bin/psql").chmod(0o755)
-        self.env = {**os.environ, "QASPA_HOME": str(self.home), "NEW_COMMIT": self.COMMIT,
-                    "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}"}
-        self.candidate(self.SCHEMA)
+        (self.home / "services.env").write_text("DATABASE_URL=postgresql://unit-test/disposable\n")
+        # Native PostgreSQL snapshot semantics are covered separately below/CI. These process-boundary tests
+        # use explicit command stand-ins so they can prove backup/readability/identity failure blocks a rename.
+        pg_stub = textwrap.dedent('''\
+            #!/usr/bin/env python3.11
+            import os, sys
+            from pathlib import Path
+            tool = Path(sys.argv[0]).name
+            home = Path(os.environ["QASPA_HOME"])
+            with (home / "backup-calls").open("a") as log:
+                log.write(tool + " " + " ".join(sys.argv[1:]) + "\\n")
+            identity = {"network_name": "qaspa-devnet", "history_start_hash": "genesis",
+                        "history_from_genesis": "true", "vspc_last_start_hash": "retained-cursor"}
+            if "--version" in sys.argv:
+                print(tool + " (PostgreSQL) 16.0")
+            elif tool == "pg_dump":
+                if os.getenv("UNIT_BACKUP_FAILURE") == "dump":
+                    sys.exit("unit fixture: dump failed")
+                target = next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--file="))
+                Path(target).write_bytes(b"unit test archive stand-in; not a PostgreSQL dump")
+            elif tool == "pg_restore":
+                assert Path(sys.argv[-1]).is_file()
+                if "--list" in sys.argv:
+                    if os.getenv("UNIT_BACKUP_FAILURE") == "readability":
+                        sys.exit("unit fixture: unreadable archive")
+                    print("TABLE DATA public vars")
+                else:
+                    print("COPY public.vars (key, value) FROM stdin;")
+                    for key, value in sorted(identity.items()):
+                        print(key + "\\t" + value)
+                    print("\\\\.")
+            elif tool == "psql":
+                if any("max(version_id)" in a for a in sys.argv):
+                    print((home / "live-schema").read_text().strip())
+                elif "SHOW server_version_num" in sys.argv:
+                    print(160000)
+                else:
+                    if os.getenv("UNIT_BACKUP_FAILURE") == "identity":
+                        identity["vspc_last_start_hash"] = "wrong-cursor"
+                    print("\\n".join(key + "=" + value for key, value in sorted(identity.items())))
+            elif tool == "curl":
+                print('{"status": "unit-test-only"}')
+            else:
+                raise AssertionError(tool)
+            ''')
+        for tool in ("pg_dump", "pg_restore", "psql", "curl"):
+            stub = self.tmp / "bin" / tool
+            stub.write_text(pg_stub)
+            stub.chmod(0o755)
+        self.env = {**os.environ, "QASPA_HOME": str(self.home), "NEW_COMMIT": self.COMMIT, "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}"}
         # the Services' own api runs from the bundle and is stopped by the update itself
+        self.candidate(self.SCHEMA)
         r = self.ops('mkdir -p "$RUN" "$LOGS"; start_service api "$QASPA_HOME" "$B/services/bin/api" 300')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.api = int((self.home / "run" / "api.pid").read_text())
@@ -294,6 +442,7 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         files, seal = sealed({
             "services/release-bundle/release.py": b"pass\n",  # the verifier stand-in
             "services/release-bundle/ops.sh": (HERE / "ops.sh").read_bytes(),
+            "services/release-bundle/pgconn.py": (HERE / "pgconn.py").read_bytes(),
             "services/release-bundle/pilot.sh": self.STUB,
             "services/bin/api": Path(shutil.which("sleep")).read_bytes(),
             "services/indexer/requirements.txt": b"",
@@ -405,7 +554,58 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         self.assertEqual((self.home / "pilot-start").read_text(), "B\n")
         self.assertEqual((self.home / "backup-ran").read_text(), "A\n", "no backup of the installed instance")
         self.assertEqual(self.ops("service_state api").stdout.strip(), "stopped")
+        self.assertTrue((self.home / "backups/latest.dump").is_file())
+        self.assertIn("vspc_last_start_hash=retained-cursor",
+                      (self.home / "backups/latest-identity.txt").read_text())
+        calls = (self.home / "backup-calls").read_text()
+        self.assertIn("pg_dump --format=custom", calls)
+        self.assertIn("pg_restore --list", calls)
         self.assertIsNone(node.poll(), "the update stopped the node")
+        self.assertEqual(os.path.realpath(f"/proc/{node.pid}/exe"), str(binary.resolve()))
+        # bundle.installed names B, written by B's own helpers after the swap
+        record = (self.home / "bundle.installed").read_text()
+        self.assertIn(f"seal={self.env['NEW_SEAL']}\ncommit={self.COMMIT}\n", record)
+
+    def test_update_backup_failures_leave_the_installed_release_in_place(self):
+        for failure in ("dump", "readability", "identity"):
+            with self.subTest(failure=failure):
+                self.env["UNIT_BACKUP_FAILURE"] = failure
+                r = self.update()
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual((self.home / "bundle/marker").read_text(), "A\n")
+                self.assertEqual((self.home / "bundle.next/marker").read_text(), "B\n")
+                self.assertFalse(list(self.home.glob("bundle.prev-*")))
+                self.assertFalse((self.home / "pilot-start").exists())
+                self.assertEqual(self.ops("service_state api").stdout.strip(), "stopped")
+                subprocess.run(["chmod", "-R", "u+w", str(self.home / "bundle.next")], check=True)
+                shutil.rmtree(self.home / "bundle.next")
+
+    def test_interrupted_placement_retains_backup_and_release_without_stopping_the_node(self):
+        """Placement/retry boundary only; the native rehearsal also restores the actual PostgreSQL backup."""
+        binary = self.tmp / "node-bin" / self.COMMIT / "kaspad"
+        binary.parent.mkdir(parents=True)
+        shutil.copy(self.home / "bundle/built-cli/kaspad", binary)
+        node = self.node(binary)
+        script = step(HERE / "PILOT.md", "update")
+        point = "# Candidate placed; dependency changes and Services restart have not begun.\n"
+        self.assertEqual(script.count(point), 1)
+        r = subprocess.run(["bash", "-euo", "pipefail", "-c",
+                            script.replace(point, point + 'kill -KILL "$BASHPID"\n')], env=self.env,
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 137, r.stdout + r.stderr)
+        self.assertEqual((self.home / "bundle/marker").read_text(), "B\n")
+        previous, = self.home.glob("bundle.prev-*")
+        self.assertEqual((previous / "marker").read_text(), "A\n")
+        self.assertTrue((self.home / "backups/latest.dump").is_file())
+        self.assertFalse((self.home / "pilot-start").exists())
+        self.assertEqual(self.ops("service_state api").stdout.strip(), "stopped")
+        self.assertIsNone(node.poll())
+        (self.home / "bundle").rename(self.home / "bundle.interrupted")
+        previous.rename(self.home / "bundle")
+        r = self.update()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.home / "bundle/marker").read_text(), "B\n")
+        self.assertIsNone(node.poll())
         self.assertEqual(os.path.realpath(f"/proc/{node.pid}/exe"), str(binary.resolve()))
 
     def assert_refused_before_stop(self, r, message):
@@ -479,10 +679,14 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         self.assertEqual((self.home / "pilot-stop").read_text(), "A\nB\n")
         self.assertEqual((self.home / "pilot-start").read_text(), "B\nA\n")
         self.assertEqual((self.home / "bundle/marker").read_text(), "A\n")
-        failed = list(self.home.glob("bundle.failed-*"))
+        failed = [p for p in self.home.glob("bundle.failed-*") if p.is_dir()]
         self.assertEqual(len(failed), 1)
         self.assertEqual((failed[0] / "marker").read_text(), "B\n")
         self.assertFalse(list(self.home.glob("bundle.prev-*")))
+        # bundle.installed went with its bundle: B's record beside the failed candidate; A (installed before such
+        # records) has none, so verify_installed asks for INSTALLED_SEAL rather than trusting B's
+        self.assertIn(f"commit={self.COMMIT}", Path(f"{failed[0]}.installed").read_text())
+        self.assertFalse((self.home / "bundle.installed").exists())
 
     def test_rollback_refuses_to_rename_back_until_every_candidate_service_is_verifiably_stopped(self):
         pid = self.failed_start_after_the_indexer()
@@ -524,50 +728,58 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         """The CI stand-in for the C/N launcher follows PILOT.md: binary_dir is the node-bin directory, never the bundle."""
         harness = self.home / "bundle/services/release-bundle/pilot_harness.sh"
         shutil.copy(HERE / "pilot_harness.sh", harness)
-        (self.home / "bundle/source.txt").write_text(f"{self.COMMIT}\n")
-        (self.home / "pilot.env").write_text(f"PILOT_LOGS={self.home}/logs\nPILOT_NODE1_RPC=127.0.0.1:1\n"
-                                             "PILOT_MINER_NODE=1\nPILOT_MINER_THREADS=1\nPILOT_MINER_TARGET_BPS=0.1\n")
-        ran = self.home / "miner-ran"
+        (self.home / "pilot.env").write_text("PILOT_MINER_THREADS=2\nPILOT_MINER_TARGET_BPS=0.2\n"
+                                             "PILOT_HARNESS_RAM_SCALE=0.2\n")
+        python = self.home / "venv-indexer/bin/python"
+        python.symlink_to(shutil.which("python3.11"))
+        source = self.tmp / "observer-source"
+        launcher = source / "testnet/pilot/pilot.py"
+        launcher.parent.mkdir(parents=True)
+        delegated = self.home / "launcher-call.json"
+        launcher.write_text("import json, pathlib, sys\n" +
+                            f"pathlib.Path({str(delegated)!r}).write_text(json.dumps(sys.argv[1:]))\n")
+        placed = self.home / "node-bin" / self.COMMIT
 
         def miner_start(**env):
-            return subprocess.run(["bash", str(harness), "miner-start", "payout"], env={**self.env, **env},
+            return subprocess.run(["bash", str(harness), "miner-start", "payout-1", "payout-2"],
+                                  env={**self.env, "PILOT_SOURCE_REPO": str(source), **env},
                                   capture_output=True, text=True, timeout=60)
 
         r = miner_start()
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("run the PILOT.md node-bin step", r.stderr)
+        self.assertIn("sealed external node-bin directory required", r.stderr)
         r = miner_start(PILOT_BINARY_DIR=str(self.home / "bundle/built-cli"))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("is inside the Services bundle", r.stderr)
-        placed = self.home / "node-bin" / self.COMMIT
         placed.mkdir(parents=True)
-        script = f'#!/bin/sh\necho "$0 $*" >{ran}\n'.encode()
-        (placed / "miner-agent").write_bytes(script)
-        (placed / "miner-agent").chmod(0o755)
+        (placed / "miner-agent").write_bytes(b"sealed fixture, never executed by this unit test")
         (placed / "SHA256SUMS").write_text(f"{hashlib.sha256(b'other').hexdigest()}  miner-agent\n")
-        r = miner_start()
+        r = miner_start(PILOT_BINARY_DIR=str(placed))
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("does not match its SHA256SUMS", r.stderr)
-        self.assertFalse((self.home / "run/miner.pid").exists())
-        self.assertFalse(ran.exists())
-        (placed / "SHA256SUMS").write_text(f"{hashlib.sha256(script).hexdigest()}  miner-agent\n")
-        r = miner_start()
+        self.assertFalse(delegated.exists(), "unverified binaries reached the real-launcher boundary")
+        self.assertFalse((self.home / "pilot.json").exists())
+        digest = hashlib.sha256((placed / "miner-agent").read_bytes()).hexdigest()
+        (placed / "SHA256SUMS").write_text(f"{digest}  miner-agent\n")
+        r = miner_start(PILOT_BINARY_DIR=str(placed))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        for _ in range(100):
-            if ran.exists() and ran.read_text().endswith("\n"):
-                break
-            time.sleep(0.05)
-        self.assertTrue(ran.read_text().startswith(f"{placed.resolve()}/miner-agent --node-url grpc://127.0.0.1:1 "))
+        import json
+        self.assertEqual(json.loads(delegated.read_text()), ["--home", str(self.home), "miner", "start", "--count", "2"])
+        config = json.loads((self.home / "pilot.json").read_text())
+        self.assertEqual(config["binary_dir"], str(placed.resolve()))
+        self.assertEqual(config["payout_addresses"], ["payout-1", "payout-2"])
+        self.assertEqual(config["miner_count"], 2)
 
-    def test_pilot_rehearsal_runs_nodes_from_node_bin_and_updates_under_them(self):
+    def test_pilot_rehearsal_updates_two_revisions_under_real_launcher_processes(self):
         rehearsal = (HERE / "pilot_rehearse.sh").read_text()
-        for script in ("pilot_harness.sh", "pilot_rehearse.sh"):
-            self.assertNotIn("built-cli", (HERE / script).read_text(), script)
+        harness = (HERE / "pilot_harness.sh").read_text()
+        self.assertNotIn("start_service", harness, "node lifecycle must stay in the actual launcher")
+        self.assertIn("testnet/pilot/pilot.py", harness)
         self.assertIn('step node-bin "$here/PILOT.md"', rehearsal)
         self.assertIn('step update "$here/PILOT.md"', rehearsal)
-        self.assertIn("node_ids | diff", rehearsal)
-        self.assertIn("'from inside the Services bundle'", rehearsal)
-        self.assertIn("from inside the Services bundle", (HERE / "pilot.sh").read_text())
+        self.assertIn('H identities | diff "$ev/processes-before-update.json" -', rehearsal)
+        self.assertIn('A and B must be different source revisions', rehearsal)
+        # pilot.sh status prints the warning from the one services report (doctor plan 2.7)
+        self.assertIn("from inside the Services bundle", (HERE / "services_report.py").read_text())
 
     def test_node_bin_places_verified_read_only_binaries_outside_the_bundle(self):
         files, seal = sealed({f"built-cli/{n}": n.encode() * 3 for n in ("kaspad", "miner-agent", "kaspa-cli")}
@@ -759,7 +971,7 @@ class DatabaseUrlsAreWrittenLiterally(unittest.TestCase):
         self.home = Path(tempfile.mkdtemp())
         installed = self.home / "bundle" / "services" / "release-bundle"
         installed.mkdir(parents=True)
-        for name in ("ops.sh", "services.env.example", "preflight.py"):
+        for name in ("ops.sh", "pgconn.py", "services.env.example", "preflight.py"):
             shutil.copy(HERE / name, installed / name)
         (self.home / "backups").mkdir()
         (self.home / "backups" / "latest-identity.txt").write_text("")
@@ -830,18 +1042,17 @@ def psql(url, *sql):
 class HotBackupReceipt(unittest.TestCase):
     """RUNBOOK.md `backup` with the indexer running: acceptance commits a newer cursor right after pg_dump's snapshot
     (simulated by a pg_dump wrapper). `restore` must accept that dump: its receipt is the dump's own checkpoint."""
-    NAME = "qaspa_hot_backup_test"
-
     def setUp(self):
+        self.NAME = "qaspa_hot_backup_" + os.urandom(8).hex() + "_test"
         base = DB_URL.rsplit("/", 1)[0]
         self.url, self.restored = f"{base}/{self.NAME}", f"{base}/{self.NAME}_restored"
-        for name in (self.NAME, self.NAME + "_restored"):
-            psql(DB_URL, f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
         psql(DB_URL, f"CREATE DATABASE {self.NAME}")
+        self.addCleanup(psql, DB_URL, f"DROP DATABASE {self.NAME} WITH (FORCE)")
         psql(self.url, "CREATE TABLE vars (key varchar PRIMARY KEY, value text)",
              "INSERT INTO vars VALUES ('network_name', 'pq-devnet-1'), ('history_start_hash', 'genesis'), "
              "('history_from_genesis', 'true'), ('vspc_last_start_hash', 'cursor-at-dump'), ('other', 'x')")
         self.home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
         (self.home / "bundle").symlink_to(ROOT)  # ops.sh and preflight.py paths as installed
         (self.home / "services.env").write_text(f"DATABASE_URL={self.url}\nSQL_URI={self.url}\n")
         (self.home / "backups").mkdir()
@@ -863,16 +1074,17 @@ class HotBackupReceipt(unittest.TestCase):
         self.env = {**os.environ, "QASPA_HOME": str(self.home), "PATH": f"{bin_dir}:{os.environ['PATH']}",
                     "QASPA_RESTORE_DATABASE_URL": self.restored}
 
-    def tearDown(self):
-        for name in (self.NAME, self.NAME + "_restored"):
-            psql(DB_URL, f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
-        for name in psql(DB_URL, f"SELECT datname FROM pg_database WHERE datname LIKE '{self.NAME}%?%'").splitlines():
-            psql(DB_URL, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')  # left by a step that kept the ?options
-        shutil.rmtree(self.home, ignore_errors=True)
-
     def run_step(self, name):
-        return subprocess.run(["bash", "-euo", "pipefail", "-c", step(HERE / "RUNBOOK.md", name)], env=self.env,
-                              capture_output=True, text=True, timeout=120)
+        restored_name = self.NAME + "_restored"
+        if name == "restore":
+            self.assertEqual(psql(DB_URL, f"SELECT count(*) FROM pg_database WHERE datname = '{restored_name}'"), "0")
+        try:
+            return subprocess.run(["bash", "-euo", "pipefail", "-c", step(HERE / "RUNBOOK.md", name)], env=self.env,
+                                  capture_output=True, text=True, timeout=120)
+        finally:
+            # The restore may fail after creating its uniquely named database.
+            if name == "restore" and psql(DB_URL, f"SELECT count(*) FROM pg_database WHERE datname = '{restored_name}'") == "1":
+                self.addCleanup(psql, DB_URL, f"DROP DATABASE {restored_name} WITH (FORCE)")
 
     def test_backup_while_acceptance_advances_restores_at_the_dump_checkpoint(self):
         r = self.run_step("backup")

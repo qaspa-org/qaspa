@@ -6,10 +6,10 @@
 #   KASPAD_BIN, MINER_BIN     built `kaspad` and `miner-agent` binaries
 #   DATABASE_URL              disposable PostgreSQL database; its name must end in _test (it is wiped)
 #   PYTHON                    python with services/indexer/requirements.txt and pytest installed (probes and oracle)
-# Optional: INDEXER_BIN: built Rust indexer (cargo build --release --locked -p simply-kaspa-indexer in
-#                       services/indexer/rust): the writer under test. Unset: the Python writer (main.py), kept until
-#                       it is retired. Either way exactly one writer runs at a time.
-#           MINE_SECONDS (default 40), RPC_PORT (default 26610), API_PORT (default 28080),
+#   INDEXER_BIN               built Rust indexer (cargo build --release --locked -p simply-kaspa-indexer in
+#                             services/indexer/rust): the only indexer writer (the Python writer is deleted,
+#                             I6.5); the Python code under services/indexer is read-only probes.
+# Optional: MINE_SECONDS (default 40), RPC_PORT (default 26610), API_PORT (default 28080),
 #           PAYOUT_ADDRESS (default: corpus r1 key 0 address)
 #           PQ_PAY_BIN: built `pq_pay` example (cargo build --release -p kaspa-testing-integration --example pq_pay):
 #                       money phase, real PQ payment with change and a spend of the received output, signed by the
@@ -27,6 +27,8 @@ repo=$(cd "$services/.." && pwd)
 # LIVE_SCENARIO=integrated: the three-node wallet-CLI scenario with recovery (G7.5/G8); see integrated.sh for its inputs
 if [[ "${LIVE_SCENARIO:-}" == integrated ]]; then exec "$here/integrated.sh"; fi
 : "${KASPAD_BIN:?}" "${MINER_BIN:?}" "${DATABASE_URL:?}" "${PYTHON:?}"
+[[ -n "${INDEXER_BIN:-}" && -x "$INDEXER_BIN" ]] || { echo "INDEXER_BIN must name the built Rust indexer executable" \
+    "(services/indexer/rust, simply-kaspa-indexer); the Python writer is retired from this harness" >&2; exit 2; }
 MINE_SECONDS=${MINE_SECONDS:-40}
 RPC_PORT=${RPC_PORT:-26610}
 P2P_PORT=$((RPC_PORT + 1))
@@ -118,8 +120,11 @@ with engine.begin() as c: c.execute(text('DROP SCHEMA public CASCADE; CREATE SCH
 
 indexer_env=(env KASPAD_HOST_1="127.0.0.1:$RPC_PORT" SQL_URI="$DATABASE_URL" ENABLE_STEALTH_INDEXING=false
     ADDRESS_PROFILE=pq-devnet-1 EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH)
-# the writer under test (see INDEXER_BIN above); ADDRESS_PROFILE is required by the Rust writer, ignored by Python
-if [[ -n "${INDEXER_BIN:-}" ]]; then indexer_cmd=("$INDEXER_BIN" --log-no-color); else indexer_cmd=("$PYTHON" main.py); fi
+# the writer under test (see INDEXER_BIN above); it requires ADDRESS_PROFILE
+indexer_cmd=("$INDEXER_BIN" --log-no-color)
+# its operator markers (services/indexer/rust/indexer/src/markers.rs READY, STOPPED), matched as whole fixed strings
+ready_marker='Indexer writer ready: chain identity verified, indexing started.'
+stopped_marker='Indexer writer stopped cleanly.'
 echo "== indexer writer: ${indexer_cmd[*]}"
 run_indexer_until_caught_up() { # stop signal: TERM (graceful, must exit in 30s) or KILL (crash)
     local stop=$1 log_start
@@ -133,15 +138,15 @@ run_indexer_until_caught_up() { # stop signal: TERM (graceful, must exit in 30s)
     # An existing cursor can already equal the sink before the replacement process has installed signal handlers.
     # Require a fresh startup marker from this process, not a previous run's log or DB state.
     for _ in $(seq 60); do
-        tail -c +"$log_start" "$work/indexer.log" | grep -q 'Indexer loop ready' && break
+        tail -c +"$log_start" "$work/indexer.log" | grep -qF "$ready_marker" && break
         kill -0 "$p" 2>/dev/null || { tail -40 "$work/indexer.log"; exit 1; }
         sleep 1
     done
-    tail -c +"$log_start" "$work/indexer.log" | grep -q 'Indexer loop ready' || { tail -40 "$work/indexer.log"; exit 1; }
+    tail -c +"$log_start" "$work/indexer.log" | grep -qF "$ready_marker" || { tail -40 "$work/indexer.log"; exit 1; }
     kill -"$stop" "$p"
     if [[ $stop == TERM ]]; then
         wait_for 30 "graceful indexer exit" bash -c "! kill -0 $p"
-        tail -c +"$log_start" "$work/indexer.log" | grep -q 'Shutdown complete' \
+        tail -c +"$log_start" "$work/indexer.log" | grep -qF "$stopped_marker" \
             || { echo "no graceful shutdown" >&2; exit 1; }
     fi
     reap "$p"
@@ -177,7 +182,17 @@ start_api() { # the API under test, on API_PORT; its log is appended across rest
     pids+=($api_pid)
 }
 start_api
-spawn "${api_env[@]}" PORT=$((API_PORT + 1)) EXPECTED_GENESIS_HASH=$(printf '0%.0s' {1..64}) "$work/api" >"$work/api-wrong.log" 2>&1
+# A named compact profile must refuse a contradictory trusted genesis before
+# opening a listener. Keep the generic wrong-chain /ready and browser fixture
+# separately: it has no asserted compact address profile.
+profile_status=0
+timeout 10 "${api_env[@]}" PORT=$((API_PORT + 1)) EXPECTED_GENESIS_HASH=$(printf '0%.0s' {1..64}) \
+    "$work/api" >"$work/api-wrong-profile.log" 2>&1 || profile_status=$?
+[[ "$profile_status" -eq 1 ]] || { cat "$work/api-wrong-profile.log"; echo "wrong profile tuple did not refuse startup"; exit 1; }
+grep -Fq 'requires its exact EXPECTED_GENESIS_HASH' "$work/api-wrong-profile.log"
+echo "PQ_API_PROFILE_GENESIS_REFUSAL=PASS"
+spawn "${api_env[@]}" ADDRESS_PROFILE= PORT=$((API_PORT + 1)) EXPECTED_GENESIS_HASH=$(printf '0%.0s' {1..64}) \
+    "$work/api" >"$work/api-wrong.log" 2>&1
 pids+=($!)
 wait_for 30 "api" curl -fsS "http://127.0.0.1:$API_PORT/ping"
 wait_for 30 "wrong-chain api" curl -fsS "http://127.0.0.1:$((API_PORT + 1))/ping"
@@ -195,6 +210,21 @@ fi
     LIVE_WRONG_CHAIN_API_URL="http://127.0.0.1:$((API_PORT + 1))" \
     LIVE_WRONG_NODE_API_URL="http://127.0.0.1:$((API_PORT + 3))" "$PYTHON" -m pytest -q -rs "${api_tests[@]}") \
     || { tail -20 "$work/api.log"; tail -20 "$work/api-wrong-node.log"; exit 1; }
+echo "== maintained Explorer info contract against the same real API"
+(cd "$services/e2e-tests/explorer" && API_URL="http://127.0.0.1:$API_PORT" "$PYTHON" -m pytest -q -rs \
+    tests/test_info.py \
+    tests/test_api_endpoints.py::test_blockdag_info \
+    tests/test_api_endpoints.py::test_coin_supply \
+    tests/test_api_endpoints.py::test_halving \
+    --junitxml="$work/explorer-info-contract.xml") | tee "$work/explorer-info-contract.log"
+"$PYTHON" - "$work/explorer-info-contract.xml" <<'PY_INFO_CONTRACT'
+import sys
+import xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1]).getroot()
+suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
+assert sum(int(s.get("tests", 0)) for s in suites) == 21
+assert all(int(s.get(key, 0)) == 0 for s in suites for key in ("errors", "failures", "skipped"))
+PY_INFO_CONTRACT
 kill "$wrong_api" "$wrong_node"; reap "$wrong_api" "$wrong_node"
 
 h5_check() {
@@ -236,9 +266,8 @@ with engine.connect() as c:
 print(len(rows), hashlib.sha256(repr([tuple(r) for r in rows]).encode()).hexdigest())")
 }
 
-# The index is already bound to the trusted genesis. A different EXPECTED_GENESIS_HASH must be refused (Python: by the
-# durable binding, KeyValueStore.verify_expected_genesis; Rust: by its trusted profile, before it reads the index)
-# before any node request or state mutation: nonzero exit,
+# The index is already bound to the trusted genesis. A different EXPECTED_GENESIS_HASH must be refused (by the writer's
+# trusted profile, before it reads the index) before any node request or state mutation: nonzero exit,
 # that exact refusal, no endpoint verification and an unchanged DB/cursor. Any other failure is not this refusal.
 echo "== indexer: refuses a configured genesis that differs from the index's stored genesis"
 wrong_genesis=$(printf '0%.0s' {1..64})
@@ -247,23 +276,15 @@ status=0
 (cd "$services/indexer" && exec "${indexer_env[@]}" EXPECTED_GENESIS_HASH=$wrong_genesis "${indexer_cmd[@]}") \
     >"$work/indexer-genesis.log" 2>&1 || status=$?
 [ "$status" != 0 ] || { echo "indexer accepted a configured genesis other than the stored one" >&2; exit 1; }
-if [[ -n "${INDEXER_BIN:-}" ]]; then
-    # The Rust writer refuses this configuration before it reads the index: EXPECTED_GENESIS_HASH must be the genesis of
-    # the trusted ADDRESS_PROFILE (settings.rs). Its stored-binding refusal (vars.rs verify_expected_genesis) is covered
-    # by its PostgreSQL tests (startup.rs test_a_refused_start_mutates_nothing_before_the_binding_is_checked).
-    genesis_refusal="Refusing to start: EXPECTED_GENESIS_HASH $wrong_genesis is not the genesis of profile pq-devnet-1 ($EXPECTED_GENESIS_HASH)"
-    # the whole message ends an ERROR line (literal match: it contains parentheses)
-    awk -v m="ERROR] $genesis_refusal" 'substr($0, length($0) - length(m) + 1) == m { found = 1 } END { exit !found }' \
-        "$work/indexer-genesis.log" \
-        || { echo "expected exactly: $genesis_refusal" >&2; tail -20 "$work/indexer-genesis.log"; exit 1; }
-else
-    genesis_refusal="RuntimeError: The index is bound to expected Genesis $EXPECTED_GENESIS_HASH, EXPECTED_GENESIS_HASH is $wrong_genesis"
-    grep -qxF "$genesis_refusal" "$work/indexer-genesis.log" \
-        || { echo "expected exactly: $genesis_refusal" >&2; tail -20 "$work/indexer-genesis.log"; exit 1; }
-    grep -q 'in verify_expected_genesis' "$work/indexer-genesis.log" \
-        || { echo "refusal did not come from KeyValueStore.verify_expected_genesis" >&2; exit 1; }
-fi
-if grep -E 'Node has the expected genesis|Refusing kaspad|Indexer loop ready|Start hash:' "$work/indexer-genesis.log"; then
+# The Rust writer refuses this configuration before it reads the index: EXPECTED_GENESIS_HASH must be the genesis of
+# the trusted ADDRESS_PROFILE (settings.rs). Its stored-binding refusal (vars.rs verify_expected_genesis) is covered
+# by its PostgreSQL tests (startup.rs test_a_refused_start_mutates_nothing_before_the_binding_is_checked).
+genesis_refusal="Refusing to start: EXPECTED_GENESIS_HASH $wrong_genesis is not the genesis of profile pq-devnet-1 ($EXPECTED_GENESIS_HASH)"
+# the whole message ends an ERROR line (literal match: it contains parentheses)
+awk -v m="ERROR] $genesis_refusal" 'substr($0, length($0) - length(m) + 1) == m { found = 1 } END { exit !found }' \
+    "$work/indexer-genesis.log" \
+    || { echo "expected exactly: $genesis_refusal" >&2; tail -20 "$work/indexer-genesis.log"; exit 1; }
+if grep -F -e 'Node has the expected genesis' -e 'Refusing kaspad' -e 'Start hash:' -e "$ready_marker" "$work/indexer-genesis.log"; then
     echo "the refused configuration reached a node or the indexing loop" >&2; exit 1
 fi
 [ "$(db_state)" = "$before" ] || { echo "the refused configuration changed the index: $before" >&2; exit 1; }
@@ -371,6 +392,7 @@ print(cursor, daa, total, after)")
     mining=$(ready_watch 90 mining)
     b1=$(blocks_now)
     echo "   mined $((b1 - b0)) blocks in ~90s ($(awk -v n=$((b1 - b0)) 'BEGIN { printf "%.1f", n / 90 }') blocks/s)"
+    [ "$((b1 - b0))" -ge 20 ] || { echo "busy readiness window produced fewer than 20 blocks" >&2; exit 1; }
     busy_assert "$mining" 40 || { tail -30 "$work/indexer.log"; exit 1; }
 
     echo "== node stop while mining and indexing: /ready not_ready, indexer and API keep running"
@@ -411,7 +433,7 @@ PY
     wait_for 30 "the indexer's reconnect marker" \
         bash -c "tail -c +$busy_start '$work/indexer.log' | grep -q 'Verified kaspad source available again'" \
         || { echo "the indexer did not log its reconnect" >&2; exit 1; }
-    [ "$(tail -c +"$busy_start" "$work/indexer.log" | grep -c 'Indexer loop ready')" = 1 ] \
+    [ "$(tail -c +"$busy_start" "$work/indexer.log" | grep -cF "$ready_marker")" = 1 ] \
         || { echo "the indexer restarted instead of reconnecting" >&2; exit 1; }
     if [[ "${RUN_BROWSER:-}" == 1 ]]; then
         wait_for 120 "socket /ready after the node restart" curl -fsS "http://127.0.0.1:$SOCKET_PORT/ready" \
@@ -423,7 +445,10 @@ PY
         echo "   socket server: subscribed again ($(curl -s "http://127.0.0.1:$SOCKET_PORT/ready")); the same client" \
             "got $(($(socket_events) - socket_down_events)) new-block events after the restart"
     fi
+    b0=$(blocks_now)
     after=$(ready_watch 45 after-restart)
+    b1=$(blocks_now)
+    [ "$((b1 - b0))" -ge 20 ] || { echo "post-restart readiness window produced fewer than 20 blocks" >&2; exit 1; }
     busy_assert "$after" 20 || { tail -30 "$work/indexer.log"; exit 1; }
     stop_pids "${busy_miners[@]}"
     (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" \
@@ -444,7 +469,7 @@ PY
         || { echo "the cursor or the stored blocks went back" >&2; exit 1; }
     if [[ "${RUN_BROWSER:-}" == 1 ]]; then stop_pids "$busy_recorder"; fi
     stop_pids "$busy_indexer"
-    tail -c +"$busy_start" "$work/indexer.log" | grep -q 'Shutdown complete' || { echo "no graceful shutdown" >&2; exit 1; }
+    tail -c +"$busy_start" "$work/indexer.log" | grep -qF "$stopped_marker" || { echo "no graceful shutdown" >&2; exit 1; }
     # the index after the busy chain and the restart equals the node: every block, the payout's UTXOs and balance
     (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" PAYOUT_ADDRESS="$PAYOUT_ADDRESS" \
         "$PYTHON" -m pytest -q -rs -s tests/test_live_node.py)
@@ -557,23 +582,6 @@ if [[ "${RUN_BROWSER:-}" == 1 ]]; then
     # During mining /ready must remain free to report an incomplete index; never relax it to satisfy a test.
     wait_for 60 "initial verified index" curl -fsS "http://127.0.0.1:$API_PORT/ready"
     browser_qualification "$RPC_PORT"
-    # Reuse the actual isolated node/index/API, not a new cluster or mock source.
-    # H5's money-checkpoint contract is unchanged; run this application check once.
-    if [[ "${RUN_LANDING_DAG:-}" == 1 && -z "$h4_receipt" ]]; then
-        echo "== landing: real node/index/API -> production static graph; start mining after browser baseline"
-        landing_miner() {
-            wait_for 180 "landing browser baseline" test -s "$work/start-landing-miner" || exit 1
-            exec "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" \
-                --threads 2 --target-bps 1 --stats-port 0
-        }
-        spawn landing_miner >>"$work/miner.log" 2>&1
-        landing_miner=$!
-        pids+=($landing_miner)
-        (cd "$repo/ladning" && LIVE_DAG_API="http://127.0.0.1:$API_PORT" LIVE_DAG_SOCKET="http://127.0.0.1:$SOCKET_PORT" \
-            LIVE_DAG_START_MINING="$work/start-landing-miner" node scripts/dag-browser-e2e.mjs)
-        kill -TERM "$landing_miner"; reap "$landing_miner"
-        echo "== Landing live BlockDAG browser PASS"
-    fi
     if [[ -z "$h4_receipt" ]]; then
         # One open page through a node restart, an API restart and a socket server restart, with two miners at the
         # pilot's pacing. They pay another public test address, so the watched balance is exact while blocks flow.
@@ -604,6 +612,47 @@ if [[ "${RUN_BROWSER:-}" == 1 ]]; then
         start_outage_miners
         browser_outage || { tail -20 "$work/api.log"; tail -20 "$work/indexer.log"; exit 1; }
         stop_pids "${outage_miners[@]}"
+    fi
+    # Reuse the actual isolated node/index/API, not a new cluster or mock source.
+    # H5's money-checkpoint contract is unchanged; run this application check once.
+    if [[ "${RUN_LANDING_DAG:-}" == 1 && -z "$h4_receipt" ]]; then
+        echo "== landing: real node/index/API -> production static graph; start mining after browser baseline"
+        # The outage phase has just stopped two miners. /ready alone allows bounded lag.
+        # Wait for both the acceptance cursor and raw block table to match the paused node
+        # before opening either document; keep the exact two-document graph assertion.
+        landing_checkpoint() {
+            (cd "$services/indexer" && "${indexer_env[@]}" INDEXER_LIVE_RPC="127.0.0.1:$RPC_PORT" "$PYTHON" - <<'PY_LANDING_CHECKPOINT'
+from sqlalchemy import func, select
+from dbsession import session_maker
+from helper import KeyValueStore
+from models import Block
+from tests.live_check import rpc, cursor_is_sink
+dag = rpc("getBlockDagInfoRequest")["getBlockDagInfoResponse"]
+assert not dag.get("error"), dag
+assert cursor_is_sink(KeyValueStore.get("vspc_last_start_hash"))
+with session_maker() as session:
+    count = session.execute(select(func.count()).select_from(Block)).scalar_one()
+    genesis = session.execute(select(Block.hash).where(Block.hash == dag["pruningPointHash"])).scalar_one()
+assert genesis == dag["pruningPointHash"]
+assert count == int(dag["blockCount"]) + 1, (count, dag["blockCount"])
+PY_LANDING_CHECKPOINT
+            )
+        }
+        wait_for 300 "landing frozen raw and accepted checkpoints" landing_checkpoint \
+            || { tail -40 "$work/indexer.log"; exit 1; }
+        wait_for 60 "landing verified API" curl -fsS "http://127.0.0.1:$API_PORT/ready"
+        landing_miner() {
+            wait_for 180 "landing browser baseline" test -s "$work/start-landing-miner" || exit 1
+            exec "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" \
+                --threads 2 --target-bps 1 --stats-port 0
+        }
+        spawn landing_miner >>"$work/miner.log" 2>&1
+        landing_miner=$!
+        pids+=($landing_miner)
+        (cd "$repo/ladning" && LIVE_DAG_API="http://127.0.0.1:$API_PORT" LIVE_DAG_SOCKET="http://127.0.0.1:$SOCKET_PORT" \
+            LIVE_DAG_START_MINING="$work/start-landing-miner" node scripts/dag-browser-e2e.mjs)
+        kill -TERM "$landing_miner"; reap "$landing_miner"
+        echo "== Landing live BlockDAG browser PASS"
     fi
 fi
 

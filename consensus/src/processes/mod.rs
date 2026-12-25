@@ -8,6 +8,7 @@ pub mod pruning;
 pub mod pruning_proof;
 pub mod reachability;
 pub mod relations;
+pub(crate) mod slow_start_schedule;
 pub mod sync;
 pub mod transaction_validator;
 pub mod traversal_manager;

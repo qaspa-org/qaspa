@@ -1,0 +1,16 @@
+# Context of services/indexer/rust/docker/Dockerfile: the repository root (BuildKit reads this file instead of the
+# root .dockerignore for this Dockerfile). Only sources are sent; every build output and dependency tree stays out.
+**/target/
+**/node_modules/
+.git/
+wallet/flutter/
+wasm/web/
+wasm/nodejs/
+wasm/release/
+wasm/docs/
+services/explorer/build/
+**/__pycache__/
+**/.pytest_cache/
+**/.venv/
+*.swp
+.DS_Store

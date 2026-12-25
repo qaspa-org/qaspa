@@ -8,6 +8,7 @@ mod fixture;
 use kaspa_addresses::{Address, Prefix, Version};
 use kaspa_consensus_core::{
     config::{genesis::PQ_DEVNET_CHAIN_ID, params::pq_devnet_params},
+    constants::TRANSIENT_BYTE_TO_MASS_FACTOR,
     hashing::{sighash::SigHashReusedValuesUnsync, tx::hash},
     subnets::SUBNETWORK_ID_NATIVE,
     tx::{ScriptPublicKey, SignableTransaction, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput, UtxoEntry},
@@ -15,7 +16,10 @@ use kaspa_consensus_core::{
 use kaspa_hashes::Hash;
 use kaspa_mldsa::{PaymentKey, payment_commitment};
 use kaspa_txscript::{TxScriptEngine, caches::Cache, pay_to_pq_commitment};
-use kaspa_wallet_core::tx::{KeydataSigner, MassCalculator, PqPaymentSigner, SignerT};
+use kaspa_wallet_core::{
+    error::Error,
+    tx::{KeydataSigner, MassCalculator, PqPaymentSigner, SignerT, mass::MAXIMUM_STANDARD_TRANSACTION_MASS},
+};
 
 fn key(index: usize) -> PaymentKey {
     PaymentKey::from_seed(&[index as u8 + 1; 32]).unwrap()
@@ -81,6 +85,135 @@ fn pq_signer_uses_owned_prevouts_and_verifies_all_supported_shapes() {
         assert_eq!(signed.calculated_non_contextual_masses, Some(assessment.non_contextual_masses));
         assert_eq!(assessment.estimated_serialized_size, 94 + 3791 * inputs as u64 + 50 * outputs as u64);
     }
+}
+
+#[test]
+fn pq_payload_is_signed_and_metered_without_changing_spending_authority() {
+    let params = pq_devnet_params();
+    let calculator = MassCalculator::new(&params);
+    for (inputs, outputs) in [(1, 1), (6, 2)] {
+        let signer = signer(inputs);
+        let empty = signer.try_sign(draft(inputs, outputs), &[]).unwrap();
+        let empty_assessment = calculator.assess_pq_transaction(&empty.as_verifiable()).unwrap();
+        let mut unsigned = draft(inputs, outputs);
+        unsigned.tx.payload = (0..=255).collect();
+        let signed = signer.try_sign(unsigned, &[]).unwrap();
+        let assessment = calculator.assess_pq_transaction(&signed.as_verifiable()).unwrap();
+        assert!(verify(&signed, PQ_DEVNET_CHAIN_ID));
+        assert_eq!(signed.tx.payload, (0..=255).collect::<Vec<u8>>());
+        assert_ne!(signed.id(), empty.id());
+        assert_eq!(assessment.estimated_serialized_size, empty_assessment.estimated_serialized_size + 256);
+        assert_eq!(
+            assessment.non_contextual_masses.compute_mass,
+            empty_assessment.non_contextual_masses.compute_mass + 256 * params.mass_per_tx_byte
+        );
+        assert_eq!(
+            assessment.non_contextual_masses.transient_mass,
+            empty_assessment.non_contextual_masses.transient_mass + 256 * TRANSIENT_BYTE_TO_MASS_FACTOR
+        );
+        assert_eq!(assessment.contextual_masses, empty_assessment.contextual_masses);
+        assert!(assessment.minimum_relay_fee > empty_assessment.minimum_relay_fee);
+        for mutate in [
+            |payload: &mut Vec<u8>| payload[0] ^= 1,
+            |payload: &mut Vec<u8>| payload.push(0),
+            |payload: &mut Vec<u8>| {
+                payload.pop();
+            },
+            |payload: &mut Vec<u8>| payload.clear(),
+        ] {
+            let mut changed = signed.clone();
+            mutate(&mut changed.tx.payload);
+            changed.tx.finalize();
+            assert!(!verify(&changed, PQ_DEVNET_CHAIN_ID));
+        }
+        assert!(verify(&signed, PQ_DEVNET_CHAIN_ID));
+    }
+}
+
+#[test]
+fn known_profile_signatures_and_address_hints_stay_in_their_own_domain() {
+    use kaspa_consensus_core::config::params::PqProfile;
+    for (profile, other) in [(PqProfile::Testnet2, PqProfile::Devnet1), (PqProfile::Devnet1, PqProfile::Testnet2)] {
+        let chain = profile.params().pq_chain_id.unwrap();
+        let foreign = other.params().pq_chain_id.unwrap();
+        let signer = PqPaymentSigner::new(chain, vec![key(0)]).unwrap();
+        let commitment = payment_commitment(key(0).public_key().as_bytes()).unwrap();
+        let own = Address::new(profile.prefix(), Version::PubKeyMLDSAHash, &commitment);
+        let signed = signer.try_sign(draft(1, 2), &[own]).unwrap();
+        assert!(verify(&signed, chain));
+        assert!(!verify(&signed, foreign));
+        let foreign_hint = Address::new(other.prefix(), Version::PubKeyMLDSAHash, &commitment);
+        assert!(signer.try_sign(draft(1, 2), &[foreign_hint]).is_err());
+        let assessment = MassCalculator::new(&profile.params()).assess_pq_transaction(&signed.as_verifiable()).unwrap();
+        assert_eq!(signed.tx.mass(), assessment.contextual_masses.storage_mass);
+    }
+}
+
+/// PQ root wallet plan A2.4: a root-derived child is an ordinary payment key of its profile. The commitments are the
+/// fixture's implementation values (testing/fixtures/pq_root_wallet_v1.json); the child seeds there are independent.
+#[test]
+fn root_derived_children_are_ordinary_keys_of_their_profile() {
+    use kaspa_consensus_core::config::params::PqProfile;
+    use kaspa_wallet_core::wallet::payments::pq_root_context;
+    use kaspa_wallet_keys::pq_payment_derivation::PqRoot;
+    let fixture: serde_json::Value = serde_json::from_str(include_str!("../../../testing/fixtures/pq_root_wallet_v1.json")).unwrap();
+    let hex = |v: &serde_json::Value| {
+        let s = v.as_str().unwrap();
+        let mut out = vec![0u8; s.len() / 2];
+        faster_hex::hex_decode(s.as_bytes(), &mut out).unwrap();
+        out
+    };
+    let entries = fixture["implementation_commitments"].as_array().unwrap();
+    for entry in entries {
+        let (profile, other) = match entry["chain"].as_str().unwrap() {
+            "pq-devnet-1" => (PqProfile::Devnet1, PqProfile::Testnet2),
+            "pq-testnet-2" => (PqProfile::Testnet2, PqProfile::Devnet1),
+            name => panic!("unknown chain {name}"),
+        };
+        let root = PqRoot::from_entropy(&hex(&entry["entropy"])).unwrap();
+        let slot = entry["slot"].as_u64().unwrap() as u32;
+        let child = root.session(pq_root_context(profile).unwrap()).unwrap().child_key(slot).unwrap();
+        let commitment = payment_commitment(child.public_key().as_bytes()).unwrap();
+        assert_eq!(commitment.to_vec(), hex(&entry["commitment"]));
+        let foreign = root.session(pq_root_context(other).unwrap()).unwrap().child_key(slot).unwrap();
+        assert_ne!(payment_commitment(foreign.public_key().as_bytes()).unwrap(), commitment);
+        let chain = profile.params().pq_chain_id.unwrap();
+        let own = Address::new(profile.prefix(), Version::PubKeyMLDSAHash, &commitment);
+        let mut unsigned = draft(1, 2);
+        unsigned.entries[0] = Some(UtxoEntry::new(100_000_000, pay_to_pq_commitment(&commitment), 0, false));
+        let signed = PqPaymentSigner::new(chain, vec![child]).unwrap().try_sign(unsigned, &[own]).unwrap();
+        assert!(verify(&signed, chain));
+        assert!(!verify(&signed, other.params().pq_chain_id.unwrap()));
+    }
+    assert_eq!(entries.len(), 12);
+}
+
+#[test]
+fn pq_payload_respects_existing_mass_and_fee_boundaries() {
+    let calculator = MassCalculator::new(&pq_devnet_params());
+    for (inputs, outputs) in [(1, 1), (6, 2)] {
+        let signer = signer(inputs);
+        let empty = signer.try_sign(draft(inputs, outputs), &[]).unwrap();
+        let baseline = calculator.assess_pq_transaction(&empty.as_verifiable()).unwrap();
+        let maximum_payload = ((MAXIMUM_STANDARD_TRANSACTION_MASS - baseline.non_contextual_masses.transient_mass)
+            / TRANSIENT_BYTE_TO_MASS_FACTOR) as usize;
+        let mut boundary = draft(inputs, outputs);
+        boundary.tx.payload = vec![0xab; maximum_payload];
+        let signed = signer.try_sign(boundary.clone(), &[]).unwrap();
+        let assessment = calculator.assess_pq_transaction(&signed.as_verifiable()).unwrap();
+        assert_eq!(assessment.non_contextual_masses.transient_mass, MAXIMUM_STANDARD_TRANSACTION_MASS);
+        assert!(verify(&signed, PQ_DEVNET_CHAIN_ID));
+        boundary.tx.payload.push(0);
+        assert!(matches!(signer.try_sign(boundary, &[]), Err(Error::GeneratorTransactionIsTooHeavy)));
+    }
+
+    let signer = signer(1);
+    let empty = signer.try_sign(draft(1, 1), &[]).unwrap();
+    let baseline = calculator.assess_pq_transaction(&empty.as_verifiable()).unwrap();
+    let mut underpriced = draft(1, 1);
+    underpriced.tx.outputs[0].value = 100_000_000 - baseline.minimum_relay_fee;
+    underpriced.tx.payload = vec![1; 256];
+    assert!(matches!(signer.try_sign(underpriced, &[]), Err(Error::Custom(message)) if message.contains("minimum relay fee")));
 }
 
 #[test]

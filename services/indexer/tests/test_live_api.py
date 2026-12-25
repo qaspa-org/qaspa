@@ -183,7 +183,11 @@ def test_landing_dag_rejects_wrong_peer(env_name):
         pytest.skip(f"{env_name} not set")
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(url + "/api/landing-dag", timeout=10)
-    assert e.value.code == 503
+    # The named PQ profile refuses a contradictory genesis at startup. The generic
+    # wrong-chain fixture deliberately has no selected profile, so it has no landing
+    # route. A correctly selected profile connected to the wrong node is not ready.
+    expected = 404 if env_name == "LIVE_WRONG_CHAIN_API_URL" else 503
+    assert e.value.code == expected
 
 
 def test_landing_activity_matches_index_at_paused_checkpoint():

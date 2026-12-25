@@ -62,7 +62,7 @@ type TxOutputDTO struct {
 	ScriptPublicKeyType      string         `json:"script_public_key_type"`
 	AcceptingBlockHash       *string        `json:"accepting_block_hash,omitempty"`
 	// IsSpent is the indexed selected-chain state: an accepted transaction spends this output. A reorg that removes
-	// the spender clears it (services/indexer/VirtualChainProcessor.py).
+	// the spender clears it (the indexer writer, services/indexer/rust, process_virtual_chain.rs).
 	IsSpent                  bool           `json:"is_spent"`
 	SpendingTransactionID    *string        `json:"spending_transaction_id,omitempty"`
 	StealthData              *StealthDataDTO `json:"stealth_data,omitempty"`

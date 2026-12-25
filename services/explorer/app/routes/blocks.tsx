@@ -67,10 +67,10 @@ export default function Blocks() {
         <CardContainer title="Blocks">
           <Card
             loading={isLoadingBlockDagInfo}
-            title="Total blocks"
+            title="Indexed blocks"
             value={
               <AnimatedValue
-                value={numeral(blockDagInfo?.virtualDaaScore).format("0,0")}
+                value={blockDagInfo ? BigInt(blockDagInfo.blockCount).toLocaleString("en-US") : "Unavailable"}
                 duration={1200}
               />
             }
