@@ -147,6 +147,6 @@ Rust/Devnet продолжается отдельно; см. [отчёт спа�
 
 - UI Foundation: [Draft PR 9](https://github.com/agent-teams-ai/ui-foundation/pull/9). Независимое ревью кандидата 0.0.3 нашло повторную отправку при удержании Enter, отсутствие роли `danger` в теме и пробелы в доказательствах; исправлено, web-матрица на трёх движках и Android-сценарий повторены.
 - Central: [Draft PR 625](https://github.com/agent-teams-ai/.github/pull/625). Обязательный `runtime-admission-source-successor-v26` отклоняет изменение защищённого `scripts/repository-bootstrap-observation.ts`; нужна отдельная процедура смены authority по решению владельца.
-- Шаблон опубликован в приватном репозитории. Hosted admission не проходит, пока caller закреплён на ревизии без изменений из PR 625.
+- Шаблон опубликован (с 25 декабря репозиторий публичный). Hosted admission не проходит, пока caller закреплён на ревизии без изменений из PR 625.
 - Linux x86-64: `pnpm check` и `test:plugin-author` прошли; гонка в desktop smoke-тесте исправлена.
-- Взаимодействие на iOS не проверено: Maestro не смог поднять XCTest-драйвер на этой машине.
+- 25 декабря: сценарий формы прошёл на iOS 26.3 simulator (Expo Go) и в Electron 45.8.2 на macOS под строгим CSP. Физические устройства, Android 10 и ниже, скринридеры, настоящий IME и упакованный Electron не проверены. Журналы лежат в UI Foundation PR 9.
