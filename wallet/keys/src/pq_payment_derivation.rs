@@ -1,5 +1,5 @@
-//! Candidate derivation of PQ payment keys from a 24-word root (docs/product/execution/PQ_ROOT_WALLET_PLAN.md
-//! §2.1, A1/A2). Not yet frozen and not used by any wallet path: no command, storage writer or address uses it.
+//! Derivation of PQ payment keys from a 24-word root (docs/product/execution/PQ_ROOT_WALLET_PLAN.md
+//! §2.1, A1/A2). Version 1 is frozen for Testnet; Mainnet is decided separately, together with ML-DSA-87.
 //!
 //! Contract of derivation version 1 (descriptor: docs/product/details/WALLET_PQ_ROOT_V1.md):
 //! - root: 32 bytes of entropy, written as 24 English BIP39 words; the BIP39 seed uses the empty passphrase;
@@ -22,8 +22,8 @@ use zeroize::Zeroizing;
 pub const PQ_ROOT_DERIVATION_VERSION: u8 = 1;
 pub const PQ_ROOT_ENTROPY_LEN: usize = 32;
 pub const PQ_ROOT_WORD_COUNT: usize = 24;
-/// Candidate flat namespace: slots `0..PQ_ROOT_SLOT_COUNT`. 0, 1 and 2 are the reusable recovery receive, change and
-/// payout slots; 3 and later are ordinary fresh slots. To be frozen after the A7 measurements.
+/// Flat namespace, frozen for Testnet: slots `0..PQ_ROOT_SLOT_COUNT`. 0, 1 and 2 are the reusable recovery receive, change and
+/// payout slots; 3 and later are ordinary fresh slots.
 pub const PQ_ROOT_SLOT_COUNT: u32 = 2048;
 pub const PQ_ROOT_RECOVERY_RECEIVE_SLOT: u32 = 0;
 pub const PQ_ROOT_RECOVERY_CHANGE_SLOT: u32 = 1;

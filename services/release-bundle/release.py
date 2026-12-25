@@ -104,7 +104,7 @@ LIMITATIONS = (
     " prove binary reproducibility, or authorize an upgrade of a different profile",
     "Wallet capacity is finite; retaining and reading old data does not guarantee that an older writer can"
     " create another payment. Only the separately recorded installed A-to-B exercise qualifies continuation",
-    "The 24-word PQ root (pq root ...) is a candidate: derivation version and slot range are not frozen and it is"
+    "The 24-word PQ root (pq root ...) is frozen for Testnet only (derivation version 1, 2,048 slots) and is"
     " for test networks only; keys of existing random-key wallets are not derived from any root",
 )
 _LINE = re.compile(r"([0-9a-f]{64})  (\S.*)")
