@@ -68,6 +68,7 @@ wait_more_than() {
     local _ n
     for _ in $(seq 90); do
         n=$(blocks "$1" 2>/dev/null) && [ "$n" -gt "$2" ] && return 0
+        [ "$(docker inspect -f '{{.State.Running}}' "$p-miner")" = true ] || fail "the miner exited"
         sleep 1
     done
     fail "the chain on port $1 did not grow past $2 blocks"
@@ -86,7 +87,8 @@ docker network create --subnet "$subnet.0/24" "$p" >/dev/null
 node_run 1 "$rpc1" --enable-unsynced-mining
 wait_rpc "$rpc1"
 start=$(blocks "$rpc1")
-docker run -d --init --name "$p-miner" --network "$p" -e MINING_MODE=solo -e NODE_GRPC_URL="grpc://$subnet.11:16210" \
+# The miner takes the node's container name; it refuses an IP address.
+docker run -d --init --name "$p-miner" --network "$p" -e MINING_MODE=solo -e NODE_GRPC_URL="grpc://$p-node1:16210" \
     -e PAYOUT_ADDRESS="$payout" -e THREADS="${MINER_THREADS:-2}" "qaspa/miner-agent:$sha" >/dev/null
 wait_more_than "$rpc1" $((start + 10))
 say "ok: mined from $start to $(blocks "$rpc1") blocks"
