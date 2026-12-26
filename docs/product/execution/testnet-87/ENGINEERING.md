@@ -30,7 +30,9 @@ On 26 December 2026, the base was `4f119ef7656389c36c768b7f0d12c69f07b0d431`. Qa
 | Inspected master | 33 | 9 | 45 | 3 |
 | Conditional comparison at the #304 review head | 33 | 7 | 47 | 3 |
 
-The review diff has 135 paths, +5,054/−1,789. Eighteen overlap the 90 donor paths. Two changed from clean to requiring adaptation, `consensus/core/src/errors/pruning.rs` and `database/src/db.rs`. The count is a text comparison. The following behaviors matter even where the applicability classification did not change.
+A subsequent 26 December check found #304 open at `89f8bf979383b4233d71a0cc2b15141ff411ce9f` (138 paths, +5,063/−1,794). Its one additional commit touches only `.github/workflows/mining-network.yml`, `services/indexer/rust/Cargo.lock` and `wallet/core/fuzz/Cargo.lock`. None is in the donor's 90 paths. The per-file result therefore still applies. Recheck the profile test counts and nested lockfiles before consuming that work.
+
+The original review diff has 135 paths, +5,054/−1,789. Eighteen overlap the 90 donor paths. Two changed from clean to requiring adaptation, `consensus/core/src/errors/pruning.rs` and `database/src/db.rs`. The count is a text comparison. The following behaviors matter even where the applicability classification did not change.
 
 | Area | If the reviewed change is present on your target | If absent |
 |---|---|---|
@@ -46,6 +48,12 @@ No need to wait for that entire PR to build HASH, derive initial commitments, in
 ### Donor check after the pin
 
 The selected release `v2.3.0-tn14.1` at `e14645cb9ff99d0d01ad10f3ac5833a7791ee2ff` was marked pre-release on 25 December. The 26 December read of `tn14` at `650f712c34a234b96e84b979562aae87f9924298` found two subsequent commits. They changed the Testnet guide and seeding configuration. The three touched paths were `docs/testnet12.md`, `docs/testnet14.md` and `consensus/core/src/config/params.rs`. No newer primitive or import change was present in that comparison. The inspected default branch `2607c4629fe3eddad4e957247c6955358fc96e04` did not contain the selected QuHash tip. Do not fetch a default branch and assume it contains the intended implementation.
+
+The team announced the deployment of TN14 on 25 December 2026 at 13:58 UTC. The release uses `TESTNET14_GENESIS.utxo_commitment = EMPTY_QUHASH`, `TESTNET14_PARAMS.pq_activation = ForkActivation::always()` and the fixed version-3 state path. See `consensus/core/src/config/{genesis,params}.rs` and `consensus/src/model/stores/virtual_state.rs`. The genesis timestamp of 10 December is not an uptime observation. The released network tests SPHINCS+ and WOTS+C opcodes. It cannot validate Qaspa's mandatory per-input ML-DSA-87 path.
+
+**Evidence available on 26 December.** Both `daemon_quhash_pruning_catchup` and `daemon_quhash_pruning_proof_sync` passed in the release Test Suite. The shared setup in `testing/integration/src/daemon_integration_tests.rs` uses `testdata/params/seqcommit_sync_test_params.json` under the same package, with pruning depth 200 and finality depth 100. The initial sequence is only **405 blocks** (200 + 2 × 100 + 5). It bypasses PoW for the fixture and pays a classical address. The public TN14 default enables PoW. Keep the short sequence as an early regression case alongside the [real recovery exercises](Q6-qualification.md#three-different-experiments).
+
+No quantified long-running public QuHash result was identified in the inspected release material, public issue tracker or launch replies. Private operator discussions and current network health were not verified. Recheck changes before integrating Q2 and Q4/Q5. The [older benchmark](../../research/MILLENNIUM_QUHASH_ASSURANCE_2026-12-14.md#6-performance-use-the-full-upstream-matrix-not-the-headline) is a reason to measure actual costs. For uniform spending it reports about 119,000 gross UTXO changes/s with the earlier paged queue versus 243,000 for MuHash. These are neither node payment rates nor measurements of the released implementation. Use identical traces, storage settings and hardware for the comparison. Measure the combined candidate separately.
 
 Use the [four-change endpoint](../TESTNET_QUHASH_PORT.md#1-source-and-scope) at `08c686251478ae7523ed8b6d5c994fa3eecf3c54`. The successful donor test runs and two-daemon cases supply useful regression examples. They do not establish public retention over time, Qaspa compatibility, performance under our workload or a Mainnet decision. Recheck intervening changes at implementation intake, especially fixes to the queue, ordering, storage, checkpoint and peer modules. Keep provenance as plain SHAs and paths.
 

@@ -44,7 +44,7 @@ Keep dependent changes small enough for meaningful review. Split Q2 into storage
 
 The [review groups and base sizes](testnet-87/PARALLEL.md#review-budget) partition the same budget as section 5. No new work estimate is added for the planning guides.
 
-**Concurrency at intake.** Qaspa PR #304 was open at `43ecf4455763b923ee7a6400f368868bc253fe37` on inspection. It overlaps `consensus/core/src/api/mod.rs`, `consensus/src/consensus/{factory,mod}.rs`, virtual state, pruning and IBD. Check its actual disposition and current master before implementation. Preserve landed fixes and re-run the per-file comparison for the affected paths. Never assume a review head is integrated. [Two dry runs and the interface differences](testnet-87/ENGINEERING.md#moving-source) show what changes on that head. Keep [source history](UPSTREAM_SYNC_HISTORY.md) and any actual transfer receipts separate from planned work.
+**Concurrency at intake.** Qaspa PR #304 was open at `89f8bf979383b4233d71a0cc2b15141ff411ce9f` on inspection. It overlaps `consensus/core/src/api/mod.rs`, `consensus/src/consensus/{factory,mod}.rs`, virtual state, pruning and IBD. Check its actual disposition and current master before implementation. Preserve landed fixes and re-run the per-file comparison for the affected paths. Never assume a review head is integrated. [Two dry runs and the interface differences](testnet-87/ENGINEERING.md#moving-source) show what changes on that head. Keep [source history](UPSTREAM_SYNC_HISTORY.md) and any actual transfer receipts separate from planned work.
 
 ## 3. Identity and compatibility contract
 

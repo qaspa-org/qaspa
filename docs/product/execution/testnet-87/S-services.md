@@ -252,8 +252,8 @@ require a dedicated `<name>_test` DB and may wipe it and `<name>_restored_test`.
 | repository root | `python3 -B -m unittest discover -s services/release-bundle -p 'test_*.py' -v`; report/preflight/bundle/runbook regressions pass |
 | repository root | `for script in services/e2e-tests/live-chain/{run,integrated,browser}.sh; do bash -n "$script" \|\| exit; done`; syntax only, never qualification |
 
-For targeted iteration use `cargo test --locked -p simply-kaspa-indexer --test startup`
-(or `identity`, `epoch`, `address_mapping`, `transient`) with that same DB admin env.
+For targeted iteration use `cargo test --locked -p simply-kaspa-indexer --test startup -- --include-ignored`
+(or replace `startup` with `identity`, `epoch`, `address_mapping`, `transient`) with that same disposable DB admin environment. Check nonzero executed cases and no skipped DB assertions. Setting the variable alone does not select ignored tests.
 Confirm Rust 1.96.0 from nested `rust-toolchain.toml`, root build pin separately, and
 actual tool availability before installing/building. Use workflow recipes for native
 protoc/clang/libssl/libpq dependencies; report missing prerequisites instead of weakening tests.

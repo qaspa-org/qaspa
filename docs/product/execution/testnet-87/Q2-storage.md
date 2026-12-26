@@ -41,7 +41,7 @@ integration belongs to Q2b. Do not edit processors or open a network profile.
 ### Before editing
 
 1. From the target root, record `git rev-parse HEAD`, `git status --short` and
-   `git -C ../tn rev-parse HEAD`. Read `Cargo.toml`, `database/Cargo.toml` and Q1's
+   `git -C "$DONOR" rev-parse HEAD`. Read `Cargo.toml`, `database/Cargo.toml` and Q1's
    actual changes. Confirm `kaspa-quhash-store` does not already exist and do not
    re-add Q1's workspace entries. Keep source/component notices.
 2. Read target `database/src/{access,item,writer,key,cache,registry}.rs`.

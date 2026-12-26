@@ -121,6 +121,8 @@ pub type ConsensusResetResult = Result<(), String>;
 // StagingConsensus::commit(self) -> ConsensusResetResult
 ```
 
+Make both virtual UTXO page reads in `indexes/utxoindex/src/index.rs::resync` fallible. On the inspected base `consensus/src/consensus/mod.rs::get_virtual_utxos` unwraps each iterator item before the handler can see an error. Carry a fallible read through `consensus/core/src/api/mod.rs` and its implementation. Collect a page as a result, preserve the original store error or its typed equivalent and propagate it through `indexes/utxoindex/src/core/errors.rs`. Check the initial page and the skip-first continuation. Update affected callers together. Never turn a failed row into a shorter page or successful EOF.
+
 Change the single production handler `UtxoIndexConsensusResetHandler` to return `resync` failure rather than unwrap; an expired weak index reference remains the existing no-index success case. Manager invocation propagates the first handler error. At the Q4 finish adapter capture expected current generation, compare manager current generation before and after reset, and map reset/generation failure to `UtxoSetImportError` with reset-stage context. `StagingConsensus::commit` must propagate reset failure and skip success cleanup/publication when it fails, leaving the active placeholder unstable and recoverable.
 
 Update both `protocol/flows/src/ibd/flow.rs` sites: handle `spawn_blocking` join failure separately from the returned reset/commit failure; do not treat successful thread join as successful reset. The candidate finish path replaces the old clear/download/reset/set-stable sequence; the legacy path retains its behavior with proper error propagation. Update `indexes/processor/src/processor.rs`'s existing test invocation to assert successful reset. Compile the manager, index and flows packages together after this shared signature edit. No new crate or numeric error code is needed.
@@ -163,6 +165,7 @@ Use a parent-process harness and disposable database paths, persist the failing 
 | After a UTXO batch halfway through a bucket | First incomplete bucket replays identical rows once; remaining counts reach zero without rewriting or double decrement. |
 | Before/after virtual copy or point/cursor install | Old consistent active instance or retryable unstable target; no false position/last-known-good publication. Complete checkpoint permits reconstruction. |
 | After virtual install, before reset; index already has tips `[P]` | Startup forces verified reset; old index rows/supply cannot be accepted from equal tips. |
+| Virtual UTXO read error on the initial page and again in a separate run after a full first page | Reset returns a stage-specific error, no worker panic. No complete tips, supply or ready generation published. Rebuild the partial index from the retained checkpoint on retry and compare the full result. |
 | During reset, including injected index write failure | Index stays unbound/unready; checkpoint survives; retry completes and stale queued deltas are rejected. |
 | After successful reset, before final batch; final batch write fails | Stable false, complete checkpoint retained/recoverable; repeat reset is safe. |
 | Immediately after final successful batch | Stable complete state, no checkpoint/import index; fresh generation/index binding, same live state and next commitment. |

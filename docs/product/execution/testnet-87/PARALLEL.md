@@ -20,6 +20,8 @@ After authorization to implement, use the current target, pin the donor and insp
 
 These are work assignments within the [existing ownership split](../../LAUNCH_READINESS_CHECKLIST.md#2-before-a-public-testnet). The identity editor is the Core writer working with Network and Integration. Keep W and S under their assigned ownership even if one editor prepares fixtures for both. If staffing is tight, assign one person to the fifth row and handle its items in the stated order. If W, N and S have separate owners, they may work concurrently in their own paths. Do not create a standing worker for a dependency that has no useful work available. No additional branch is needed just to collect fixtures.
 
+**Where to limit early investment.** The first two review groups HASH + RECORD and C1–C3 total about **3,815 changed lines** including tests (1,900 + 1,915). Add only the shared identity work needed for those cases from I's own allowance. This subtotal is neither an all-in budget nor a new synchronization barrier. Check the verified empty and nonempty queue, actual compiler support, both payment validation routes, measured witness size and old-profile controls. If a mismatch appears, isolate the relevant rule before spreading its encoding into storage, wire or consumers. Independent work continues. The next state risk to retire is STORE → OPEN with durable reopen, followed by interrupted peer recovery. No existing monetary history needs conversion.
+
 ### Team size and work queue
 
 - **One editor.** Read the graph top to bottom. Work on the first ready row that shortens the state or payment path. Prepare the long test environment while builds run. A single editor need not execute independent tasks simultaneously.
