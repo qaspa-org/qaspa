@@ -7,7 +7,8 @@
 - Client programs (`psql`, `pg_dump`, `pg_restore`) get the connection through the environment variables libpq maps
   to each field, never through argv: `pgconn.py exec -- psql ...` reads the URL from an environment variable and
   executes the client. A field that has no environment variable (for example `sslpassword`) cannot reach a client,
-  so `exec` refuses instead of dropping it.
+  so `exec` refuses instead of dropping it. Inherited destination defaults omitted by the connection string
+  are refused consistently for clients and in-process sessions.
 - `redact` is the one redaction of printed text: URL userinfo (user name included), the values of `password`, `sslpassword`,
   `passfile`, `sslkey` and `sslcert` (libpq's single-quoted values included), and every secret value of the
   connection strings given to it.
@@ -125,12 +126,28 @@ def fields(conninfo):
         lib.PQconninfoFree(options)
 
 
+def validate_destination_environment(parsed, base=None):
+    """Refuse hidden libpq destinations instead of checking one server and contacting another.
+
+    Explicit connection-string fields win over their environment defaults. Service definitions can
+    supply several destination fields, so an inherited service is refused unless explicitly selected.
+    """
+    env = os.environ if base is None else base
+    inherited = [name for key, name in (("host", "PGHOST"), ("hostaddr", "PGHOSTADDR"),
+                                        ("port", "PGPORT"), ("service", "PGSERVICE"))
+                 if env.get(name) and not (key in parsed and parsed[key].value)]
+    if inherited:
+        raise Refused("inherited " + ", ".join(inherited) +
+                      " can change the database destination; put the destination in the connection string or unset them")
+
+
 def child_env(conninfo, base=None, dbname=None):
     """The environment for a client program: `base` (default os.environ) with every field of the connection string in
     its libpq environment variable, so the client connects exactly as it would with the string in argv. `dbname`
-    replaces only the database. Refused for a field that has no environment variable."""
+    replaces only the database. Refused for hidden inherited destinations or a field without an environment variable."""
     env = dict(os.environ if base is None else base)
     parsed = fields(conninfo)
+    validate_destination_environment(parsed, env)
     orphans = sorted(f.keyword for f in parsed.values() if f.envvar is None)
     if orphans:
         raise Refused(f"the database URL sets {', '.join(orphans)}, which libpq cannot take from the environment; "
@@ -200,6 +217,7 @@ class Connection:
     """One libpq session; text in, text out. Errors are Refused with the server's message, redacted."""
 
     def __init__(self, conninfo, dbname=None, connect_timeout=5):
+        validate_destination_environment(fields(conninfo))
         self._lib, self._conninfo = libpq(), conninfo
         # Later entries win: a connect_timeout in the URL overrides the default, the second dbname only the database.
         pairs = [("connect_timeout", str(connect_timeout)), ("dbname", conninfo)]

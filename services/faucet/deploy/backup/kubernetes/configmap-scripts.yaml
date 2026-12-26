@@ -74,6 +74,7 @@ data:
     #!/bin/bash
     # Redis Backup Script for Qaspa Faucet
     # Exports Redis data with optional S3 upload
+
     set -euo pipefail
 
     BACKUP_DIR="${BACKUP_DIR:-/backups/redis}"
@@ -85,11 +86,13 @@ data:
     log() { echo "[$(date +'%Y-%m-%d %H:%M:%S')] $1"; }
     error() { echo "[$(date +'%Y-%m-%d %H:%M:%S')] ERROR: $1" >&2; }
 
+    # Validate environment
     if [[ -z "${REDIS_URL:-}" ]]; then
         error "REDIS_URL is not set"
         exit 1
     fi
 
+    # Parse REDIS_URL: redis://[:password@]host:port[/db]
     if [[ $REDIS_URL =~ redis://(:([^@]+)@)?([^:]+):([0-9]+)(/([0-9]+))? ]]; then
         REDIS_PASSWORD="${BASH_REMATCH[2]:-}"
         REDIS_HOST="${BASH_REMATCH[3]}"
@@ -101,65 +104,78 @@ data:
     fi
 
     mkdir -p "${BACKUP_DIR}"
+
     log "Starting Redis backup..."
     log "Redis: ${REDIS_HOST}:${REDIS_PORT}/${REDIS_DB}"
 
-    REDIS_CLI="redis-cli -h ${REDIS_HOST} -p ${REDIS_PORT}"
+    # Build redis-cli command
+    REDIS_CLI=(redis-cli -e -h "${REDIS_HOST}" -p "${REDIS_PORT}")
     if [[ -n "${REDIS_PASSWORD}" ]]; then
-        REDIS_CLI="${REDIS_CLI} -a ${REDIS_PASSWORD}"
+        REDIS_CLI+=(-a "${REDIS_PASSWORD}")
     fi
 
+    # Trigger BGSAVE
     log "Triggering BGSAVE..."
-    ${REDIS_CLI} BGSAVE 2>/dev/null
+    "${REDIS_CLI[@]}" BGSAVE 2>/dev/null
 
+    # Wait for BGSAVE to complete (max 60 seconds)
+    log "Waiting for BGSAVE to complete..."
     WAIT_COUNT=0
     while [[ ${WAIT_COUNT} -lt 60 ]]; do
-        BGSAVE_STATUS=$(${REDIS_CLI} INFO persistence 2>/dev/null | grep rdb_bgsave_in_progress | cut -d: -f2 | tr -d '\r')
+        BGSAVE_STATUS=$("${REDIS_CLI[@]}" INFO persistence 2>/dev/null | grep rdb_bgsave_in_progress | cut -d: -f2 | tr -d '\r')
         if [[ "${BGSAVE_STATUS}" == "0" ]]; then
             break
         fi
         sleep 1
-        ((WAIT_COUNT++))
+        ((++WAIT_COUNT))
     done
+
     log "BGSAVE completed"
 
+    # Export keys as JSON (works for remote Redis)
     log "Exporting keys to JSON..."
-    OUTPUT_FILE="${BACKUP_DIR}/${BACKUP_FILE}.json"
+    OUTPUT_FILE=$(mktemp "${BACKUP_DIR}/.redis-snapshot.XXXXXXXX")
+    trap 'rm -f -- "${OUTPUT_FILE}" "${OUTPUT_FILE}.gz"' EXIT
 
     echo "[" > "${OUTPUT_FILE}"
     FIRST=true
 
-    ${REDIS_CLI} -n ${REDIS_DB} --scan --pattern "*" 2>/dev/null | while read -r key; do
-        if [[ -z "${key}" ]]; then continue; fi
+    # In standard output mode SCAN emits one Redis-quoted key per line,
+    # including for empty keys or keys containing newlines and NUL bytes.
+    LC_ALL=C "${REDIS_CLI[@]}" -n "${REDIS_DB}" --no-raw --scan 2>/dev/null |
+        while IFS= read -r key; do
+        TYPE=$("${REDIS_CLI[@]}" -n "${REDIS_DB}" --quoted-input TYPE "${key}" 2>/dev/null)
+        TTL=$("${REDIS_CLI[@]}" -n "${REDIS_DB}" --quoted-input TTL "${key}" 2>/dev/null)
 
-        TYPE=$(${REDIS_CLI} -n ${REDIS_DB} TYPE "${key}" 2>/dev/null | tail -1)
-        TTL=$(${REDIS_CLI} -n ${REDIS_DB} TTL "${key}" 2>/dev/null | tail -1)
-
-        # NOTE: For hash/set/list/zset types, values are base64 encoded
+        # NOTE: For hash/set/list/zset types, values are base64 encoded to handle
+        # special characters (commas, newlines, quotes) safely
         case ${TYPE} in
             string)
-                VALUE=$(${REDIS_CLI} -n ${REDIS_DB} GET "${key}" 2>/dev/null | tail -1)
-                VALUE=$(echo "${VALUE}" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g')
+                VALUE=$("${REDIS_CLI[@]}" -n "${REDIS_DB}" --quoted-input GET "${key}" 2>/dev/null)
                 ENCODING="plain"
                 ;;
             hash)
-                RAW_VALUE=$(${REDIS_CLI} -n ${REDIS_DB} HGETALL "${key}" 2>/dev/null)
-                VALUE=$(echo -n "${RAW_VALUE}" | base64 | tr -d '\n')
+                # Store as JSON array of [field, value, field, value, ...]
+                RAW_VALUE=$("${REDIS_CLI[@]}" -n "${REDIS_DB}" --quoted-input HGETALL "${key}" 2>/dev/null)
+                VALUE=$(printf '%s' "${RAW_VALUE}" | base64 | tr -d '\n')
                 ENCODING="base64"
                 ;;
             set)
-                RAW_VALUE=$(${REDIS_CLI} -n ${REDIS_DB} SMEMBERS "${key}" 2>/dev/null)
-                VALUE=$(echo -n "${RAW_VALUE}" | base64 | tr -d '\n')
+                # Store as base64-encoded newline-separated values
+                RAW_VALUE=$("${REDIS_CLI[@]}" -n "${REDIS_DB}" --quoted-input SMEMBERS "${key}" 2>/dev/null)
+                VALUE=$(printf '%s' "${RAW_VALUE}" | base64 | tr -d '\n')
                 ENCODING="base64"
                 ;;
             list)
-                RAW_VALUE=$(${REDIS_CLI} -n ${REDIS_DB} LRANGE "${key}" 0 -1 2>/dev/null)
-                VALUE=$(echo -n "${RAW_VALUE}" | base64 | tr -d '\n')
+                # Store as base64-encoded newline-separated values
+                RAW_VALUE=$("${REDIS_CLI[@]}" -n "${REDIS_DB}" --quoted-input LRANGE "${key}" 0 -1 2>/dev/null)
+                VALUE=$(printf '%s' "${RAW_VALUE}" | base64 | tr -d '\n')
                 ENCODING="base64"
                 ;;
             zset)
-                RAW_VALUE=$(${REDIS_CLI} -n ${REDIS_DB} ZRANGE "${key}" 0 -1 WITHSCORES 2>/dev/null)
-                VALUE=$(echo -n "${RAW_VALUE}" | base64 | tr -d '\n')
+                # Store as base64-encoded: member1\nscore1\nmember2\nscore2...
+                RAW_VALUE=$("${REDIS_CLI[@]}" -n "${REDIS_DB}" --quoted-input ZRANGE "${key}" 0 -1 WITHSCORES 2>/dev/null)
+                VALUE=$(printf '%s' "${RAW_VALUE}" | base64 | tr -d '\n')
                 ENCODING="base64"
                 ;;
             *)
@@ -173,23 +189,27 @@ data:
             echo "," >> "${OUTPUT_FILE}"
         fi
 
-        ESCAPED_KEY=$(echo "${key}" | sed 's/\\/\\\\/g; s/"/\\"/g')
-        if [[ "${ENCODING}" == "plain" ]]; then
-            ESCAPED_VALUE=$(echo "${VALUE}" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g' | tr -d '\n\r')
-        else
-            ESCAPED_VALUE="${VALUE}"
-        fi
-        echo "{\"key\":\"${ESCAPED_KEY}\",\"type\":\"${TYPE}\",\"ttl\":${TTL},\"encoding\":\"${ENCODING}\",\"value\":\"${ESCAPED_VALUE}\"}" >> "${OUTPUT_FILE}"
+        # Keep the legacy plain key for names that needed no Redis escaping.
+        # Redis-quoted keys carry an explicit encoding so restore can decode bytes.
+        jq -cn --arg key "${key}" --arg type "${TYPE}" --argjson ttl "${TTL}" \
+            --arg encoding "${ENCODING}" --arg value "${VALUE}" '
+            {$type, $ttl, $encoding, $value} +
+            (if $key | test("^\"[A-Za-z0-9:._-]+\"$") then {key: $key[1:-1]}
+             else {key: $key, key_encoding: "redis-quoted"} end)
+        ' >> "${OUTPUT_FILE}"
     done
 
     echo "]" >> "${OUTPUT_FILE}"
 
-    gzip "${OUTPUT_FILE}"
+    jq -es 'length == 1 and (.[0] | type == "array")' "${OUTPUT_FILE}" >/dev/null
     BACKUP_FILE="${BACKUP_FILE}.json.gz"
+    gzip -c "${OUTPUT_FILE}" > "${OUTPUT_FILE}.gz"
+    mv -- "${OUTPUT_FILE}.gz" "${BACKUP_DIR}/${BACKUP_FILE}"
 
     BACKUP_SIZE=$(du -h "${BACKUP_DIR}/${BACKUP_FILE}" | cut -f1)
     log "Backup created: ${BACKUP_FILE} (${BACKUP_SIZE})"
 
+    # Upload to S3 if configured
     if [[ -n "${S3_BUCKET}" ]]; then
         log "Uploading to S3..."
         aws s3 cp \
@@ -199,13 +219,15 @@ data:
         log "Uploaded to S3"
     fi
 
+    # Cleanup old backups
     find "${BACKUP_DIR}" -name "redis_*" -mtime +${RETENTION_DAYS} -delete
+
     BACKUP_COUNT=$(find "${BACKUP_DIR}" -name "redis_*" | wc -l)
     log "Redis backup complete. Total local backups: ${BACKUP_COUNT}"
 
   verify-backup.sh: |
-    #!/bin/bash
-    set -euo pipefail
+    #!/bin/sh
+    set -eu
 
     BACKUP_DIR="${BACKUP_DIR:-/backups}"
     ALERT_WEBHOOK="${ALERT_WEBHOOK:-}"
@@ -215,11 +237,20 @@ data:
     error() { echo "[$(date +'%Y-%m-%d %H:%M:%S')] ERROR: $1" >&2; }
 
     send_alert() {
-        local message="$1"
-        if [[ -n "${ALERT_WEBHOOK}" ]]; then
-            curl -s -X POST "${ALERT_WEBHOOK}" \
-                -H "Content-Type: application/json" \
-                -d "{\"text\": \"[BACKUP] ${message}\"}" || true
+        message="$1"
+        if [ -n "${ALERT_WEBHOOK}" ]; then
+            python3 - "${message}" <<'PYTHON' || true
+    import json
+    import os
+    import sys
+    import urllib.request
+
+    body = json.dumps({"text": "[BACKUP] " + sys.argv[1]}).encode()
+    request = urllib.request.Request(
+        os.environ["ALERT_WEBHOOK"], body, {"Content-Type": "application/json"}
+    )
+    urllib.request.urlopen(request, timeout=10).close()
+    PYTHON
         fi
         error "${message}"
     }
@@ -228,37 +259,55 @@ data:
 
     log "Checking PostgreSQL backups..."
     PG_LATEST=$(find "${BACKUP_DIR}/postgres" -name "faucet_*.sql.gz" 2>/dev/null | xargs ls -t 2>/dev/null | head -1 || echo "")
-    if [[ -z "${PG_LATEST}" ]]; then
+    if [ -z "${PG_LATEST}" ]; then
         send_alert "No PostgreSQL backup found!"
-        ((ERRORS++))
+        ERRORS=$((ERRORS + 1))
     else
         FILE_TIME=$(stat -c %Y "${PG_LATEST}" 2>/dev/null || stat -f %m "${PG_LATEST}")
         AGE_HOURS=$(( ($(date +%s) - FILE_TIME) / 3600 ))
-        if [[ ${AGE_HOURS} -gt ${MAX_AGE_HOURS} ]]; then
+        if [ ${AGE_HOURS} -gt ${MAX_AGE_HOURS} ]; then
             send_alert "PostgreSQL backup is ${AGE_HOURS}h old"
-            ((ERRORS++))
+            ERRORS=$((ERRORS + 1))
         else
             log "PostgreSQL backup OK (${AGE_HOURS}h old)"
         fi
         if ! gunzip -t "${PG_LATEST}" 2>/dev/null; then
             send_alert "PostgreSQL backup corrupted!"
-            ((ERRORS++))
+            ERRORS=$((ERRORS + 1))
         fi
     fi
 
     log "Checking Redis backups..."
-    REDIS_LATEST=$(find "${BACKUP_DIR}/redis" -name "redis_*" 2>/dev/null | xargs ls -t 2>/dev/null | head -1 || echo "")
-    if [[ -n "${REDIS_LATEST}" ]]; then
+    REDIS_LATEST=""
+    for snapshot in "${BACKUP_DIR}/redis"/redis_*.json.gz; do
+        if [ -f "${snapshot}" ] && { [ -z "${REDIS_LATEST}" ] || [ "${snapshot}" -nt "${REDIS_LATEST}" ]; }; then
+            REDIS_LATEST="${snapshot}"
+        fi
+    done
+    if [ -n "${REDIS_LATEST}" ]; then
         FILE_TIME=$(stat -c %Y "${REDIS_LATEST}" 2>/dev/null || stat -f %m "${REDIS_LATEST}")
         AGE_HOURS=$(( ($(date +%s) - FILE_TIME) / 3600 ))
-        if [[ ${AGE_HOURS} -gt ${MAX_AGE_HOURS} ]]; then
+        if [ ${AGE_HOURS} -gt ${MAX_AGE_HOURS} ]; then
             log "Warning: Redis backup is ${AGE_HOURS}h old"
         else
             log "Redis backup OK (${AGE_HOURS}h old)"
         fi
+        if ! python3 - "${REDIS_LATEST}" <<'PYTHON'
+    import gzip
+    import json
+    import sys
+
+    with gzip.open(sys.argv[1], "rt", encoding="utf-8") as snapshot:
+        if not isinstance(json.load(snapshot), list):
+            sys.exit("expected one Redis snapshot array")
+    PYTHON
+        then
+            send_alert "Redis backup is invalid!"
+            ERRORS=$((ERRORS + 1))
+        fi
     fi
 
-    if [[ ${ERRORS} -eq 0 ]]; then
+    if [ ${ERRORS} -eq 0 ]; then
         log "All backup checks passed"
         exit 0
     else

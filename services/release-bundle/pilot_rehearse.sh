@@ -28,6 +28,59 @@ COPY=$QASPA_HOME-copy
 WS=$(mktemp -d)   # wallet homes and backups: participants' own state, never under QASPA_HOME
 t_start=$(date +%s)
 
+
+# Captured command output stays private until every requested file has been read and checked.
+# A secret match and a scanner/I/O failure both refuse publication without echoing the input.
+check_captured_output() {
+    local output=none
+    if [[ $1 == --print ]]; then output=$2; shift 2; fi
+    if W_URL=${MAIN_URL:-$QASPA_DATABASE_URL} W_ORIGINAL=$QASPA_DATABASE_URL python3.11 -I - "$output" "$@" 2>/dev/null <<'PY_CAPTURED'
+import os, stat, sys, urllib.parse
+from pathlib import Path
+needles = set()
+for url in (os.environ["W_URL"], os.environ["W_ORIGINAL"]):
+    parsed = urllib.parse.urlsplit(url)
+    needles.add(url.encode())
+    passwords = [parsed.password or ""]
+    for field in parsed.query.split("&"):
+        key, _, value = field.partition("=")
+        if urllib.parse.unquote(key).lower() == "password":
+            passwords.append(value)
+    for password in passwords:
+        if password:
+            needles.update((password.encode(), urllib.parse.unquote(password).encode()))
+def check(path):
+    mode = path.stat().st_mode
+    if stat.S_ISDIR(mode):
+        for child in path.iterdir():
+            check(child)
+    elif stat.S_ISREG(mode):
+        data = path.read_bytes()
+        if any(needle in data for needle in needles):
+            raise ValueError("secret in captured output")
+        return data
+    else:
+        raise ValueError("cannot scan captured output")
+output, *paths = sys.argv[1:]
+if output == "none":
+    for name in paths:
+        check(Path(name))
+else:
+    # Publish the exact bytes checked, even if the file is replaced after the scan.
+    lines = check(Path(paths[0])).splitlines(keepends=True)
+    for line in (lines if output == "all" else lines[-int(output):]):
+        sys.stdout.buffer.write((b"   " if output == "all" else b"     ") + line)
+PY_CAPTURED
+    then
+        return 0
+    fi
+    echo "captured output secret check failed; output withheld" >&2
+    return 1
+}
+print_captured_output() {
+    check_captured_output --print "${2:-all}" "$1"
+}
+
 extract_step() { # name document output: shared literal extraction, including the one interrupted update attempt
     local name=$1 doc=$2 file=$3
     awk -v marker="<!-- step: $name -->" '
@@ -143,6 +196,7 @@ pg_ready() { PGCONNECT_TIMEOUT=3 psql "$QASPA_DATABASE_URL" -tAc 'SELECT 1' >/de
 cleanup() {
     local status=$? h f
     [ -z "${browser_pid:-}" ] || kill "$browser_pid" 2>/dev/null || true
+    [ -z "${sampler:-}" ] || kill "$sampler" 2>/dev/null || true   # it holds the job's output pipe open
     [ ! -f "$QASPA_HOME/pilot.json" ] || H nodes-stop >>"$ev/node-cleanup.log" 2>&1 || true
     for h in "$COPY" "$QASPA_HOME"; do
         [ -f "$h/pilot.env" ] || continue
@@ -473,15 +527,15 @@ extract_step upgrade-check "$here/PILOT.md" "$ev/step-upgrade-check.sh"
 upgrade_rc=0
 NEW_BUNDLE_TAR=$QASPA_BUNDLE_TAR NEW_SEAL=$QASPA_EXPECT_SEAL NEW_COMMIT=$QASPA_EXPECT_COMMIT \
     bash -euo pipefail "$ev/step-upgrade-check.sh" >"$ev/upgrade-check.txt" 2>&1 || upgrade_rc=$?
-sed 's/^/   /' "$ev/upgrade-check.txt"
+print_captured_output "$ev/upgrade-check.txt" || exit 1
 test "$upgrade_rc" = 1
 for line in '^OK +installed ' '^OK +identity ' '^FAIL +schema .*compatible update' '^OK +connection ' '^OK +role ' \
+            '^OK +db_properties ' '^OK +names ' '^OK +wal ' '^FAIL +space .*set UPGRADE_PG_DATA_FS' \
             '^OK +service_db ' '^FAIL +readers .*upgrade.readers' '^OK +marker ' '^OK +pg_tools ' '^OK +rename_exchange ' \
             '^UPGRADE_CHECK=FAIL'; do
     grep -Eq "$line" "$ev/upgrade-check.txt" || { echo "upgrade check: no line matching $line" >&2; exit 1; }
 done
 test ! -e "$QASPA_HOME/bundle.next" && [ -z "$(find "$QASPA_HOME/upgrades" -mindepth 1 -maxdepth 1)" ]
-if grep -qF "$MAIN_URL" "$ev/upgrade-check.txt"; then echo "upgrade check printed the database URL" >&2; exit 1; fi
 phase upgrade-check-read-only
 
 echo "== services upgrade across a schema change, real services (PILOT.md upgrade-prepare/apply/recover/cleanup, literally)"
@@ -533,8 +587,8 @@ upgrade_step() { # name [VAR=value...]: a literal PILOT.md upgrade step; prints 
     extract_step "upgrade-$name" "$here/PILOT.md" "$ev/step-upgrade-$name.sh"
     env QASPA_REHEARSAL_UPGRADE=1 NEW_BUNDLE_TAR="$cdir/c.tar" NEW_SEAL="$c_seal" NEW_COMMIT="$QASPA_EXPECT_COMMIT" "$@" \
         bash -euo pipefail "$ev/step-upgrade-$name.sh" >"$log" 2>&1 || rc=$?
-    echo "   upgrade-$name $* -> exit $rc" >&2
-    tail -8 "$log" | sed 's/^/     /' >&2
+    print_captured_output "$log" 8 >&2 || return 1
+    echo "   upgrade-$name -> exit $rc" >&2
     echo "$rc"
 }
 op_state() { python3.11 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["state"])' "$QASPA_HOME/upgrades/$1/state.json"; }
@@ -631,22 +685,15 @@ test "$(upgrade_step cleanup UPGRADE_OP="$op2")" = 0
 if db_exists "${live_db}__failed_$op2"; then echo "cleanup left ${live_db}__failed_$op2" >&2; exit 1; fi
 touch "$secrets.stop"
 wait "$sampler"
+sampler=
 if [ -s "$secrets" ]; then cat "$secrets" >&2; echo "a connection string or password appeared in a process's argv" >&2; exit 1; fi
 # the sampler must have seen the operation's own programs, or it proves nothing
 for program in holder.py upgrade.py pg_dump api qaspa-indexer; do
     grep -q "$program" "$secrets.seen" || { echo "the argv sampler never saw $program" >&2; sort "$secrets.seen" | uniq -c >&2; exit 1; }
 done
 echo "   argv sampled: $(wc -l <"$secrets.seen") processes ($(sort -u "$secrets.seen" | tr '\n' ' '))"
-if W_URL=$MAIN_URL python3.11 -I - "$QASPA_HOME/upgrades" <<'PY'
-import os, sys, urllib.parse
-from pathlib import Path
-password = urllib.parse.unquote(urllib.parse.urlsplit(os.environ["W_URL"]).password or "")
-hits = [str(p) for p in Path(sys.argv[1]).rglob("*") if p.is_file() and password and password.encode() in p.read_bytes()]
-print("\n".join(hits))
-sys.exit(0 if hits else 1)
-PY
-then echo "the database password appears in the files above" >&2; exit 1; fi
-echo "   SECRETS: no URL or password in any argv sampled during the operations, none in upgrades/"
+check_captured_output "$QASPA_HOME/upgrades" "$QASPA_HOME/logs" "$ev"/upgrade-*.txt || exit 1
+echo "   SECRETS: no URL or password in any argv sampled during the operations, none in upgrades/, the Services logs or the steps' output"
 rm -rf "$cdir"
 phase upgrade-recover-real-services
 

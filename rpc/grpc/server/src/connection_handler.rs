@@ -5,6 +5,7 @@ use crate::{
     request_handler::{factory::Factory, interface::Interface},
 };
 use futures::{FutureExt, Stream};
+use kaspa_consensus_core::config::Config;
 use kaspa_core::{debug, info, warn};
 use kaspa_grpc_core::{
     RPC_MAX_MESSAGE_SIZE,
@@ -18,14 +19,16 @@ use kaspa_notify::{
     events::EVENT_TYPE_ARRAY,
     listener::ListenerLifespan,
     notifier::Notifier,
+    scope::Scope,
     subscriber::Subscriber,
-    subscription::{MutationPolicies, UtxosChangedMutationPolicy, context::SubscriptionContext},
+    subscription::{Command, MutationPolicies, UtxosChangedMutationPolicy, context::SubscriptionContext},
 };
 use kaspa_rpc_core::{
     Notification, RpcResult,
     api::rpc::DynRpcService,
     notify::{channel::NotificationChannel, connection::ChannelConnection},
 };
+use kaspa_rpc_service::service::validate_subscription_start;
 use kaspa_utils::networking::NetAddress;
 use kaspa_utils_tower::{
     counters::TowerConnectionCounters,
@@ -54,11 +57,21 @@ pub struct ServerContext {
     pub core_service: DynRpcService,
     /// The notifier relaying RPC core notifications to connections
     pub notifier: Arc<Notifier<Notification, Connection>>,
+    unsafe_rpc: bool,
 }
 
 impl ServerContext {
-    pub fn new(core_service: DynRpcService, notifier: Arc<Notifier<Notification, Connection>>) -> Self {
-        Self { core_service, notifier }
+    pub fn new(core_service: DynRpcService, notifier: Arc<Notifier<Notification, Connection>>, unsafe_rpc: bool) -> Self {
+        Self { core_service, notifier, unsafe_rpc }
+    }
+
+    pub(crate) fn execute_subscribe_command(&self, connection: &Connection, scope: Scope, command: Command) -> RpcResult<()> {
+        if command == Command::Start {
+            validate_subscription_start(&scope, self.unsafe_rpc)?;
+        }
+        let listener_id = connection.get_or_register_listener_id()?;
+        self.notifier.try_execute_subscribe_command(listener_id, scope, command)?;
+        Ok(())
     }
 }
 
@@ -82,7 +95,7 @@ const GRPC_SERVER: &str = "grpc-server";
 
 impl ConnectionHandler {
     pub(crate) fn new(
-        network_bps: u64,
+        config: &Config,
         manager_sender: MpscSender<ManagerEvent>,
         core_service: DynRpcService,
         core_notifier: Arc<Notifier<Notification, ChannelConnection>>,
@@ -114,8 +127,8 @@ impl ConnectionHandler {
             broadcasters,
             policies,
         ));
-        let server_context = ServerContext::new(core_service, notifier);
-        let interface = Arc::new(Factory::new_interface(server_context.clone(), network_bps));
+        let server_context = ServerContext::new(core_service, notifier, config.unsafe_rpc);
+        let interface = Arc::new(Factory::new_interface(server_context.clone(), config.bps()));
         let running = Default::default();
 
         Self { manager_sender, server_context, interface, running, counters }

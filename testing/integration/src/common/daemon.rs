@@ -201,13 +201,17 @@ impl Daemon {
     pub fn new_random_with_prepared_directory(mut args: Args, fd_total_budget: i32, prepare: impl FnOnce(&std::path::Path)) -> Daemon {
         Self::fill_args_with_random_ports(&mut args);
         let client_manager = Arc::new(ClientManager::new(args));
-        let directory = DaemonDirectory(Some(get_kaspa_tempdir()));
+        let directory = DaemonDirectory(Some(get_kaspa_tempdir().expect("failed to create test directory")));
         prepare(directory.0.as_ref().unwrap().path());
         Self::with_directory(client_manager, directory, fd_total_budget)
     }
 
     pub fn with_manager(client_manager: Arc<ClientManager>, fd_total_budget: i32) -> Daemon {
-        Self::with_directory(client_manager, DaemonDirectory(Some(get_kaspa_tempdir())), fd_total_budget)
+        Self::with_directory(
+            client_manager,
+            DaemonDirectory(Some(get_kaspa_tempdir().expect("failed to create test directory"))),
+            fd_total_budget,
+        )
     }
 
     fn with_directory(client_manager: Arc<ClientManager>, appdir_tempdir: DaemonDirectory, fd_total_budget: i32) -> Daemon {

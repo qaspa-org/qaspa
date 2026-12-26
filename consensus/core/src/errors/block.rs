@@ -150,6 +150,9 @@ pub enum RuleError {
     #[error("DAA window data has only {0} entries")]
     InsufficientDaaWindowSize(usize),
 
+    #[error("window selected-parent chain revisits block {0}")]
+    RepeatedWindowSelectedParent(Hash),
+
     /// Currently this error is never created because it is impossible to submit such a block
     #[error("cannot add block body to a pruned block")]
     PrunedBlock,
