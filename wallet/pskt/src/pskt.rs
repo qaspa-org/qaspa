@@ -15,7 +15,7 @@ pub use crate::input::{Input, InputBuilder};
 pub use crate::output::{Output, OutputBuilder};
 pub use crate::role::{Combiner, Constructor, Creator, Extractor, Finalizer, Signer, Updater};
 use kaspa_consensus_core::config::params::Params;
-use kaspa_consensus_core::mass::{MassCalculator, NonContextualMasses};
+use kaspa_consensus_core::mass::{MassCalculator, NonContextualMasses, UtxoPlurality};
 use kaspa_consensus_core::{
     hashing::sighash_type::SigHashType,
     subnets::SUBNETWORK_ID_NATIVE,
@@ -470,7 +470,8 @@ impl PSKT<Extractor> {
     /// Extracts the transaction without executing scripts.
     ///
     /// Returns an error if final signatures or UTXO entries are missing, there are no inputs,
-    /// or an input or output amount is zero.
+    /// an input or output amount is zero, or arithmetic storage mass has an overflowing
+    /// input sum or zero integer input mean.
     pub fn extract_tx_unchecked(self, params: &Params) -> Result<MutableTransaction<Transaction>, ExtractError> {
         let tx = self.populated_unsigned_tx()?;
         if tx.tx.inputs.is_empty() {
@@ -481,6 +482,23 @@ impl PSKT<Extractor> {
         }
         if let Some(index) = tx.tx.outputs.iter().position(|output| output.value == 0) {
             return Err(ExtractError::ZeroOutputAmount(index));
+        }
+        // Match calc_storage_mass's relaxed branch before guarding the arithmetic
+        // denominator. A zero integer mean is valid on the harmonic path.
+        let input_plurality: u64 = tx.entries.iter().flatten().map(UtxoPlurality::plurality).sum();
+        let output_plurality: u64 = tx.tx.outputs.iter().map(UtxoPlurality::plurality).sum();
+        let relaxed_formula = output_plurality == 1
+            || (tx.tx.inputs.len() <= 2 && (input_plurality == 1 || (output_plurality == 2 && input_plurality == 2)));
+        if !relaxed_formula {
+            let input_amount = tx
+                .entries
+                .iter()
+                .flatten()
+                .try_fold(0u64, |total, entry| total.checked_add(entry.amount))
+                .ok_or(ExtractError::InputAmountOverflow)?;
+            if input_amount < input_plurality {
+                return Err(ExtractError::ZeroInputMean);
+            }
         }
         let entries = tx.entries;
         let mut tx = tx.tx;
@@ -583,6 +601,10 @@ pub enum ExtractError {
     ZeroInputAmount(usize),
     #[error("Output {0} has a zero amount")]
     ZeroOutputAmount(usize),
+    #[error("Input amounts overflow the storage mass sum")]
+    InputAmountOverflow,
+    #[error("Input mean per storage unit is zero")]
+    ZeroInputMean,
 }
 
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
@@ -858,5 +880,58 @@ mod tests {
     fn unchecked_extraction_retains_storage_mass_for_positive_amounts() {
         let tx = finalized(transaction(Some(1_000), 500)).extract_tx_unchecked(&MAINNET_PARAMS).unwrap();
         assert_eq!(tx.tx.mass(), 1_000_000_000);
+    }
+
+    fn multi_unit_transaction(input_amount: u64, output_count: usize) -> Inner {
+        use kaspa_txscript::opcodes::codes::OpDrop;
+
+        // Consume the finalizer's OP_FALSE and finish with one true stack item.
+        let mut script = vec![OpDrop];
+        script.extend([OpTrue, OpDrop].repeat(49));
+        script.push(OpTrue);
+        let script_public_key = ScriptPublicKey::from_vec(0, script);
+        assert_eq!(script_public_key.plurality(), 2);
+        Inner {
+            inputs: (0..2)
+                .map(|index| Input {
+                    previous_outpoint: TransactionOutpoint::new(TransactionId::from_bytes([1; 32]), index),
+                    utxo_entry: Some(UtxoEntry::new(input_amount, script_public_key.clone(), 0, false)),
+                    ..Default::default()
+                })
+                .collect(),
+            outputs: (0..output_count)
+                .map(|_| Output {
+                    amount: input_amount * (2 / output_count as u64),
+                    script_public_key: ScriptPublicKey::from_vec(0, vec![OpTrue]),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn extraction_rejects_zero_input_mean_for_positive_multi_unit_inputs() {
+        let pskt = finalized(multi_unit_transaction(1, 2));
+        assert_eq!(pskt.clone().extract_tx_unchecked(&MAINNET_PARAMS).unwrap_err(), ExtractError::ZeroInputMean);
+        assert_eq!(pskt.extract_tx(&MAINNET_PARAMS).unwrap_err(), ExtractError::ZeroInputMean);
+    }
+
+    #[test]
+    fn extraction_preserves_harmonic_and_positive_mean_multi_unit_cases() {
+        for (input_amount, output_count) in [(1, 1), (2, 2)] {
+            let pskt = finalized(multi_unit_transaction(input_amount, output_count));
+            let unchecked = pskt.clone().extract_tx_unchecked(&MAINNET_PARAMS).unwrap();
+            let checked = pskt.extract_tx(&MAINNET_PARAMS).unwrap();
+            assert_eq!(checked.tx.mass(), unchecked.tx.mass());
+            assert_eq!(checked.tx.inputs.len(), 2);
+        }
+    }
+
+    #[test]
+    fn extraction_rejects_overflowing_arithmetic_input_sum() {
+        let pskt = finalized(multi_unit_transaction(u64::MAX, 2));
+        assert_eq!(pskt.clone().extract_tx_unchecked(&MAINNET_PARAMS).unwrap_err(), ExtractError::InputAmountOverflow);
+        assert_eq!(pskt.extract_tx(&MAINNET_PARAMS).unwrap_err(), ExtractError::InputAmountOverflow);
     }
 }
