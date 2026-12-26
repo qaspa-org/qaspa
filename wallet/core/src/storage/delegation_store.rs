@@ -118,6 +118,19 @@ impl DelegationStore {
         Ok(id)
     }
 
+    /// Withdraws a record whose durable update failed.
+    pub(crate) fn remove(&self, id: DelegationId) {
+        let Some((_, entry)) = self.by_id.remove(&id) else { return };
+        if let Some(mut ids) = self.by_anchor_account.get_mut(&(entry.record.anchor, entry.record.account_id)) {
+            ids.retain(|other| *other != id);
+        }
+        if let Some(request_id) = entry.request_id
+            && let Some(mut ids) = self.request_index.get_mut(&request_id)
+        {
+            ids.retain(|other| *other != id);
+        }
+    }
+
     pub fn by_id(&self, id: DelegationId) -> Option<DelegationRecordV1> {
         self.by_id.get(&id).map(|r| r.record.clone())
     }

@@ -780,6 +780,21 @@ impl Wallet {
         Ok(MasterDelegationApplyResponse { applied, skipped, missing_accounts })
     }
 
+    /// Undoes a link or revocation that did not reach the disk, so that it can be repeated with the same nonce.
+    async fn withdraw_delegation(
+        &self,
+        id: DelegationId,
+        account: &Arc<stealth::StealthAccount>,
+        (anchor, delegation_id): (Option<[u8; 32]>, Option<DelegationId>),
+    ) -> Result<()> {
+        self.delegation_store().remove(id);
+        match anchor {
+            Some(anchor) => account.set_delegation(anchor, delegation_id),
+            None => account.detach_master(),
+        }
+        self.inner.store.clone().as_account_store()?.store_single(&account.to_storage()?, None).await
+    }
+
     async fn commit_delegations(&self, wallet_secret: &Secret) -> Result<()> {
         if let Some(session) = self.local_store_session()? {
             let bytes = self.delegation_store().encrypted_snapshot(wallet_secret)?;
@@ -2058,6 +2073,7 @@ impl Wallet {
         );
 
         // Update stealth payload
+        let prior_link = (stealth.master_anchor(), stealth.delegation_id());
         stealth.set_delegation(master_anchor, Some(id));
 
         // Persist stealth account
@@ -2080,7 +2096,13 @@ impl Wallet {
             account_store.store_single(&updated, None).await?;
         }
 
-        self.commit_delegations(wallet_secret).await?;
+        if let Err(err) = self.commit_delegations(wallet_secret).await {
+            if !matches!(err, Error::WalletStorageUncertain(_)) {
+                self.withdraw_delegation(id, &stealth, prior_link).await?;
+                account_store.store_single(&master.to_storage()?, None).await?;
+            }
+            return Err(err);
+        }
 
         Ok(id)
     }
@@ -2111,7 +2133,7 @@ impl Wallet {
         let signature = master.sign_delegation_hash(&hash).await?;
         new_record.signature = signature.as_bytes().to_vec();
 
-        self.delegation_store().upsert(new_record, None)?;
+        let revocation_id = self.delegation_store().upsert(new_record, None)?;
         MasterMetrics::global().inc_delegations_revoked();
         log_info!(
             "Revoked master delegation: master_anchor={} delegation_id={}",
@@ -2120,14 +2142,25 @@ impl Wallet {
         );
 
         // Clear the delegation link in the stealth account itself, so that the UI/metadata do not stay active.
+        let mut prior = None;
         if let Some(account) = self.get_account_by_id(&record.account_id, &guard).await? {
             let stealth = account.as_stealth_account()?;
+            prior = Some((stealth.clone(), (stealth.master_anchor(), stealth.delegation_id())));
             stealth.set_delegation(record.anchor, None);
             let account_store = self.inner.store.clone().as_account_store()?;
             account_store.store_single(&stealth.to_storage()?, None).await?;
         }
 
-        self.commit_delegations(wallet_secret).await?;
+        if let Err(err) = self.commit_delegations(wallet_secret).await {
+            if !matches!(err, Error::WalletStorageUncertain(_)) {
+                if let Some((stealth, prior_link)) = prior {
+                    self.withdraw_delegation(revocation_id, &stealth, prior_link).await?;
+                } else {
+                    self.delegation_store().remove(revocation_id);
+                }
+            }
+            return Err(err);
+        }
 
         self.notify(Events::MasterDelegationRevoked {
             account_id: record.account_id,

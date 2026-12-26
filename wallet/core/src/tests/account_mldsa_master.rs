@@ -1,3 +1,4 @@
+use crate::account::Account;
 use crate::account::delegation::{DelegationRecordV1, DelegationStatus, sign_with_master};
 use crate::account::variants::mldsa_master::{MasterSignDomain, MasterStatus, MldsaMasterAccount};
 use crate::account::variants::stealth::StealthAccount;
@@ -316,6 +317,79 @@ async fn apply_delegation_relinks_account_when_record_already_present() {
 
     assert_eq!(stealth.master_anchor(), Some(anchor_bytes));
     assert_eq!(stealth.delegation_id(), Some(existing_id));
+}
+
+/// A file based wallet with an active master and an active stealth account.
+#[cfg(not(target_arch = "wasm32"))]
+async fn delegation_wallet(
+    folder: &std::path::Path,
+    secret: &Secret,
+    network_id: NetworkId,
+) -> (Arc<Wallet>, Arc<StealthAccount>, [u8; 32]) {
+    let store = Arc::new(crate::storage::local::interface::LocalStore::at_folder(folder.to_str().unwrap()));
+    let wallet = Arc::new(Wallet::try_with_rpc(None, store, Some(network_id)).expect("wallet"));
+    let args = WalletCreateArgs::new(Some("delegations".into()), None, EncryptionKind::XChaCha20Poly1305, None, true);
+    wallet.clone().wallet_create(secret.clone(), args).await.expect("wallet create");
+
+    let (seed_bytes, _, anchor) = make_seed_and_anchor(MlDsaLevel::Level2);
+    let seed_cipher = encrypt_xchacha20poly1305(&seed_bytes, secret).expect("encrypt seed");
+    let payload =
+        MlDsaMasterPayload::new(MlDsaLevel::Level2, kaspa_wallet_keys::keypair_mldsa::MasterAnchor::new(anchor), seed_cipher);
+    let master_key = PrvKeyData::try_new_mldsa_master(payload).expect("master key");
+    let mnemonic = Mnemonic::random(WordCount::Words12, Language::English).expect("mnemonic");
+    let stealth_key = PrvKeyData::try_new_from_mnemonic(mnemonic, None, EncryptionKind::XChaCha20Poly1305).expect("stealth key");
+    let (master_key_id, stealth_key_id) = (master_key.id, stealth_key.id);
+    for key in [master_key, stealth_key] {
+        wallet.store().as_prv_key_data_store().unwrap().store(secret, key).await.expect("store key");
+    }
+    let master = wallet.create_account_mldsa_master(secret, master_key_id, MlDsaLevel::Level2, None).await.expect("master");
+    let stealth = wallet.create_account_stealth(secret, stealth_key_id, None, None, Some(0)).await.expect("stealth");
+
+    let guard = wallet.guard();
+    let guard = guard.lock().await;
+    wallet.activate_accounts(Some(&[*master.id(), *stealth.id()]), &guard).await.expect("activate accounts");
+    let master = wallet.get_account_by_id(master.id(), &guard).await.unwrap().unwrap().downcast_arc::<MldsaMasterAccount>().unwrap();
+    master.unlock_with_master_seed(&MasterSeed::from_slice(&seed_bytes).unwrap(), MlDsaLevel::Level2).await.expect("unlock master");
+    let stealth = wallet.get_account_by_id(stealth.id(), &guard).await.unwrap().unwrap().downcast_arc::<StealthAccount>().unwrap();
+    drop(guard);
+    (wallet, stealth, anchor)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_link_and_revocation_can_be_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = Secret::from("delegation password");
+    let network_id = NetworkId::with_suffix(NetworkType::Testnet, 17);
+    let (wallet, stealth, anchor) = delegation_wallet(dir.path(), &secret, network_id).await;
+    let crate::storage::interface::StorageDescriptor::Internal(file) = wallet.store().location().unwrap() else { panic!("file") };
+    let (file, saved) = (std::path::PathBuf::from(&file), std::path::PathBuf::from(file + ".saved"));
+    // A directory in place of the wallet file makes its replacement fail before anything is written.
+    let block = || {
+        std::fs::rename(&file, &saved).unwrap();
+        std::fs::create_dir(&file).unwrap();
+    };
+    let unblock = || {
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&saved, &file).unwrap();
+    };
+
+    block();
+    wallet.link_stealth_to_master(&secret, *stealth.id(), anchor, 0, None).await.expect_err("blocked link");
+    unblock();
+    assert_eq!((stealth.master_anchor(), stealth.delegation_id()), (None, None));
+    assert!(wallet.delegation_store().by_anchor(&anchor).is_empty());
+
+    let id = wallet.link_stealth_to_master(&secret, *stealth.id(), anchor, 0, None).await.expect("link");
+    block();
+    wallet.revoke_delegation(&secret, id).await.expect_err("blocked revocation");
+    unblock();
+    assert_eq!((stealth.master_anchor(), stealth.delegation_id()), (Some(anchor), Some(id)));
+    assert!(wallet.delegation_store().active_for_account(&anchor, stealth.id()).is_some());
+
+    wallet.revoke_delegation(&secret, id).await.expect("a failed revocation can be repeated");
+    assert_eq!(stealth.delegation_id(), None);
+    assert!(wallet.delegation_store().active_for_account(&anchor, stealth.id()).is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
