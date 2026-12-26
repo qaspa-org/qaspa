@@ -12,16 +12,17 @@ The wallet holds the keys that own your coins. You need it before mining, becaus
 ## 1. Download
 
 ```sh
-mkdir -p ~/qaspa ~/qaspa-backups && cd ~/qaspa
 URL=https://github.com/qaspa-org/qaspa/releases/download/pq-testnet-2-0.1.0
-curl -fLO $URL/qaspa-pq-testnet-2-programs-linux-x86_64.tar.gz
-curl -fLO $URL/SHA256SUMS
-sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf qaspa-pq-testnet-2-programs-linux-x86_64.tar.gz
-./kaspa-cli
+FILE=qaspa-pq-testnet-2-programs-linux-x86_64.tar.gz
+mkdir -p ~/qaspa ~/qaspa-backups && cd ~/qaspa &&
+  curl -fLO $URL/$FILE && curl -fLO $URL/SHA256SUMS &&
+  grep " $FILE\$" SHA256SUMS | sha256sum -c - &&
+  tar -xzf $FILE && ./kaspa-cli
 ```
 
-`sha256sum` must print `OK`. The last command opens the wallet's own command line. The commands below are typed there, not in the normal shell. To leave it, type `exit`.
+You must see `qaspa-pq-testnet-2-programs-linux-x86_64.tar.gz: OK`. If a download or the check fails, the commands stop there and the wallet does not start. Do not go on; run the block again.
+
+The last command opens the wallet's own command line. The commands below are typed there, not in the normal shell. To leave it, type `exit`.
 
 ## 2. Connect to your node
 
@@ -43,20 +44,31 @@ This makes five keys: two to receive payments, two for change and one for mining
 
 ## 4. Back up the keys
 
-The wallet does not use new keys until you have a checked backup. Replace `YOU` with your Linux user name.
+The wallet does not use new keys until you confirm that a checked copy exists on another device. **If you lose both the wallet and the backup, the coins are gone.** To open the backup you also need the password.
+
+**Export.** Replace `YOU` with your Linux user name. The command prints the SHA-256 of the file; you need it below.
 
 ```text
 pq backup export /home/YOU/qaspa-backups/me-0.wallet
 pq backup verify 0 /home/YOU/qaspa-backups/me-0.wallet
-pq backup custody 0 SHA256 my USB stick
 ```
 
-- `SHA256` is the long value printed by the first command.
-- The last words say where you keep the copy. Write whatever helps you find it.
+**Copy the file to another device.** Leave the wallet open. For example, run this on your other computer:
 
-Now really copy the file to another device. **If you lose both the wallet and the backup, the coins are gone.** To open the backup you also need the password.
+```sh
+scp YOU@SERVER:qaspa-backups/me-0.wallet .
+sha256sum me-0.wallet
+```
 
-`0` is the number of this group of keys. If you run `pq keys generate` again, the new group gets the next number and needs its own export, verify and custody.
+On a Mac, use `shasum -a 256 me-0.wallet`. The value must be the same as the one printed by the export. If it differs, delete the copy and copy the file again.
+
+**Confirm.** Only when the copy on the other device has the right value, return to the wallet. Put that value instead of `SHA256` and say where the copy really is:
+
+```text
+pq backup custody 0 SHA256 my laptop, Documents folder
+```
+
+`0` is the number of this group of keys. If you run `pq keys generate` again, the new group gets the next number and needs its own export, copy and confirmation.
 
 ## 5. Get your addresses
 

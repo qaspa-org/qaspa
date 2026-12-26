@@ -58,7 +58,15 @@ Press Ctrl+C to stop reading the log; the node keeps running. Look for these lin
 2. `IBD started with peer`, then `completed successfully`, means it downloaded the chain. IBD is the first download. It is skipped when there is little to download.
 3. `Accepted ... blocks ... via relay`, repeating, means your node is up to date and receives new blocks.
 
-To check that you are on the right network:
+To check which network your node is running:
+
+```sh
+docker logs qaspa-node 2>&1 | grep 'Data directory'
+```
+
+The path must contain `qaspa-pq-testnet-2`.
+
+You can also print the network that is built into the image. This starts a separate short-lived container, so it checks the image and not your running node:
 
 ```sh
 docker run --rm ghcr.io/qaspa-org/kaspad:pq-testnet-2-0.1.0 \
