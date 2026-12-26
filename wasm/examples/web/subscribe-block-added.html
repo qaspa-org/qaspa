@@ -8,7 +8,7 @@
                 logToId,
                 clearId,
                 randomId,
-                stringify,
+                networkLabel,
                 currentNetwork,
                 disconnectHandler
             } from './resources/utils.js';
@@ -23,7 +23,7 @@
 
                 let networkId = currentNetwork();
                 log(`Connecting to Kaspa network...`);
-                log(`Selected network is ${networkId.class("network")}...`);
+                log("Selected network is", networkLabel(networkId), "...");
 
                 const rpc = new RpcClient({
                     resolver : new Resolver(),
@@ -35,13 +35,13 @@
                     clearId(id);
                     id = randomId();
 
-                    log("Connected to", rpc.url.class("network"));
+                    log("Connected to", networkLabel(rpc.url));
                     log("Subscribing to Block Added...");
                     await rpc.subscribeBlockAdded();
                 });
                 
                 rpc.addEventListener("disconnect", async (event) => {
-                    log("Disconnected from", rpc.url.class("network"));
+                    log("Disconnected from", networkLabel(rpc.url));
                     console.log("Disconnect",event);
                 });
 
