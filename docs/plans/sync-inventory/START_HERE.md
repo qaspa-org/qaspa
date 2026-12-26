@@ -1,167 +1,167 @@
-# Начать реализацию синхронизации Qaspa
+# Start implementing Qaspa synchronization
 
 > **Historical planning snapshot — 2026-12-09.** The selected synchronization was integrated by [PR #29](https://github.com/qaspa-org/qaspa/pull/29). These pinned ledgers, plans, and tools are retained for provenance and reproducibility, not as a new implementation assignment or current runtime qualification. For remaining work use [current product status](../../product/STATUS.md) and [acceptance ledger](../../product/REMAINING_WORK_LEDGER.md). Preserve current master workflow policy and existing TEST_COMMANDS.md; do not reapply old patches or promote deferred Stage A scope.
 
-Это единая точка входа для разработчика и его агентов: как использовать готовый
-upstream-аудит при реализации принятого [плана продукта](../../product/README.md).
-Сначала полный прозрачный PQ-релиз **B**, затем совместимое invoice-получение **A**
-на той же цепи и с неизменёнными выпущенными B node/core-service binaries.
+This is the single entry point for a developer and their agents: how to use the ready
+upstream audit when implementing the accepted [product plan](../../product/README.md).
+First the full transparent PQ release **B**, then compatible invoice receiving **A**
+on the same chain and with unchanged released B node/core-service binaries.
 
-**Граница поручения.** Задание на синхронизацию охватывает назначенные WP/source
-slices, их compatibility work, регрессии и передачу результата продукту. Ссылки
-на P0–P4 задают требования и потребителей; они не назначают этому исполнителю
-весь MVP. Полный B и последующий A выполняют явно назначенные product lanes.
-Общий результат имеет одного владельца реализации и указывается одновременно
-под соответствующими WP и P IDs: не поручай двум командам независимо писать
-один кошелёк, reward path или service adapter. Граница каждого поручения фиксируется
-в существующей задаче/PR по [правилу назначения](./IMPLEMENTATION.md#связь-source-work-packages-с-product-lanes-и-h0h7).
+**Boundary of the assignment.** The synchronization task covers the assigned WP/source
+slices, their compatibility work, regressions and handover of the result to the product. References
+to P0–P4 define requirements and consumers; they do not assign this executor
+the whole MVP. The full B and the subsequent A are done by explicitly assigned product lanes.
+A shared result has one implementation owner and is listed simultaneously
+under the corresponding WP and P IDs: do not task two teams with independently writing
+one wallet, reward path or service adapter. The boundary of each assignment is recorded
+in the existing task/PR by the [assignment rule](./IMPLEMENTATION.md#how-source-work-packages-link-to-product-lanes-and-h0h7).
 
-Для поручения на всю согласованную синхронизацию действует
-[единая граница scope](./IMPLEMENTATION.md#граница-полного-поручения-на-синхронизацию):
-все 55 PORT/ADAPT rows и их выбранные slices, включая проверку retain-эквивалентов.
-Очередь 0–5 — начало работы; она не является критерием завершения всей цели.
-Полные WP-карточки, prerequisites и conditional routes не расширяют это поручение
-автоматически. Минимальные необходимые адаптации разрешены, попутные переделки — нет.
+For an assignment for the whole agreed synchronization, the
+[single scope boundary](./IMPLEMENTATION.md#boundary-of-the-full-synchronization-assignment) applies:
+all 55 PORT/ADAPT rows and their selected slices, including checking retain equivalents.
+Queue 0–5 is the start of the work; it is not the completion criterion of the whole goal.
+Full WP cards, prerequisites and conditional routes do not extend this assignment
+automatically. Minimal necessary adaptations are allowed, incidental reworks are not.
 
-**Начинать реализацию можно.** Для sync первый результат — воспроизводимый baseline
-и карта уже присутствующих исправлений; назначенная product lane параллельно
-готовит candidate contract Phase 0 с fixtures. Выполняй свои независимые пакеты
-из [очереди синхронизации](./IMPLEMENTATION.md#2-начальная-очередь-полного-объёма-синхронизации).
-Пакеты, source SHA, действия, зависимости, команды и критерии приёмки описаны.
-Точные protocol bytes и измеряемые пределы закрываются инженерной работой до своих
-freeze gates; они не означают, что исполнитель должен заново придумывать продукт.
+**Implementation may start.** For sync the first result is a reproducible baseline
+and a map of already present fixes; the assigned product lane in parallel
+prepares the Phase 0 candidate contract with fixtures. Do your independent packages
+from the [synchronization queue](./IMPLEMENTATION.md#2-initial-queue-of-the-full-synchronization-scope).
+Packages, source SHAs, actions, dependencies, commands and acceptance criteria are described.
+Exact protocol bytes and measured limits are closed by engineering work before their
+freeze gates; they do not mean that the executor must invent the product anew.
 
-## 1. Что уже готово и где читать актуальное состояние
+## 1. What is already ready and where to read the current state
 
-- [PR #18 — план, ledger и механизм синхронизации](https://github.com/qaspa-org/qaspa/pull/18).
-  Пока PR не слит, документы и инструмент находятся в ветке
-  `docs/rusty-kaspa-full-sync-plan`; используй отдельный checkout/worktree.
-- [Продукт](../../product/README.md), [принятые направления и оставшиеся решения](../../product/DECISION_REGISTER.md)
-  и [Phase 0](../../product/phases/PHASE_0_PROTOCOL_FREEZE.md) — цель выпуска и его contracts.
-- [VALIDATION.md](./VALIDATION.md) — текущий результат аудита, исходные SHA,
-  границы проверки и evidence пробного переноса.
-- [CURRENT_BASELINE.md](./CURRENT_BASELINE.md) — проверенные 25 новых Qaspa commits,
-  уже интегрированные исправления и связь с принятым product plan из PR #24.
-- [PR #23 — ограниченная проба](https://github.com/qaspa-org/qaspa/pull/23):
-  spin 0.9.9 и MASM packaging. Исторически квалифицирована версия `5042da08`;
-  после включения master `625fba69` текущая версия — `153e6d92`.
-  Точные source/tree и результаты всех четырёх запусков находятся в описании PR;
-  исторический результат и его границы сохранены в VALIDATION.
-  Это срез WP-02; остальные runtime-пакеты сохраняют свои gates.
+- [PR #18 — plan, ledger and synchronization mechanism](https://github.com/qaspa-org/qaspa/pull/18).
+  Until the PR is merged, the documents and the tool are on the branch
+  `docs/rusty-kaspa-full-sync-plan`; use a separate checkout/worktree.
+- [Product](../../product/README.md), [accepted directions and remaining decisions](../../product/DECISION_REGISTER.md)
+  and [Phase 0](../../product/phases/PHASE_0_PROTOCOL_FREEZE.md) — the release goal and its contracts.
+- [VALIDATION.md](./VALIDATION.md) — the current audit result, source SHAs,
+  boundaries of the check and evidence of the trial port.
+- [CURRENT_BASELINE.md](./CURRENT_BASELINE.md) — the verified 25 new Qaspa commits,
+  already integrated fixes and the link with the accepted product plan from PR #24.
+- [PR #23 — limited trial](https://github.com/qaspa-org/qaspa/pull/23):
+  spin 0.9.9 and MASM packaging. Historically version `5042da08` was qualified;
+  after including master `625fba69` the current version is `153e6d92`.
+  The exact source/tree and the results of all four runs are in the PR description;
+  the historical result and its boundaries are preserved in VALIDATION.
+  This is a slice of WP-02; the other runtime packages keep their gates.
 - [PR #20 — Draft / PAUSED](https://github.com/qaspa-org/qaspa/pull/20):
-  отдельный источник изменений Qaspa, требующий intake и разделения scope.
+  a separate source of Qaspa changes that requires intake and scope splitting.
 
-**Приоритет источников:** актуальные явно согласованные решения владельца и
-правила репозитория. Для product scope и принятых направлений используй
+**Source priority:** current explicitly agreed owner decisions and
+repository rules. For product scope and accepted directions use
 [QASPA_MVP](../../product/QASPA_MVP.md), [D01–D19](../../product/DECISION_REGISTER.md)
-и [B→A compatibility](../../product/UPGRADE_COMPATIBILITY.md); для источников и
-способа переноса — текущие VALIDATION и canonical TSV. IMPLEMENTATION/DECISIONS
-связывают эти два слоя; execution map производна от ledger. Старые разделы полного
-sync-плана и privacy strategy сохраняют исторический контекст и не переопределяют
-позднее принятое направление продукта.
-При расхождении сверяй точный baseline и исправляй описание. Проверяй живые refs
-и CI в PR: старый PASS относится к указанному там SHA.
+and [B→A compatibility](../../product/UPGRADE_COMPATIBILITY.md); for sources and
+the porting method — the current VALIDATION and canonical TSV. IMPLEMENTATION/DECISIONS
+connect these two layers; the execution map is derived from the ledger. Old sections of the full
+sync plan and privacy strategy keep historical context and do not override
+a later accepted product direction.
+On a divergence, check the exact baseline and fix the description. Check live refs
+and CI in the PR: an old PASS relates to the SHA stated there.
 
-В большом плане сохранена история работы: прежние счётчики, статусы очереди и
-примеры taxonomy могут относиться к более раннему состоянию. Этот документ
-объясняет порядок работы; точные решения хранятся в ledger.
+The large plan preserves the history of the work: former counters, queue statuses and
+taxonomy examples may relate to an earlier state. This document
+explains the order of work; the exact decisions are kept in the ledger.
 
-### Порядок чтения
+### Reading order
 
-| Читать | Что взять для реализации |
+| Read | What to take for implementation |
 |---|---|
-| [Product README](../../product/README.md), [TEAM_EXECUTION](../../product/TEAM_EXECUTION.md) | Принятый полный B→A, роли C/W/N/S и порядок H0–H7 |
-| [Phase 0](../../product/phases/PHASE_0_PROTOCOL_FREEZE.md), [D01–D19](../../product/DECISION_REGISTER.md) | Общий candidate contract, corpus, инженерные closure и оставшиеся owner choices |
-| [IMPLEMENTATION](./IMPLEMENTATION.md) | Связь с product phases, первая sync-очередь, package cards, зависимости и приёмка |
-| [DECISIONS](./DECISIONS.md) | DEC-01…10 → D01–D19: уже принятые направления, конкретные действия и freeze gates |
-| [TEST_COMMANDS](./TEST_COMMANDS.md) | 41 существующая команда с cwd и границами; будущие assertions отдельно |
-| [implementation-map.tsv](./implementation-map.tsv) | Все 172 upstream SHA → пакет, точное действие, entry trigger и acceptance |
-| [VALIDATION](./VALIDATION.md) | Что проверено, на каких refs и с какими ограничениями |
-| [Commit ledger](./commit-review-ledger.tsv) | Решение по каждому SHA, подробное действие, evidence и условия |
-| [Overlap ledger](./overlap-paths.tsv), [one-sided review](./non-overlap-source-review.tsv), [dependencies](./dependency-refresh-review.tsv) | Пересечения, взаимодействия разных путей и решения по crates |
-| [Полный план §70–73](../RUSTY_KASPA_FULL_SYNC_PLAN.md#70-планировщик-миграции-work-packages-и-их-зависимости) | Граф WP-00…WP-14, шаблон пакета и критерии выхода |
-| [Reconciliation §26](../RUSTY_KASPA_SYNC_RECONCILIATION.md#26-cross-package-dependency-graph-and-qaspa-feature-preservation-contract) | Связанные runtime-пакеты и сохранение Qaspa |
-| [План §112–113](../RUSTY_KASPA_FULL_SYNC_PLAN.md#112-pre-implementation-decision-briefs-with-recommended-mvp-defaults) | История решений; актуальные boundaries и уточнения в DECISIONS |
-| [План §122](../RUSTY_KASPA_FULL_SYNC_PLAN.md#122-first-upstream-hardening-batch--executable-order) | Первая очередь независимых hardening-пакетов H1–H4 |
+| [Product README](../../product/README.md), [TEAM_EXECUTION](../../product/TEAM_EXECUTION.md) | The accepted full B→A, roles C/W/N/S and order H0–H7 |
+| [Phase 0](../../product/phases/PHASE_0_PROTOCOL_FREEZE.md), [D01–D19](../../product/DECISION_REGISTER.md) | The common candidate contract, corpus, engineering closure and remaining owner choices |
+| [IMPLEMENTATION](./IMPLEMENTATION.md) | Link with product phases, first sync queue, package cards, dependencies and acceptance |
+| [DECISIONS](./DECISIONS.md) | DEC-01…10 → D01–D19: already accepted directions, specific actions and freeze gates |
+| [TEST_COMMANDS](./TEST_COMMANDS.md) | 41 existing commands with cwd and boundaries; future assertions separately |
+| [implementation-map.tsv](./implementation-map.tsv) | All 172 upstream SHAs → package, exact action, entry trigger and acceptance |
+| [VALIDATION](./VALIDATION.md) | What was checked, on which refs and with what limitations |
+| [Commit ledger](./commit-review-ledger.tsv) | Decision for every SHA, detailed action, evidence and conditions |
+| [Overlap ledger](./overlap-paths.tsv), [one-sided review](./non-overlap-source-review.tsv), [dependencies](./dependency-refresh-review.tsv) | Overlaps, interactions of different paths and decisions on crates |
+| [Full plan §70–73](../RUSTY_KASPA_FULL_SYNC_PLAN.md#70-migration-scheduler-work-packages-and-their-dependencies) | WP-00…WP-14 graph, package template and exit criteria |
+| [Reconciliation §26](../RUSTY_KASPA_SYNC_RECONCILIATION.md#26-cross-package-dependency-graph-and-qaspa-feature-preservation-contract) | Linked runtime packages and preservation of Qaspa |
+| [Plan §112–113](../RUSTY_KASPA_FULL_SYNC_PLAN.md#112-pre-implementation-decision-briefs-with-recommended-mvp-defaults) | Decision history; current boundaries and clarifications in DECISIONS |
+| [Plan §122](../RUSTY_KASPA_FULL_SYNC_PLAN.md#122-first-upstream-hardening-batch--executable-order) | The first queue of independent hardening packages H1–H4 |
 
-## 2. Что означают PORT, ADAPT, REJECT и DEFER
+## 2. What PORT, ADAPT, REJECT and DEFER mean
 
-Это решения о способе обработки изменения для выбранной исходной версии.
-Они не являются статусами «код уже написан» или «тесты пройдены».
+These are decisions on how to handle a change for the selected source version.
+They are not statuses "code already written" or "tests passed".
 
-| Решение | Upstream-коммитов | Действие исполнителя |
+| Decision | Upstream commits | Executor action |
 |---|---:|---|
-| `PORT` | 11 | Перенести выбранное применимое исправление, проверить зависимости и выполнить указанные регрессии. Сопоставить patch с текущим Qaspa перед переносом. |
-| `ADAPT` | 44 | Согласовать изменение с Qaspa: выделить нужные части, сохранить его контракты и функции. В некоторых строках указано `retain/no replay` — эквивалент уже присутствует, повторять исторический merge не требуется. |
-| `REJECT` | 23 | Исключить прямой перенос в текущую исходную версию по записанной причине. Сохранить решение и evidence. При изменении условий применимости пересмотреть решение явно. |
-| `DEFER` | 94 | Сохранить пакет и trigger из implementation-map. Начинать после entry prerequisites в отдельно назначенном scope; выполненный trigger сам по себе не расширяет текущее поручение. Независимые selected slices продолжаются. |
-| **Всего** | **172** | Все строки рассмотрены и классифицированы. |
+| `PORT` | 11 | Port the selected applicable fix, check dependencies and run the stated regressions. Match the patch against the current Qaspa before porting. |
+| `ADAPT` | 44 | Reconcile the change with Qaspa: extract the needed parts, keep its contracts and functions. Some rows say `retain/no replay` — the equivalent is already present, repeating the historical merge is not required. |
+| `REJECT` | 23 | Exclude direct porting into the current source version for the recorded reason. Keep the decision and evidence. If applicability conditions change, revisit the decision explicitly. |
+| `DEFER` | 94 | Keep the package and trigger from implementation-map. Start after entry prerequisites in a separately assigned scope; a fired trigger does not by itself extend the current assignment. Independent selected slices continue. |
+| **Total** | **172** | All rows reviewed and classified. |
 
-`REJECT` относится к прямому переносу рассмотренного patch и не означает
-удаление уже существующего кода или переписывание истории.
+`REJECT` refers to direct porting of the reviewed patch and does not mean
+removing already existing code or rewriting history.
 
-Отдельно рассмотрены 225 Qaspa-side коммитов. Для них также существует
-`KEEP_QASPA`: сохранить собственное поведение и историю Qaspa.
-Итого в текущем ledger 397 строк. Исторические «369» означали 172 upstream
-и 197 Qaspa-side записей; snapshot `66aef64f` содержал 372 = 172 + 200.
-Обновление до `625fba69` добавило 25 Qaspa commits, включая PR #22 и #24,
-при неизменных 172 upstream. Это не 397 upstream-коммитов.
+Separately, 225 Qaspa-side commits were reviewed. For them there is also
+`KEEP_QASPA`: keep Qaspa's own behavior and history.
+In total the current ledger has 397 rows. The historical "369" meant 172 upstream
+and 197 Qaspa-side records; snapshot `66aef64f` contained 372 = 172 + 200.
+The update to `625fba69` added 25 Qaspa commits, including PR #22 and #24,
+with an unchanged 172 upstream. These are not 397 upstream commits.
 
-В каждой строке читай вместе `decision`, `disposition` и `tests_evidence`.
-`decision` содержит каноническую категорию; `disposition` уточняет, что именно
-делать с частями изменения. `review_status` описывает метод source review.
-Маркер `reviewer` не заменяет независимое GitHub APPROVED.
-Заголовок коммита или имя файла сами по себе не определяют решение.
+In each row read `decision`, `disposition` and `tests_evidence` together.
+`decision` contains the canonical category; `disposition` specifies what exactly
+to do with parts of the change. `review_status` describes the source review method.
+The `reviewer` marker does not replace an independent GitHub APPROVED.
+A commit title or a file name by itself does not determine the decision.
 
-### Почему REJECT не означает «не подходит квантовая устойчивость»
+### Why REJECT does not mean "quantum resistance does not fit"
 
-Причины разные; они записаны для каждого SHA. Например:
+The reasons differ; they are recorded for every SHA. For example:
 
-| Upstream SHA | Причина исключения прямого переноса |
+| Upstream SHA | Reason for excluding direct porting |
 |---|---|
-| `889abddf7338bb00c7d795dfeb4ff41b06a1c7fd` | Genesis, порты и активация отдельной сети Kaspa TN12. Qaspa сохраняет свою идентичность сети. |
-| `f643baf49ce7e35c30f22e1f29c7f10774fb1c34` | Удаляются проверки версии при Borsh-декодировании RPC. Требуются строгая обработка версий и совместимость схем. |
-| `388f93bc78024d25bfd6bd0278e88be42be9e2dc` | Полезное исправление Risc0, но в выбранном Qaspa отсутствует соответствующий verifier. При будущей реализации этого пакета проверка снова обязательна. |
-| `5417ed03f4732459cdd594ee0d1bb868c3838bde` | Upstream исправляет chacha20 0.10.x; в проверенном графе Qaspa такого потребителя нет. При изменении графа решение нужно пересмотреть. |
-| `bd6d582f7b35bfb80ee9c1244bb0ba3a1172a759` | Числовой лимит standard transaction mass нельзя перенести без расчёта для Qaspa и ML-DSA. Здесь PQ-профиль действительно влияет на решение. |
+| `889abddf7338bb00c7d795dfeb4ff41b06a1c7fd` | Genesis, ports and activation of the separate Kaspa TN12 network. Qaspa keeps its own network identity. |
+| `f643baf49ce7e35c30f22e1f29c7f10774fb1c34` | Version checks are removed in Borsh decoding of RPC. Strict version handling and schema compatibility are required. |
+| `388f93bc78024d25bfd6bd0278e88be42be9e2dc` | A useful Risc0 fix, but the selected Qaspa lacks the corresponding verifier. When that package is implemented in the future, the check is mandatory again. |
+| `5417ed03f4732459cdd594ee0d1bb868c3838bde` | Upstream fixes chacha20 0.10.x; the verified Qaspa graph has no such consumer. If the graph changes, the decision must be revisited. |
+| `bd6d582f7b35bfb80ee9c1244bb0ba3a1172a759` | A numeric standard transaction mass limit cannot be ported without a calculation for Qaspa and ML-DSA. Here the PQ profile really does affect the decision. |
 
-Примеры остальных категорий: `da2a3d137a37e8cd112801d5093130351149a724` —
-`PORT` исправления теста правого сдвига; `91888a4a25ddeb941124ceaa05d7357fe72fe3d5` —
-`ADAPT` обновления spin 0.9.8 → 0.9.9 из packaging-коммита; `e2b77bb88a8eaa8eedefe677ed21994e3dea024d` —
-`DEFER` связанного covenant/activation/hashing пакета.
+Examples of the other categories: `da2a3d137a37e8cd112801d5093130351149a724` —
+`PORT` of a right shift test fix; `91888a4a25ddeb941124ceaa05d7357fe72fe3d5` —
+`ADAPT` of the spin 0.9.8 → 0.9.9 update from a packaging commit; `e2b77bb88a8eaa8eedefe677ed21994e3dea024d` —
+`DEFER` of a linked covenant/activation/hashing package.
 
-`DEFER` означает рассмотренное и сознательно отложенное изменение.
-Source review выполнен в объёме, указанном в `review_status` и `tests_evidence`;
-готовность внедрения этим не подтверждается. При возврате к пакету проверь
-записанные зависимости и условия на актуальном baseline, затем отдельно
-подтверди реализацию и её проверки.
-Все 94 `DEFER` маршрутизированы в execution map. Это не 94 вопроса владельцу:
-несколько строк входят в один связанный upgrade. Начало prototype/tests, freeze
-публичного контракта и activation имеют разные gates; они разъяснены в DECISIONS.
-Количество коммитов не равно количеству задач, PR или строк будущего кода.
+`DEFER` means a change that was reviewed and deliberately postponed.
+Source review was performed to the extent stated in `review_status` and `tests_evidence`;
+this does not confirm readiness for introduction. When returning to a package, check
+the recorded dependencies and conditions on the current baseline, then separately
+confirm the implementation and its checks.
+All 94 `DEFER` are routed in the execution map. These are not 94 questions for the owner:
+several rows are part of one linked upgrade. The start of prototype/tests, the freeze
+of a public contract and activation have different gates; they are explained in DECISIONS.
+The number of commits is not equal to the number of tasks, PRs or lines of future code.
 
-## 3. Проверить исходную точку
+## 3. Check the starting point
 
-Работай с полным Git history. Перед интеграцией проверь рабочее дерево,
-актуальные HEAD/base PR, доступность зафиксированных commit objects и
-восстановление исходной версии по WP-00. Сохрани пользовательские незакоммиченные изменения.
+Work with the full Git history. Before integration, check the working tree,
+the current HEAD/base of PRs, availability of the recorded commit objects and
+recovery of the source version per WP-00. Preserve the user's uncommitted changes.
 
-| Назначение | Зафиксированный SHA |
+| Purpose | Recorded SHA |
 |---|---|
-| Общий предок | `3be6630fea6eccc87c906b632f3cd1ec2152907a` |
+| Common ancestor | `3be6630fea6eccc87c906b632f3cd1ec2152907a` |
 | Rusty Kaspa | `68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1` |
-| Qaspa source baseline после PR #22/#24 | `625fba6976268fe26ec49806ab3f97ab8fdecd85` |
+| Qaspa source baseline after PR #22/#24 | `625fba6976268fe26ec49806ab3f97ab8fdecd85` |
 
-HEAD документационного PR — отдельная ревизия ledger. Не подставляй его вместо
-Qaspa runtime baseline в приведённую команду. Если master уже изменился, сначала
-сверь новый delta и явно обнови исходные refs и соответствующие записи.
+The HEAD of the documentation PR is a separate revision of the ledger. Do not substitute it for
+the Qaspa runtime baseline in the command given. If master has already changed, first
+check the new delta and explicitly update the source refs and the corresponding records.
 
-Проверь, что remote `upstream` указывает на `kaspanet/rusty-kaspa`. При
-отсутствующей истории получи её штатным fetch; зафиксированные SHA сохраняются
-даже после получения более нового upstream. Подготовка refs описана в
-[инструкции инструмента](../../../scripts/upstream-sync/README.md#example).
+Check that the remote `upstream` points to `kaspanet/rusty-kaspa`. If
+history is missing, get it with a regular fetch; the recorded SHAs are kept
+even after obtaining a newer upstream. Preparation of refs is described in the
+[tool instructions](../../../scripts/upstream-sync/README.md#example).
 
-Из корня checkout с актуальными документами и инструментом:
+From the root of a checkout with current documents and tool:
 
 ~~~bash
 python3 scripts/upstream-sync/refresh_inventory.py \
@@ -177,240 +177,240 @@ python3 scripts/upstream-sync/refresh_inventory.py \
   --verify-path-manifests
 ~~~
 
-Нужны Git, Python 3.10+ и полная история выбранных refs. Ожидаемый результат:
-172 upstream + 225 Qaspa-side строк, 141 overlap, 0 unreviewed commit/overlap rows,
-успешная проверка manifests. Команда создаёт семь диагностических файлов,
-не переносит commits и не меняет tracked ledger. Выходная директория находится
-рядом с checkout и содержит временную диагностику; сохрани её при ошибке.
+Git, Python 3.10+ and the full history of the selected refs are needed. Expected result:
+172 upstream + 225 Qaspa-side rows, 141 overlap, 0 unreviewed commit/overlap rows,
+successful verification of manifests. The command creates seven diagnostic files,
+does not transfer commits and does not change the tracked ledger. The output directory is
+next to the checkout and contains temporary diagnostics; keep it on error.
 
-Отдельно проверь source-bound execution map:
+Separately check the source-bound execution map:
 
 ~~~bash
 python3 scripts/upstream-sync/check_implementation_map.py
 ~~~
 
-Ожидается exact upstream membership, текущие 172 строки с теми же decisions,
-совпадающие source evidence/disposition hashes и существующие package/DEC refs.
-Этот read-only check также выполняется в CI. Он не принимает решения за владельца
-и не подтверждает семантику будущего patch или runtime PASS.
+Expected: exact upstream membership, the current 172 rows with the same decisions,
+matching source evidence/disposition hashes and existing package/DEC refs.
+This read-only check is also run in CI. It does not make decisions for the owner
+and does not confirm the semantics of a future patch or a runtime PASS.
 
-Inventory check подтверждает полноту и согласованность записей с Git. Корректность
-реализации подтверждают проверки соответствующего пакета. При изменении самого
-инструмента выполни его [unit и real-Git CLI tests](../../../scripts/upstream-sync/README.md#safety-rules).
+The inventory check confirms completeness and consistency of records with Git. Correctness
+of implementation is confirmed by the checks of the corresponding package. When changing the tool
+itself, run its [unit and real-Git CLI tests](../../../scripts/upstream-sync/README.md#safety-rules).
 
-## 4. Порядок начала реализации
+## 4. Order of starting implementation
 
-Следуй [готовой очереди](./IMPLEMENTATION.md#2-начальная-очередь-полного-объёма-синхронизации):
+Follow the [ready queue](./IMPLEMENTATION.md#2-initial-queue-of-the-full-synchronization-scope):
 
-1. WP-00/01: refs, recovery, inventory, current master и PR #20 duplicate intake.
-2. WP-02: сохранить qualified PR #23 spin/MASM slice с проверкой integration tree.
-3. WP-10.A: xprv/WASM/typing и согласованный legacy JSON slice.
-4. WP-11.A: Stratum bounds, lifecycle, metrics и selected arithmetic.
-5. WP-07/WP-11.B: coinbase admission, defensive bounds и selected narrow bookkeeping.
+1. WP-00/01: refs, recovery, inventory, current master and PR #20 duplicate intake.
+2. WP-02: keep the qualified PR #23 spin/MASM slice with a check of the integration tree.
+3. WP-10.A: xprv/WASM/typing and the agreed legacy JSON slice.
+4. WP-11.A: Stratum bounds, lifecycle, metrics and selected arithmetic.
+5. WP-07/WP-11.B: coinbase admission, defensive bounds and selected narrow bookkeeping.
 6. WP-05.BASELINE: named core guard/shutdown/notification/error/test corrections.
 
-В карточках уже есть исходники, source SHA, действия и expected assertions.
-После стартовой очереди закрыть оставшиеся selected routes всех 55 PORT/ADAPT rows;
-не объявлять полную синхронизацию завершённой по этим первым пяти пакетам.
-Для `530402be` readiness barrier уже частично присутствует: не переносить его
-дважды, проверить остаток stream freshness/timeout/subscription contract.
-Подробности — в CURRENT_BASELINE. ML-DSA fee/newline repair уже есть в master.
+The cards already contain the sources, source SHAs, actions and expected assertions.
+After the starting queue, close the remaining selected routes of all 55 PORT/ADAPT rows;
+do not declare full synchronization complete from these first five packages.
+For `530402be` the readiness barrier is already partially present: do not port it
+twice, check the remainder of the stream freshness/timeout/subscription contract.
+Details are in CURRENT_BASELINE. The ML-DSA fee/newline repair is already in master.
 
-Назначенные product lanes параллельно выполняют [Phase 0](../../product/phases/PHASE_0_PROTOCOL_FREEZE.md)
-и [delivery handoffs](../../product/details/DELIVERY_HANDOFFS.md): общий contract
-и fixtures → покрытый backup адрес выплаты → реальное раннее reward funding →
-полный wallet money path. Раннее funding не ждёт готовности всего wallet/ASIC.
-Исполнитель sync-only потребляет нужный contract и передаёт свой результат владельцу
-этого пути; не создаёт второй вариант продукта ради закрытия собственной карточки.
-Все пять sync-пакетов не становятся общим prerequisite каждого product slice.
-Full plan H1–H4 служит историческим контекстом; точный текущий disposition и
-подтверждённый already-present fix имеют приоритет над ранним общим заголовком.
+The assigned product lanes in parallel carry out [Phase 0](../../product/phases/PHASE_0_PROTOCOL_FREEZE.md)
+and the [delivery handoffs](../../product/details/DELIVERY_HANDOFFS.md): common contract
+and fixtures → covered backup payout address → real early reward funding →
+full wallet money path. Early funding does not wait for readiness of the whole wallet/ASIC.
+A sync-only executor consumes the needed contract and hands its result to the owner
+of that path; does not create a second variant of the product to close its own card.
+All five sync packages do not become a common prerequisite of every product slice.
+Full plan H1–H4 serves as historical context; the exact current disposition and
+a confirmed already-present fix take priority over the earlier general heading.
 
-**Контекст отдельно назначенных продуктовых этапов:** для зависимых форматов и
-правил их владельцы используют [DECISIONS](./DECISIONS.md).
-Полный B, последующий A, strict-PQ fresh genesis, 32-byte Chain ID, условный
-ML-DSA-44 и общий компактный payment/change/reward output уже приняты как направление.
-Точные encoding/context/commitment bytes, RNG API, resource constants и assurance
-реализуют и проверяют соответствующие product lanes по P0. Не считать direction acceptance готовой
-криптографической квалификацией и не спрашивать тот же выбор повторно.
+**Context of separately assigned product stages:** for dependent formats and
+rules, their owners use [DECISIONS](./DECISIONS.md).
+Full B, subsequent A, strict-PQ fresh genesis, 32-byte Chain ID, conditional
+ML-DSA-44 and a common compact payment/change/reward output are already accepted as direction.
+Exact encoding/context/commitment bytes, RNG API, resource constants and assurance
+are implemented and verified by the corresponding product lanes per P0. Do not consider direction acceptance to be finished
+cryptographic qualification and do not ask for the same choice again.
 
-Оставшиеся решения владельца: **D07** monetary parameters, **D17** PoW/confirmation
-risk assumptions, **D18** целевая нагрузка/железо/пропускная способность, затем
-конкретное разрешение выпуска. Владельцы этих product packages готовят варианты
-и measurements к своему gate. Для selected sync slices обычные совместимые
-внутренние engineering choices выполняй самостоятельно.
-Физический ASIC и минимальный explorer/services входят в приёмку полного B;
-CLI/software-miner demo является промежуточным результатом.
+Remaining owner decisions: **D07** monetary parameters, **D17** PoW/confirmation
+risk assumptions, **D18** target load/hardware/throughput, then
+a specific release permission. The owners of these product packages prepare options
+and measurements for their gate. For the selected sync slices, make ordinary compatible
+internal engineering choices on your own.
+A physical ASIC and a minimal explorer/services are part of the acceptance of the full B;
+a CLI/software-miner demo is an intermediate result.
 
-## 5. Карточка каждого пакета
+## 5. Card of each package
 
-Карточки уже находятся в IMPLEMENTATION. При реализации добавляй фактический
-результат по [шаблону §71](../RUSTY_KASPA_FULL_SYNC_PLAN.md#71-standard-work-package-template)
-в описании integration PR или заметках к пакету:
+The cards are already in IMPLEMENTATION. During implementation add the actual
+result per the [§71 template](../RUSTY_KASPA_FULL_SYNC_PLAN.md#71-standard-work-package-template)
+in the integration PR description or package notes:
 
-1. **Вход:** Qaspa SHA, upstream SHA, выбранные paths/hunks, зависимости, исходные проверки.
-2. **Изменение:** требуемое поведение, сохраняемые Qaspa-инварианты, затрагиваемые API/formats.
-3. **Решение:** PORT/ADAPT либо обоснованное изменение прежнего решения; уже присутствующие части.
-4. **Проверки:** точные команды, ожидаемые assertions, необходимые fixtures и проверяемые consumers.
-5. **Выход:** собственный commit SHA, фактические результаты, CI/log/artifact links, остаточные ограничения.
-6. **Оценка:** диапазон LOC отдельно для реализации, тестов и config/generated; сложность,
-   уверенность в диапазоне по 10-балльной шкале с обоснованием. Надёжность
-   реализации подтверждай gates, не заранее назначенным баллом.
+1. **Input:** Qaspa SHA, upstream SHA, selected paths/hunks, dependencies, initial checks.
+2. **Change:** required behavior, Qaspa invariants to preserve, affected APIs/formats.
+3. **Decision:** PORT/ADAPT or a justified change of the previous decision; already present parts.
+4. **Checks:** exact commands, expected assertions, necessary fixtures and consumers to check.
+5. **Output:** own commit SHA, actual results, CI/log/artifact links, residual limitations.
+6. **Estimate:** LOC range separately for implementation, tests and config/generated; complexity,
+   confidence in the range on a 10-point scale with a justification. Confirm the reliability of
+   the implementation by gates, not by a score assigned in advance.
 
-Выделяй реальные связанные изменения, сохраняй текущие архитектурные границы
-и стиль репозитория. Новые уровни абстракции должны решать конкретную задачу пакета.
-Сумма исходных upstream patches не является сметой будущего Qaspa-кода.
+Extract real linked changes, keep the current architectural boundaries
+and the repository style. New levels of abstraction must solve a specific task of the package.
+The sum of the source upstream patches is not an estimate of future Qaspa code.
 
-## 6. Что сохранять в Qaspa
+## 6. What to preserve in Qaspa
 
-Проверяй [preservation contract](../RUSTY_KASPA_SYNC_RECONCILIATION.md#26-cross-package-dependency-graph-and-qaspa-feature-preservation-contract)
-для каждого затронутого потребителя:
+Check the [preservation contract](../RUSTY_KASPA_SYNC_RECONCILIATION.md#26-cross-package-dependency-graph-and-qaspa-feature-preservation-contract)
+for every affected consumer:
 
-- идентичность сети, genesis, экономические правила и утверждённые активации;
-- обязательную PQ-проверку защищённых расходов, ML-DSA и согласованную карту opcodes;
-- wallet/master/delegation, форматы ключей, восстановление и совместимость клиентов;
-- заявленные privacy/stealth свойства с фактически подтверждёнными ограничениями;
-- Qaspa mass/fees, mining/Stratum и путь выплаты/расходования награды;
-- source/history и контракты восстановленных services, controller, miner agent и UI.
+- network identity, genesis, economic rules and approved activations;
+- mandatory PQ verification of protected spends, ML-DSA and the agreed opcode map;
+- wallet/master/delegation, key formats, recovery and client compatibility;
+- declared privacy/stealth properties with actually confirmed limitations;
+- Qaspa mass/fees, mining/Stratum and the path of paying out/spending a reward;
+- source/history and contracts of the restored services, controller, miner agent and UI.
 
-Существующий source/history и поддерживаемые recovery profiles сохраняются.
-Это не разрешает classical signing или unknown-script monetary bypass в новом
-strict-PQ public B: выбранный PQ contract проверяется consensus во всех путях
-creation/spend/reward, включая сторонние block templates. First A использует
-тот же output/signing domain и выпущенные B binaries; не требует нового genesis,
-обязательного sweep, нового opcode или полного reindex. Цель и предел privacy claim A —
-ограниченная receiver unlinkability, без обещаний скрытых сумм или общей анонимности;
-подтверждение требует independent privacy review и приёмки G6.
-Смена wire/storage/consensus semantics проходит соответствующий связанный пакет.
+Existing source/history and supported recovery profiles are preserved.
+This does not permit classical signing or an unknown-script monetary bypass in the new
+strict-PQ public B: the chosen PQ contract is verified by consensus on all paths of
+creation/spend/reward, including third-party block templates. First A uses
+the same output/signing domain and the released B binaries; it does not require a new genesis,
+a mandatory sweep, a new opcode or a full reindex. The goal and limit of the privacy claim of A is
+limited receiver unlinkability, without promises of hidden amounts or general anonymity;
+confirmation requires an independent privacy review and G6 acceptance.
+A change of wire/storage/consensus semantics goes through the corresponding linked package.
 
-## 7. Как подтверждать результат
+## 7. How to confirm the result
 
-- Выполняй целевые регрессии и downstream-проверки пакета. Full CI запускается
-  по правилам репозитория; успешная сборка сама по себе не подтверждает runtime-свойство.
-- Для CI записывай точный source SHA, base/test-merge, run/attempt, итог каждого
-  обязательного job и необходимые logs/artifacts. После новых изменений прежний
-  результат остаётся историческим evidence.
-- Разделяй passed, failed, skipped и ignored. REVIEWED в ledger означает source review.
-- Очередь, runner и выполняющийся CI требуют штатного ожидания. В это время продолжай
-  независимую работу; не заменяй ожидание повторными запусками.
-- Не ослабляй assertions, required checks или default package verification ради PASS.
-  Проверяй причины ошибок и исправляй их в scope пакета.
-- Для inventory сравнивай семь generated files с локальным результатом той же
-  ревизии и записывай artifact digest. Для остальных artifacts указывай реально
-  выполненный уровень проверки.
-- Для отдельно назначенного product scope денежный E2E WP-13 выполняется в тестовой сети:
-  **accepted block → PQ reward → maturity → CLI discovery/spend → подтверждение
-  несколькими узлами → restore в чистый профиль → повторный spend**.
-  Все необходимые шаги должны быть исполнены; пропуск шага сохраняет gate открытым.
-  Полная product campaign не является gate поручения на выбранные 55 sync rows;
-  существующие обязательные tests и регрессии выбранных slices остаются обязательными.
+- Run targeted regressions and downstream checks of the package. Full CI is run
+  by repository rules; a successful build by itself does not confirm a runtime property.
+- For CI record the exact source SHA, base/test-merge, run/attempt, the outcome of every
+  mandatory job and the necessary logs/artifacts. After new changes the previous
+  result remains historical evidence.
+- Separate passed, failed, skipped and ignored. REVIEWED in the ledger means source review.
+- A queue, runner and running CI require normal waiting. Meanwhile continue
+  independent work; do not replace waiting with reruns.
+- Do not weaken assertions, required checks or default package verification for the sake of PASS.
+  Check the causes of errors and fix them within the package scope.
+- For inventory, compare the seven generated files with the local result of the same
+  revision and record the artifact digest. For other artifacts state the actually
+  performed level of checking.
+- For a separately assigned product scope, the money E2E WP-13 is run on the test network:
+  **accepted block → PQ reward → maturity → CLI discovery/spend → confirmation
+  by several nodes → restore into a clean profile → repeated spend**.
+  All necessary steps must be executed; skipping a step keeps the gate open.
+  The full product campaign is not a gate of the assignment for the selected 55 sync rows;
+  the existing mandatory tests and regressions of the selected slices remain mandatory.
 
-Repaired ML-DSA transaction test уже присутствует в master и остаётся ignored
-своим harness. Его компиляция проверена на исторически квалифицированной пробе;
-отдельный запуск этого теста и полный денежный MVP E2E не заявлены. Точная квалификация пробного переноса находится в VALIDATION.
+The repaired ML-DSA transaction test is already present in master and remains ignored
+by its harness. Its compilation was verified on the historically qualified trial;
+a separate run of this test and a full money MVP E2E are not claimed. The exact qualification of the trial port is in VALIDATION.
 
-## 8. Ветки, PR, ревью и агенты
+## 8. Branches, PR, review and agents
 
-- Одна основная интеграционная ветка и один основной implementation PR в этом
-  репозитории, с логическими пакетами/коммитами и evidence index. Документационный
-  PR #18 и ограниченная проба #23 сохраняют свои отдельные роли.
-- Пушь законченные логические коммиты в рабочую ветку. Общая main/master и
-  чужие незакоммиченные изменения сохраняются до разрешённой интеграции.
-- Merge выполняется после разрешения владельца, требуемого независимого review
-  и успешных обязательных checks. Branch protection сохраняется. Reviewer marker
-  в TSV и self-review агента не являются GitHub APPROVED.
-- Ревьюеров автоматически не назначай. Условия конкретного разрешения владельца
-  должны быть явно зафиксированы.
+- One main integration branch and one main implementation PR in this
+  repository, with logical packages/commits and an evidence index. Documentation
+  PR #18 and limited trial #23 keep their separate roles.
+- Push finished logical commits to the working branch. The shared main/master and
+  others' uncommitted changes are preserved until permitted integration.
+- Merge is performed after the owner's permission, the required independent review
+  and successful mandatory checks. Branch protection is kept. A reviewer marker
+  in the TSV and an agent's self-review are not a GitHub APPROVED.
+- Do not assign reviewers automatically. The conditions of a specific owner permission
+  must be explicitly recorded.
 - [PR #20 intake](../RUSTY_KASPA_SYNC_RECONCILIATION.md#18-pr-20-intake--paused-implementation-branch-not-an-upstream-commit-set):
-  сверить commits/paths, дубликаты и зависимости, распределить core sync,
-  Qaspa crypto/security и services. До решения по scope PR #20 остаётся PAUSED.
-  Независимые corrections могут получить focused PR по этому routing.
-- Агентам назначай ограниченные пакеты и отдельные worktrees при параллельной
-  записи. Один ответственный собирает интеграцию; отдельный reviewer проверяет
-  фактический diff и evidence. Source-review агента помогает ревью, но не заменяет
-  требуемое независимое одобрение.
-- Модель и effort задавай явно каждому агенту. Качество подтверждается результатом
-  пакета и проверок; название модели не меняет acceptance gates.
+  check commits/paths, duplicates and dependencies, distribute core sync,
+  Qaspa crypto/security and services. Until the scope decision, PR #20 remains PAUSED.
+  Independent corrections may get a focused PR under this routing.
+- Assign agents bounded packages and separate worktrees for parallel
+  writing. One responsible person assembles the integration; a separate reviewer checks
+  the actual diff and evidence. An agent's source review helps review, but does not replace
+  the required independent approval.
+- Set model and effort explicitly for each agent. Quality is confirmed by the result of
+  the package and checks; a model name does not change acceptance gates.
 
-### Claude Code: рекомендуемая конфигурация
+### Claude Code: recommended configuration
 
-Рекомендация для этой задачи: **Claude Opus 5.5, effort `high`** — ведущий
-интегратор и reviewer сложных изменений; временно `xhigh` для consensus, database
-migration, PQ/opcode/output и разбора противоречивых fixtures. **Claude Sonnet 5.5,
-`high`** — ограниченные independent patches, tests и adapters; `medium` достаточно
-для механических docs/typing задач с проверкой результата. Это инженерная
-рекомендация, а не измеренный сравнительный benchmark на Qaspa.
+Recommendation for this task: **Claude Opus 5.5, effort `high`** — lead
+integrator and reviewer of complex changes; temporarily `xhigh` for consensus, database
+migration, PQ/opcode/output and analysis of contradictory fixtures. **Claude Sonnet 5.5,
+`high`** — bounded independent patches, tests and adapters; `medium` is enough
+for mechanical docs/typing tasks with a check of the result. This is an engineering
+recommendation, not a measured comparative benchmark on Qaspa.
 
 ~~~bash
 claude --model claude-opus-5-5 --effort high
 ~~~
 
-Для отдельного вспомогательного процесса:
+For a separate auxiliary process:
 
 ~~~bash
 claude --model claude-sonnet-5-5 --effort high
 ~~~
 
-Модель/effort задавать явно и в definitions подагентов: подагент другой модели
-может использовать собственный default effort. Проверять действующие настройки
-через `/effort status`; `max` не нужен как постоянный default. Для параллельной
-записи использовать отдельные worktrees; главный агент собирает и проверяет diff.
-Независимое agent review полезно, но не заменяет требуемый GitHub APPROVED.
+Set model/effort explicitly also in subagent definitions: a subagent of another model
+may use its own default effort. Check the active settings
+via `/effort status`; `max` is not needed as a permanent default. For parallel
+writing use separate worktrees; the main agent assembles and checks the diff.
+Independent agent review is useful, but does not replace the required GitHub APPROVED.
 
-Названия моделей и CLI options сверены 2026-12-05 по официальным
-[Claude Code model configuration](https://code.claude.com/docs/en/model-config) и
+Model names and CLI options were verified on 2026-12-05 against the official
+[Claude Code model configuration](https://code.claude.com/docs/en/model-config) and
 [Anthropic models overview](https://platform.claude.com/docs/en/models/overview).
-При другой доступности account/provider выбрать доступную сопоставимую модель
-явно и записать её; gates проекта остаются теми же.
+If availability differs for the account/provider, choose an available comparable model
+explicitly and record it; the project gates stay the same.
 
-## 9. Следующее обновление upstream
+## 9. Next upstream update
 
-1. Зафиксировать новые refs, полный delta и recovery исходной версии.
-2. Запустить [refresh tool](../../../scripts/upstream-sync/README.md) с новым набором refs.
-3. Повторно использовать source evidence по неизменившимся SHA; path evidence —
-   только при тех же delta statuses и base/upstream/Qaspa blobs.
-4. Рассмотреть новые/изменённые записи, появившиеся как REVIEW_REQUIRED.
-5. Пересмотреть применимость прежних решений, если появился новый consumer,
-   выбран ранее отложенный пакет или изменились protocol/activation условия.
-6. Обновить ledger/sidecars и execution map: один маршрут на каждый upstream SHA,
-   известные package/DEC IDs, entry trigger и acceptance.
-7. Проверить полноту и квалифицировать реальные
-   implementation-пакеты. Исторический source review не переносит старый runtime PASS.
+1. Record the new refs, the full delta and recovery of the source version.
+2. Run the [refresh tool](../../../scripts/upstream-sync/README.md) with the new set of refs.
+3. Reuse source evidence for unchanged SHAs; path evidence —
+   only with the same delta statuses and base/upstream/Qaspa blobs.
+4. Review the new/changed records that appear as REVIEW_REQUIRED.
+5. Revisit the applicability of previous decisions if a new consumer appeared,
+   a previously postponed package was selected or protocol/activation conditions changed.
+6. Update ledger/sidecars and execution map: one route for each upstream SHA,
+   known package/DEC IDs, entry trigger and acceptance.
+7. Check completeness and qualify real
+   implementation packages. A historical source review does not carry over an old runtime PASS.
 
-## 10. Что сообщать владельцу
+## 10. What to report to the owner
 
-Для каждого пакета: что изменилось и зачем; SHA/PR; что фактически проверено;
-какие Qaspa-инварианты сохранены; что осталось; какая зависимость разблокирована.
-Для необходимого решения владельца подготовь конкретные варианты и последствия.
-Оценки объёма и уверенности отмечай как оценки и уточняй после первых реальных patches.
+For each package: what changed and why; SHA/PR; what was actually verified;
+which Qaspa invariants are preserved; what remains; which dependency is unblocked.
+For a required owner decision, prepare concrete options and consequences.
+Mark size and confidence estimates as estimates and refine them after the first real patches.
 
-### Короткое сообщение для передачи задачи
+### Short message for handing over the task
 
-Поручение охватывает всю согласованную синхронизацию по
-[границе scope](./IMPLEMENTATION.md#граница-полного-поручения-на-синхронизацию),
-а очередь 0–5 задаёт только старт. Запустить ведущую сессию с указанными выше
-CLI model/effort; настройки помощников также включены в копируемый текст.
-Claude Code /goal принимает до 4,000 символов; этот текст укладывается в лимит
-([официальная документация](https://code.claude.com/docs/en/goal)).
+The assignment covers the whole agreed synchronization within the
+[scope boundary](./IMPLEMENTATION.md#boundary-of-the-full-synchronization-assignment),
+while queue 0–5 defines only the start. Start the lead session with the CLI
+model/effort given above; the helper settings are also included in the text to copy.
+Claude Code /goal accepts up to 4,000 characters; this text fits within the limit
+([official documentation](https://code.claude.com/docs/en/goal)).
 
 ~~~text
-/goal В репозитории qaspa-org/qaspa завершить ВСЮ согласованную синхронизацию с Rusty Kaspa по PR #18 в зафиксированном upstream-диапазоне: все 55 PORT/ADAPT rows и выбранные implement/retain routes. Результат — полный проверенный объём в одной основной integration-ветке/PR, с актуальным evidence. Очередь 0–5 — только старт, после неё продолжай остальные выбранные изменения.
+/goal In the qaspa-org/qaspa repository, complete the WHOLE agreed synchronization with Rusty Kaspa per PR #18 in the recorded upstream range: all 55 PORT/ADAPT rows and selected implement/retain routes. The result is the full verified scope in one main integration branch/PR, with current evidence. Queue 0–5 is only the start; after it continue the other selected changes.
 
-1. Начни с docs/plans/sync-inventory/START_HERE.md в PR #18. Прочитай границу полного поручения в IMPLEMENTATION.md, DECISIONS.md, VALIDATION.md, TEST_COMMANDS.md и implementation-map.tsv. Зафиксируй SHA документации, upstream pin и фактическую базу реализации.
+1. Start with docs/plans/sync-inventory/START_HERE.md in PR #18. Read the boundary of the full assignment in IMPLEMENTATION.md, DECISIONS.md, VALIDATION.md, TEST_COMMANDS.md and implementation-map.tsv. Record the documentation SHA, upstream pin and actual implementation base.
 
-2. В scope входят 11 PORT + 44 ADAPT: в map это 34 implement и 21 retain. Выполняй выбранные primary/secondary slices; подтверждай уже присутствующие эквиваленты в целевом integration tree. Не переноси mixed/merge-коммиты целиком и не дублируй constituents. Название WP не назначает все направления её карточки.
+2. The scope includes 11 PORT + 44 ADAPT: in the map these are 34 implement and 21 retain. Execute the selected primary/secondary slices; confirm already present equivalents in the target integration tree. Do not port mixed/merge commits whole and do not duplicate constituents. A WP name does not assign all directions of its card.
 
-3. Сохраняй 23 REJECT, 94 DEFER и conditional/exclude subroutes вне автоматического переноса. Выполненный trigger не расширяет поручение. Не увеличивай upstream-диапазон и не переводи незаконченные selected slices в DEFER/REJECT ради завершения цели. Полный MVP и самостоятельная реализация Qaspa-side/product направлений — отдельные задачи.
+3. Keep 23 REJECT, 94 DEFER and conditional/exclude subroutes out of automatic porting. A fired trigger does not extend the assignment. Do not widen the upstream range and do not move unfinished selected slices to DEFER/REJECT to finish the goal. The full MVP and independent implementation of Qaspa-side/product directions are separate tasks.
 
-4. Сверь текущий master, PR #23 и intake PR #20. Эквивалент только в чужой ветке ещё не является частью твоего результата. PR #23 используй с сохранением provenance и новой проверкой integration tree. PR #20 оставь Draft/PAUSED, не объединяй целиком; бери только относящиеся к selected slices части. Сохраняй Qaspa-функции, PQ-инварианты и текущие совместимые контракты.
+4. Check the current master, PR #23 and intake PR #20. An equivalent only in someone else's branch is not yet part of your result. Use PR #23 preserving provenance and with a new check of the integration tree. Leave PR #20 Draft/PAUSED, do not merge it whole; take only parts relevant to selected slices. Keep Qaspa functions, PQ invariants and current compatible contracts.
 
-5. Выбирай минимальное корректное решение на существующей архитектуре и тестовой инфраструктуре. Выбранные API/dependency изменения разрешены по их точным routes. Сопутствующую правку включай только при необходимости для selected slice, его контракта или обязательной проверки; укажи эту связь в том же PR. Без попутного рефакторинга, общих обновлений, новых универсальных frameworks/configuration и гипотетических consumers. Независимые улучшения запиши и продолжай назначенное.
+5. Choose the minimal correct solution on the existing architecture and test infrastructure. Selected API/dependency changes are allowed per their exact routes. Include an accompanying change only if needed for a selected slice, its contract or a mandatory check; state that link in the same PR. No incidental refactoring, general updates, new universal frameworks/configuration or hypothetical consumers. Record independent improvements and continue the assigned work.
 
-6. Для всех selected slices проверь межкомпонентные зависимости и предусмотренные регрессии. Обнови существующие implementation/evidence ссылки: upstream SHA/slice → implementation commit или retain proof → фактические проверки. Не ослабляй assertions/checks и не считай skipped/ignored выполненными тестами.
+6. For all selected slices check cross-component dependencies and the planned regressions. Update the existing implementation/evidence links: upstream SHA/slice → implementation commit or retain proof → actual checks. Do not weaken assertions/checks and do not count skipped/ignored as executed tests.
 
-7. Добейся успешных обязательных проверок окончательного integration SHA и фактического test-merge; для spin/MASM выполни Linux/Windows package verification. Дождись уже запущенного CI штатно, исправляй ошибки без бессмысленных перезапусков. При отсутствующем внешнем contract назови нужный вход и продолжай независимую работу; незаконченный slice не отмечай выполненным. Соблюдай лимиты, ручную остановку и правила review/merge.
+7. Achieve successful mandatory checks of the final integration SHA and the actual test-merge; for spin/MASM run Linux/Windows package verification. Wait normally for CI already running, fix errors without pointless reruns. If an external contract is missing, name the needed input and continue independent work; do not mark an unfinished slice done. Observe limits, manual stop and review/merge rules.
 
-Модели: ведущая сессия claude-opus-5-5, effort=high. При полезном делегировании ограниченных задач явно задавай claude-sonnet-5-5 и effort=high; для сложного ревью consensus/database/PQ — claude-opus-5-5 и effort=xhigh. Не полагайся на наследование настроек. Не создавай лишних агентов и параллельных реализаций одного результата.
+Models: lead session claude-opus-5-5, effort=high. When usefully delegating bounded tasks, explicitly set claude-sonnet-5-5 and effort=high; for complex consensus/database/PQ review — claude-opus-5-5 and effort=xhigh. Do not rely on inherited settings. Do not create extra agents or parallel implementations of one result.
 
-Готово, когда закрыты все выбранные routes всех 55 rows, подтверждены retain-эквиваленты, сохранены Qaspa-инварианты, обновлено evidence и успешны обязательные проверки конечной версии. Integration PR готов к приёмке; merge выполняется по выданному разрешению и правилам репозитория. Первые пять пакетов, один PASS или полный source review сами по себе не завершают эту цель.
+Done when all selected routes of all 55 rows are closed, retain equivalents confirmed, Qaspa invariants preserved, evidence updated and mandatory checks of the final version successful. The integration PR is ready for acceptance; merge is performed per the granted permission and repository rules. The first five packages, a single PASS or a full source review do not by themselves complete this goal.
 ~~~

@@ -1,33 +1,33 @@
-# CURRENT_BASELINE — проверенный source baseline 625f
+# CURRENT_BASELINE — verified source baseline 625f
 
-Сопоставлены полные Git objects. Canonical ledger обновлён до 397 = 172 upstream  + 225 Qaspa-side rows; предыдущие source decisions сохранены, новые SHA получили собственные disposition/evidence. Этот report фиксирует master 625f после PR #22/#24, не обещает автоматически следовать будущей ветке. Runtime qualification ведётся отдельно.
+Full Git objects were compared. The canonical ledger was updated to 397 = 172 upstream  + 225 Qaspa-side rows; previous source decisions are preserved, new SHAs received their own disposition/evidence. This report pins master 625f after PR #22/#24 and does not promise to follow a future branch automatically. Runtime qualification is tracked separately.
 
-## 1. Предыдущий и текущий source snapshots
+## 1. Previous and current source snapshots
 
-| Назначение | Точная ревизия |
+| Purpose | Exact revision |
 |---|---|
-| Предыдущий Qaspa snapshot, 200 Qaspa-side rows | `66aef64f3830a4b5bdc5431bdf27c54f59c43fca` |
-| Неизменный upstream snapshot, 172 upstream rows | `68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1` |
-| Общий предок | `3be6630fea6eccc87c906b632f3cd1ec2152907a` |
-| Проверенный текущий master после PR #22 и PR #24 | `625fba6976268fe26ec49806ab3f97ab8fdecd85` |
-| Tree текущего master | `600cf4d3a9adb2f02117d52c6f7a4109524f218a` |
-| Исторический PR #18 handoff source до refresh625f | `1fd161c01d70be2cef1743e03d4888be93dbd142` |
+| Previous Qaspa snapshot, 200 Qaspa-side rows | `66aef64f3830a4b5bdc5431bdf27c54f59c43fca` |
+| Unchanged upstream snapshot, 172 upstream rows | `68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1` |
+| Common ancestor | `3be6630fea6eccc87c906b632f3cd1ec2152907a` |
+| Verified current master after PR #22 and PR #24 | `625fba6976268fe26ec49806ab3f97ab8fdecd85` |
+| Tree of the current master | `600cf4d3a9adb2f02117d52c6f7a4109524f218a` |
+| Historical PR #18 handoff source before refresh625f | `1fd161c01d70be2cef1743e03d4888be93dbd142` |
 
-Исторические 369 = 172 upstream  + 197 Qaspa, затем 372 = 172 + 200 на 66aef64f.
-Этот refresh добавляет 25 Qaspa commits при прежних upstream decisions:
-**11 PORT / 44 ADAPT / 23 REJECT / 94 DEFER**. Полный текущий delta содержит
-669 upstream paths, 2495 Qaspa paths и 141 overlaps. Изменился один overlap blob
-(daemon test), его source evidence обновлён; все 8 one-sided bindings сохранены.
-Нулевой unreviewed count нового inventory относится к этим pins, не к будущим commits.
+Historically 369 = 172 upstream  + 197 Qaspa, then 372 = 172 + 200 at 66aef64f.
+This refresh adds 25 Qaspa commits with the previous upstream decisions unchanged:
+**11 PORT / 44 ADAPT / 23 REJECT / 94 DEFER**. The full current delta contains
+669 upstream paths, 2495 Qaspa paths and 141 overlaps. One overlap blob changed
+(daemon test), its source evidence was updated; all 8 one-sided bindings are preserved.
+The zero unreviewed count of the new inventory applies to these pins, not to future commits.
 
-## 2. Точный объём и сохранность production tree
+## 2. Exact size and preservation of the production tree
 
-Команды: `git rev-list --reverse --topo-order BASE..TIP`, `git diff --no-renames --numstat BASE TIP`, полный `git ls-tree -r -z` обоих endpoints. Ни Compare API, ни ограниченная выдача первых 300 файлов здесь не использованы.
+Commands: `git rev-list --reverse --topo-order BASE..TIP`, `git diff --no-renames --numstat BASE TIP`, a full `git ls-tree -r -z` of both endpoints. Neither the Compare API nor limited output of the first 300 files was used here.
 
-| Показатель | Значение |
+| Metric | Value |
 |---|---|
-| Новые unique commits, каждый SHA посчитан один раз | 25 |
-| Из них merge commits | 4 |
+| New unique commits, each SHA counted once | 25 |
+| Of them, merge commits | 4 |
 | First-parent master merges | PR #22 `32994f08`, PR #24 `625fba69` |
 | Endpoint paths | 24: 20 added, 4 modified, 0 deleted |
 | Endpoint additions / deletions / net | +5636 / -19 / +5617 |
@@ -35,66 +35,66 @@
 | Rust test source | 2 paths, +43 / -15 |
 | Production source / manifests / lockfiles / build / workflows | 0 changed paths |
 | Full-tree entries frozen → current | 3459 → 3479 |
-| Existing entries с одинаковыми mode/type/blob | 3455 |
+| Existing entries with identical mode/type/blob | 3455 |
 
-Утверждение о production основано на сравнении каждого tree entry. Единственные отличающиеся non-Markdown paths — `crypto/txscript/tests/mldsa_transactions_e2e.rs` и `testing/integration/src/daemon_integration_tests.rs`. Первый находится в Cargo integration-test directory; второй подключается в `testing/integration/src/lib.rs` под `#[cfg(test)]`. Все остальные существующие non-Markdown paths сохраняют mode/type/blob, новых non-Markdown paths нет. Это source-preservation proof; выполнение runtime E2E из него не следует.
+The claim about production is based on comparing every tree entry. The only differing non-Markdown paths are `crypto/txscript/tests/mldsa_transactions_e2e.rs` and `testing/integration/src/daemon_integration_tests.rs`. The first is in a Cargo integration-test directory; the second is included in `testing/integration/src/lib.rs` under `#[cfg(test)]`. All other existing non-Markdown paths keep their mode/type/blob, and there are no new non-Markdown paths. This is a source-preservation proof; it does not imply that a runtime E2E was executed.
 
-Сумма first-parent path inventories всех 25 commits содержит 25 разных путей: дополнительно встречается `services/README.md`. Он импортируется в `2a0cf5ee` из второго parent и уже присутствовал в frozen baseline; endpoint diff этого файла пуст. Суммирование merge diffstat повторно посчитало бы одни изменения.
+The sum of the first-parent path inventories of all 25 commits contains 25 distinct paths: `services/README.md` appears in addition. It is imported in `2a0cf5ee` from the second parent and was already present in the frozen baseline; the endpoint diff of this file is empty. Summing merge diffstats would count the same changes twice.
 
-## 3. Ancestry и merge provenance
+## 3. Ancestry and merge provenance
 
-`merge-base(66aef64f3830a4b5bdc5431bdf27c54f59c43fca, 625fba6976268fe26ec49806ab3f97ab8fdecd85) = 66aef64f3830a4b5bdc5431bdf27c54f59c43fca`. Все 25 новых SHA отсутствуют в истории pinned upstream; их учитываем как отдельный Qaspa intake.
+`merge-base(66aef64f3830a4b5bdc5431bdf27c54f59c43fca, 625fba6976268fe26ec49806ab3f97ab8fdecd85) = 66aef64f3830a4b5bdc5431bdf27c54f59c43fca`. All 25 new SHAs are absent from the history of the pinned upstream; we account for them as a separate Qaspa intake.
 
-| Merge | Parents в порядке Git | Проверенный результат |
+| Merge | Parents in Git order | Verified result |
 |---|---|
-| `2a0cf5ee` | `6184f024` + frozen `66aef64f` | Собственный combined delta в ML-DSA test. Возвращает строгий frozen fixture и исправляет newline/formatting. |
-| `32994f08` (PR #22) | `66aef64f` + `7c0d07bb` | Полный tree равен второму parent; combined diff пуст. |
-| `c6320d37` | product head `5cd269ba` + test head `7c0d07bb` | Собственный combined delta в 11 Markdown paths; импортирует уже учтённые два test changes. |
-| `625fba69` (PR #24) | `32994f08` + `c6320d37` | Полный tree равен второму parent; combined diff пуст. |
+| `2a0cf5ee` | `6184f024` + frozen `66aef64f` | Its own combined delta in the ML-DSA test. Restores the strict frozen fixture and fixes newline/formatting. |
+| `32994f08` (PR #22) | `66aef64f` + `7c0d07bb` | The full tree equals the second parent; combined diff is empty. |
+| `c6320d37` | product head `5cd269ba` + test head `7c0d07bb` | Its own combined delta in 11 Markdown paths; imports the two already counted test changes. |
+| `625fba69` (PR #24) | `32994f08` + `c6320d37` | The full tree equals the second parent; combined diff is empty. |
 
-PR #24 уже включает PR #22 через `c6320d37`; это не второй набор test fixes. Промежуточный `6184f024` действительно ослаблял fixture, но итоговый master не сохраняет это ослабление: endpoint test diff приведён отдельно и содержит только восстановление fee declaration и formatting.
+PR #24 already includes PR #22 via `c6320d37`; this is not a second set of test fixes. The intermediate `6184f024` did weaken the fixture, but the final master does not keep that weakening: the endpoint test diff is listed separately and contains only the restoration of the fee declaration and formatting.
 
-## 4. Что уже изменилось относительно старого execution map
+## 4. What has already changed relative to the old execution map
 
-### 4.1. Upstream 530402be: readiness barrier уже есть, весь patch не закрыт
+### 4.1. Upstream 530402be: the readiness barrier is already there, the whole patch is not closed
 
 Upstream: [`530402be4824a50d2f5914af96246df27f207121`](https://github.com/kaspanet/rusty-kaspa/commit/530402be4824a50d2f5914af96246df27f207121), `stabilize daemon utxo propagation notifications (#1003)`.
 Current intake: [`7c0d07bb301b9b95466b254790be9418b79414c7`](https://github.com/qaspa-org/qaspa/commit/7c0d07bb301b9b95466b254790be9418b79414c7), `test: await initial notification delivery`.
 
-В текущем `daemon_utxos_propagation_test` клиенты и подписки создаются до maturity mining. Для каждого клиента тест ждёт последний initial BlockAdded и ожидаемый VirtualDaaScoreChanged. Основной readiness barrier присутствует; повторно переносить его целиком не нужно.
+In the current `daemon_utxos_propagation_test`, clients and subscriptions are created before maturity mining. For each client the test waits for the last initial BlockAdded and the expected VirtualDaaScoreChanged. The main readiness barrier is present; porting it again as a whole is not needed.
 
-Но сравнение всех трёх upstream paths показывает оставшиеся различия:
+But a comparison of all three upstream paths shows the remaining differences:
 
-| Контракт | Upstream 530402be | Current master 625fba69 |
+| Contract | Upstream 530402be | Current master 625fba69 |
 |---|---|
-| Ожидание warmup notification | `wait_for_notification`, timeout на очередное событие | Inline loops, один общий 10-second timeout на оба streams каждого клиента |
-| Очистка перед каждым `mine_block` | BlockAdded + VirtualDaaScoreChanged | Только BlockAdded (`common/utils.rs`, строки 350–351) |
-| Очистка сразу после warmup barrier | Оба streams явно drained | Явной очистки обоих streams в этой точке нет |
-| UTXO subscription | После maturity mining | До maturity mining |
+| Waiting for the warmup notification | `wait_for_notification`, timeout per next event | Inline loops, one shared 10-second timeout for both streams of each client |
+| Draining before each `mine_block` | BlockAdded + VirtualDaaScoreChanged | BlockAdded only (`common/utils.rs`, lines 350–351) |
+| Draining right after the warmup barrier | Both streams explicitly drained | No explicit draining of both streams at this point |
+| UTXO subscription | After maturity mining | Before maturity mining |
 
-В текущем тесте UTXO и DAA streams очищаются позднее, после `EXTRA_BLOCKS` (строки 307–309). Поэтому неверно утверждать, что очистки нет вообще. Отдельный reusable helper сам по себе не обязателен: важно согласовать поведение timeout, freshness и subscription timing. Этот intake не доказывает новый runtime failure.
+In the current test the UTXO and DAA streams are drained later, after `EXTRA_BLOCKS` (lines 307–309). So it is wrong to say there is no draining at all. A separate reusable helper is not in itself required: what matters is to align the behaviour of timeout, freshness and subscription timing. This intake does not prove a new runtime failure.
 
-**Действие: сохранить partial equivalent и квалифицировать остаток.** Сохранить уже перенесённый readiness barrier; остаток upstream patch оценивать отдельно. Gate: явный выбранный контракт свежести/timeout/subscription, затем повторяемый existing daemon UTXO notification test на фактическом integration tree. Whole canonical PORT не помечать DONE только по совпадению цели/subject. Canonical ledger и execution map теперь учитывают partial equivalence; историческая ссылка на PR #20 не означает, что весь patch присутствует в master.
+**Action: keep the partial equivalent and qualify the remainder.** Keep the already ported readiness barrier; assess the remainder of the upstream patch separately. Gate: an explicitly chosen freshness/timeout/subscription contract, then a repeatable run of the existing daemon UTXO notification test on the actual integration tree. Do not mark the whole canonical PORT as DONE based only on a matching goal/subject. The canonical ledger and execution map now account for partial equivalence; a historical reference to PR #20 does not mean the whole patch is present in master.
 
-Сравнены пути всех 11 canonical PORT commits. Только 530402be пересекается с новым endpoint delta. Для остальных десяти этот intake не даёт нового evidence of implementation; он не отменяет уже известную функциональность frozen baseline. Полный 11-row intersection сохранён в proof.
+The paths of all 11 canonical PORT commits were compared. Only 530402be intersects the new endpoint delta. For the other ten this intake provides no new evidence of implementation; it does not cancel the already known functionality of the frozen baseline. The full 11-row intersection is preserved in the proof.
 
-### 4.2. ML-DSA fixture: compile/format repair уже присутствует
+### 4.2. ML-DSA fixture: the compile/format repair is already present
 
-Итоговый fixture blob: `e5d20183df6406bd045dc04975f2879e56430bb9`. Он совпадает с тем же path в PR #18 source `1fd161c01d70be2cef1743e03d4888be93dbd142` и PR #23 source `5042da0801103d57ec78c2809a6f781d53f27ace`.
+Final fixture blob: `e5d20183df6406bd045dc04975f2879e56430bb9`. It matches the same path in the PR #18 source `1fd161c01d70be2cef1743e03d4888be93dbd142` and the PR #23 source `5042da0801103d57ec78c2809a6f781d53f27ace`.
 
-На frozen baseline literal `\n` оставлял существующий `let fee = 100_000u64;` внутри комментария. `2a0cf5ee` заменяет его настоящим newline и выполняет два rustfmt wraps. Сравнение endpoints подтверждает сохранение devnet setup, connectivity assertion, проверки mempool propagation и seed/peer recipient UTXO assertions. Промежуточный revert `6184f024` не надо воспроизводить.
+On the frozen baseline a literal `\n` left the existing `let fee = 100_000u64;` inside a comment. `2a0cf5ee` replaces it with a real newline and performs two rustfmt wraps. Comparing the endpoints confirms that the devnet setup, the connectivity assertion, the mempool propagation check and the seed/peer recipient UTXO assertions are preserved. The intermediate revert `6184f024` does not need to be reproduced.
 
-**Действие: сохранить исправленный fixture, повторный patch не нужен.** Это уже присутствующее исправление компиляции и форматирования. `test_mldsa_transaction_creation_and_mining` остаётся `#[ignore]` (строки 388–390); ни source equality, ни этот intake не доказывают, что ignored multi-node E2E был выполнен.
+**Action: keep the fixed fixture, no repeat patch is needed.** This is an already present compilation and formatting fix. `test_mldsa_transaction_creation_and_mining` remains `#[ignore]` (lines 388–390); neither source equality nor this intake proves that the ignored multi-node E2E was executed.
 
-### 4.3. Product documentation: учитывать итоговые contracts
+### 4.3. Product documentation: take the final contracts into account
 
-20 новых product Markdown files и два изменённых README/strategy documents становятся частью текущего исходного состояния. Их содержание описывает план и acceptance contracts; количество добавленных строк не является объёмом уже реализованного runtime. Для execution guide использовать итоговые documents на `625fba69`, а не промежуточные редакции отдельных commits. Итоговые product scope, protocol, wallet/mining/services и compatibility contracts сопоставлены с handoff профильными source reviews. Для крупных промежуточных docs bundles ledger указывает bounded document-family/provenance coverage; полный line review всех 5593 добавленных Markdown lines и независимая криптографическая квалификация не заявлены.
+20 new product Markdown files and two modified README/strategy documents become part of the current source state. Their content describes the plan and acceptance contracts; the number of added lines is not the amount of runtime already implemented. For the execution guide, use the final documents at `625fba69`, not intermediate revisions of individual commits. The final product scope, protocol, wallet/mining/services and compatibility contracts were cross-checked against the handoff by specialised source reviews. For large intermediate docs bundles the ledger states bounded document-family/provenance coverage; a full line review of all 5593 added Markdown lines and an independent cryptographic qualification are not claimed.
 
-## 5. Все 25 новых commits
+## 5. All 25 new commits
 
-Полные parents, canonical decision, source method, detailed disposition и evidence
-находятся в [commit ledger](./commit-review-ledger.tsv). Это навигация по новому
-delta; промежуточные редакции product plan не переносятся повторно.
+Full parents, canonical decision, source method, detailed disposition and evidence
+are in the [commit ledger](./commit-review-ledger.tsv). This is navigation over the new
+delta; intermediate revisions of the product plan are not ported again.
 
 | SHA | Subject | First-parent paths |
 |---|---|---:|
@@ -124,9 +124,9 @@ delta; промежуточные редакции product plan не перен�
 | [`c6320d378ba8a82c0c626369830cd526d78ce99d`](https://github.com/qaspa-org/qaspa/commit/c6320d378ba8a82c0c626369830cd526d78ce99d) | docs(product): integrate reviewed plan corrections | 13 |
 | [`625fba6976268fe26ec49806ab3f97ab8fdecd85`](https://github.com/qaspa-org/qaspa/commit/625fba6976268fe26ec49806ab3f97ab8fdecd85) | Merge pull request #24: reviewed staged PQ delivery plan | 22 |
 
-## 6. Все 24 endpoint paths
+## 6. All 24 endpoint paths
 
-Числа получены с `--no-renames`; `A`/`M` — endpoint status. Canonical qaspa-changed-paths.tsv связывает common base 3be → current 625f. Таблица здесь показывает отдельный endpoint delta 66aef64f → 625fba69; его старые/новые blob IDs и numstat воспроизводятся Git-командами §8.
+The numbers were obtained with `--no-renames`; `A`/`M` is the endpoint status. The canonical qaspa-changed-paths.tsv links common base 3be → current 625f. The table here shows the separate endpoint delta 66aef64f → 625fba69; its old/new blob IDs and numstat are reproduced by the Git commands of §8.
 
 | Status | Path | + | − |
 |---|---|---:|---:|
@@ -155,29 +155,29 @@ delta; промежуточные редакции product plan не перен�
 | A | `docs/product/phases/PHASE_4_PRIVATE_RECEIVE.md` | 288 | 0 |
 | M | `testing/integration/src/daemon_integration_tests.rs` | 37 | 8 |
 
-## 7. Применение к handoff
+## 7. Applying this to the handoff
 
-1. Использовать canonical 397-row ledger и [START_HERE](./START_HERE.md), связанные
-   с принятым [product plan](../../product/README.md). Старые неизменившиеся SHA не переаудировать.
-2. Проверять actual Git parents/tree: connector metadata ранее показывала base 66
-   для уже созданного PR merge с 625f. Документационный HEAD не является runtime pin.
-3. ML-DSA newline/format repair уже присутствует; промежуточный revert не переносить.
-   Для 530402be сохранить readiness и закрыть остаток freshness/timeout/subscription contract.
-4. Source preservation не означает выполнение ignored ML-DSA E2E, ASIC/services
-   qualification или production readiness. Exact-source CI ведётся отдельно.
-5. Исторический PR18 source 1fd проверял 372-row inputs. Для нового 397-row snapshot
-   требуется самостоятельная exact-head CI/artifact qualification; её source SHA,
-   результаты и digest фиксируются в [PR #18](https://github.com/qaspa-org/qaspa/pull/18).
-   Исторический результат 1fd не заменяет проверку нового snapshot.
-6. [PR #23](https://github.com/qaspa-org/qaspa/pull/23) обновлён normal merge
+1. Use the canonical 397-row ledger and [START_HERE](./START_HERE.md), linked
+   to the accepted [product plan](../../product/README.md). Do not re-audit old unchanged SHAs.
+2. Check the actual Git parents/tree: connector metadata earlier showed base 66
+   for an already created PR merge with 625f. The documentation HEAD is not a runtime pin.
+3. The ML-DSA newline/format repair is already present; do not port the intermediate revert.
+   For 530402be, keep the readiness and close the remaining freshness/timeout/subscription contract.
+4. Source preservation does not mean that the ignored ML-DSA E2E, ASIC/services
+   qualification or production readiness were achieved. Exact-source CI is tracked separately.
+5. The historical PR18 source 1fd checked 372-row inputs. The new 397-row snapshot
+   requires its own exact-head CI/artifact qualification; its source SHA,
+   results and digest are recorded in [PR #18](https://github.com/qaspa-org/qaspa/pull/18).
+   The historical 1fd result does not replace checking the new snapshot.
+6. [PR #23](https://github.com/qaspa-org/qaspa/pull/23) was updated by a normal merge
    5042da08  + 625fba69 → 153e6d920c9480cd6922cb526f1b5f68627626e1;
-   tree c9e8dc66e434e9d34e9a65218c1e55d55c29a801. Против текущего master
-   diff содержит только Cargo.toml/Cargo.lock/focused workflow (+102/−2).
-   Production и tests byte-identical master; новая квалификация использует свои 4 CI runs.
+   tree c9e8dc66e434e9d34e9a65218c1e55d55c29a801. Against the current master
+   the diff contains only Cargo.toml/Cargo.lock/focused workflow (+102/−2).
+   Production and tests are byte-identical to master; the new qualification uses its own 4 CI runs.
 
-## 8. Воспроизведение source evidence
+## 8. Reproducing the source evidence
 
-Использовать полную историю Git и эти exact refs (old = 66aef64f..., current = 625fba69...):
+Use the full Git history and these exact refs (old = 66aef64f..., current = 625fba69...):
 
 ~~~bash
 git merge-base 66aef64f3830a4b5bdc5431bdf27c54f59c43fca 625fba6976268fe26ec49806ab3f97ab8fdecd85
@@ -187,11 +187,11 @@ git ls-tree -r 66aef64f3830a4b5bdc5431bdf27c54f59c43fca
 git ls-tree -r 625fba6976268fe26ec49806ab3f97ab8fdecd85
 ~~~
 
-Сравнение всех entries выполнено по path+mode/type/blob без ограничения Compare
-на первые файлы. Parents и полные merge trees проверены; source method/coverage
-для каждого нового commit записан в ledger. Inventory command из START_HERE
-воспроизводит membership/path/overlap. Этот report описывает source inspection,
-а выполненные runtime tests имеют отдельные source/CI links.
+All entries were compared by path+mode/type/blob without the Compare limit
+to the first files. Parents and full merge trees were checked; the source method/coverage
+for each new commit is recorded in the ledger. The inventory command from START_HERE
+reproduces membership/path/overlap. This report describes source inspection,
+and the runtime tests that were executed have separate source/CI links.
 
 ### Source references
 

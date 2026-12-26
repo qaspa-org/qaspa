@@ -11,6 +11,8 @@ export default defineConfig({
     search: { provider: "local" },
     nav: [
       { text: "Guide", link: "/guide/overview" },
+      { text: "Run a node", link: "/reference/generated/docs/guides/run-a-node" },
+      { text: "Mine", link: "/reference/generated/docs/guides/mine" },
       { text: "Operators", link: "/reference/generated/operator/runbook" },
       { text: "Protocol", link: "/reference/generated/docs/protocol/pq_payment_v1" },
       { text: "Status", link: "/reference/generated/docs/product/status" },
@@ -21,6 +23,11 @@ export default defineConfig({
         { text: "Overview", link: "/guide/overview" },
         { text: "Network and launch", link: "/guide/network" },
         { text: "Source and development", link: "/guide/development" }
+      ] },
+      { text: "Join the Testnet", items: [
+        { text: "Run a node", link: "/reference/generated/docs/guides/run-a-node" },
+        { text: "Create a wallet", link: "/reference/generated/docs/guides/create-a-wallet" },
+        { text: "Mine", link: "/reference/generated/docs/guides/mine" }
       ] },
       { text: "Operator guides", items: [
         { text: "Node operator runbook", link: "/reference/generated/operator/runbook" },

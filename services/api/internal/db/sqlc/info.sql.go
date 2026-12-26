@@ -19,7 +19,7 @@ SELECT COUNT(*)::bigint AS count FROM blocks
 // =============================================================================
 // INFO QUERIES
 // =============================================================================
-// Общее количество блоков
+// Total number of blocks
 func (q *Queries) GetBlockCount(ctx context.Context) (int64, error) {
 	row := q.db.QueryRow(ctx, getBlockCount)
 	var count int64
@@ -32,7 +32,7 @@ SELECT COALESCE(SUM(amount), 0)::bigint AS circulating_sompi
 FROM utxos
 `
 
-// Циркулирующий supply (сумма всех UTXO)
+// Circulating supply (sum of all UTXOs)
 func (q *Queries) GetCirculatingSompi(ctx context.Context) (int64, error) {
 	row := q.db.QueryRow(ctx, getCirculatingSompi)
 	var circulating_sompi int64
@@ -57,7 +57,7 @@ type GetLatestChainBlockRow struct {
 	Difficulty pgtype.Float8 `json:"difficulty"`
 }
 
-// Последний блок в цепи (для BlockDAGInfo)
+// Latest block of the chain (for BlockDAGInfo)
 func (q *Queries) GetLatestChainBlock(ctx context.Context) (*GetLatestChainBlockRow, error) {
 	row := q.db.QueryRow(ctx, getLatestChainBlock)
 	var i GetLatestChainBlockRow
@@ -73,7 +73,7 @@ ORDER BY daa_score DESC, hash DESC
 LIMIT 1
 `
 
-// Точка pruning из последнего блока
+// Pruning point from the latest block
 func (q *Queries) GetLatestPruningPoint(ctx context.Context) (pgtype.Text, error) {
 	row := q.db.QueryRow(ctx, getLatestPruningPoint)
 	var pruning_point pgtype.Text
@@ -85,7 +85,7 @@ const getMaxDAAScore = `-- name: GetMaxDAAScore :one
 SELECT COALESCE(MAX(daa_score), 0)::bigint AS max_daa_score FROM blocks
 `
 
-// Максимальный DAA score (для NetworkInfo)
+// Maximum DAA score (for NetworkInfo)
 func (q *Queries) GetMaxDAAScore(ctx context.Context) (int64, error) {
 	row := q.db.QueryRow(ctx, getMaxDAAScore)
 	var max_daa_score int64

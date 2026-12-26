@@ -24,8 +24,8 @@ class ImplementationMapTests(unittest.TestCase):
         for index, decision in enumerate(("PORT", "ADAPT", "REJECT", "DEFER"), 1):
             source = {
                 "side": "UPSTREAM", "sha": f"{index:040x}", "decision": decision,
-                "review_status": "REVIEWED_SOURCE_PATCH", "disposition": f"{decision}: выбранный scope ",
-                "tests_evidence": f"source {index}: exact evidence\nбез runtime PASS",
+                "review_status": "REVIEWED_SOURCE_PATCH", "disposition": f"{decision}: selected scope → ",
+                "tests_evidence": f"source {index}: exact evidence\nno runtime PASS → ",
             }
             self.ledger.append(source)
             self.rows.append({
@@ -74,7 +74,7 @@ class ImplementationMapTests(unittest.TestCase):
 
     def test_changed_evidence_or_disposition_invalidates_map(self):
         for field in ("tests_evidence", "disposition"):
-            for suffix in (" ", "\n", " изменено"):
+            for suffix in (" ", "\n", " → changed"):
                 with self.subTest(field=field, suffix=repr(suffix)):
                     changed = copy.deepcopy(self.ledger)
                     changed[0][field] += suffix

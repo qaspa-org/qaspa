@@ -3,13 +3,13 @@
 -- =============================================================================
 
 -- name: GetBlockDAAScore :one
--- Получение DAA score блока по хэшу
+-- Get the DAA score of a block by hash
 SELECT daa_score
 FROM blocks
 WHERE hash = $1;
 
 -- name: GetBlockViewTags :many
--- Получение view tags для блока
+-- Get the view tags of a block
 SELECT
     transaction_id,
     output_index,
@@ -26,7 +26,7 @@ WHERE is_accepted = TRUE AND block_hash = $1
 ORDER BY transaction_id, output_index;
 
 -- name: ScanByViewTag :many
--- Сканирование stealth outputs по view tag
+-- Scan stealth outputs by view tag
 SELECT
     transaction_id,
     output_index,
@@ -67,7 +67,7 @@ ORDER BY block_daa_score ASC, transaction_id, output_index
 LIMIT $6;
 
 -- name: GetStealthStats :one
--- Агрегированная статистика stealth outputs
+-- Aggregated statistics of stealth outputs
 SELECT
     COUNT(*)::bigint AS total_outputs,
     COUNT(*) FILTER (WHERE NOT is_spent)::bigint AS total_unspent,
@@ -80,7 +80,7 @@ FROM stealth_outputs WHERE is_accepted = TRUE;
 -- =============================================================================
 
 -- name: ListStealthOutputsAll :many
--- Список всех stealth outputs (без фильтров)
+-- List of all stealth outputs (no filters)
 SELECT
     transaction_id,
     output_index,
@@ -100,7 +100,7 @@ ORDER BY block_daa_score DESC, transaction_id, output_index
 LIMIT $1;
 
 -- name: ListStealthOutputsAllWithCursor :many
--- Список всех stealth outputs с курсором
+-- List of all stealth outputs with a cursor
 SELECT
     transaction_id,
     output_index,
@@ -121,7 +121,7 @@ ORDER BY block_daa_score DESC, transaction_id, output_index
 LIMIT $4;
 
 -- name: ListStealthOutputsUnspent :many
--- Список непотраченных stealth outputs
+-- List of unspent stealth outputs
 SELECT
     transaction_id,
     output_index,
@@ -141,7 +141,7 @@ ORDER BY block_daa_score DESC, transaction_id, output_index
 LIMIT $1;
 
 -- name: ListStealthOutputsUnspentWithCursor :many
--- Список непотраченных stealth outputs с курсором
+-- List of unspent stealth outputs with a cursor
 SELECT
     transaction_id,
     output_index,
@@ -162,7 +162,7 @@ ORDER BY block_daa_score DESC, transaction_id, output_index
 LIMIT $4;
 
 -- name: ListStealthOutputsByAnchor :many
--- Список stealth outputs по anchor hint
+-- List of stealth outputs by anchor hint
 SELECT
     transaction_id,
     output_index,
@@ -182,7 +182,7 @@ ORDER BY block_daa_score DESC, transaction_id, output_index
 LIMIT $2;
 
 -- name: ListStealthOutputsByAnchorWithCursor :many
--- Список stealth outputs по anchor hint с курсором
+-- List of stealth outputs by anchor hint with a cursor
 SELECT
     transaction_id,
     output_index,
@@ -203,7 +203,7 @@ ORDER BY block_daa_score DESC, transaction_id, output_index
 LIMIT $5;
 
 -- name: ListStealthOutputsUnspentByAnchor :many
--- Список непотраченных stealth outputs по anchor hint
+-- List of unspent stealth outputs by anchor hint
 SELECT
     transaction_id,
     output_index,
@@ -223,7 +223,7 @@ ORDER BY block_daa_score DESC, transaction_id, output_index
 LIMIT $2;
 
 -- name: ListStealthOutputsUnspentByAnchorWithCursor :many
--- Список непотраченных stealth outputs по anchor hint с курсором
+-- List of unspent stealth outputs by anchor hint with a cursor
 SELECT
     transaction_id,
     output_index,

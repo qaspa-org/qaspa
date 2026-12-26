@@ -13,148 +13,148 @@ import (
 type Querier interface {
 	// Number of transactions for the address (one row per transaction in GetAddressTransactions)
 	CountAddressTransactions(ctx context.Context, address string) (int32, error)
-	// Количество UTXO для адреса
+	// Number of UTXOs of an address
 	CountAddressUTXOs(ctx context.Context, address string) (int32, error)
 	// =============================================================================
 	// SEARCH QUERIES
 	// =============================================================================
-	// Проверяет существование блока по хешу (быстрый EXISTS запрос)
+	// Checks whether a block exists by hash (fast EXISTS query)
 	ExistsByBlockHash(ctx context.Context, hash string) (bool, error)
-	// Проверяет существование транзакции по ID
+	// Checks whether a transaction exists by ID
 	ExistsByTransactionID(ctx context.Context, transactionID string) (bool, error)
-	// Общее количество принятых транзакций
+	// Total number of accepted transactions
 	GetAcceptedTransactionCount(ctx context.Context) (int64, error)
-	// История активных адресов по дням
+	// Active address history by day
 	GetActiveAddressesHistory(ctx context.Context, arg GetActiveAddressesHistoryParams) ([]*GetActiveAddressesHistoryRow, error)
-	// Количество уникальных адресов за период
+	// Number of unique addresses in a period
 	GetActiveAddressesInRange(ctx context.Context, arg GetActiveAddressesInRangeParams) (int32, error)
 	// =============================================================================
 	// ADDRESSES QUERIES
 	// =============================================================================
-	// Баланс одного адреса
+	// Balance of one address
 	GetAddressBalance(ctx context.Context, address string) (int64, error)
-	// Балансы нескольких адресов (batch query)
+	// Balances of several addresses (batch query)
 	GetAddressBalances(ctx context.Context, addresses []string) ([]*GetAddressBalancesRow, error)
-	// Распределение адресов по тирам баланса
-	// Тиры: 0 = < 1 KAS, 1 = 1-100 KAS, 2 = 100-10000 KAS, 3 = > 10000 KAS
+	// Distribution of addresses by balance tier
+	// Tiers: 0 = < 1 KAS, 1 = 1-100 KAS, 2 = 100-10000 KAS, 3 = > 10000 KAS
 	GetAddressDistribution(ctx context.Context, arg GetAddressDistributionParams) ([]*GetAddressDistributionRow, error)
-	// Количество уникальных транзакций для адреса
+	// Number of unique transactions of an address
 	GetAddressTransactionCount(ctx context.Context, address string) (int32, error)
 	// One row per transaction: what the address received and spent in it. address_tx holds up to two rows per
 	// transaction (spent and received), so pages and totals count transactions, with a stable tiebreak.
 	GetAddressTransactions(ctx context.Context, arg GetAddressTransactionsParams) ([]*GetAddressTransactionsRow, error)
-	// UTXO адреса с пагинацией
+	// UTXOs of an address, paginated
 	// script bytes and version are the actual output script (tx_outputs keeps the version)
 	GetAddressUTXOs(ctx context.Context, arg GetAddressUTXOsParams) ([]*GetAddressUTXOsRow, error)
 	// =============================================================================
 	// BLOCKS QUERIES
 	// =============================================================================
-	// Получение полного блока по хэшу
+	// Get a full block by hash
 	GetBlockByHash(ctx context.Context, hash string) (*GetBlockByHashRow, error)
 	// =============================================================================
 	// INFO QUERIES
 	// =============================================================================
-	// Общее количество блоков
+	// Total number of blocks
 	GetBlockCount(ctx context.Context) (int64, error)
-	// Количество блоков за период
+	// Number of blocks in a period
 	GetBlockCountInRange(ctx context.Context, arg GetBlockCountInRangeParams) (int64, error)
 	// =============================================================================
 	// STEALTH QUERIES
 	// =============================================================================
-	// Получение DAA score блока по хэшу
+	// Get the DAA score of a block by hash
 	GetBlockDAAScore(ctx context.Context, hash string) (int64, error)
-	// Получение родительских хэшей блока
+	// Get the parent hashes of a block
 	GetBlockParentHashes(ctx context.Context, blockHash string) ([]string, error)
-	// Получение ID транзакций блока
+	// Get the transaction IDs of a block
 	GetBlockTransactionIDs(ctx context.Context, blockHash string) ([]string, error)
-	// Получение view tags для блока
+	// Get the view tags of a block
 	GetBlockViewTags(ctx context.Context, blockHash string) ([]*GetBlockViewTagsRow, error)
-	// Batch получение ID транзакций для нескольких блоков (избежание N+1)
+	// Batch get of transaction IDs for several blocks (avoids N+1)
 	GetBlocksTransactionIDs(ctx context.Context, blockHashes []string) ([]*GetBlocksTransactionIDsRow, error)
-	// Циркулирующий supply (сумма всех UTXO)
+	// Circulating supply (sum of all UTXOs)
 	GetCirculatingSompi(ctx context.Context) (int64, error)
-	// Получение DAA score блока по хэшу (для ListAfterHash)
+	// Get the DAA score of a block by hash (for ListAfterHash)
 	GetDAAScoreByHash(ctx context.Context, hash string) (int64, error)
-	// Последний блок в цепи (для BlockDAGInfo)
+	// Latest block of the chain (for BlockDAGInfo)
 	GetLatestChainBlock(ctx context.Context) (*GetLatestChainBlockRow, error)
-	// Точка pruning из последнего блока
+	// Pruning point from the latest block
 	GetLatestPruningPoint(ctx context.Context) (pgtype.Text, error)
-	// Максимальный DAA score (для NetworkInfo)
+	// Maximum DAA score (for NetworkInfo)
 	GetMaxDAAScore(ctx context.Context) (int64, error)
-	// Агрегированная статистика stealth outputs
+	// Aggregated statistics of stealth outputs
 	GetStealthStats(ctx context.Context) (*GetStealthStatsRow, error)
-	// История TPS по дням
+	// TPS history by day
 	GetTPSHistory(ctx context.Context, arg GetTPSHistoryParams) ([]*GetTPSHistoryRow, error)
-	// Топ адресов по балансу
+	// Top addresses by balance
 	GetTopAddresses(ctx context.Context, limit int32) ([]*GetTopAddressesRow, error)
-	// Получение block hashes для транзакции
+	// Get the block hashes of a transaction
 	GetTransactionBlockHashes(ctx context.Context, transactionID string) ([]string, error)
 	// =============================================================================
 	// TRANSACTIONS QUERIES
 	// =============================================================================
-	// Получение транзакции по ID
+	// Get a transaction by ID
 	GetTransactionByID(ctx context.Context, transactionID string) (*GetTransactionByIDRow, error)
 	// =============================================================================
 	// STATS QUERIES
 	// =============================================================================
-	// Константа для исключения coinbase
+	// Constant for excluding coinbase
 	// coinbaseSubnetworkID = "0100000000000000000000000000000000000000"
-	// Количество транзакций за период (исключая coinbase)
+	// Number of transactions in a period (excluding coinbase)
 	GetTransactionCountInRange(ctx context.Context, arg GetTransactionCountInRangeParams) (int64, error)
-	// Количество regular и coinbase транзакций
+	// Number of regular and coinbase transactions
 	GetTransactionCounts(ctx context.Context) (*GetTransactionCountsRow, error)
-	// Количество транзакций за конкретную дату
+	// Number of transactions on a given date
 	GetTransactionCountsByDate(ctx context.Context, date pgtype.Date) (*GetTransactionCountsByDateRow, error)
-	// Количество транзакций по дням за последние N дней
+	// Number of transactions by day for the last N days
 	GetTransactionCountsByDays(ctx context.Context, days int32) ([]*GetTransactionCountsByDaysRow, error)
-	// Получение inputs для транзакции
+	// Get the inputs of a transaction
 	GetTransactionInputs(ctx context.Context, transactionID string) ([]*GetTransactionInputsRow, error)
-	// Получение outputs для транзакции с stealth data
+	// Get the outputs of a transaction with stealth data
 	GetTransactionOutputs(ctx context.Context, transactionID string) ([]*GetTransactionOutputsRow, error)
-	// Batch получение block hashes для нескольких транзакций
+	// Batch get of block hashes for several transactions
 	GetTransactionsBlockHashes(ctx context.Context, txIds []string) ([]*TransactionBlock, error)
-	// Batch получение транзакций по ID
+	// Batch get of transactions by ID
 	GetTransactionsByIDs(ctx context.Context, txIds []string) ([]*GetTransactionsByIDsRow, error)
-	// Batch получение inputs для нескольких транзакций
+	// Batch get of inputs for several transactions
 	GetTransactionsInputs(ctx context.Context, txIds []string) ([]*GetTransactionsInputsRow, error)
-	// Batch получение outputs для нескольких транзакций с stealth data
+	// Batch get of outputs for several transactions with stealth data
 	GetTransactionsOutputs(ctx context.Context, txIds []string) ([]*GetTransactionsOutputsRow, error)
-	// История объёма по дням
+	// Volume history by day
 	GetVolumeHistory(ctx context.Context, arg GetVolumeHistoryParams) ([]*GetVolumeHistoryRow, error)
-	// Общий объём транзакций за период
+	// Total transaction volume in a period
 	GetVolumeInRange(ctx context.Context, arg GetVolumeInRangeParams) (int64, error)
-	// Проверяет наличие транзакций у адреса
+	// Checks whether an address has transactions
 	HasAddressTransaction(ctx context.Context, address string) (bool, error)
-	// Проверяет наличие UTXO у адреса
+	// Checks whether an address has UTXOs
 	HasAddressUTXO(ctx context.Context, address string) (bool, error)
-	// Список блоков после указанного DAA score (для lowHash пагинации)
+	// List of blocks after a given DAA score (for lowHash pagination)
 	ListBlocksAfterDAAScore(ctx context.Context, arg ListBlocksAfterDAAScoreParams) ([]*ListBlocksAfterDAAScoreRow, error)
-	// Список блоков начиная с указанного blue score
+	// List of blocks starting from a given blue score
 	ListBlocksFromBlueScore(ctx context.Context, arg ListBlocksFromBlueScoreParams) ([]*ListBlocksFromBlueScoreRow, error)
-	// Список последних блоков с пагинацией
+	// List of the latest blocks, paginated
 	ListRecentBlocks(ctx context.Context, arg ListRecentBlocksParams) ([]*ListRecentBlocksRow, error)
 	// =============================================================================
 	// LIST OUTPUTS - Static queries for different filter combinations
 	// =============================================================================
-	// Список всех stealth outputs (без фильтров)
+	// List of all stealth outputs (no filters)
 	ListStealthOutputsAll(ctx context.Context, limit int32) ([]*ListStealthOutputsAllRow, error)
-	// Список всех stealth outputs с курсором
+	// List of all stealth outputs with a cursor
 	ListStealthOutputsAllWithCursor(ctx context.Context, arg ListStealthOutputsAllWithCursorParams) ([]*ListStealthOutputsAllWithCursorRow, error)
-	// Список stealth outputs по anchor hint
+	// List of stealth outputs by anchor hint
 	ListStealthOutputsByAnchor(ctx context.Context, arg ListStealthOutputsByAnchorParams) ([]*ListStealthOutputsByAnchorRow, error)
-	// Список stealth outputs по anchor hint с курсором
+	// List of stealth outputs by anchor hint with a cursor
 	ListStealthOutputsByAnchorWithCursor(ctx context.Context, arg ListStealthOutputsByAnchorWithCursorParams) ([]*ListStealthOutputsByAnchorWithCursorRow, error)
-	// Список непотраченных stealth outputs
+	// List of unspent stealth outputs
 	ListStealthOutputsUnspent(ctx context.Context, limit int32) ([]*ListStealthOutputsUnspentRow, error)
-	// Список непотраченных stealth outputs по anchor hint
+	// List of unspent stealth outputs by anchor hint
 	ListStealthOutputsUnspentByAnchor(ctx context.Context, arg ListStealthOutputsUnspentByAnchorParams) ([]*ListStealthOutputsUnspentByAnchorRow, error)
-	// Список непотраченных stealth outputs по anchor hint с курсором
+	// List of unspent stealth outputs by anchor hint with a cursor
 	ListStealthOutputsUnspentByAnchorWithCursor(ctx context.Context, arg ListStealthOutputsUnspentByAnchorWithCursorParams) ([]*ListStealthOutputsUnspentByAnchorWithCursorRow, error)
-	// Список непотраченных stealth outputs с курсором
+	// List of unspent stealth outputs with a cursor
 	ListStealthOutputsUnspentWithCursor(ctx context.Context, arg ListStealthOutputsUnspentWithCursorParams) ([]*ListStealthOutputsUnspentWithCursorRow, error)
-	// Получение amount и address для previous outpoint
+	// Get the amount and address of a previous outpoint
 	ResolvePreviousOutpoint(ctx context.Context, arg ResolvePreviousOutpointParams) (*ResolvePreviousOutpointRow, error)
-	// Сканирование stealth outputs по view tag
+	// Scan stealth outputs by view tag
 	ScanByViewTag(ctx context.Context, arg ScanByViewTagParams) ([]*ScanByViewTagRow, error)
 }
 

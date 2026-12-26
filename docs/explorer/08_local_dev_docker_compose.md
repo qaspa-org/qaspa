@@ -1,16 +1,16 @@
-# Этап 8: Local Development / Docker Compose
+# Stage 8: Local development / Docker Compose
 
 > **Note (17 December 2026).** The `db-filler` service below shows the original Python writer. Compose now runs the
 > Rust writer (`services/indexer/rust/docker/Dockerfile`, PR #108); see `services/docker-compose.yml` for the current
 > definition. The rest of this page is the original stage plan.
 
-## Цель
+## Goal
 
-Создать единый `docker-compose.yml` для локальной разработки всего стека Qaspa Explorer.
+Create one `docker-compose.yml` for local development of the whole Qaspa Explorer stack.
 
 ---
 
-## Архитектура
+## Architecture
 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
@@ -43,13 +43,13 @@
 
 ## Docker Compose
 
-### docker-compose.yml (в корне `repos/`)
+### docker-compose.yml (in the root of `repos/`)
 
-Важно: ниже — **шаблон**. Мы НЕ завязываемся на “магические” внешние образы и команды, которых может не быть.
-Для `qaspad` есть два варианта:
+Important: this is a **template**. We do NOT depend on external images and commands that may not exist.
+There are two options for `qaspad`:
 
-1) **Сборка из этого монорепо** (рекомендуется): использовать локальный Dockerfile из `qaspa/docker/` и нужные параметры запуска.
-2) **Внешний образ**: если у вас уже есть готовый image, подставьте его сами.
+1) **Build from this monorepo** (recommended): use a local Dockerfile from `qaspa/docker/` and the start options you need.
+2) **External image**: if you already have an image, put it in yourself.
 
 ```yaml
 version: '3.8'
@@ -81,19 +81,19 @@ services:
   # Qaspad Node (for local testing)
   # ============================================================
   qaspad:
-    # Вариант A (рекомендуется): собрать image локально из текущего монорепо `qaspa`
-    # Путь и Dockerfile нужно уточнить под ваш текущий docker пайплайн.
+    # Option A (recommended): build the image locally from the current `qaspa` monorepo
+    # Adjust the path and Dockerfile to your current docker pipeline.
     build:
       context: ..
       dockerfile: docker/Dockerfile.kaspad
-    # Вариант B: если вы используете внешний образ, замените build на image:
+    # Option B: if you use an external image, replace build with image:
     # image: <your-registry>/qaspad:<tag>
     container_name: qaspa-node
     command:
-      # Параметры запуска уточняем под реальный `qaspad` в вашем репо.
-      # Критично для эксплорера:
-      # - включить RPC (gRPC/wRPC по необходимости)
-      # - включить utxoindex (для некоторых API/сканов)
+      # Adjust the start options to the real `qaspad` in your repository.
+      # Critical for the explorer:
+      # - enable RPC (gRPC/wRPC as needed)
+      # - enable utxoindex (for some APIs/scans)
       - --utxoindex
       - --rpclisten=0.0.0.0:16110
     volumes:
@@ -102,9 +102,9 @@ services:
       - "16110:16110"  # gRPC
       - "16111:16111"  # P2P
       - "17110:17110"  # wRPC (Borsh)
-    # Healthcheck убран из шаблона: внутри образа может не быть grpcurl/nc.
-    # Готовый healthcheck добавим после того как зафиксируем образ `qaspad`
-    # и набор утилит в нём.
+    # The healthcheck is left out of the template: the image may not have grpcurl/nc.
+    # A ready healthcheck will be added once the `qaspad` image
+    # and the tools in it are fixed.
     networks:
       - qaspa-network
 
@@ -127,7 +127,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      # Для qaspad в шаблоне healthcheck не задан, поэтому используем service_started.
+      # The template sets no healthcheck for qaspad, so service_started is used.
       qaspad:
         condition: service_started
     restart: unless-stopped
@@ -194,8 +194,8 @@ services:
       context: ./explorer
       dockerfile: Dockerfile
       args:
-        # Важно: Vite/React Router подхватывает import.meta.env.* на этапе BUILD.
-        # Для локальной прод-сборки в compose задаём VITE_* как build args.
+        # Important: Vite/React Router reads import.meta.env.* at BUILD time.
+        # For a local production build in compose, set VITE_* as build args.
         VITE_API_BASE: http://rest-api:8080
         VITE_SOCKET_URL: http://socket-server:8081
     container_name: qaspa-explorer
@@ -233,7 +233,7 @@ networks:
 
 ---
 
-## Dockerfiles для каждого сервиса
+## Dockerfiles for each service
 
 ### qaspa-rest-api/Dockerfile
 
@@ -311,7 +311,7 @@ CMD ["python", "server.py"]
 ### qaspa-explorer-ng/Dockerfile
 
 ```dockerfile
-# Важно: upstream `kaspa-explorer-ng` — это React Router (не Next.js).
+# Important: upstream `kaspa-explorer-ng` is React Router (not Next.js).
 
 FROM node:20-alpine AS development-dependencies-env
 COPY . /app
@@ -344,7 +344,7 @@ CMD ["npm", "run", "start"]
 
 ---
 
-## Makefile для удобства
+## Makefile for convenience
 
 ### repos/Makefile
 
@@ -418,7 +418,7 @@ db-shell:
 	docker compose exec postgres psql -U qaspa -d qaspa
 
 db-migrate:
-	@echo "Миграции выполняем goose (будет добавлено в qaspa-rest-api на этапе реализации)."
+	@echo "Migrations run with goose (to be added to qaspa-rest-api at the implementation stage)."
 
 # Status
 status:
@@ -440,7 +440,7 @@ tools:
 
 ---
 
-## Скрипты
+## Scripts
 
 ### services/scripts/init-dev.sh
 
@@ -493,8 +493,8 @@ until docker compose exec -T postgres pg_isready -U qaspa; do
     sleep 2
 done
 
-# Миграции: на раннем этапе запускаем вручную (см. docs/explorer/02_data_model_and_queries.md).
-# Автоматизацию добавим после реализации `qaspa-rest-api` (goose в контейнере или отдельный migrate-job).
+# Migrations: run by hand at the early stage (see docs/explorer/02_data_model_and_queries.md).
+# Automation comes after `qaspa-rest-api` is implemented (goose in a container or a separate migrate job).
 
 # Wait for qaspad sync
 echo "Waiting for qaspad to sync..."
@@ -534,7 +534,7 @@ if [[ $REPLY =~ ^[Yy]$ ]]; then
     docker compose exec postgres psql -U qaspa -c "DROP DATABASE IF EXISTS qaspa;"
     docker compose exec postgres psql -U qaspa -c "CREATE DATABASE qaspa;"
     
-    # Миграции выполняем вручную (см. docs/explorer/02_data_model_and_queries.md).
+    # Migrations are run by hand (see docs/explorer/02_data_model_and_queries.md).
     
     # Restart db-filler
     docker compose start db-filler
@@ -547,19 +547,19 @@ fi
 
 ---
 
-## Локальная разработка без Docker
+## Local development without Docker
 
-Для разработки отдельных компонентов:
+To develop separate components:
 
 ### REST API
 
 ```bash
 cd api
 
-# Установить зависимости
+# Install dependencies
 go mod download
 
-# Запустить PostgreSQL локально или через Docker
+# Start PostgreSQL locally or with Docker
 docker run -d --name postgres \
     -e POSTGRES_USER=qaspa \
     -e POSTGRES_PASSWORD=qaspa \
@@ -567,15 +567,15 @@ docker run -d --name postgres \
     -p 5432:5432 \
     postgres:15-alpine
 
-# Настроить окружение
+# Set up the environment
 export DATABASE_URL="postgresql://qaspa:qaspa@localhost:5432/qaspa"
 export PORT=8080
 export LOG_LEVEL=debug
 
-# Запустить миграции
+# Run migrations
 goose -dir db/migrations postgres "$DATABASE_URL" up
 
-# Запустить API
+# Start the API
 go run ./cmd/api
 ```
 
@@ -584,14 +584,14 @@ go run ./cmd/api
 ```bash
 cd explorer
 
-# Установить зависимости
+# Install dependencies
 npm install
 
-# Настроить окружение
+# Set up the environment
 cp .env.example .env.local
 # Edit .env.local
 
-# Запустить dev server
+# Start the dev server
 npm run dev
 ```
 
@@ -600,18 +600,18 @@ npm run dev
 ```bash
 cd socket
 
-# Создать venv
+# Create a venv
 python -m venv venv
 source venv/bin/activate
 
-# Установить зависимости
+# Install dependencies
 pip install -r requirements.txt
 
-# Настроить окружение
+# Set up the environment
 export KASPAD_HOST=localhost:16110
 export PORT=8081
 
-# Запустить
+# Start
 python server.py
 ```
 
@@ -619,63 +619,63 @@ python server.py
 
 ## Troubleshooting
 
-### PostgreSQL не запускается
+### PostgreSQL does not start
 
 ```bash
-# Проверить логи
+# Check the logs
 docker compose logs postgres
 
-# Проверить занятость порта
+# Check whether the port is in use
 lsof -i :5432
 
-# Сбросить volume
+# Reset the volume
 docker compose down -v
 docker volume rm qaspa_postgres_data
 ```
 
-### qaspad не синхронизируется
+### qaspad does not sync
 
 ```bash
-# Проверить логи
+# Check the logs
 docker compose logs qaspad
 
-# Проверить подключение
+# Check the connection
 docker compose exec qaspad grpcurl -plaintext localhost:16110 list
 
-# Сбросить данные и пересинхронизироваться
+# Delete the data and sync again
 docker compose down
 docker volume rm qaspa_qaspad_data
 docker compose up -d qaspad
 ```
 
-### REST API не отвечает
+### The REST API does not answer
 
 ```bash
-# Проверить логи
+# Check the logs
 docker compose logs rest-api
 
-# Проверить подключение к БД
+# Check the database connection
 docker compose exec rest-api wget -q -O- http://localhost:8080/health
 
-# Перезапустить
+# Restart
 docker compose restart rest-api
 ```
 
-### Frontend ошибки CORS
+### Frontend CORS errors
 
-Проверить что `CORS_ALLOWED_ORIGINS` в `.env` включает origin фронтенда.
+Check that `CORS_ALLOWED_ORIGINS` in `.env` includes the frontend origin.
 
 ---
 
-## Checklist готовности этапа
+## Stage completion checklist
 
-- [ ] docker-compose.yml создан и работает
-- [ ] Все Dockerfile созданы
-- [ ] Makefile с командами создан
-- [ ] Init script создан и работает
-- [ ] Все сервисы запускаются
-- [ ] Health checks проходят
-- [ ] Frontend открывается и показывает данные
-- [ ] Realtime события приходят
-- [ ] Документация по troubleshooting написана
+- [ ] docker-compose.yml created and working
+- [ ] All Dockerfiles created
+- [ ] Makefile with commands created
+- [ ] Init script created and working
+- [ ] All services start
+- [ ] Health checks pass
+- [ ] The frontend opens and shows data
+- [ ] Realtime events arrive
+- [ ] Troubleshooting documentation written
 

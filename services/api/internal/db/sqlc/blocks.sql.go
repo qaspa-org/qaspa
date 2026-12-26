@@ -60,7 +60,7 @@ type GetBlockByHashRow struct {
 // =============================================================================
 // BLOCKS QUERIES
 // =============================================================================
-// Получение полного блока по хэшу
+// Get a full block by hash
 func (q *Queries) GetBlockByHash(ctx context.Context, hash string) (*GetBlockByHashRow, error) {
 	row := q.db.QueryRow(ctx, getBlockByHash, hash)
 	var i GetBlockByHashRow
@@ -94,7 +94,7 @@ WHERE block_hash = $1
 ORDER BY parent_level, parent_hash
 `
 
-// Получение родительских хэшей блока
+// Get the parent hashes of a block
 func (q *Queries) GetBlockParentHashes(ctx context.Context, blockHash string) ([]string, error) {
 	rows, err := q.db.Query(ctx, getBlockParentHashes, blockHash)
 	if err != nil {
@@ -122,7 +122,7 @@ WHERE block_hash = $1
 ORDER BY transaction_id
 `
 
-// Получение ID транзакций блока
+// Get the transaction IDs of a block
 func (q *Queries) GetBlockTransactionIDs(ctx context.Context, blockHash string) ([]string, error) {
 	rows, err := q.db.Query(ctx, getBlockTransactionIDs, blockHash)
 	if err != nil {
@@ -155,7 +155,7 @@ type GetBlocksTransactionIDsRow struct {
 	TransactionID string `json:"transaction_id"`
 }
 
-// Batch получение ID транзакций для нескольких блоков (избежание N+1)
+// Batch get of transaction IDs for several blocks (avoids N+1)
 func (q *Queries) GetBlocksTransactionIDs(ctx context.Context, blockHashes []string) ([]*GetBlocksTransactionIDsRow, error) {
 	rows, err := q.db.Query(ctx, getBlocksTransactionIDs, blockHashes)
 	if err != nil {
@@ -182,7 +182,7 @@ FROM blocks
 WHERE hash = $1
 `
 
-// Получение DAA score блока по хэшу (для ListAfterHash)
+// Get the DAA score of a block by hash (for ListAfterHash)
 func (q *Queries) GetDAAScoreByHash(ctx context.Context, hash string) (int64, error) {
 	row := q.db.QueryRow(ctx, getDAAScoreByHash, hash)
 	var daa_score int64
@@ -226,7 +226,7 @@ type ListBlocksAfterDAAScoreRow struct {
 	MinerAddress pgtype.Text   `json:"miner_address"`
 }
 
-// Список блоков после указанного DAA score (для lowHash пагинации)
+// List of blocks after a given DAA score (for lowHash pagination)
 // Keyset (daa_score, hash) > (low_daa_score, low_hash): blocks that share the lowHash block's
 // DAA score but sort after it are returned, not skipped. The daa_score >= bound keeps the index scan.
 func (q *Queries) ListBlocksAfterDAAScore(ctx context.Context, arg ListBlocksAfterDAAScoreParams) ([]*ListBlocksAfterDAAScoreRow, error) {
@@ -293,7 +293,7 @@ type ListBlocksFromBlueScoreRow struct {
 	MinerAddress pgtype.Text   `json:"miner_address"`
 }
 
-// Список блоков начиная с указанного blue score
+// List of blocks starting from a given blue score
 func (q *Queries) ListBlocksFromBlueScore(ctx context.Context, arg ListBlocksFromBlueScoreParams) ([]*ListBlocksFromBlueScoreRow, error) {
 	rows, err := q.db.Query(ctx, listBlocksFromBlueScore, arg.BlueScore, arg.Limit)
 	if err != nil {
@@ -357,7 +357,7 @@ type ListRecentBlocksRow struct {
 	MinerAddress pgtype.Text   `json:"miner_address"`
 }
 
-// Список последних блоков с пагинацией
+// List of the latest blocks, paginated
 func (q *Queries) ListRecentBlocks(ctx context.Context, arg ListRecentBlocksParams) ([]*ListRecentBlocksRow, error) {
 	rows, err := q.db.Query(ctx, listRecentBlocks, arg.Limit, arg.Offset)
 	if err != nil {

@@ -4,76 +4,76 @@ Status: research evidence, not a decision. Date: 20 Dec 2026. Produced by resear
 
 ---
 
-# Spike: один Expo-приложение (web + native) + Electron-обёртка, 2026-12-20
+# Spike: one Expo app (web + native) + Electron wrapper, 2026-12-20
 
-Код: /private/tmp/claude-501/-Users-belief-dev-projects-qaspa/faedb808-20c0-4cb0-8990-8a32ec1f434a/scratchpad/spike-shell
-Скриншоты: .../spike-shell/shots/ (electron-send, electron-settings-reload, web-send-desktop, web-send-phone, web-select-open)
-Скрипты проверок: apps/desktop/e2e.mjs (Electron), apps/desktop/web-check.mjs (axe, tab, размеры), apps/desktop/dev-check.mjs (dev-сервер).
-Репозиторий Qaspa и GitHub не затрагивались.
+Code: /private/tmp/claude-501/-Users-belief-dev-projects-qaspa/faedb808-20c0-4cb0-8990-8a32ec1f434a/scratchpad/spike-shell
+Screenshots: .../spike-shell/shots/ (electron-send, electron-settings-reload, web-send-desktop, web-send-phone, web-select-open)
+Check scripts: apps/desktop/e2e.mjs (Electron), apps/desktop/web-check.mjs (axe, tab, sizes), apps/desktop/dev-check.mjs (dev server).
+The Qaspa repository and GitHub were not touched.
 
-## Версии (фактически установлены, все stable)
-- Node 26.11.0, pnpm 12.30.1 (системный pnpm через corepack был сломан: нет pnpm.cjs; поставил локально через npm)
+## Versions (actually installed, all stable)
+- Node 26.11.0, pnpm 12.30.1 (the system pnpm via corepack was broken: no pnpm.cjs; installed locally via npm)
 - expo 58.1.4, expo-router 58.1.1, react 19.3.0, react-native 0.88.2, react-native-web 0.21.4
-  - Важно: `expo install --fix` откатил RN/RNW/React ниже latest (latest в npm: RN 0.89.1, RNW 0.22.0). Expo SDK 58 пинит свои версии. Следовать пинам SDK, не latest.
-- typescript: app ~6.0.3 (пин Expo SDK 58), desktop/packages 7.1.2. TS 7 в Expo-приложении НЕ применён (SDK пинит 6.0.3), не проверял, ломается ли.
+  - Important: `expo install --fix` rolled RN/RNW/React back below latest (latest on npm: RN 0.89.1, RNW 0.22.0). Expo SDK 58 pins its own versions. Follow the SDK pins, not latest.
+- typescript: app ~6.0.3 (Expo SDK 58 pin), desktop/packages 7.1.2. TS 7 is NOT applied in the Expo app (the SDK pins 6.0.3), I did not check whether it breaks.
 - electron 45.8.2, @base-ui/react 1.10.0, playwright 1.66.1, @axe-core/playwright 4.14.1, expo-secure-store 58.0.4
 - Xcode 26.3, CocoaPods 1.16.2, iOS runtime 26.3
 
-## Что сделано (минимальный реальный срез)
-- packages/core: чистый TS контроллер send-формы (reducer + validate + subscribe), 54 строки, 0 импортов фреймворков.
-- packages/ports: SecretVault, QrScanner (с capabilities()), DeepLinkSource, 18 строк.
-- packages/ui: Text/Stack/Button/Input (StyleSheet + tokens.ts), useIsDesktop (breakpoint 900), Select с расщеплением Select.web.tsx (Base UI Select) / Select.native.tsx (Modal + Pressable), 115 строк.
-- apps/app: Expo Router, маршруты /send, /settings, Shell (на desktop боковая навигация, на phone нижний tab bar), адаптеры vault.web.ts (мост Electron или "unavailable") и vault.native.ts (expo-secure-store).
-- apps/desktop: Electron main + preload (contextIsolation, sandbox, nodeIntegration=false), протокол app://qaspa/ с fallback на index.html, deep link qaspa://, vault на safeStorage.
+## What was done (minimal real slice)
+- packages/core: pure TS controller of the send form (reducer + validate + subscribe), 54 lines, 0 framework imports.
+- packages/ports: SecretVault, QrScanner (with capabilities()), DeepLinkSource, 18 lines.
+- packages/ui: Text/Stack/Button/Input (StyleSheet + tokens.ts), useIsDesktop (breakpoint 900), Select split into Select.web.tsx (Base UI Select) / Select.native.tsx (Modal + Pressable), 115 lines.
+- apps/app: Expo Router, routes /send, /settings, Shell (side navigation on desktop, bottom tab bar on phone), adapters vault.web.ts (Electron bridge or "unavailable") and vault.native.ts (expo-secure-store).
+- apps/desktop: Electron main + preload (contextIsolation, sandbox, nodeIntegration=false), app://qaspa/ protocol with fallback to index.html, qaspa:// deep link, vault on safeStorage.
 
-## LOC (непустые строки TS/TSX)
-| пакет | LOC |
+## LOC (non-empty TS/TSX lines)
+| package | LOC |
 |---|---|
 | core | 54 |
 | ports | 18 |
-| ui | 115 (из них платформенные Select.web 30 + Select.native 35 + d.ts 2) |
-| app (app/ + src/) | 66 + 46 = 112 (платформенные vault.web 9 + vault.native 8) |
+| ui | 115 (of which platform Select.web 30 + Select.native 35 + d.ts 2) |
+| app (app/ + src/) | 66 + 46 = 112 (platform vault.web 9 + vault.native 8) |
 | desktop (main+preload) | 140 |
 
-Доля общего кода: core+ports+ui(без Select platform)+app-экраны ≈ 54+18+48+112-17 ≈ 215 из ~480 -> общего, платформенно-независимого кода (экраны, UI-примитивы, логика) около 72% от кода приложения без Electron (исправлено: 215 из 299 строк = 54+18+115+112; ранее здесь стояло ~85% и «из ~480», что неверно); весь код, исполняющийся и на web, и на native, один. Platform-specific: Select (65 строк, 2 файла), vault (17 строк, 2 файла), Electron-оболочка (140 строк, только desktop). Оценка грубая, на таком малом срезе проценты показательны слабо.
+Share of common code: core+ports+ui (without Select platform)+app screens ≈ 54+18+48+112-17 ≈ 215 of ~480 -> common, platform-independent code (screens, UI primitives, logic) is about 72% of the app code without Electron (corrected: 215 of 299 lines = 54+18+115+112; this previously said ~85% and «of ~480», which is wrong); all the code that runs on both web and native is one. Platform-specific: Select (65 lines, 2 files), vault (17 lines, 2 files), Electron shell (140 lines, desktop only). The estimate is rough; on such a small slice the percentages are weakly indicative.
 
-## Что работало (проверено)
-1. `expo export -p web` (output single): успешно, ~6.5 сек (холодный). pnpm isolated node-linker + workspace-пакеты работают без hoisting-костылей; Metro сам подхватил monorepo.
-2. Размер JS web-экспорта: raw 1 494 273 B, gzip 393 598 B (~384 KB). Из них entry 1.14 MB raw / 301 KB gz, common 342 KB raw / 88 KB gz. Это включает Expo Router, React Navigation, Reanimated, Base UI. Ни tree-shaking-тюнинга, ни lazy-split не делал.
-3. Web dev (`expo start --web`): первая загрузка ~10 сек, 0 console errors/warnings при взаимодействии (Select, ввод, submit).
-4. Electron через Playwright `_electron`: окно загружается как `app://qaspa/send`; клик на Settings, затем `page.reload()` на `app://qaspa/settings` остаётся на маршруте и рендерится (history-routing работает, fallback на index.html). 0 console errors/warnings до моих негативных проб.
-5. Expo Router под app://: работает. Абсолютные пути `/_expo/static/...` резолвятся, потому что хост `app://qaspa/` стандартный (standard+secure). Отдельной baseUrl не потребовалось.
-6. Vault: safeStorage на macOS: backend "keychain", шифрованный blob в vault.json (значение не в plaintext), roundtrip set/get = ok. `getSelectedStorageBackend()` вызывается только на Linux (в macOS/Windows API недоступен), для basic_text/unknown на Linux vault помечается unavailable. Linux-ветка НЕ проверена (нет Linux-хоста).
-7. Deep link: логика второго инстанса (`second-instance` argv, `open-url` на macOS) проверена эмуляцией через `app.emit('second-instance', ...)`: `qaspa://send?to=...` -> маршрут `/send?to=...`, поле Recipient заполнено. Невалидные ссылки (`qaspa://evil/..`, `to=<script>`) отбрасываются/санитизируются (main отдаёт в renderer только path, никогда URL). НЕ проверено: реальная регистрация протокола в ОС (клик по qaspa:// в браузере/`open qaspa://`), cold start с аргументом, Windows/Linux.
-8. Изоляция: в странице `require` undefined, `process` есть только как polyfill Metro (`process.env`), мост = ровно `vault{capabilities,set,get,delete}` и `onDeepLink`. IPC принимает только от фреймов с app://qaspa; ключи валидируются regexp, размер значения ограничен. Внешняя навигация (`location.href='https://example.com'`) блокируется (will-navigate), window.open запрещён, permission requests запрещены. Path traversal (`/..%2f..%2fdesktop/package.json`) -> 404; отсутствующий asset с расширением -> 404 (fallback только для путей без расширения).
-9. Accessibility (web, Chromium, axe на /send, desktop viewport): 0 violations. Tab order: Send (link), Settings (link), Recipient, Amount, Asset (combobox), Send button, затем уход в body (noscript-текст) и по кругу. Select (Base UI): открытие, ArrowDown+Enter выбор с клавиатуры, role=option работают.
-10. Native JS: `expo export -p ios` собирает Hermes bundle (2.5 MB .hbc) без ошибок, то есть `.native.tsx` резолвится и вся TS-часть валидна. Это НЕ запуск на симуляторе.
+## What worked (verified)
+1. `expo export -p web` (output single): successful, ~6.5 s (cold). pnpm isolated node-linker + workspace packages work without hoisting workarounds; Metro picked up the monorepo by itself.
+2. JS size of the web export: raw 1 494 273 B, gzip 393 598 B (~384 KB). Of this, entry 1.14 MB raw / 301 KB gz, common 342 KB raw / 88 KB gz. This includes Expo Router, React Navigation, Reanimated, Base UI. I did no tree-shaking tuning and no lazy-split.
+3. Web dev (`expo start --web`): first load ~10 s, 0 console errors/warnings during interaction (Select, input, submit).
+4. Electron via Playwright `_electron`: the window loads as `app://qaspa/send`; clicking Settings, then `page.reload()` on `app://qaspa/settings` stays on the route and renders (history routing works, fallback to index.html). 0 console errors/warnings before my negative probes.
+5. Expo Router under app://: works. Absolute paths `/_expo/static/...` resolve because the host `app://qaspa/` is standard (standard+secure). No separate baseUrl was needed.
+6. Vault: safeStorage on macOS: backend "keychain", encrypted blob in vault.json (the value is not in plaintext), roundtrip set/get = ok. `getSelectedStorageBackend()` is called only on Linux (the API is unavailable on macOS/Windows), for basic_text/unknown on Linux the vault is marked unavailable. The Linux branch is NOT verified (no Linux host).
+7. Deep link: the second-instance logic (`second-instance` argv, `open-url` on macOS) was verified by emulation via `app.emit('second-instance', ...)`: `qaspa://send?to=...` -> route `/send?to=...`, the Recipient field is filled. Invalid links (`qaspa://evil/..`, `to=<script>`) are dropped/sanitised (main gives the renderer only the path, never the URL). NOT verified: real protocol registration in the OS (clicking qaspa:// in a browser/`open qaspa://`), cold start with an argument, Windows/Linux.
+8. Isolation: in the page `require` is undefined, `process` exists only as a Metro polyfill (`process.env`), the bridge = exactly `vault{capabilities,set,get,delete}` and `onDeepLink`. IPC accepts only from frames with app://qaspa; keys are validated by regexp, value size is limited. External navigation (`location.href='https://example.com'`) is blocked (will-navigate), window.open is forbidden, permission requests are forbidden. Path traversal (`/..%2f..%2fdesktop/package.json`) -> 404; a missing asset with an extension -> 404 (fallback only for paths without an extension).
+9. Accessibility (web, Chromium, axe on /send, desktop viewport): 0 violations. Tab order: Send (link), Settings (link), Recipient, Amount, Asset (combobox), Send button, then out to body (noscript text) and around again. Select (Base UI): opening, ArrowDown+Enter selection from the keyboard, role=option work.
+10. Native JS: `expo export -p ios` builds a Hermes bundle (2.5 MB .hbc) without errors, that is, `.native.tsx` resolves and the whole TS part is valid. This is NOT a run on a simulator.
 
-## Что сломалось / подводные камни
-- **iOS: нативная сборка не прошла** (Xcode 26.3, симулятор iPhone 17 / iOS 26.3 создал сам). `expo run:ios` (2 попытки) падает при компиляции Pod `expo-modules-jsi` 58.0.24: `JavaScriptObject.swift:946:36: error: sending 'slot' risks causing data races` (Swift 6 strict concurrency). Попытка обхода через SWIFT_VERSION=5 для таргета в Podfile не помогла (ошибка в отдельном шаге сборки xcframework). Дальше не копал. Вывод: **native runtime (iOS) НЕ подтверждён**; причина в совместимости Expo SDK 58 модулей с этим Xcode, а не в моём коде (но и не доказано, что в нём ошибок нет). Android: `adb` не найден, emulator отсутствует (есть только sdk без emulator), не пробовал. Симулятор после попыток удалён.
-- Версионный дрейф: в packages/ui изначально поставил react 19.3.1/RN 0.89.1/RNW 0.22.0 (latest), приложение использует пины SDK (19.3.0/0.88.2/0.21.4) -> в node_modules/.pnpm лежали две копии React/RN. Исправил выравниванием devDependencies. Урок: в UI-пакетах react/react-native только как peerDependencies, версии задаёт app (SDK).
-- pnpm 12 блокирует postinstall: Electron-бинарь не скачивается, нужен ручной `node node_modules/electron/install.js` (или явное разрешение скриптов).
-- Системный pnpm/corepack и `tsc7` на этой машине сломаны (`/Users/belief/.local/share/tsc7/...` не найден). Использовал локальные.
-- TS: `moduleResolution: node10` удалён в TS 7 (ошибка TS5108). Платформенные файлы (`Select.web.tsx` + `Select.native.tsx`) не видны tsc без `Select.d.ts` в пакете или `moduleSuffixes` в потребителе. Я сделал оба.
-- `URL.origin` для кастомной схемы app:// в Node = "null": проверка отправителя IPC по origin сначала отклоняла все вызовы ("untrusted sender"). Нужно сравнивать protocol+host. Типовая ловушка.
-- RN-web: `keyboardType="decimal-pad"` даёт `inputmode=decimal`, но `autocapitalize` остаётся "sentences" у Amount, а `autocomplete=on` у Recipient (нужно явно autoComplete="off"/autoCapitalize для чувствительных полей). Deprecation-warning'ов RN-web в консоли не получил.
-- CSP: RN-web инжектирует `<style>` в runtime, поэтому нужен `style-src 'unsafe-inline'` (скрипты можно держать `script-src 'self'`). Это осознанное ослабление.
-- Expo SDK 58 пинит TS 6.0.3, т.е. быстрый TS 7 на app пока не включить.
+## What broke / pitfalls
+- **iOS: the native build did not pass** (Xcode 26.3, I created the iPhone 17 / iOS 26.3 simulator myself). `expo run:ios` (2 attempts) fails while compiling Pod `expo-modules-jsi` 58.0.24: `JavaScriptObject.swift:946:36: error: sending 'slot' risks causing data races` (Swift 6 strict concurrency). The attempted workaround via SWIFT_VERSION=5 for the target in the Podfile did not help (the error is in a separate xcframework build step). I did not dig further. Conclusion: **native runtime (iOS) is NOT confirmed**; the cause is compatibility of Expo SDK 58 modules with this Xcode, not my code (but it is also not proven that my code has no errors). Android: `adb` not found, no emulator (only an sdk without emulator), I did not try. The simulator was deleted after the attempts.
+- Version drift: in packages/ui I initially installed react 19.3.1/RN 0.89.1/RNW 0.22.0 (latest), the app uses the SDK pins (19.3.0/0.88.2/0.21.4) -> node_modules/.pnpm held two copies of React/RN. Fixed by aligning devDependencies. Lesson: in UI packages react/react-native only as peerDependencies, versions are set by the app (SDK).
+- pnpm 12 blocks postinstall: the Electron binary is not downloaded, a manual `node node_modules/electron/install.js` is needed (or explicit permission for scripts).
+- The system pnpm/corepack and `tsc7` on this machine are broken (`/Users/belief/.local/share/tsc7/...` not found). I used local ones.
+- TS: `moduleResolution: node10` is removed in TS 7 (error TS5108). Platform files (`Select.web.tsx` + `Select.native.tsx`) are not visible to tsc without `Select.d.ts` in the package or `moduleSuffixes` in the consumer. I did both.
+- `URL.origin` for the custom scheme app:// in Node = "null": checking the IPC sender by origin at first rejected all calls ("untrusted sender"). protocol+host must be compared. A typical trap.
+- RN-web: `keyboardType="decimal-pad"` gives `inputmode=decimal`, but `autocapitalize` stays "sentences" on Amount, and `autocomplete=on` on Recipient (autoComplete="off"/autoCapitalize must be set explicitly for sensitive fields). I got no RN-web deprecation warnings in the console.
+- CSP: RN-web injects `<style>` at runtime, so `style-src 'unsafe-inline'` is needed (scripts can be kept at `script-src 'self'`). This is a deliberate relaxation.
+- Expo SDK 58 pins TS 6.0.3, i.e. fast TS 7 cannot yet be enabled on app.
 
-## Затраченное время (примерно, оценка а не замер)
-- Монорепо + зависимости + код app/ui/core/ports: ~15 мин (1 запуск tsc-ошибок из-за zsh-глоба в `pnpm add @spike/*@workspace:*`)
-- Electron main/preload + отладка IPC-origin: ~10 мин
-- Playwright (Electron, web, axe), установка chromium (~103 MB): ~12 мин
-- iOS: pods + 2 сборки + диагностика: ~25 мин, результат отрицательный
-- Измеренные: web export 6.5 сек, dev-first-load 10 сек, скачивание Electron ~53 сек, pod install+build до ошибки ~6-7 мин.
+## Time spent (approximate, an estimate and not a measurement)
+- Monorepo + dependencies + app/ui/core/ports code: ~15 min (1 run of tsc errors due to a zsh glob in `pnpm add @spike/*@workspace:*`)
+- Electron main/preload + debugging IPC origin: ~10 min
+- Playwright (Electron, web, axe), installing chromium (~103 MB): ~12 min
+- iOS: pods + 2 builds + diagnostics: ~25 min, negative result
+- Measured: web export 6.5 s, dev first load 10 s, Electron download ~53 s, pod install+build up to the error ~6-7 min.
 
-## Выводы
-- Схема "один Expo-app (RNW) + Electron грузит статический экспорт по app://" жизнеспособна: Router, reload, deep link, vault через contextBridge работают, a11y чистая, консоль чистая.
-- Расщепление platform-файлами заметно только там, где реально нужны разные библиотеки (Select, vault); общий код преобладает.
-- Риск номер один: native-сторона (Xcode 26.3 + Expo SDK 58 сборка не собралась), не подтверждена. Рекомендую повторить на Xcode, совместимом с SDK 58, или дождаться патч-версии expo-modules-jsi, до принятия решения "одна кодовая база на native".
+## Conclusions
+- The scheme "one Expo app (RNW) + Electron loads the static export over app://" is viable: Router, reload, deep link, vault via contextBridge work, a11y is clean, console is clean.
+- The split into platform files is noticeable only where different libraries are really needed (Select, vault); common code predominates.
+- Risk number one: the native side (Xcode 26.3 + Expo SDK 58 build did not build), not confirmed. I recommend repeating on an Xcode compatible with SDK 58, or waiting for a patch version of expo-modules-jsi, before deciding on "one code base for native".
 
-## Безопасность (оговорки)
-- Это spike, не аудит. Electron не упакован и не подписан; fuses не настраивались; `setAsDefaultProtocolClient` в dev режиме не гарантирует реальную ОС-регистрацию.
-- safeStorage на macOS: ключ в Keychain, не hardware-backed (`hardwareBacked:false`); на Linux при basic_text vault отключается; доступ к vault может получить любой код, исполняющийся в нашем app:// origin (XSS в web-коде = доступ к vault.get). CSP с style 'unsafe-inline' и RN-web зависимости увеличивают поверхность. Для кошелька нужны: подтверждение пользователя/биометрия на операции, не хранить seed в виде plaintext-доступного через get, подпись и fuses.
-- Deep link: данные из qaspa:// приходят от любого сайта/приложения; main пропускает только allow-list путей и валидирует `to` regexp, но подтверждение отправки пользователем обязательно (в spike это просто предзаполнение формы).
-- Не проверено: webview/iframe, auto-update, ASAR integrity, подпись/нотаризация, Windows/Linux поведение протокола и safeStorage.
+## Security (caveats)
+- This is a spike, not an audit. Electron is not packaged or signed; fuses were not configured; `setAsDefaultProtocolClient` in dev mode does not guarantee real OS registration.
+- safeStorage on macOS: the key is in Keychain, not hardware-backed (`hardwareBacked:false`); on Linux with basic_text the vault is disabled; any code running in our app:// origin can get access to the vault (XSS in web code = access to vault.get). CSP with style 'unsafe-inline' and RN-web dependencies increase the surface. A wallet needs: user confirmation/biometrics for operations, not keeping the seed accessible as plaintext through get, signing and fuses.
+- Deep link: data from qaspa:// comes from any site/application; main passes only an allow-list of paths and validates `to` by regexp, but user confirmation of sending is mandatory (in the spike this is just form prefill).
+- Not verified: webview/iframe, auto-update, ASAR integrity, signing/notarisation, Windows/Linux behaviour of the protocol and safeStorage.

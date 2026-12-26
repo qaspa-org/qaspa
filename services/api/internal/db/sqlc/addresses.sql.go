@@ -29,7 +29,7 @@ FROM utxos
 WHERE address = $1
 `
 
-// Количество UTXO для адреса
+// Number of UTXOs of an address
 func (q *Queries) CountAddressUTXOs(ctx context.Context, address string) (int32, error) {
 	row := q.db.QueryRow(ctx, countAddressUTXOs, address)
 	var count int32
@@ -47,7 +47,7 @@ WHERE address = $1
 // =============================================================================
 // ADDRESSES QUERIES
 // =============================================================================
-// Баланс одного адреса
+// Balance of one address
 func (q *Queries) GetAddressBalance(ctx context.Context, address string) (int64, error) {
 	row := q.db.QueryRow(ctx, getAddressBalance, address)
 	var balance int64
@@ -67,7 +67,7 @@ type GetAddressBalancesRow struct {
 	Balance int64  `json:"balance"`
 }
 
-// Балансы нескольких адресов (batch query)
+// Balances of several addresses (batch query)
 func (q *Queries) GetAddressBalances(ctx context.Context, addresses []string) ([]*GetAddressBalancesRow, error) {
 	rows, err := q.db.Query(ctx, getAddressBalances, addresses)
 	if err != nil {
@@ -120,8 +120,8 @@ type GetAddressDistributionRow struct {
 	TotalAmount int64 `json:"total_amount"`
 }
 
-// Распределение адресов по тирам баланса
-// Тиры: 0 = < 1 KAS, 1 = 1-100 KAS, 2 = 100-10000 KAS, 3 = > 10000 KAS
+// Distribution of addresses by balance tier
+// Tiers: 0 = < 1 KAS, 1 = 1-100 KAS, 2 = 100-10000 KAS, 3 = > 10000 KAS
 func (q *Queries) GetAddressDistribution(ctx context.Context, arg GetAddressDistributionParams) ([]*GetAddressDistributionRow, error) {
 	rows, err := q.db.Query(ctx, getAddressDistribution, arg.Tier1, arg.Tier2, arg.Tier3)
 	if err != nil {
@@ -148,7 +148,7 @@ FROM address_tx
 WHERE address = $1
 `
 
-// Количество уникальных транзакций для адреса
+// Number of unique transactions of an address
 func (q *Queries) GetAddressTransactionCount(ctx context.Context, address string) (int32, error) {
 	row := q.db.QueryRow(ctx, getAddressTransactionCount, address)
 	var count int32
@@ -246,7 +246,7 @@ type GetAddressUTXOsRow struct {
 	BlockDaaScore   int64  `json:"block_daa_score"`
 }
 
-// UTXO адреса с пагинацией
+// UTXOs of an address, paginated
 // script bytes and version are the actual output script (tx_outputs keeps the version)
 func (q *Queries) GetAddressUTXOs(ctx context.Context, arg GetAddressUTXOsParams) ([]*GetAddressUTXOsRow, error) {
 	rows, err := q.db.Query(ctx, getAddressUTXOs, arg.Address, arg.Limit, arg.Offset)
@@ -290,7 +290,7 @@ type GetTopAddressesRow struct {
 	TotalAmount int64  `json:"total_amount"`
 }
 
-// Топ адресов по балансу
+// Top addresses by balance
 func (q *Queries) GetTopAddresses(ctx context.Context, limit int32) ([]*GetTopAddressesRow, error) {
 	rows, err := q.db.Query(ctx, getTopAddresses, limit)
 	if err != nil {

@@ -1,12 +1,12 @@
-# Этап 5: REST API Endpoints Contract
+# Stage 5: REST API endpoint contract
 
-## Цель
+## Goal
 
-Зафиксировать контракт REST API для Qaspa Explorer. Контракт "mostly compatible" с `api.kaspa.org`, но с расширениями для stealth/MLDSA.
+Fix the REST API contract for Qaspa Explorer. It is mostly compatible with `api.kaspa.org`, with extensions for stealth and MLDSA.
 
 ---
 
-## Базовый URL
+## Base URL
 
 ```
 Production: https://api.qaspa.org
@@ -15,28 +15,28 @@ Local:      http://localhost:8080
 
 ---
 
-## Общие правила
+## General rules
 
-### Формат ответов
+### Response format
 
-Все ответы в JSON. Успешные ответы возвращают данные напрямую (без обёртки).
+All responses are JSON. Successful responses return the data directly, without a wrapper.
 
 ### Address prefixes (display vs accepted input)
 
-Стратегия проекта:
-- **В ответах API и в UI отображаем** regular-адреса с префиксами `qaspa*` (например `qaspa:...`, `qaspatest:...`).
-- **На входе (path/query/body) принимаем** и `kaspa*`, и `qaspa*` как алиасы одного и того же network prefix.
-- **Stealth префиксы не меняются**: `qs` / `qstest` (и это не алиасы к regular).
+Project approach:
+- **API responses and the UI show** regular addresses with `qaspa*` prefixes (for example `qaspa:...`, `qaspatest:...`).
+- **Input (path/query/body) accepts** both `kaspa*` and `qaspa*` as aliases of the same network prefix.
+- **Stealth prefixes do not change**: `qs` / `qstest` (they are not aliases of regular prefixes).
 
-### Naming convention (важно для совместимости с `qaspa-explorer-ng`)
+### Naming convention (matters for compatibility with `qaspa-explorer-ng`)
 
-Фронт сейчас ожидает **два стиля** (как у `api.kaspa.org`):
-- **Blocks/info** часто в формате kaspad RPC (camelCase внутри объектов, например `header.hashMerkleRoot`).
-- **Transactions/addresses** в формате REST (snake_case, например `transaction_id`, `script_public_key_address`).
+The frontend currently expects **two styles** (as in `api.kaspa.org`):
+- **Blocks/info** often use the kaspad RPC format (camelCase inside objects, for example `header.hashMerkleRoot`).
+- **Transactions/addresses** use the REST format (snake_case, for example `transaction_id`, `script_public_key_address`).
 
-В Qaspa REST API сохраняем эти ожидания, чтобы минимально править фронт.
+The Qaspa REST API keeps these expectations so that the frontend needs few changes.
 
-### Ошибки
+### Errors
 
 ```json
 {
@@ -45,28 +45,28 @@ Local:      http://localhost:8080
 }
 ```
 
-HTTP коды:
-- `200` — успех
-- `400` — неверный запрос (bad hash format, etc.)
-- `404` — не найдено
+HTTP codes:
+- `200`: success
+- `400`: invalid request (bad hash format, etc.)
+- `404`: not found
 - `429` — rate limit
-- `500` — внутренняя ошибка
+- `500`: internal error
 
-### Пагинация
+### Pagination
 
-Query параметры:
-- `limit` — кол-во записей (default: 20, max: 100)
-- `offset` — смещение (default: 0)
+Query parameters:
+- `limit`: number of records (default: 20, max: 100)
+- `offset`: offset (default: 0)
 
-Ответ с пагинацией НЕ оборачивается (как в оригинале), возвращается массив.
+A paginated response is NOT wrapped (as in the original); an array is returned.
 
-### Nullable поля
+### Nullable fields
 
-**Важно для Qaspa**: поле `script_public_key_address` может быть `null` для:
+**Important for Qaspa**: the `script_public_key_address` field can be `null` for:
 - Stealth outputs (script_version = 16)
 - Non-standard scripts
 
-Клиенты должны обрабатывать это корректно.
+Clients must handle this correctly.
 
 ---
 
@@ -76,10 +76,10 @@ Query параметры:
 
 #### GET /blocks/:hash
 
-Получить блок по хешу.
+Get a block by hash.
 
 **Query params:**
-- `includeColor` (bool, default: false) — включить цвет блока
+- `includeColor` (bool, default: false): include the block colour
 
 **Response:**
 
@@ -143,14 +143,14 @@ Query параметры:
 
 #### GET /blocks
 
-Список последних блоков.
+List of the latest blocks.
 
 **Query params:**
 - `limit` (int, default: 20)
 - `offset` (int, default: 0)
-- `lowHash` (string, optional) — начать после этого хеша
+- `lowHash` (string, optional): start after this hash
 
-**Response:** массив блоков (упрощённый формат)
+**Response:** array of blocks (simplified format)
 
 ```json
 [
@@ -172,13 +172,13 @@ Query параметры:
 
 #### GET /transactions/:txid
 
-Получить транзакцию по ID.
+Get a transaction by ID.
 
 **Query params:**
 - `resolve_previous_outpoints` (string: "no" | "light" | "full", default: "no")
-  - `no` — не резолвить prevouts
-  - `light` — только address + amount
-  - `full` — полный output (не реализовано, fallback на light)
+  - `no`: do not resolve prevouts
+  - `light`: address + amount only
+  - `full`: the full output (not implemented, falls back to light)
 
 **Response:**
 
@@ -245,11 +245,11 @@ Query параметры:
 }
 ```
 
-**Важно**: `script_public_key_address` может быть `null` для stealth outputs!
+**Important**: `script_public_key_address` can be `null` for stealth outputs!
 
 #### POST /transactions/search
 
-Поиск транзакций.
+Search for transactions.
 
 **Request body:**
 
@@ -259,23 +259,23 @@ Query параметры:
 }
 ```
 
-**Response:** массив транзакций (как в GET)
+**Response:** array of transactions (as in GET)
 
-#### GET /addresses/:address/full-transactions-page (совместимость с текущими хуками)
+#### GET /addresses/:address/full-transactions-page (compatibility with the current hooks)
 
-В `qaspa-explorer-ng` сейчас используется endpoint пагинации по заголовкам:
+`qaspa-explorer-ng` currently uses an endpoint that paginates through headers:
 - `X-Next-Page-Before`
 - `X-Next-Page-After`
 - `X-Page-Count`
 
-**Query params (как в хуке):**
+**Query params (as in the hook):**
 - `limit` (int)
 - `before` (int)
 - `after` (int)
 - `fields` (string)
 - `resolve_previous_outpoints` ("no"|"light"|"full")
 
-**Response:** массив транзакций (snake_case, как `Transaction` в хуке).
+**Response:** array of transactions (snake_case, as `Transaction` in the hook).
 
 ---
 
@@ -283,7 +283,7 @@ Query параметры:
 
 #### GET /addresses/:address/balance
 
-Баланс адреса (только для non-stealth адресов).
+Address balance (non-stealth addresses only).
 
 **Response:**
 
@@ -294,11 +294,11 @@ Query параметры:
 }
 ```
 
-**Примечание**: для stealth адресов (`qs:...`) вернёт `400 Bad Request` с пояснением.
+**Note**: for stealth addresses (`qs:...`) it returns `400 Bad Request` with an explanation.
 
 #### GET /addresses/:address/utxos
 
-UTXO адреса.
+UTXOs of an address.
 
 **Response:**
 
@@ -325,7 +325,7 @@ UTXO адреса.
 
 #### GET /addresses/:address/transactions-count
 
-Количество транзакций адреса.
+Number of transactions of an address.
 
 **Response:**
 
@@ -337,14 +337,14 @@ UTXO адреса.
 
 #### GET /addresses/:address/full-transactions
 
-История транзакций адреса.
+Transaction history of an address.
 
 **Query params:**
 - `limit` (int, default: 20)
 - `offset` (int, default: 0)
 - `resolve_previous_outpoints` (string, default: "light")
 
-**Response:** массив транзакций (как в GET /transactions/:txid)
+**Response:** array of transactions (as in GET /transactions/:txid)
 
 ---
 
@@ -352,7 +352,7 @@ UTXO адреса.
 
 #### GET /blocks/:hash/view-tags
 
-Stealth outputs из конкретного блока.
+Stealth outputs of one block.
 
 **Response:**
 
@@ -378,11 +378,11 @@ Stealth outputs из конкретного блока.
 
 #### GET /stealth/outputs
 
-Список всех stealth outputs (с пагинацией).
+List of all stealth outputs (paginated).
 
 **Query params:**
 - `limit` (int, default: 100)
-- `cursor` (string, optional) — курсор для пагинации
+- `cursor` (string, optional): pagination cursor
 - `unspent_only` (bool, default: false)
 
 **Response:**
@@ -411,11 +411,11 @@ Stealth outputs из конкретного блока.
 
 #### GET /stealth/scan
 
-Сканирование stealth outputs по view tag (для кошельков).
+Scan stealth outputs by view tag (for wallets).
 
 **Query params:**
 - `view_tag` (int, required) — 0-255
-- `from_daa` (int, default: 0) — начать с этого DAA score
+- `from_daa` (int, default: 0): start from this DAA score
 - `limit` (int, default: 1000)
 
 **Response:**
@@ -447,7 +447,7 @@ Stealth outputs из конкретного блока.
 
 #### GET /mldsa/anchors
 
-Список зарегистрированных MLDSA anchors.
+List of registered MLDSA anchors.
 
 **Response:**
 
@@ -466,7 +466,7 @@ Stealth outputs из конкретного блока.
 
 #### GET /mldsa/anchors/:anchor/delegations
 
-Делегации по anchor.
+Delegations by anchor.
 
 **Response:**
 
@@ -493,7 +493,7 @@ Stealth outputs из конкретного блока.
 
 #### GET /info/blockdag
 
-Информация о текущем состоянии DAG.
+Current state of the DAG.
 
 **Response:**
 
@@ -513,7 +513,7 @@ Stealth outputs из конкретного блока.
 
 #### GET /info/coinsupply
 
-Информация о supply.
+Supply information.
 
 **Response:**
 
@@ -526,7 +526,7 @@ Stealth outputs из конкретного блока.
 
 #### GET /info/coinsupply/circulating
 
-Только circulating (plain text).
+Circulating supply only (plain text).
 
 **Response:**
 
@@ -536,7 +536,7 @@ Stealth outputs из конкретного блока.
 
 #### GET /info/coinsupply/total
 
-Только max supply (plain text).
+Maximum supply only (plain text).
 
 **Response:**
 
@@ -546,7 +546,7 @@ Stealth outputs из конкретного блока.
 
 #### GET /info/network
 
-Статистика сети.
+Network statistics.
 
 **Response:**
 
@@ -563,7 +563,7 @@ Stealth outputs из конкретного блока.
 
 #### GET /info/halving
 
-Информация о halving (если применимо).
+Halving information (if applicable).
 
 **Response:**
 
@@ -591,7 +591,7 @@ pong
 
 #### GET /health
 
-Детальный health check.
+Detailed health check.
 
 **Response:**
 
@@ -606,47 +606,47 @@ pong
 
 ---
 
-## Сравнение с api.kaspa.org
+## Comparison with api.kaspa.org
 
-| Endpoint | api.kaspa.org | Qaspa API | Изменения |
+| Endpoint | api.kaspa.org | Qaspa API | Changes |
 |----------|---------------|-----------|-----------|
-| GET /blocks/:hash | ✅ | ✅ | Без изменений |
-| GET /transactions/:txid | ✅ | ✅ | + stealth_data в outputs |
-| GET /addresses/:addr/balance | ✅ | ✅ | Ошибка для stealth адресов |
-| GET /addresses/:addr/utxos | ✅ | ✅ | Без изменений |
+| GET /blocks/:hash | ✅ | ✅ | No changes |
+| GET /transactions/:txid | ✅ | ✅ | + stealth_data in outputs |
+| GET /addresses/:addr/balance | ✅ | ✅ | Error for stealth addresses |
+| GET /addresses/:addr/utxos | ✅ | ✅ | No changes |
 | GET /addresses/:addr/full-transactions | ✅ | ✅ | + stealth_data |
-| GET /blocks/:hash/view-tags | ❌ | ✅ | **Новый** |
-| GET /stealth/outputs | ❌ | ✅ | **Новый** |
-| GET /stealth/scan | ❌ | ✅ | **Новый** |
-| GET /mldsa/anchors | ❌ | ✅ | **Новый** |
-| GET /info/* | ✅ | ✅ | Без изменений |
+| GET /blocks/:hash/view-tags | ❌ | ✅ | **New** |
+| GET /stealth/outputs | ❌ | ✅ | **New** |
+| GET /stealth/scan | ❌ | ✅ | **New** |
+| GET /mldsa/anchors | ❌ | ✅ | **New** |
+| GET /info/* | ✅ | ✅ | No changes |
 
 ---
 
 ## OpenAPI Spec
 
-Полная OpenAPI 3.0 спецификация будет сгенерирована и размещена в:
+The full OpenAPI 3.0 specification will be generated and placed in:
 - `services/api/api/openapi.yaml`
-- Доступна по `/docs` (Swagger UI)
+- Available at `/docs` (Swagger UI)
 
 ---
 
 ## Socket.io (realtime) compatibility note
 
-Фронт подключается к socket.io с кастомным path:
-- URL: `VITE_SOCKET_URL` (пример: `http://localhost:8081` или `wss://api.qaspa.org`)
+The frontend connects to socket.io with a custom path:
+- URL: `VITE_SOCKET_URL` (example: `http://localhost:8081` or `wss://api.qaspa.org`)
 - path: `/ws/socket.io`
 
-Это нужно сохранить в `qaspa-socket-server`, иначе realtime в UI не поднимется без правок фронта.
+`qaspa-socket-server` must keep this, otherwise realtime updates in the UI will not work without frontend changes.
 
 ---
 
-## Checklist готовности этапа
+## Stage completion checklist
 
-- [ ] Все endpoints задокументированы
-- [ ] Примеры запросов/ответов проверены
-- [ ] Обработка null адресов для stealth описана
-- [ ] Backward compatibility с kaspa-explorer-ng проверена
-- [ ] OpenAPI spec сгенерирован
-- [ ] Swagger UI работает
+- [ ] All endpoints documented
+- [ ] Request and response examples checked
+- [ ] Handling of null addresses for stealth described
+- [ ] Backward compatibility with kaspa-explorer-ng checked
+- [ ] OpenAPI spec generated
+- [ ] Swagger UI works
 

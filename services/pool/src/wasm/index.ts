@@ -8,37 +8,37 @@
  * =============================================================================
  *
  * CURRENT STATE:
- * - Stealth криптография реализована в чистом TypeScript через @noble/curves
- * - Реализация находится в src/stealth/ (address.ts, output.ts, derive.ts)
- * - Все операции РАБОТАЮТ: createStealthOutput, deriveSharedSecret, и т.д.
+ * - Stealth cryptography is implemented in pure TypeScript with @noble/curves
+ * - The implementation is in src/stealth/ (address.ts, output.ts, derive.ts)
+ * - All operations WORK: createStealthOutput, deriveSharedSecret, etc.
  *
- * RUST КРЕЙТ СТАТУС:
- * - crypto/stealth/ - Rust крейт 100% готов (sender.rs, receiver.rs, keys.rs)
- * - НО: wasm-bindgen НЕ добавлен в зависимости
- * - НО: wasm feature объявлен в Cargo.toml, но пустой
- * - НО: kaspa-stealth НЕ экспортируется в wasm/src/lib.rs
+ * RUST CRATE STATUS:
+ * - crypto/stealth/ - the Rust crate is 100% ready (sender.rs, receiver.rs, keys.rs)
+ * - BUT: wasm-bindgen is NOT added to the dependencies
+ * - BUT: the wasm feature is declared in Cargo.toml but empty
+ * - BUT: kaspa-stealth is NOT exported in wasm/src/lib.rs
  *
- * ПОЧЕМУ НЕ ДЕЛАЕМ WASM ИНТЕГРАЦИЮ СЕЙЧАС:
- * 1. TypeScript реализация через @noble/curves РАБОТАЕТ и production-ready
- * 2. Noble библиотеки аудированы и широко используются
- * 3. Stealth операции выполняются РЕДКО (только при payouts, раз в несколько минут)
- * 4. 10x разница в скорости не критична для таких редких операций
- * 5. Добавление WASM усложняет билд-процесс и создаёт риск сломать kaspa-wasm
+ * WHY WE DO NOT DO THE WASM INTEGRATION NOW:
+ * 1. The TypeScript implementation with @noble/curves WORKS and is production-ready
+ * 2. The noble libraries are audited and widely used
+ * 3. Stealth operations are RARE (only for payouts, once every few minutes)
+ * 4. A 10x speed difference does not matter for such rare operations
+ * 5. Adding WASM complicates the build and risks breaking kaspa-wasm
  *
- * КОГДА ИМЕЕТ СМЫСЛ ДЕЛАТЬ WASM:
- * - Если pool будет обрабатывать тысячи payouts в секунду
- * - Если появятся проблемы с производительностью stealth операций
- * - Если нужны constant-time гарантии (защита от side-channel атак)
+ * WHEN WASM MAKES SENSE:
+ * - If the pool processes thousands of payouts per second
+ * - If stealth operations become a performance problem
+ * - If constant-time guarantees are needed (protection from side-channel attacks)
  *
- * ПЛАН ИНТЕГРАЦИИ (когда понадобится):
- * 1. Добавить wasm-bindgen в crypto/stealth/Cargo.toml
- * 2. Создать crypto/stealth/src/wasm/mod.rs с bindings
- * 3. Добавить kaspa-stealth в wasm/Cargo.toml
- * 4. Экспортировать в wasm/src/lib.rs
- * 5. Пересобрать: wasm-pack build --target nodejs
- * 6. Обновить импорты в этом файле
+ * INTEGRATION PLAN (when needed):
+ * 1. Add wasm-bindgen to crypto/stealth/Cargo.toml
+ * 2. Create crypto/stealth/src/wasm/mod.rs with bindings
+ * 3. Add kaspa-stealth to wasm/Cargo.toml
+ * 4. Export it in wasm/src/lib.rs
+ * 5. Rebuild: wasm-pack build --target nodejs
+ * 6. Update the imports in this file
  *
- * Подробный план: /Users/belief/.claude/plans/rippling-sauteeing-seahorse.md
+ * (The detailed plan was a local file and is not in this repository.)
  * =============================================================================
  */
 
@@ -65,10 +65,10 @@ export {
 /**
  * Ephemeral output for stealth payment
  *
- * NOTE: Этот интерфейс дублирует EphemeralOutput из src/stealth/output.ts
- * Оставлен для обратной совместимости. Используй импорт из '../stealth' вместо этого.
+ * NOTE: This interface duplicates EphemeralOutput from src/stealth/output.ts
+ * Kept for backward compatibility. Import from '../stealth' instead.
  *
- * @deprecated Импортируй из '../stealth' напрямую
+ * @deprecated Import from '../stealth' directly
  */
 export interface EphemeralOutput {
   /** 33 bytes compressed ephemeral public key */
@@ -93,49 +93,49 @@ export async function initWasm(): Promise<void> {
 }
 
 /**
- * Create ephemeral output for stealth payment (WASM версия - НЕ ИСПОЛЬЗУЕТСЯ)
+ * Create ephemeral output for stealth payment (WASM version - NOT USED)
  *
- * СТАТУС: Эта функция-заглушка НЕ НУЖНА.
+ * STATUS: this stub function is NOT NEEDED.
  *
- * Работающая реализация находится в src/stealth/output.ts:
- * - createStealthOutput() - создание полного output с amount
- * - createEphemeralOutput() - создание ephemeral данных
+ * The working implementation is in src/stealth/output.ts:
+ * - createStealthOutput() - creates a full output with an amount
+ * - createEphemeralOutput() - creates the ephemeral data
  *
- * Используй импорт напрямую:
+ * Import directly:
  * ```typescript
  * import { createStealthOutput } from '../stealth';
  * ```
  *
- * WASM версия будет добавлена только если:
- * - Появятся проблемы с производительностью (тысячи payouts/сек)
- * - Потребуется constant-time гарантия (side-channel защита)
+ * A WASM version will be added only if:
+ * - Performance becomes a problem (thousands of payouts/s)
+ * - A constant-time guarantee is required (side-channel protection)
  *
- * @deprecated НЕ ИСПОЛЬЗУЙ. Импортируй из '../stealth' напрямую.
+ * @deprecated DO NOT USE. Import from '../stealth' directly.
  */
 export function createStealthOutput(_stealthAddress: unknown): EphemeralOutput {
   throw new Error(
-    'Эта функция-заглушка не нужна. ' +
-      'Используй импорт из "../stealth": ' +
+    'This stub function is not needed. ' +
+      'Import from "../stealth": ' +
       'import { createStealthOutput } from "../stealth";'
   );
 }
 
 /**
- * Derive one-time address from stealth address (WASM версия - НЕ ИСПОЛЬЗУЕТСЯ)
+ * Derive one-time address from stealth address (WASM version - NOT USED)
  *
- * СТАТУС: Эта функция-заглушка НЕ НУЖНА.
+ * STATUS: this stub function is NOT NEEDED.
  *
- * Работающая реализация находится в src/stealth/derive.ts:
- * - deriveDestination() - деривация destination pubkey
+ * The working implementation is in src/stealth/derive.ts:
+ * - deriveDestination() - derives the destination pubkey
  * - deriveSharedSecret() - ECDH shared secret
- * - deriveSpendingKey() - ключ для траты (receiver side)
+ * - deriveSpendingKey() - key for spending (receiver side)
  *
- * Используй импорт напрямую:
+ * Import directly:
  * ```typescript
  * import { deriveDestination, deriveSharedSecret } from '../stealth';
  * ```
  *
- * @deprecated НЕ ИСПОЛЬЗУЙ. Импортируй из '../stealth' напрямую.
+ * @deprecated DO NOT USE. Import from '../stealth' directly.
  */
 export function deriveOneTimeAddress(
   _scanPubkey: Uint8Array,
@@ -143,8 +143,8 @@ export function deriveOneTimeAddress(
   _ephemeralPrivkey: Uint8Array
 ): Uint8Array {
   throw new Error(
-    'Эта функция-заглушка не нужна. ' +
-      'Используй импорт из "../stealth": ' +
+    'This stub function is not needed. ' +
+      'Import from "../stealth": ' +
       'import { deriveDestination } from "../stealth";'
   );
 }

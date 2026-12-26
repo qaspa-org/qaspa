@@ -5,39 +5,39 @@
 
 ## Overview
 
-Практическое руководство по интеграции ML-DSA (post-quantum подписей) в Kasplex L2.
+A practical guide to integrating ML-DSA (post-quantum signatures) into Kasplex L2.
 
-**Kasplex L2 архитектура:**
-- zkEVM Layer 2 на базе Kaspa
-- **evm-l2-relayer** (Go) - bridge между Ethereum и Kaspa L1
-- **geth** - EVM нода
-- **syncer** - синхронизатор данных L1↔L2
+**Kasplex L2 architecture:**
+- zkEVM Layer 2 based on Kaspa
+- **evm-l2-relayer** (Go) - bridge between Ethereum and Kaspa L1
+- **geth** - EVM node
+- **syncer** - L1↔L2 data synchroniser
 
-**Дата:** 2025-11-23
-**Наш форк:** rusty-kaspa с ML-DSA
-**Kasplex репозитории:** https://github.com/kasplex
+**Date:** 2025-11-23
+**Our fork:** rusty-kaspa with ML-DSA
+**Kasplex repositories:** https://github.com/kasplex
 
 ---
 
-## Архитектура Kasplex L2
+## Kasplex L2 architecture
 
 ```
 ┌─────────────┐
-│   MetaMask  │ (пользователь с ML-DSA кошельком)
+│   MetaMask  │ (user with an ML-DSA wallet)
 └──────┬──────┘
        │ eth_sendRawTransaction
        ▼
 ┌─────────────────────────────────┐
 │  evm-l2-relayer (Go)            │
 │  ├── HTTP Server (JSON-RPC)     │
-│  ├── Wallet (Kaspa)             │ ← ЗДЕСЬ нужна поддержка ML-DSA
+│  ├── Wallet (Kaspa)             │ ← ML-DSA support is needed HERE
 │  ├── Client Pool                │
 │  └── Config Manager             │
 └──────┬──────────────────────────┘
        │ Kaspa L1 transaction
        ▼
 ┌─────────────────────────────────┐
-│  Kaspa L1 (наш форк)            │
+│  Kaspa L1 (our fork)            │
 │  ├── ML-DSA signatures ✅       │
 │  ├── OpCheckSigMLDSA ✅         │
 │  └── Script verification ✅     │
@@ -46,78 +46,78 @@
        ▼
 ┌─────────────────────────────────┐
 │  Syncer                          │
-│  (синхронизирует L1 → L2)       │ ← ЗДЕСЬ нужна поддержка ML-DSA
+│  (syncs L1 → L2)                │ ← ML-DSA support is needed HERE
 └──────┬──────────────────────────┘
        │ EVM state
        ▼
 ┌─────────────────────────────────┐
 │  geth (EVM)                      │
-│  (выполняет смарт-контракты)    │
+│  (runs smart contracts)         │
 └─────────────────────────────────┘
 ```
 
 ---
 
-## Где находится код
+## Where the code is
 
-### Репозитории Kasplex:
+### Kasplex repositories:
 
-1. **evm-l2-relayer** (Go) - основной компонент
+1. **evm-l2-relayer** (Go) - the main component
    - URL: https://github.com/kasplex/evm-l2-relayer
-   - Язык: Go (96%)
-   - Функция: Bridge Ethereum ↔ Kaspa L1
+   - Language: Go (96%)
+   - Function: Ethereum ↔ Kaspa L1 bridge
 
 2. **evm-l2-nodes-docker** - Docker setup
    - URL: https://github.com/kasplex/evm-l2-nodes-docker
-   - Содержит: geth + syncer
-   - Функция: Развёртывание L2 нод
+   - Contains: geth + syncer
+   - Function: deployment of L2 nodes
 
-3. **evm-l2-audit** - аудит безопасности
+3. **evm-l2-audit** - security audit
    - URL: https://github.com/kasplex/evm-l2-audit
-   - Содержит: отчёт аудита
+   - Contains: the audit report
 
-4. **indexer-executor** (C++) - индексатор
+4. **indexer-executor** (C++) - indexer
    - URL: https://github.com/kasplex/indexer-executor
-   - Функция: Индексирование блоков
+   - Function: block indexing
 
-### Наш репозиторий:
+### Our repository:
 
-- **rusty-kaspa** (форк QUBIC)
+- **rusty-kaspa** (QUBIC fork)
   - Branch: `claude/kaspa-rust-quantum-01GbScjmf7uqkVZddjhQaGhr`
-  - Содержит: полная реализация ML-DSA
-  - Готовность: ✅ Production-ready
+  - Contains: the full ML-DSA implementation
+  - Readiness: ✅ Production-ready
 
 ---
 
-## План интеграции (Iteration 9, стабильный контракт)
+## Integration plan (Iteration 9, stable contract)
 
-- Источник правды: `docs/api/MLDSA_MASTER.md`, `docs/KASPLEX_L2_COMPATIBILITY.md`, этот файл. Примеры привязаны к экспортам `crypto/mldsa-ffi/mldsa.h`.
-- Цель Iteration 9: зафиксировать FFI/RPC/REST интерфейсы и E2E сценарии для relayer и syncer. Реализация остаётся в репозиториях Kasplex.
+- Source of truth: `docs/api/MLDSA_MASTER.md`, `docs/KASPLEX_L2_COMPATIBILITY.md`, this file. The examples follow the exports of `crypto/mldsa-ffi/mldsa.h`.
+- Goal of Iteration 9: fix the FFI/RPC/REST interfaces and the E2E scenarios for the relayer and syncer. The implementation stays in the Kasplex repositories.
 
-### Минимальный чек‑лист
+### Minimal checklist
 - Relayer:
-  - Подпись/верификация: `kaspa_mldsa_sign/verify`, деривация `kaspa_mldsa_derive_keypair`, размерные getters, `kaspa_mldsa_detect_level`.
-  - Адреса `Version::PubKeyMLDSA` → Keccak(payload) для EVM аккаунта.
-  - (Опционально) `MasterAnchor` через RPC `masterAnchorList`/`register_mldsa_anchor`, хранить anchor рядом с конфигом.
+  - Signing/verification: `kaspa_mldsa_sign/verify`, derivation `kaspa_mldsa_derive_keypair`, size getters, `kaspa_mldsa_detect_level`.
+  - `Version::PubKeyMLDSA` addresses → Keccak(payload) for the EVM account.
+  - (Optional) `MasterAnchor` through RPC `masterAnchorList`/`register_mldsa_anchor`; keep the anchor next to the config.
 - Syncer:
-  - Парсит MLDSA payload/подписи с лимитами из getters (без хардкодов).
-  - Маппинг адресов идентичен Schnorr: Keccak(payload) → 20/32 байта.
+  - Parses MLDSA payloads/signatures with limits from the getters (no hardcoded values).
+  - Address mapping is identical to Schnorr: Keccak(payload) → 20/32 bytes.
 - Capability detection:
-  - Проверять `getServerInfo.rpc_api_revision` и наличие `MasterAnchorList`; при отсутствии — fallback к Schnorr/без master.
+  - Check `getServerInfo.rpc_api_revision` and the presence of `MasterAnchorList`; if it is missing, fall back to Schnorr/no master.
 
-### Фазы (выравнивание с Iter.9)
-- **Фаза 1 (обязательно):** relayer + syncer поддерживают MLDSA адреса/подписи, mixed блоки.  
-  Результат: депозит/вывод MLDSA проходят, смешанные блоки не ломают парсер.
-- **Фаза 2 (опционально):** VM/precompile или account abstraction для on-chain verify.  
-  Результат: контракты могут вызывать MLDSA verify.
-- **Фаза 3 (наблюдаемость/ABI):** зафиксировать минимальные версии `kaspa-mldsa-ffi`, собрать smoke-тест в CI Kasplex.
+### Phases (aligned with Iter.9)
+- **Phase 1 (required):** the relayer and syncer support MLDSA addresses/signatures and mixed blocks.  
+  Result: MLDSA deposits/withdrawals work, mixed blocks do not break the parser.
+- **Phase 2 (optional):** a VM/precompile or account abstraction for on-chain verification.  
+  Result: contracts can call MLDSA verify.
+- **Phase 3 (observability/ABI):** fix the minimal versions of `kaspa-mldsa-ffi`, add a smoke test to the Kasplex CI.
 
-## Детальный план: Relayer (Go)
+## Detailed plan: relayer (Go)
 
-### 1. FFI (актуальный список символов)
-`mldsa.h` экспортирует: `kaspa_mldsa_master_seed_len`, `kaspa_mldsa_derive_keypair`, `kaspa_mldsa_generate_keypair`, `kaspa_mldsa_sign`, `kaspa_mldsa_verify`, `kaspa_mldsa_get_level{2,3,5}_{pubkey,secretkey,signature}_size`, `kaspa_mldsa_detect_level`.
+### 1. FFI (current list of symbols)
+`mldsa.h` exports: `kaspa_mldsa_master_seed_len`, `kaspa_mldsa_derive_keypair`, `kaspa_mldsa_generate_keypair`, `kaspa_mldsa_sign`, `kaspa_mldsa_verify`, `kaspa_mldsa_get_level{2,3,5}_{pubkey,secretkey,signature}_size`, `kaspa_mldsa_detect_level`.
 
-Рекомендованный CGO-шов (использовать size getters, а не магические числа):
+Recommended CGO binding (use the size getters, not magic numbers):
 ```go
 /*
 #cgo LDFLAGS: -L${SRCDIR}/../../kaspa-mldsa-ffi -lkaspa_mldsa_ffi
@@ -130,7 +130,7 @@ func Derive(level uint8, seed []byte) (pk, sk []byte, ok bool) {
     if len(seed) != int(C.kaspa_mldsa_master_seed_len()) {
         return nil, nil, false
     }
-    pk = make([]byte, C.kaspa_mldsa_get_level2_pubkey_size()) // подбирайте по уровню
+    pk = make([]byte, C.kaspa_mldsa_get_level2_pubkey_size()) // choose by level
     sk = make([]byte, C.kaspa_mldsa_get_level2_secretkey_size())
     ok = bool(C.kaspa_mldsa_derive_keypair(
         (*C.uint8_t)(unsafe.Pointer(&seed[0])), C.size_t(len(seed)),
@@ -165,22 +165,22 @@ func Sign(msg []byte, sk []byte) (sig []byte, ok bool) {
 }
 ```
 
-Packaging/ABI: `libkaspa_mldsa_ffi.{dylib,so,dll}` и `libkaspa_mldsa_ffi.a`, SemVer, без дополнительных флагов.
+Packaging/ABI: `libkaspa_mldsa_ffi.{dylib,so,dll}` and `libkaspa_mldsa_ffi.a`, SemVer, no extra flags.
 
-### 2. Потоки relayer
-- Ключи: сервисный сид или общий BIP39 → `kaspa_mldsa_derive_keypair`; уровень по умолчанию — `Level2`.
-- Подпись/верификация: определять уровень по версии адреса или `detect_level`; буферы выделять через getters.
-- Anchor (опционально): `masterAnchorList`/`register_mldsa_anchor`; хранить anchor рядом с EVM конфигом, логировать в метриках.
-- Capability detection: `getServerInfo` → проверка ревизии и `mldsa_master_enabled`; при недоступности master — работать как MLDSA без anchor.
+### 2. Relayer flows
+- Keys: a service seed or a shared BIP39 → `kaspa_mldsa_derive_keypair`; the default level is `Level2`.
+- Signing/verification: determine the level from the address version or `detect_level`; allocate buffers through the getters.
+- Anchor (optional): `masterAnchorList`/`register_mldsa_anchor`; keep the anchor next to the EVM config and log it in metrics.
+- Capability detection: `getServerInfo` → check the revision and `mldsa_master_enabled`; if the master is unavailable, work as MLDSA without an anchor.
 
-### 3. Сценарии L1↔L2 (обязательные)
-- **Депозит L1→L2 (MLDSA):** relayer читает блок L1, извлекает отправителя через Kaspa rules, маппит payload → EVM (Keccak), опционально логирует anchor.
-- **Вывод L2→L1 (relayer MLDSA):** подпись через `kaspa_mldsa_sign`, итоговый скрипт с `OpCheckSigMLDSA`.
-- **Смешанный блок:** relayer различает Schnorr/MLDSA по version/payload (не только по длине), обрабатывает оба в одном блоке.
+### 3. L1↔L2 scenarios (required)
+- **L1→L2 deposit (MLDSA):** the relayer reads the L1 block, extracts the sender by Kaspa rules, maps payload → EVM (Keccak), and optionally logs the anchor.
+- **L2→L1 withdrawal (MLDSA relayer):** signing with `kaspa_mldsa_sign`, the final script uses `OpCheckSigMLDSA`.
+- **Mixed block:** the relayer tells Schnorr and MLDSA apart by version/payload (not only by length) and handles both in one block.
 
-### 4. Обновить JSON-RPC обработчик
+### 4. Update the JSON-RPC handler
 
-**Файл:** `pkg/server/handler.go` (предполагаемое расположение)
+**File:** `pkg/server/handler.go` (assumed location)
 
 ```go
 package server
@@ -245,9 +245,9 @@ func (s *Server) verifyTransaction(tx *Transaction) bool {
 }
 ```
 
-### 5. Обновить Kaspa RPC клиент
+### 5. Update the Kaspa RPC client
 
-**Файл:** `pkg/kaspa/client.go`
+**File:** `pkg/kaspa/client.go`
 
 ```go
 package kaspa
@@ -278,13 +278,13 @@ func (c *Client) SubmitTransaction(tx *Transaction) (string, error) {
 
 ---
 
-## Детальный план: Syncer
+## Detailed plan: syncer
 
-### 1. Обновить парсинг транзакций
+### 1. Update transaction parsing
 
-**Где:** syncer компонент в `evm-l2-nodes-docker`
+**Where:** the syncer component in `evm-l2-nodes-docker`
 
-**Что сделать:**
+**What to do:**
 
 ```go
 // file: syncer/parser.go
@@ -331,7 +331,7 @@ func kaspaAddressToEVM(kaspaAddr *Address) string {
 }
 ```
 
-### 2. Обработка больших транзакций
+### 2. Handling large transactions
 
 ```go
 func (s *Syncer) ProcessTransaction(tx *KaspaTx) error {
@@ -350,18 +350,18 @@ func (s *Syncer) ProcessTransaction(tx *KaspaTx) error {
 
 ---
 
-## Создание FFI библиотеки для Go
+## Creating the FFI library for Go
 
-### Шаг 1: Создать C API поверх Rust
+### Step 1: Create a C API on top of Rust
 
-**Создать новый крейт:** `kaspa-mldsa-ffi`
+**Create a new crate:** `kaspa-mldsa-ffi`
 
 ```bash
 cd /home/user/rusty-kaspa
 cargo new --lib crypto/mldsa-ffi
 ```
 
-**Файл:** `crypto/mldsa-ffi/Cargo.toml`
+**File:** `crypto/mldsa-ffi/Cargo.toml`
 
 ```toml
 [package]
@@ -377,7 +377,7 @@ kaspa-mldsa = { path = "../mldsa" }
 libc = "0.2"
 ```
 
-**Файл:** `crypto/mldsa-ffi/src/lib.rs`
+**File:** `crypto/mldsa-ffi/src/lib.rs`
 
 ```rust
 use kaspa_mldsa::{verify, MlDsaPublicKey, MlDsaSignature};
@@ -428,7 +428,7 @@ pub extern "C" fn kaspa_mldsa_get_level2_signature_size() -> usize {
 }
 ```
 
-**Файл:** `crypto/mldsa-ffi/mldsa.h` (C header для Go)
+**File:** `crypto/mldsa-ffi/mldsa.h` (C header for Go)
 
 ```c
 #ifndef KASPA_MLDSA_H
@@ -463,22 +463,22 @@ size_t kaspa_mldsa_get_level2_signature_size(void);
 #endif // KASPA_MLDSA_H
 ```
 
-### Шаг 2: Собрать FFI библиотеку
+### Step 2: Build the FFI library
 
 ```bash
 cd crypto/mldsa-ffi
 cargo build --release
 
-# Библиотека будет здесь:
+# The library will be here:
 # target/release/libkaspa_mldsa_ffi.so (Linux)
 # target/release/libkaspa_mldsa_ffi.dylib (macOS)
 # target/release/kaspa_mldsa_ffi.dll (Windows)
 ```
 
-### Шаг 3: Использовать в Go
+### Step 3: Use it in Go
 
 ```go
-// В evm-l2-relayer/pkg/mldsa/mldsa.go
+// In evm-l2-relayer/pkg/mldsa/mldsa.go
 package mldsa
 
 /*
@@ -517,9 +517,9 @@ func GetLevel2SignatureSize() int {
 
 ---
 
-## Тестирование интеграции
+## Integration testing
 
-### Тест 1: Relayer принимает ML-DSA транзакцию
+### Test 1: The relayer accepts an ML-DSA transaction
 
 ```go
 // file: test/integration_test.go
@@ -563,7 +563,7 @@ func TestMLDSATransaction(t *testing.T) {
 }
 ```
 
-### Тест 2: Syncer обрабатывает ML-DSA транзакцию
+### Test 2: The syncer processes an ML-DSA transaction
 
 ```go
 func TestSyncerMLDSA(t *testing.T) {
@@ -603,68 +603,68 @@ func TestSyncerMLDSA(t *testing.T) {
 
 ---
 
-## Чеклист интеграции
+## Integration checklist
 
-### Фаза 1: Подготовка (1 день)
+### Phase 1: Preparation (1 day)
 
-- [ ] Форкнуть `evm-l2-relayer`
-- [ ] Форкнуть `evm-l2-nodes-docker`
-- [ ] Создать ветку `feature/mldsa-support`
-- [ ] Изучить существующий код
+- [ ] Fork `evm-l2-relayer`
+- [ ] Fork `evm-l2-nodes-docker`
+- [ ] Create the branch `feature/mldsa-support`
+- [ ] Study the existing code
 
-### Фаза 2: FFI библиотека (2-3 дня)
+### Phase 2: FFI library (2-3 days)
 
-- [ ] Создать `kaspa-mldsa-ffi` крейт
-- [ ] Написать C API
-- [ ] Собрать `.so`/`.dylib` библиотеку
-- [ ] Протестировать FFI из Go
+- [ ] Create the `kaspa-mldsa-ffi` crate
+- [ ] Write the C API
+- [ ] Build the `.so`/`.dylib` library
+- [ ] Test the FFI from Go
 
-### Фаза 3: Relayer (5-7 дней)
+### Phase 3: Relayer (5-7 days)
 
-- [ ] Добавить ML-DSA verification в Go
-- [ ] Обновить Address структуру
-- [ ] Модифицировать Wallet
-- [ ] Обновить JSON-RPC handler
-- [ ] Обновить Kaspa RPC client
-- [ ] Написать unit тесты
+- [ ] Add ML-DSA verification in Go
+- [ ] Update the Address structure
+- [ ] Modify the Wallet
+- [ ] Update the JSON-RPC handler
+- [ ] Update the Kaspa RPC client
+- [ ] Write unit tests
 
-### Фаза 4: Syncer (3-5 дней)
+### Phase 4: Syncer (3-5 days)
 
-- [ ] Обновить парсер транзакций
-- [ ] Добавить поддержку ML-DSA адресов
-- [ ] Реализовать Kaspa→EVM маппинг адресов
-- [ ] Оптимизировать обработку больших транзакций
-- [ ] Написать unit тесты
+- [ ] Update the transaction parser
+- [ ] Add support for ML-DSA addresses
+- [ ] Implement the Kaspa→EVM address mapping
+- [ ] Optimise the handling of large transactions
+- [ ] Write unit tests
 
-### Фаза 5: Интеграционные тесты (3-5 дней)
+### Phase 5: Integration tests (3-5 days)
 
-- [ ] E2E тест: MetaMask → Relayer → Kaspa L1
-- [ ] E2E тест: Kaspa L1 → Syncer → EVM
-- [ ] Тест смешанных транзакций (Schnorr + ML-DSA)
-- [ ] Нагрузочное тестирование
-- [ ] Тест на testnet
+- [ ] E2E test: MetaMask → Relayer → Kaspa L1
+- [ ] E2E test: Kaspa L1 → Syncer → EVM
+- [ ] Test of mixed transactions (Schnorr + ML-DSA)
+- [ ] Load testing
+- [ ] Test on testnet
 
-### Фаза 6: Документация (2 дня)
+### Phase 6: Documentation (2 days)
 
-- [ ] Обновить README
-- [ ] Документация по ML-DSA адресам
-- [ ] Примеры использования
+- [ ] Update the README
+- [ ] Documentation of ML-DSA addresses
+- [ ] Usage examples
 - [ ] Migration guide
 
-### Фаза 7: Деплой (1 неделя)
+### Phase 7: Deployment (1 week)
 
-- [ ] Запуск на testnet
-- [ ] Мониторинг
-- [ ] Баг-фиксы
-- [ ] Запуск на mainnet
+- [ ] Launch on testnet
+- [ ] Monitoring
+- [ ] Bug fixes
+- [ ] Launch on mainnet
 
-**Общее время:** 4-6 недель
+**Total time:** 4-6 weeks
 
 ---
 
-## Контакты и координация
+## Contacts and coordination
 
-### С кем связаться:
+### Whom to contact:
 
 1. **Kasplex Team**
    - GitHub: https://github.com/kasplex
@@ -672,26 +672,26 @@ func TestSyncerMLDSA(t *testing.T) {
 
 2. **Kaspa Ecosystem Foundation (KEF)**
    - Twitter: https://x.com/Kaspa_KEF
-   - Сотрудничают с Kasplex
+   - Work together with Kasplex
 
-### Что предложить:
+### What to offer:
 
-1. **Готовая реализация ML-DSA**
-   - 68 тестов ✅
+1. **A ready ML-DSA implementation**
+   - 68 tests ✅
    - Production-ready
    - FIPS 204 compliant
 
-2. **План интеграции**
-   - Детальный roadmap
-   - Примеры кода
-   - FFI библиотека
+2. **An integration plan**
+   - Detailed roadmap
+   - Code examples
+   - FFI library
 
-3. **Помощь с интеграцией**
+3. **Help with the integration**
    - Code review
-   - Тестирование
-   - Документация
+   - Testing
+   - Documentation
 
-### Письмо для Kasplex (шаблон):
+### Letter to Kasplex (template):
 
 ```
 Subject: ML-DSA (Post-Quantum Signatures) Integration for Kasplex L2
@@ -728,9 +728,9 @@ Best regards,
 
 ---
 
-## Альтернативный подход: Pure Go
+## Alternative approach: pure Go
 
-Если FFI сложен, можно использовать чистую Go реализацию ML-DSA.
+If FFI is too complex, a pure Go implementation of ML-DSA can be used.
 
 ### Option 1: Cloudflare CIRCL
 
@@ -738,26 +738,26 @@ Best regards,
 import "github.com/cloudflare/circl/sign/mldsa/mldsa65"
 
 // mldsa65 = ML-DSA Level 3
-// Для Level 2 нужна другая библиотека
+// Level 2 needs another library
 ```
 
-### Option 2: Портировать нашу реализацию на Go
+### Option 2: Port our implementation to Go
 
-**Плюсы:**
-- Нет зависимости от FFI
-- Проще деплой
-- Кроссплатформенность
+**Pros:**
+- No dependency on FFI
+- Simpler deployment
+- Cross-platform
 
-**Минусы:**
-- Дополнительная работа (2-3 недели)
-- Нужно поддерживать две кодовые базы
-- Риск несовместимости
+**Cons:**
+- Extra work (2-3 weeks)
+- Two code bases to maintain
+- Risk of incompatibility
 
 ---
 
-## Мониторинг и метрики
+## Monitoring and metrics
 
-После интеграции отслеживать:
+Track after the integration:
 
 ```go
 // Metrics to monitor
@@ -782,27 +782,27 @@ type Metrics struct {
 
 ---
 
-## Заключение
+## Conclusion
 
-**Интеграция ML-DSA в Kasplex L2 выполнима и не требует больших изменений.**
+**Integrating ML-DSA into Kasplex L2 is feasible and does not need large changes.**
 
-**Ключевые точки интеграции:**
-1. ✅ `evm-l2-relayer` - добавить ML-DSA verification
-2. ✅ `syncer` - распознавать ML-DSA адреса
-3. ⚠️ `geth` - опционально, для signature verification в контрактах
+**Key integration points:**
+1. ✅ `evm-l2-relayer` - add ML-DSA verification
+2. ✅ `syncer` - recognise ML-DSA addresses
+3. ⚠️ `geth` - optional, for signature verification in contracts
 
-**Наша готовность:**
-- ✅ Полная реализация ML-DSA
-- ✅ Все тесты проходят
+**Our readiness:**
+- ✅ Full ML-DSA implementation
+- ✅ All tests pass
 - ✅ Production-ready
-- ✅ Готов FFI для Go
-- ✅ Документация
+- ✅ FFI for Go is ready
+- ✅ Documentation
 
-**Следующий шаг:**
-Связаться с командой Kasplex и предложить collaboration.
+**Next step:**
+Contact the Kasplex team and offer collaboration.
 
 ---
 
-**Дата:** 2025-11-23
-**Автор:** QUBIC ML-DSA Team
-**Статус:** Готово к интеграции
+**Date:** 2025-11-23
+**Author:** QUBIC ML-DSA Team
+**Status:** Ready for integration

@@ -1,45 +1,45 @@
-# Команды и границы проверок
+# Commands and check boundaries
 
-Каталог первоначально проверен по исходникам на Qaspa baseline
-`66aef64f3830a4b5bdc5431bdf27c54f59c43fca`. Выбранный baseline интеграции —
-`625fba6976268fe26ec49806ab3f97ab8fdecd85`: [полный post-pin intake](https://github.com/qaspa-org/qaspa/blob/84297986a9921ccee03f4c43b63e17163b10506a/docs/plans/sync-inventory/CURRENT_BASELINE.md)
-подтвердил состояние production/manifests/workflows на том checkpoint и учёл два изменённых test files.
-Это **не** утверждение, что целевой `master` с тех пор не менялся: на момент повторной
-проверки он был на `a306bbc0cf11716c99c99d6bceb938d136a7d2e0`, на шесть коммитов впереди
-checkpoint. Проверенная дельта master на этом SHA после baseline — `AGENTS.md`, Apache-2.0 `LICENSE`/`NOTICE`,
-README, license metadata в Cargo/npm manifests и product-planning docs; дополнительных
-production-source изменений в этой дельте не найдено. При merge PR #29 необходимо сохранить
-эти изменения master, включая новые repository instructions и Apache-2.0 metadata.
+The catalog was initially verified against the sources at Qaspa baseline
+`66aef64f3830a4b5bdc5431bdf27c54f59c43fca`. The selected integration baseline is
+`625fba6976268fe26ec49806ab3f97ab8fdecd85`: the [full post-pin intake](https://github.com/qaspa-org/qaspa/blob/84297986a9921ccee03f4c43b63e17163b10506a/docs/plans/sync-inventory/CURRENT_BASELINE.md)
+confirmed the state of production/manifests/workflows at that checkpoint and accounted for two changed test files.
+This is **not** a claim that the target `master` has not changed since: at the time of the repeat
+check it was at `a306bbc0cf11716c99c99d6bceb938d136a7d2e0`, six commits ahead of the
+checkpoint. The verified master delta at this SHA after the baseline is `AGENTS.md`, the Apache-2.0 `LICENSE`/`NOTICE`,
+README, license metadata in Cargo/npm manifests and product-planning docs; no additional
+production-source changes were found in this delta. When merging PR #29, these master changes
+must be preserved, including the new repository instructions and Apache-2.0 metadata.
 
-**Ни одна запись каталога не является заявлением о новом выполненном PASS.** Уже полученный CI
-evidence находится в [VALIDATION](https://github.com/qaspa-org/qaspa/blob/84297986a9921ccee03f4c43b63e17163b10506a/docs/plans/sync-inventory/VALIDATION.md)
-и соответствующем PR на exact source SHA.
+**No catalog entry is a statement of a newly executed PASS.** CI evidence already obtained
+is in [VALIDATION](https://github.com/qaspa-org/qaspa/blob/84297986a9921ccee03f4c43b63e17163b10506a/docs/plans/sync-inventory/VALIDATION.md)
+and in the corresponding PR at the exact source SHA.
 
-## Правила запуска
+## Run rules
 
-1. Выполнять команду из указанного `cwd` относительно repository root. Использовать
-   reviewed lockfiles, toolchain/features и prerequisite setup из соответствующего
-   manifest/CI/Makefile. Root Rust workflow не охватывает автоматически Go/Python/
-   Node/faucet/Flutter проверки.
-2. Сначала baseline, затем новый selected patch и необходимые регрессии. Для
-   filters проверить discovery и ожидаемое ненулевое количество нужных tests.
-   Ноль совпадений и skipped обязательный сценарий не являются подтверждением.
-3. Для integration/service tests подготовить disposable data и реально требуемые
-   backend processes. Не запускать старые setup/cleanup targets, удаляющие volumes
-   или использующие stale paths, пока их scope и адреса не исправлены.
-4. Разделять unit/mock, compilation, Node/browser, real-node, hardware и monetary
-   evidence. Сохранять commands, exit codes, source/base/tree, fixture versions и
-   passed/failed/ignored/skipped counts. Не отключать assertions/verification.
-5. Новые acceptance scenarios перечислены в [IMPLEMENTATION](https://github.com/qaspa-org/qaspa/blob/84297986a9921ccee03f4c43b63e17163b10506a/docs/plans/sync-inventory/IMPLEMENTATION.md).
-   Исполнитель добавляет tests и их реальные selectors/commands к карточке при
-   реализации. Не выдавать предложенное имя будущего test за существующий target.
+1. Run the command from the stated `cwd` relative to the repository root. Use
+   reviewed lockfiles, toolchain/features and prerequisite setup from the corresponding
+   manifest/CI/Makefile. The root Rust workflow does not automatically cover the Go/Python/
+   Node/faucet/Flutter checks.
+2. Baseline first, then the new selected patch and the necessary regressions. For
+   filters, check discovery and the expected non-zero number of required tests.
+   Zero matches and a skipped mandatory scenario are not confirmation.
+3. For integration/service tests, prepare disposable data and the actually required
+   backend processes. Do not run old setup/cleanup targets that delete volumes
+   or use stale paths until their scope and addresses are fixed.
+4. Keep unit/mock, compilation, Node/browser, real-node, hardware and monetary
+   evidence separate. Save commands, exit codes, source/base/tree, fixture versions and
+   passed/failed/ignored/skipped counts. Do not disable assertions/verification.
+5. New acceptance scenarios are listed in [IMPLEMENTATION](https://github.com/qaspa-org/qaspa/blob/84297986a9921ccee03f4c43b63e17163b10506a/docs/plans/sync-inventory/IMPLEMENTATION.md).
+   The implementer adds tests and their actual selectors/commands to the card during
+   implementation. Do not present the proposed name of a future test as an existing target.
 
-Root gates и setup заданы в [ci.yaml](../../../.github/workflows/ci.yaml), inventory —
-в [upstream-sync-inventory.yml](https://github.com/qaspa-org/qaspa/blob/84297986a9921ccee03f4c43b63e17163b10506a/.github/workflows/upstream-sync-inventory.yml).
-Полные native/WASM/lint/build checks выполнять на final integration tree. Изменённый
-consumer требует своего targeted gate, даже если общий Rust workflow зелёный.
+Root gates and setup are defined in [ci.yaml](../../../.github/workflows/ci.yaml), the inventory
+in [upstream-sync-inventory.yml](https://github.com/qaspa-org/qaspa/blob/84297986a9921ccee03f4c43b63e17163b10506a/.github/workflows/upstream-sync-inventory.yml).
+Run the full native/WASM/lint/build checks on the final integration tree. A changed
+consumer requires its own targeted gate, even if the shared Rust workflow is green.
 
-## Существующие targets
+## Existing targets
 
 ### math-u128
 

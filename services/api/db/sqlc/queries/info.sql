@@ -3,11 +3,11 @@
 -- =============================================================================
 
 -- name: GetBlockCount :one
--- Общее количество блоков
+-- Total number of blocks
 SELECT COUNT(*)::bigint AS count FROM blocks;
 
 -- name: GetLatestChainBlock :one
--- Последний блок в цепи (для BlockDAGInfo)
+-- Latest block of the chain (for BlockDAGInfo)
 SELECT
     hash,
     daa_score,
@@ -18,7 +18,7 @@ ORDER BY daa_score DESC, hash DESC
 LIMIT 1;
 
 -- name: GetLatestPruningPoint :one
--- Точка pruning из последнего блока
+-- Pruning point from the latest block
 SELECT pruning_point
 FROM blocks
 WHERE pruning_point IS NOT NULL
@@ -26,10 +26,10 @@ ORDER BY daa_score DESC, hash DESC
 LIMIT 1;
 
 -- name: GetCirculatingSompi :one
--- Циркулирующий supply (сумма всех UTXO)
+-- Circulating supply (sum of all UTXOs)
 SELECT COALESCE(SUM(amount), 0)::bigint AS circulating_sompi
 FROM utxos;
 
 -- name: GetMaxDAAScore :one
--- Максимальный DAA score (для NetworkInfo)
+-- Maximum DAA score (for NetworkInfo)
 SELECT COALESCE(MAX(daa_score), 0)::bigint AS max_daa_score FROM blocks;

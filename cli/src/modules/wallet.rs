@@ -337,22 +337,22 @@ impl Wallet {
                 if local_enabled && !info.mldsa_master_enabled {
                     tprintln!(
                         ctx,
-                        "Предупреждение: локальный master включён, но сеть ещё не активировала master root. Операции останутся локальными."
+                        "Warning: the local master is enabled, but the network has not activated the master root yet. Operations will stay local."
                     );
                 } else if info.mldsa_master_enabled && !info.has_stealth_support {
                     tprintln!(
                         ctx,
-                        "Предупреждение: сеть репортит master=true при has_stealth_support=false — конфигурация неконсистентна."
+                        "Warning: the network reports master=true with has_stealth_support=false; the configuration is inconsistent."
                     );
                 } else if info.mldsa_master_enabled && !local_enabled {
                     tprintln!(
                         ctx,
-                        "Предупреждение: сеть активировала master root, но локальный флаг выключен. Автогенерации не будет."
+                        "Warning: the network has activated the master root, but the local flag is off. No automatic generation will happen."
                     );
                 }
             }
             Err(err) => {
-                tprintln!(ctx, "Не удалось прочитать статус сети: {err}");
+                tprintln!(ctx, "Could not read the network status: {err}");
             }
         }
 
@@ -366,13 +366,13 @@ impl Wallet {
         tprintln!(ctx, "Automatic MLDSA master derivation is {state}.");
 
         if enabled {
-            // Попробуем прочитать сетевой флаг, чтобы сразу предупредить пользователя
+            // Try to read the network flag to warn the user right away
             if let Ok(info) = ctx.wallet().rpc_api().get_server_info().await
                 && !info.mldsa_master_enabled
             {
                 tprintln!(
                     ctx,
-                    "Внимание: сеть ещё не активировала MLDSA master root (activation_daa={:?}). Операции будут локальными.",
+                    "Attention: the network has not activated the MLDSA master root yet (activation_daa={:?}). Operations will be local.",
                     info.mldsa_master_activation_daa
                 );
             }

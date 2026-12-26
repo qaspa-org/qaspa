@@ -235,7 +235,7 @@ class WorkerDetailActions extends StatelessWidget {
   void _copyWorkerName(BuildContext context) {
     HapticFeedback.lightImpact();
     Clipboard.setData(ClipboardData(text: worker.name));
-    // Сохраняем messenger до закрытия bottom sheet
+    // Keep the messenger before the bottom sheet closes
     final messenger = ScaffoldMessenger.of(context);
     Navigator.of(context).pop();
     messenger.showSnackBar(

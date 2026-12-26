@@ -1,16 +1,16 @@
-# Этап 2: Data Model и Queries
+# Stage 2: Data model and queries
 
-## Цель
+## Goal
 
-Спроектировать схему PostgreSQL под Qaspa с поддержкой:
-- Публичных адресов (как в оригинальной Kaspa)
+Design a PostgreSQL schema for Qaspa that supports:
+- Public addresses (as in the original Kaspa)
 - Stealth outputs (view_tag, ephemeral_pubkey, destination_pubkey)
-- MLDSA типов адресов
-- Быстрых запросов для API
+- MLDSA address types
+- Fast queries for the API
 
 ---
 
-## Обзор таблиц
+## Tables overview
 
 ```
 ┌─────────────────┐     ┌─────────────────┐
@@ -37,7 +37,7 @@
 
 ---
 
-## DDL: Миграция 001_init_schema.sql
+## DDL: migration 001_init_schema.sql
 
 ```sql
 -- ============================================================================
@@ -84,7 +84,7 @@ CREATE INDEX idx_blocks_blue_score ON blocks(blue_score DESC);
 CREATE INDEX idx_blocks_timestamp ON blocks(timestamp DESC);
 CREATE INDEX idx_blocks_is_chain_block ON blocks(is_chain_block) WHERE is_chain_block = TRUE;
 
--- Parent hashes (многие-ко-многим)
+-- Parent hashes (many-to-many)
 CREATE TABLE block_parents (
     block_hash   VARCHAR(64) NOT NULL REFERENCES blocks(hash) ON DELETE CASCADE,
     parent_hash  VARCHAR(64) NOT NULL,
@@ -123,7 +123,7 @@ CREATE INDEX idx_transactions_accepting_block ON transactions(accepting_block_ha
 CREATE INDEX idx_transactions_block_time ON transactions(block_time DESC) WHERE is_accepted = TRUE;
 CREATE INDEX idx_transactions_hash ON transactions(hash);
 
--- Связь транзакция <-> блок (многие-ко-многим, т.к. tx может быть в нескольких блоках)
+-- Transaction <-> block relation (many-to-many, because a tx can be in several blocks)
 CREATE TABLE transaction_blocks (
     transaction_id VARCHAR(64) NOT NULL REFERENCES transactions(transaction_id) ON DELETE CASCADE,
     block_hash     VARCHAR(64) NOT NULL REFERENCES blocks(hash) ON DELETE CASCADE,
@@ -182,7 +182,7 @@ CREATE TABLE tx_outputs (
     script_version           SMALLINT NOT NULL DEFAULT 0,
     script_type              script_type NOT NULL,
     
-    -- Address (NULL для stealth и non_standard)
+    -- Address (NULL for stealth and non_standard)
     script_public_key_address VARCHAR(128),
     
     -- Spending info
@@ -202,7 +202,7 @@ CREATE INDEX idx_tx_outputs_script_version ON tx_outputs(script_version)
     WHERE script_version = 16;  -- stealth
 
 -- ============================================================================
--- STEALTH OUTPUTS (отдельная таблица для быстрого сканирования)
+-- STEALTH OUTPUTS (separate table for fast scanning)
 -- ============================================================================
 CREATE TABLE stealth_outputs (
     id                   BIGSERIAL PRIMARY KEY,
@@ -238,15 +238,15 @@ CREATE TABLE stealth_outputs (
         REFERENCES tx_outputs(transaction_id, output_index) ON DELETE CASCADE
 );
 
--- Индекс для сканирования по view_tag
+-- Index for scanning by view_tag
 CREATE INDEX idx_stealth_outputs_scan ON stealth_outputs(view_tag, block_daa_score);
 CREATE INDEX idx_stealth_outputs_daa ON stealth_outputs(block_daa_score);
 CREATE INDEX idx_stealth_outputs_unspent ON stealth_outputs(is_spent) WHERE is_spent = FALSE;
 CREATE INDEX idx_stealth_outputs_anchor ON stealth_outputs(anchor_hint) WHERE anchor_hint IS NOT NULL;
 
 -- ============================================================================
--- UTXOS (материализованная таблица для быстрого баланса/списка)
--- Только для NON-STEALTH адресов
+-- UTXOS (materialised table for fast balance and listing)
+-- Only for NON-STEALTH addresses
 -- ============================================================================
 CREATE TABLE utxos (
     id                       BIGSERIAL PRIMARY KEY,
@@ -255,7 +255,7 @@ CREATE TABLE utxos (
     transaction_id           VARCHAR(64) NOT NULL,
     output_index             INT NOT NULL,
     
-    -- Address (NOT NULL - только для адресуемых)
+    -- Address (NOT NULL - addressable only)
     address                  VARCHAR(128) NOT NULL,
     
     -- Value
@@ -278,7 +278,7 @@ CREATE INDEX idx_utxos_address ON utxos(address);
 CREATE INDEX idx_utxos_address_amount ON utxos(address, amount DESC);
 
 -- ============================================================================
--- ADDRESS_TX (денормализованная лента транзакций по адресу)
+-- ADDRESS_TX (denormalised transaction feed per address)
 -- ============================================================================
 CREATE TABLE address_tx (
     id                       BIGSERIAL PRIMARY KEY,
@@ -289,7 +289,7 @@ CREATE TABLE address_tx (
     -- Direction
     is_input                 BOOLEAN NOT NULL,  -- true = spent from, false = received to
     
-    -- Value (сумма по этому адресу в этой tx)
+    -- Value (sum for this address in this tx)
     amount                   BIGINT NOT NULL,
     
     -- Block info
@@ -303,7 +303,7 @@ CREATE INDEX idx_address_tx_lookup ON address_tx(address, block_daa_score DESC);
 CREATE INDEX idx_address_tx_tx ON address_tx(transaction_id);
 
 -- ============================================================================
--- MLDSA ANCHORS (опционально, для будущего)
+-- MLDSA ANCHORS (optional, for the future)
 -- ============================================================================
 CREATE TABLE mldsa_anchors (
     anchor           VARCHAR(64) PRIMARY KEY,  -- BLAKE2b hash
@@ -376,7 +376,7 @@ INSERT INTO network_info (id) VALUES (1);
 
 ---
 
-## Ключевые запросы
+## Key queries
 
 ### GET /transactions/:id?resolve_previous_outpoints=light
 
@@ -466,15 +466,15 @@ LIMIT $2 OFFSET $3;
 ### GET /addresses/:addr/full-transactions
 
 ```sql
--- Получаем список tx_id
+-- Get the list of tx_id
 SELECT DISTINCT transaction_id, block_daa_score, block_time
 FROM address_tx
 WHERE address = $1
 ORDER BY block_daa_score DESC
 LIMIT $2 OFFSET $3;
 
--- Затем для каждого tx_id получаем полную транзакцию
--- (или batch запросом с IN clause)
+-- Then get the full transaction for every tx_id
+-- (or a batch query with an IN clause)
 ```
 
 ### GET /blocks/:hash/view-tags (Qaspa-specific)
@@ -519,12 +519,12 @@ LIMIT $3;
 
 ---
 
-## Стратегия обновления UTXO
+## UTXO update strategy
 
-При обработке нового accepted блока:
+When a new accepted block is processed:
 
 ```sql
--- 1. Помечаем потраченные outputs
+-- 1. Mark spent outputs
 UPDATE tx_outputs
 SET is_spent = TRUE,
     spending_tx_id = $1,
@@ -534,14 +534,14 @@ WHERE tx_outputs.transaction_id = i.previous_outpoint_hash
   AND tx_outputs.output_index = i.previous_outpoint_index
   AND i.transaction_id = $1;
 
--- 2. Удаляем из UTXO table
+-- 2. Delete them from the UTXO table
 DELETE FROM utxos u
 USING tx_inputs i
 WHERE u.transaction_id = i.previous_outpoint_hash
   AND u.output_index = i.previous_outpoint_index
   AND i.transaction_id = $1;
 
--- 3. Добавляем новые UTXO (только для адресуемых)
+-- 3. Add new UTXOs (addressable only)
 INSERT INTO utxos (transaction_id, output_index, address, amount, script_public_key, script_type, is_coinbase, block_daa_score)
 SELECT 
     o.transaction_id,
@@ -557,44 +557,44 @@ JOIN transactions t ON t.transaction_id = o.transaction_id
 WHERE o.transaction_id = $1
   AND o.script_public_key_address IS NOT NULL;
 
--- 4. Обновляем address_tx
+-- 4. Update address_tx
 INSERT INTO address_tx (address, transaction_id, is_input, amount, block_daa_score, block_time)
 -- ... aggregated by address
 ```
 
 ---
 
-## Миграции
+## Migrations
 
-Файлы в `services/api/db/migrations/`:
+Files in `services/api/db/migrations/`:
 
 ```
-001_init_schema.sql         -- Вся схема выше
-002_add_indexes.sql         -- Дополнительные индексы после нагрузочного тестирования
-003_add_mldsa_tables.sql    -- MLDSA anchors/delegations (можно отложить)
+001_init_schema.sql         -- The whole schema above
+002_add_indexes.sql         -- More indexes after load testing
+003_add_mldsa_tables.sql    -- MLDSA anchors/delegations (can be postponed)
 ```
 
-Команды:
+Commands:
 
 ```bash
-# Применить миграции
+# Apply migrations
 goose -dir db/migrations postgres "$DATABASE_URL" up
 
-# Откатить последнюю
+# Roll back the last one
 goose -dir db/migrations postgres "$DATABASE_URL" down
 
-# Статус
+# Status
 goose -dir db/migrations postgres "$DATABASE_URL" status
 ```
 
 ---
 
-## Checklist готовности этапа
+## Stage completion checklist
 
-- [ ] DDL schema написана и проверена
-- [ ] Миграции созданы в `db/migrations/`
-- [ ] Ключевые запросы задокументированы
-- [ ] Индексная стратегия определена
-- [ ] Тестовый dataset подготовлен для проверки
-- [ ] Производительность запросов измерена на тестовых данных
+- [ ] DDL schema written and checked
+- [ ] Migrations created in `db/migrations/`
+- [ ] Key queries documented
+- [ ] Index strategy defined
+- [ ] Test dataset prepared
+- [ ] Query performance measured on test data
 

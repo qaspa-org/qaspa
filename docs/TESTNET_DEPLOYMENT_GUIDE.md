@@ -191,31 +191,31 @@ Then run:
 
 ## MLDSA Master Root Activation (Iteration 8)
 
-### 0. Статус активации
-- Дефолт для testnet: `mldsa_master_activation = ForkActivation::always()` → `mldsa_master_activation_daa = 0`.
+### 0. Activation status
+- Default for testnet: `mldsa_master_activation = ForkActivation::always()` → `mldsa_master_activation_daa = 0`.
 
-### 1. Проверка (devnet/testnet rehearsal)
-1) Обновить ноды на версию с полем `mldsa_master_activation`.
-2) Проверить RPC `getServerInfo` → `mldsa_master_enabled=true`, `mldsa_master_activation_daa=0`.
-3) Кошелёк:
-   - Создать кошелёк, провести пару legacy/MLDSA/stealth транзакций.
-   - Убедиться, что при `EnableMldsaMaster=true` доступны мастер-операции и нет предупреждений `MasterNetworkMismatch`.
+### 1. Check (devnet/testnet rehearsal)
+1) Update the nodes to a version with the `mldsa_master_activation` field.
+2) Check RPC `getServerInfo` → `mldsa_master_enabled=true`, `mldsa_master_activation_daa=0`.
+3) Wallet:
+   - Create a wallet and make a few legacy/MLDSA/stealth transactions.
+   - Make sure that with `EnableMldsaMaster=true` the master operations are available and there are no `MasterNetworkMismatch` warnings.
 
-### 2. Инварианты
-1) Проверить RPC `getServerInfo` → `has_stealth_support=true`.
-2) Валидировать инвариант: конфигурации всех публичных узлов возвращают одинаковые значения `mldsa_master_enabled`/`mldsa_master_activation_daa`.
+### 2. Invariants
+1) Check RPC `getServerInfo` → `has_stealth_support=true`.
+2) Validate the invariant: all public nodes return the same values of `mldsa_master_enabled`/`mldsa_master_activation_daa`.
 
-### 3. После активации
-1) Кошелёк обновлённой версии:
-   - При открытии проверяет статус сети, эмитит `MasterNetworkStatus`.
-   - Авто‑мастер создаётся только если сеть `enabled`; при расхождении — предупреждение `MasterNetworkMismatch`.
-   - Выполнить мастер‑операции: создать master, привязать stealth, провести транзакцию, проверить recovery.
-2) Задокументировать результаты rehearsal (DAA, время активации, найденные проблемы) и приложить к FINAL_CHECKLIST.
+### 3. After activation
+1) A wallet of the updated version:
+   - Checks the network status when it opens and emits `MasterNetworkStatus`.
+   - Creates an automatic master only if the network is `enabled`; on a mismatch it gives a `MasterNetworkMismatch` warning.
+   - Run the master operations: create a master, bind a stealth account, make a transaction, check recovery.
+2) Document the rehearsal results (DAA, activation time, problems found) and attach them to FINAL_CHECKLIST.
 
-### 4. Rollback (аварийно)
-- Консенсусный флаг назад не откатывается; смягчение:
-  - Отключить RPC эндпоинты anchor/делегаций конфигом ноды.
-  - В кошельке временно выключить auto‑master через локальный флаг.
+### 4. Rollback (emergency)
+- The consensus flag cannot be rolled back; mitigation:
+  - Disable the anchor/delegation RPC endpoints in the node configuration.
+  - Temporarily turn off the automatic master in the wallet with the local flag.
 
 ## Verification Steps
 

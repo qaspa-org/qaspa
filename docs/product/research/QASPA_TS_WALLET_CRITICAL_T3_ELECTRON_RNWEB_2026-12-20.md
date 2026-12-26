@@ -4,196 +4,196 @@ Status: research evidence, not a decision. Date: 20 Dec 2026. Produced by resear
 
 ---
 
-# Критический разбор: "логика общая, UI по платформам" и "Electron = web" (2026-12-19)
+# Critical review: "shared logic, per-platform UI" and "Electron = web" (2026-12-19)
 
-Метки: **[Факт]** (источник/команда указаны), **[Мнение]** моё, **[Не проверено]**.
-Предыдущие отчёты: t3.md, cross-platform.md (тот же каталог). Здесь только то, что их проверяет или дополняет.
+Labels: **[Fact]** (source/command given), **[Opinion]** mine, **[Not verified]**.
+Previous reports: t3.md, cross-platform.md (same directory). Here, only what checks or complements them.
 
-## 0. Короткий вывод (честно)
+## 0. Short conclusion (honestly)
 
-1. Тезис "так делают Uniswap/Ledger/Bitwarden/MetaMask/T3, значит так правильно" **подтверждается только частично**. Для каждого есть собственная историческая причина, и ни у одного нет эксперимента "мы пробовали единый UI и он проиграл". Я не нашёл ни одного публичного постмортема "отказались от RN-web из-за X" ни у T3, ни у Ledger, ни у Bitwarden, ни у MetaMask.
-2. **T3 Code - слабый прецедент для нас**: молодой (создан 2026-02-08), экстремально быстрый, AI-assisted, не работает с деньгами, мобильный UI сознательно строится вокруг UIKit/iOS 26 glass. Их дубли - в основном следствие порядка появления (web первым, mobile пристроили через 20 дней) и ставки на "нативный вид", а не доказательство, что общий UI невозможен.
-3. **Лучший реальный контрпример - Bluesky social-app**: один репозиторий, один UI на iOS/Android/web через RN-web + Expo, платформенно-раздельных файлов всего ~5% строк. Сильное доказательство, что общий UI mobile+web работает в продакшне. Оговорка: это соцсеть, а не кошелёк, и desktop у них нет (веб в браузере).
-4. **Electron для кошелька - рабочий, но не бесплатный**: безопасность держится на дисциплине конфигурации (у Ledger и Bitwarden она есть, у Exodus/Symbol/MyCrypto были RCE). Tauri 2 для Rust-ядра выглядит технически привлекательнее (ядро нативно в процессе приложения, мандатная подпись апдейтов), но **реальных крупных кошельков на Tauri я не нашёл**, а системные WebView на Linux/старом macOS - реальный риск.
-5. Рекомендация (мнение): **не выбирать "UI по платформам" по умолчанию**. Стартовать с одного общего UI mobile+web (Expo + RN-web, строго по паттернам Bluesky), ядро Rust отдельно, desktop = оболочка вокруг web. Решение Electron vs Tauri принять после двух коротких спайков (раздел 6). Платформенные "швы" (secure storage, biometrics, signing, диалоги) - через интерфейсы, как у T3 (это у них действительно хорошо).
-
----
-
-## 1. Почему T3 Code дублирует UI
-
-### 1.1 Факты о репозитории
-- Создан **2026-02-08**, 105 212 звезды, 5 451 открытых issues на 2026-12-19 (`gh api repos/pingdotgg/t3code`). Т.е. ~10 месяцев жизни.
-- Коммитов ~21 350 за 10 месяцев (`gh api .../commits?per_page=1`, last page = 21350) - ~70 коммитов в день. Топ-контрибьюторы: juliusmarminge 7 210, t3dotgg 1 505, only21mil 1 267, saphid 1 205, ... (100+ контрибьюторов в первой странице API).
-- AI-assisted разработка видна: AGENTS.md пишется для агентов, PR-тексты с `<!-- CURSOR_SUMMARY -->` (PR #123), заголовки `[codex]` (PR #2945). [Факт]
-- Деньги и секреты пользователя: нет кошелька/подписи; хранение токенов подключений (secure store) - да, но финансовых операций нет.
-
-### 1.2 Хронология (gh search prs, 2026)
-- 02-08 репозиторий. Первый UI - web+desktop (Electron грузит web).
-- **02-28 PR #123 "Add Expo mobile client and wire up dev:mobile workflow"** (juliusmarminge): новое `apps/mobile` на Expo + Uniwind, "connects directly to the T3 backend over WebSocket". Т.е. мобильный клиент появился **через 20 дней** после старта как тонкий клиент к серверу, не как общий UI. [Факт]
-- Далее mobile растёт в отдельный продукт: сейчас 546 tsx / 126k строк против web 786 tsx / 269k строк (мои `find|wc` по клону).
-- `apps/mobile-nitro` - **не "второй клиент по замыслу", а пробный порт**: README первой строкой "T3 Code on Nitro UI (trial)... A trial port of the mobile client to Nitro UI 0.6.1, Margelo's Hermes renderer with UIKit/AndroidX hosts. React Native is not involved. The app reuses @t3tools/client-runtime unchanged." [Факт, apps/mobile-nitro/README.md]. Т.е. эксперимент по замене RN вообще; он показывает, что общий слой логики (client-runtime) реально позволил поставить альтернативный UI-рантайм без переписывания клиентской логики - сильный аргумент за headless-ядро, но не за дубли UI.
-
-### 1.3 Документированные причины (то, что есть в репо)
-- docs/internals/11_mobile-layout.md: пятислойная модель, на iOS 26 колонки - `UISplitViewController`, на Android/iPad 18-25 то же рисует JS; "Platform splits live in layers 1, 2 and 4, as .ios and .android files". docs/12_mobile-navigation.md: форки `react-native-screens`, UIKit-ограничения. [Факт]
-- В AGENTS.md: "Web (React/Vite UI), desktop wraps it; mobile is React Native". Про выбор "не шарить UI" - **ни слова**. Поиск по docs/AGENTS/README на "native feel/truly native/react-native-web" ничего не дал. [Факт: grep]
-- Theo (t3.gg) публично: нашёл только общий тезис про Expo ("ecosystem of tools on top of react native enabling us to not worry about the native part"), и пересказ (AI-summary, вторичный) "Expo vs no mobile app". **Первичного заявления, почему web и mobile UI раздельны, не нашёл.** [Факт: поиск; не проверено по видео]. Issues по "react-native-web" в t3code - только баги markdown на mobile, не обсуждение архитектуры.
-
-### 1.4 Вердикт: сознательная архитектура или накопленный долг?
-[Мнение] Смесь, с перевесом "следствие истории + выбор нативного вида":
-- Сознательное: логика шарится намеренно (client-runtime, контракты, DI платформенных сервисов, lint/dependency-graph тесты). Mobile UI намеренно "максимально нативный" (UIKit glass, native stack, native sheet/menu). Такой UI **нельзя** собрать из DOM-подобного слоя - их ставка несовместима с RN-web по определению.
-- Историческое/случайное: web появился первым как Tailwind/shadcn-подобный (base-ui); mobile пристроили как отдельный клиент; 45 одноимённых компонентов (RelativeTime, ProjectFavicon x3, карточки запросов и т.п.) выглядят как копирование, а не как необходимость. Два набора токенов (index.css vs global.css) - прямое следствие отсутствия общего пакета токенов, дешёвое улучшение, которое они не сделали (при 70 коммитах/день стоимость дублирования для них мала: агенты копируют быстро). Это ключевой скрытый фактор: **при AI-ускоренной разработке цена дублирования для T3 ниже, чем для маленькой команды без такого потока.** [Мнение, косвенно подтверждается AGENTS.md и стилем PR]
-
-### 1.5 Сколько mobile UI T3 можно было бы шарить (оценка)
-Метод (грубый, `grep` по apps/mobile/src, 546 не-тестовых tsx):
-- 234 файла (43%) импортируют нативные/платформенные пакеты (`@expo/ui`, react-native-screens, reanimated, gesture-handler, keyboard-controller, flash-list, @react-navigation, enriched-markdown, nitro, expo-audio/camera, blur/haptics/symbols).
-- 74 файла `.ios.tsx`/`.android.tsx`; 462 вхождения `Platform.OS`.
-- 218 файлов (40%) без сторонних нативных зависимостей (чистые View/Text/Pressable + логика).
-- Оценка [Мнение]: при **strict-DOM/RN-web** подходе без смены дизайна мобильного приложения реально делимо с web **~25-40% mobile-кода** (те самые 218 "простых" файлов минус то, что завязано на мобильные паттерны: sheet/stack, жесты). При **смене дизайна под общий UI** (отказ от UIKit glass) - до 60-70%. Но web у T3 (269k строк, shadcn/Tailwind, десктоп-плотный UI, панели, диффы) и mobile (колонки, шиты, inspector) - **разные продукты по информационной плотности**: именно поэтому у них низкий естественный overlap. Для кошелька (простые формы, списки, подписи) overlap выше. [Мнение]
-- Вывод: T3 не показывает, что "нельзя", а показывает, что "им не нужно, у них другие приоритеты".
+1. The thesis "Uniswap/Ledger/Bitwarden/MetaMask/T3 do it this way, so this is the right way" is **only partially confirmed**. Each has its own historical reason, and none has an experiment of the form "we tried a single UI and it lost". I did not find a single public postmortem "we abandoned RN-web because of X" from T3, Ledger, Bitwarden or MetaMask.
+2. **T3 Code is a weak precedent for us**: young (created 2026-02-08), extremely fast, AI-assisted, does not handle money, and the mobile UI is deliberately built around UIKit/iOS 26 glass. Their duplicates are mostly a consequence of the order of appearance (web first, mobile attached 20 days later) and a bet on a "native look", not proof that a shared UI is impossible.
+3. **The best real counterexample is Bluesky social-app**: one repository, one UI on iOS/Android/web via RN-web + Expo, platform-split files only ~5% of lines. Strong evidence that a shared mobile+web UI works in production. Caveat: it is a social network, not a wallet, and they have no desktop (web in the browser).
+4. **Electron for a wallet works, but is not free**: security rests on configuration discipline (Ledger and Bitwarden have it, Exodus/Symbol/MyCrypto had RCEs). Tauri 2 looks technically more attractive for a Rust core (the core is native in the application process, mandatory signing of updates), but **I found no real major wallets on Tauri**, and system WebViews on Linux/old macOS are a real risk.
+5. Recommendation (opinion): **do not choose "per-platform UI" by default**. Start with one shared mobile+web UI (Expo + RN-web, strictly following the Bluesky patterns), the Rust core separate, desktop = a shell around web. Make the Electron vs Tauri decision after two short spikes (section 6). Platform "seams" (secure storage, biometrics, signing, dialogs) go through interfaces, as at T3 (this they really do well).
 
 ---
 
-## 2. Electron "как web": что на самом деле
+## 1. Why T3 Code duplicates UI
 
-### 2.1 Что общего, что нет
-Общее [Факт/мнение]: renderer = Chromium с тем же React-кодом. T3: `window.loadURL(applicationUrl)` - десктоп это оболочка (apps/desktop: main.ts, preload.ts, ipc/, updates/ electron-updater, ssh/, speech/).
-НЕ общее (то, что приходится писать): main process, preload, IPC-контракты, окна/меню/трей, deep links (macOS `open-url` vs Windows/Linux argv + `second-instance`), автообновление/подпись/нотаризация, хранение секретов (`safeStorage`), custom-схема `app://` вместо `file://` (иначе относительные пути/history API ломаются; см. cross-platform.md 2.1). Объём [Мнение]: тонкая оболочка ~1.5-3k строк + CI подписи, но не ноль.
+### 1.1 Facts about the repository
+- Created **2026-02-08**, 105 212 stars, 5 451 open issues as of 2026-12-19 (`gh api repos/pingdotgg/t3code`). That is, ~10 months of life.
+- ~21 350 commits in 10 months (`gh api .../commits?per_page=1`, last page = 21350) - ~70 commits a day. Top contributors: juliusmarminge 7 210, t3dotgg 1 505, only21mil 1 267, saphid 1 205, ... (100+ contributors on the first page of the API).
+- AI-assisted development is visible: AGENTS.md is written for agents, PR texts with `<!-- CURSOR_SUMMARY -->` (PR #123), `[codex]` titles (PR #2945). [Fact]
+- Money and user secrets: no wallet/signing; storage of connection tokens (secure store) - yes, but no financial operations.
 
-### 2.2 Модель безопасности Electron (из официальной документации, 2026-12-19)
-Цитаты [electronjs.org/docs/latest/tutorial/security](https://www.electronjs.org/docs/latest/tutorial/security):
+### 1.2 Chronology (gh search prs, 2026)
+- 02-08 repository. The first UI is web+desktop (Electron loads web).
+- **02-28 PR #123 "Add Expo mobile client and wire up dev:mobile workflow"** (juliusmarminge): a new `apps/mobile` on Expo + Uniwind, "connects directly to the T3 backend over WebSocket". That is, the mobile client appeared **20 days** after the start as a thin client to the server, not as a shared UI. [Fact]
+- After that mobile grows into a separate product: now 546 tsx / 126k lines against web's 786 tsx / 269k lines (my `find|wc` over the clone).
+- `apps/mobile-nitro` is **not a "second client by design" but a trial port**: the first line of the README is "T3 Code on Nitro UI (trial)... A trial port of the mobile client to Nitro UI 0.6.1, Margelo's Hermes renderer with UIKit/AndroidX hosts. React Native is not involved. The app reuses @t3tools/client-runtime unchanged." [Fact, apps/mobile-nitro/README.md]. That is, it is an experiment in replacing RN altogether; it shows that the shared logic layer (client-runtime) really did allow an alternative UI runtime to be put in without rewriting client logic - a strong argument for a headless core, but not for duplicated UI.
+
+### 1.3 Documented reasons (what is in the repo)
+- docs/internals/11_mobile-layout.md: a five-layer model, on iOS 26 columns are `UISplitViewController`, on Android/iPad 18-25 JS draws the same; "Platform splits live in layers 1, 2 and 4, as .ios and .android files". docs/12_mobile-navigation.md: forks of `react-native-screens`, UIKit constraints. [Fact]
+- In AGENTS.md: "Web (React/Vite UI), desktop wraps it; mobile is React Native". About the choice "do not share UI" - **not a word**. A search of docs/AGENTS/README for "native feel/truly native/react-native-web" returned nothing. [Fact: grep]
+- Theo (t3.gg) publicly: I found only a general statement about Expo ("ecosystem of tools on top of react native enabling us to not worry about the native part"), and a retelling (AI summary, secondary) "Expo vs no mobile app". **I did not find a primary statement of why the web and mobile UI are separate.** [Fact: search; not checked against video]. Issues about "react-native-web" in t3code are only markdown bugs on mobile, not an architecture discussion.
+
+### 1.4 Verdict: deliberate architecture or accumulated debt?
+[Opinion] A mix, tilted towards "consequence of history + choice of a native look":
+- Deliberate: logic is shared intentionally (client-runtime, contracts, DI of platform services, lint/dependency-graph tests). The mobile UI is intentionally "as native as possible" (UIKit glass, native stack, native sheet/menu). Such a UI **cannot** be assembled from a DOM-like layer - their bet is incompatible with RN-web by definition.
+- Historical/accidental: web appeared first as Tailwind/shadcn-like (base-ui); mobile was attached as a separate client; 45 components with the same names (RelativeTime, ProjectFavicon x3, request cards, etc.) look like copying, not necessity. Two token sets (index.css vs global.css) are a direct consequence of the absence of a shared token package, a cheap improvement they did not make (at 70 commits/day the cost of duplication is small for them: agents copy fast). This is the key hidden factor: **with AI-accelerated development, the price of duplication for T3 is lower than for a small team without such a flow.** [Opinion, indirectly confirmed by AGENTS.md and the PR style]
+
+### 1.5 How much of T3's mobile UI could have been shared (estimate)
+Method (rough, `grep` over apps/mobile/src, 546 non-test tsx):
+- 234 files (43%) import native/platform packages (`@expo/ui`, react-native-screens, reanimated, gesture-handler, keyboard-controller, flash-list, @react-navigation, enriched-markdown, nitro, expo-audio/camera, blur/haptics/symbols).
+- 74 `.ios.tsx`/`.android.tsx` files; 462 occurrences of `Platform.OS`.
+- 218 files (40%) without third-party native dependencies (pure View/Text/Pressable + logic).
+- Estimate [Opinion]: with a **strict-DOM/RN-web** approach without changing the mobile app's design, **~25-40% of the mobile code** is really shareable with web (those 218 "simple" files minus what is tied to mobile patterns: sheet/stack, gestures). With **the design changed to fit a shared UI** (giving up UIKit glass) - up to 60-70%. But T3's web (269k lines, shadcn/Tailwind, desktop-dense UI, panels, diffs) and mobile (columns, sheets, inspector) are **different products in information density**: that is why their natural overlap is low. For a wallet (simple forms, lists, signing) the overlap is higher. [Opinion]
+- Conclusion: T3 does not show that "it cannot be done", it shows that "they do not need it, they have other priorities".
+
+---
+
+## 2. Electron "as web": what it really is
+
+### 2.1 What is shared and what is not
+Shared [Fact/opinion]: renderer = Chromium with the same React code. T3: `window.loadURL(applicationUrl)` - desktop is a shell (apps/desktop: main.ts, preload.ts, ipc/, updates/ electron-updater, ssh/, speech/).
+NOT shared (what has to be written): main process, preload, IPC contracts, windows/menu/tray, deep links (macOS `open-url` vs Windows/Linux argv + `second-instance`), auto-update/signing/notarization, secret storage (`safeStorage`), a custom `app://` scheme instead of `file://` (otherwise relative paths/history API break; see cross-platform.md 2.1). Volume [Opinion]: a thin shell of ~1.5-3k lines + signing CI, but not zero.
+
+### 2.2 Electron security model (from official documentation, 2026-12-19)
+Quotes from [electronjs.org/docs/latest/tutorial/security](https://www.electronjs.org/docs/latest/tutorial/security):
 - "Under no circumstances should you load and execute remote code with Node.js integration enabled."
-- "You should enable the sandbox in all renderers." (отключение contextIsolation отключает и sandbox)
+- "You should enable the sandbox in all renderers." (disabling contextIsolation also disables the sandbox)
 - "You should be validating the `sender` of **all** IPC messages by default."
 - CSP "recommend that they be enabled by any website you load inside Electron."
-Fuses ([tutorial/fuses](https://www.electronjs.org/docs/latest/tutorial/fuses)): `EnableEmbeddedAsarIntegrityValidation` (default **Disabled**, только macOS/Windows), `OnlyLoadAppFromAsar` (default Disabled), `RunAsNode` (default **Enabled**), `EnableNodeCliInspectArguments` (Enabled), `EnableNodeOptionsEnvironmentVariable` (Enabled). Следствие: **безопасные настройки не включены по умолчанию** - их надо включать явно и проверять в CI. [Мнение]: для кошелька это обязательный чек-лист.
-Реальные конфиги [Факт, gh code search]:
-- Ledger Live Desktop `apps/ledger-live-desktop/src/main/window-lifecycle.ts`: `nodeIntegration: false, contextIsolation: true, sandbox: true`; комментарий "Change these three together: nodeIntegration alone also toggles the default sandbox, which strips Node from the preload" (LIVE-32057). Для `<webview>` (Live Apps) принудительно сбрасывает `nodeIntegration*` и включает `contextIsolation` (`webviewHandlers.helpers.ts`).
+Fuses ([tutorial/fuses](https://www.electronjs.org/docs/latest/tutorial/fuses)): `EnableEmbeddedAsarIntegrityValidation` (default **Disabled**, macOS/Windows only), `OnlyLoadAppFromAsar` (default Disabled), `RunAsNode` (default **Enabled**), `EnableNodeCliInspectArguments` (Enabled), `EnableNodeOptionsEnvironmentVariable` (Enabled). Consequence: **secure settings are not enabled by default** - they must be enabled explicitly and checked in CI. [Opinion]: for a wallet this is a mandatory checklist.
+Real configs [Fact, gh code search]:
+- Ledger Live Desktop `apps/ledger-live-desktop/src/main/window-lifecycle.ts`: `nodeIntegration: false, contextIsolation: true, sandbox: true`; comment "Change these three together: nodeIntegration alone also toggles the default sandbox, which strips Node from the preload" (LIVE-32057). For `<webview>` (Live Apps) it forcibly resets `nodeIntegration*` and enables `contextIsolation` (`webviewHandlers.helpers.ts`).
 - Bitwarden desktop `apps/desktop/src/main/window.main.ts`: `nodeIntegration: false`, `contextIsolation: true`, preload.
-- Ledger `libs/coin-modules/coin-zcash/src/network/ipc/main-host.ts`: Rust `.node` addon вынесен в **Electron UtilityProcess**: "Isolates the .node addon from renderer and main, so a Rust panic can't take either down" и "Unblocks turning nodeIntegration off". **Очень релевантно:** паттерн "Rust napi в utility process" - рабочий путь для Rust-ядра в Electron.
-Инциденты по Electron-кошелькам [Факт, поиск, проверять по NVD]:
-- Exodus CVE-2018-1000006: RCE через protocol handler на Windows, CVSS 8.8 ([advisories.gitlab.com](https://advisories.gitlab.com/npm/electron/CVE-2018-1000006/)).
-- Symbol desktop wallet: RCE из-за включённого Node.js в окне + загрузка удалённых сайтов в "News" ([CertiK](https://www.certik.com/resources/blog/vulnerability-electron-based-application-malicious-code-execution)).
-- MyCrypto: nodeIntegration=true найден аудитом (там же).
-- Mist: Cure53 отчёт, критичные RCE, часть из-за устаревшего Chromium ([cure53.de](https://cure53.de/pentest-report_mist.pdf)).
-- Спор по "runAsNode" CVE: Electron считает их завышенными, "requires an attacker to already have access" ([electronjs.org/blog/statement-run-as-node-cves](https://electronjs.org/blog/statement-run-as-node-cves)), но рекомендует отключать fuses.
-Паттерн всех инцидентов [Мнение]: **не дыра Chromium, а конфигурация + загрузка удалённого/недоверенного контента + XSS, который через Node превращается в RCE.** Для кошелька защита: никакого удалённого кода в окне подписи, статическая загрузка бандла из подписанного asar, строгий CSP, sandbox, валидация sender, fuses.
+- Ledger `libs/coin-modules/coin-zcash/src/network/ipc/main-host.ts`: a Rust `.node` addon is moved out into an **Electron UtilityProcess**: "Isolates the .node addon from renderer and main, so a Rust panic can't take either down" and "Unblocks turning nodeIntegration off". **Very relevant:** the "Rust napi in a utility process" pattern is a working path for a Rust core in Electron.
+Incidents involving Electron wallets [Fact, search, verify against NVD]:
+- Exodus CVE-2018-1000006: RCE via the protocol handler on Windows, CVSS 8.8 ([advisories.gitlab.com](https://advisories.gitlab.com/npm/electron/CVE-2018-1000006/)).
+- Symbol desktop wallet: RCE because Node.js was enabled in the window + remote sites were loaded in "News" ([CertiK](https://www.certik.com/resources/blog/vulnerability-electron-based-application-malicious-code-execution)).
+- MyCrypto: nodeIntegration=true found by an audit (same source).
+- Mist: Cure53 report, critical RCEs, partly due to an outdated Chromium ([cure53.de](https://cure53.de/pentest-report_mist.pdf)).
+- Dispute over the "runAsNode" CVE: Electron considers them overstated, "requires an attacker to already have access" ([electronjs.org/blog/statement-run-as-node-cves](https://electronjs.org/blog/statement-run-as-node-cves)), but recommends disabling the fuses.
+The pattern in all incidents [Opinion]: **not a hole in Chromium, but configuration + loading remote/untrusted content + XSS that turns into RCE through Node.** For a wallet the protection is: no remote code in the signing window, static loading of the bundle from a signed asar, strict CSP, sandbox, sender validation, fuses.
 
-### 2.3 Обновления, размер, память
-- Electron autoupdate (electron-updater/Squirrel) подпись зависит от ОС-подписи (Authenticode/Developer ID); проверка подписи апдейта на Linux слабая/отсутствует по умолчанию (AppImage). [Не проверено в этом отчёте, из общих знаний]
-- Tauri updater: "needs a signature to verify that the update is from a trusted source. This cannot be disabled." Потеря приватного ключа = нельзя обновлять существующие установки ([v2.tauri.app/plugin/updater](https://v2.tauri.app/plugin/updater/)). [Факт] Это плюс по дизайну (подпись мандатна и независима от ОС), и риск операционный (ключ).
-- Размер/память: Electron тянет свой Chromium (десятки-сотни МБ на установку, десятки МБ RAM на процесс-renderer); Tauri использует системный WebView, дистрибутив в разы меньше. [Известно, но числа в этом прогоне не измерены - **нужен спайк**, не публиковать цифры без замера.]
-- Chromium патчится вместе с обновлением Electron (45.x на 2026-12-19, cross-platform.md): нужен процесс регулярных апдейтов (Chromium CVE). У Tauri обновления WebView - дело ОС: WebView2 самообновляется, WKWebView идёт с ОС ("unsupported macOS versions do not receive WebKit updates"), WebKitGTK зависит от дистрибутива ([webview-versions](https://v2.tauri.app/reference/webview-versions/)). Это не "хуже", а **переносит контроль на пользователя/ОС** - для кошелька надо решить, какую матрицу WebView поддерживаем и блокируем ли запуск на старом WebKitGTK.
+### 2.3 Updates, size, memory
+- Electron autoupdate (electron-updater/Squirrel): the signature depends on the OS signature (Authenticode/Developer ID); update signature verification on Linux is weak/absent by default (AppImage). [Not verified in this report, from general knowledge]
+- Tauri updater: "needs a signature to verify that the update is from a trusted source. This cannot be disabled." Loss of the private key = existing installations cannot be updated ([v2.tauri.app/plugin/updater](https://v2.tauri.app/plugin/updater/)). [Fact] This is a plus by design (the signature is mandatory and independent of the OS) and an operational risk (the key).
+- Size/memory: Electron brings its own Chromium (tens to hundreds of MB per installation, tens of MB of RAM per renderer process); Tauri uses the system WebView, the distributable is several times smaller. [Known, but the numbers were not measured in this run - **a spike is needed**, do not publish figures without a measurement.]
+- Chromium is patched together with Electron updates (45.x as of 2026-12-19, cross-platform.md): a process of regular updates is needed (Chromium CVEs). With Tauri, WebView updates are the OS's job: WebView2 updates itself, WKWebView ships with the OS ("unsupported macOS versions do not receive WebKit updates"), WebKitGTK depends on the distribution ([webview-versions](https://v2.tauri.app/reference/webview-versions/)). This is not "worse" but it **moves control to the user/OS** - for a wallet we have to decide which WebView matrix we support and whether we block launch on an old WebKitGTK.
 
-### 2.4 OS-интеграция
-Таблица [Мнение/общие знания; детали проверять спайком]:
-- Keychain/секреты: Electron `safeStorage` (Keychain/DPAPI/libsecret) + Rust crates (Bitwarden: `desktop_native` biometric/secure_memory через napi - [Факт, cross-platform.md]); Tauri - Rust crates `keyring`/stronghold-подобные, нативно.
-- Biometrics: Electron `systemPreferences.promptTouchID` только macOS; Windows Hello/Linux - через нативные аддоны (у Bitwarden в Rust). Tauri - нативные Rust-плагины (аналогично писать самим).
-- Deep links/tray/notifications: оба умеют; у Tauri есть официальные плагины, у Electron - встроено.
-- Итог [Мнение]: ни там, ни там биометрия не "из коробки" кросс-платформенно; разница в том, где живёт код (Node-аддон vs Rust-плагин).
+### 2.4 OS integration
+Table [Opinion/general knowledge; verify details with a spike]:
+- Keychain/secrets: Electron `safeStorage` (Keychain/DPAPI/libsecret) + Rust crates (Bitwarden: `desktop_native` biometric/secure_memory via napi - [Fact, cross-platform.md]); Tauri - Rust crates `keyring`/stronghold-like, natively.
+- Biometrics: Electron `systemPreferences.promptTouchID` is macOS only; Windows Hello/Linux - via native addons (Bitwarden has them in Rust). Tauri - native Rust plugins (likewise to be written yourself).
+- Deep links/tray/notifications: both can; Tauri has official plugins, Electron has them built in.
+- Bottom line [Opinion]: in neither is biometrics cross-platform "out of the box"; the difference is where the code lives (Node addon vs Rust plugin).
 
-### 2.5 Доля общего кода
-- T3: desktop - оболочка, UI у desktop ~0. [Факт]
-- Ledger/Bitwarden: desktop Electron грузит тот же renderer-код (у Ledger отдельный от mobile React DOM UI; у Bitwarden - Angular общий с web). [Факт cross-platform.md]
-- Для нашей схемы (Expo web + Electron): UI-код desktop = 100% web-бандла; оболочка отдельно. Общее с mobile = то, что общее у RN-web и RN (см. раздел 3).
+### 2.5 Share of common code
+- T3: desktop is a shell, desktop's own UI is ~0. [Fact]
+- Ledger/Bitwarden: desktop Electron loads the same renderer code (Ledger has a React DOM UI separate from mobile; Bitwarden has Angular shared with web). [Fact, cross-platform.md]
+- For our scheme (Expo web + Electron): desktop UI code = 100% of the web bundle; the shell is separate. What is shared with mobile = what RN-web and RN share (see section 3).
 
-### 2.6 Альтернативы desktop
-- **Tauri 2** (113 852 звезды, stable 2.x, cross-platform.md). Плюсы: ядро на Rust - тот же язык, что и подписывающее ядро; границы доверия документированы ("Any code executed in the WebView has only access to exposed system resources via the well-defined IPC layer", [v2.tauri.app/security](https://v2.tauri.app/security/)); capabilities/scopes; **Isolation pattern** - iframe-прослойка, шифрует IPC runtime-ключом и позволяет валидировать вызовы ([isolation](https://v2.tauri.app/concept/inter-process-communication/isolation/)), "designed mainly with development threats in mind" (т.е. от supply-chain зависимостей фронта, а не от скомпрометированного устройства). Минусы: **три разных движка** (WebView2/WKWebView/WebKitGTK); известные баги wry/Tauri (напр. issue 9934: краш macOS при reload во время async-команды) - [Факт, поиск]; нет публичных аудитов на странице security ("doesn't mention any security audits" - по моему чтению страницы; **не проверено** по отдельной странице Ecosystem Security).
-- Реальные кошельки на Tauri: **нашёл только мелкие/неизвестные**: Zera Wallet v3 (Tauri 2 + React, Rust keystore "seed never touches JavaScript", блог автора), Vanta Desktop (Tauri 2.x, sidecar-ноды) - оба не крупные [блоги daxblogv2.pages.dev]. `gh search repos "tauri wallet"`: максимум 4 звезды (ZCrypt и т.п.). **Крупных production-кошельков на Tauri не нашёл**; из памяти (не проверено): Tauri используют не-кошельковые приложения. Kaspa-кошельки: `aspectron/kaspa-ng` (104 звезды) - Rust egui, не Tauri/Electron; `[Не проверено]` Kaspium/KasWare. Значит, **эмпирической базы "Tauri в кошельке с реальным капиталом" нет** - это главный риск выбора Tauri, а не техника.
-- **PWA / installable web**: нулевая оболочка, но нет доступа к ОС-хранилищу секретов/биометрии на desktop на уровне Electron; WebAuthn/passkeys работают в браузере. Для кошелька desktop как PWA возможен как "уровень 0", не как продукт для новичков. [Мнение]
-- **Electrobun** 2.0.8 (Bun + системный WebView; cross-platform.md) и **Wails** (Go + WebView): моложе/меньше экосистема; для кошелька с Rust-ядром не дают преимуществ против Tauri. [Мнение, не проверено глубже]
-- Capacitor desktop: community, не рассматривать. [cross-platform.md]
+### 2.6 Desktop alternatives
+- **Tauri 2** (113 852 stars, stable 2.x, cross-platform.md). Pros: the core is in Rust - the same language as the signing core; trust boundaries are documented ("Any code executed in the WebView has only access to exposed system resources via the well-defined IPC layer", [v2.tauri.app/security](https://v2.tauri.app/security/)); capabilities/scopes; **Isolation pattern** - an iframe layer that encrypts IPC with a runtime key and allows calls to be validated ([isolation](https://v2.tauri.app/concept/inter-process-communication/isolation/)), "designed mainly with development threats in mind" (that is, against supply-chain frontend dependencies, not against a compromised device). Cons: **three different engines** (WebView2/WKWebView/WebKitGTK); known wry/Tauri bugs (e.g. issue 9934: a macOS crash on reload during an async command) - [Fact, search]; no public audits on the security page ("doesn't mention any security audits" - by my reading of the page; **not checked** against the separate Ecosystem Security page).
+- Real wallets on Tauri: **I found only small/unknown ones**: Zera Wallet v3 (Tauri 2 + React, Rust keystore "seed never touches JavaScript", author's blog), Vanta Desktop (Tauri 2.x, sidecar nodes) - neither is large [blogs daxblogv2.pages.dev]. `gh search repos "tauri wallet"`: at most 4 stars (ZCrypt etc.). **I found no major production wallets on Tauri**; from memory (not verified): Tauri is used by non-wallet applications. Kaspa wallets: `aspectron/kaspa-ng` (104 stars) - Rust egui, not Tauri/Electron; `[Not verified]` Kaspium/KasWare. So **there is no empirical base of "Tauri in a wallet with real capital"** - this is the main risk of choosing Tauri, not the technology.
+- **PWA / installable web**: zero shell, but no access to the OS secret store/biometrics on desktop at Electron's level; WebAuthn/passkeys work in the browser. For a wallet, desktop as a PWA is possible as "level 0", not as a product for newcomers. [Opinion]
+- **Electrobun** 2.0.8 (Bun + system WebView; cross-platform.md) and **Wails** (Go + WebView): younger/smaller ecosystem; for a wallet with a Rust core they give no advantages over Tauri. [Opinion, not checked more deeply]
+- Capacitor desktop: community, not to be considered. [cross-platform.md]
 
-### 2.7 Tauri vs Electron+napi для Rust-ядра (мнение)
-- Tauri: ядро линкуется в процесс приложения без FFI-моста, типы Rust<->TS через специ (tauri-specta и т.п. - [не проверено]), меньше поверхность (нет Node). 
-- Electron+napi/UtilityProcess: Ledger и Bitwarden делают именно это в проде - **зрелость и найм выше**. Ядро в том же `.node` можно переиспользовать для Node-тестов/CLI.
-- Если ядро и так собирается в WASM для web, то desktop может использовать ТОТ ЖЕ WASM в renderer, и "нативный Rust на desktop" не обязателен. Но constant-time/изоляция памяти в WASM слабее (cross-platform.md 2.8).
-
----
-
-## 3. RN-web: когда окупается и когда нет
-
-### 3.1 Реальные данные
-- **Bluesky social-app** (shallow clone 2026-12-19, expo 58, RN 0.88.1, react-native-web ^0.21.4; репо создан 2022-06-07, 18 456 звезды):
-  - `src/` 2 037 ts/tsx файлов (без тестов), 1 372 tsx, ~300k строк.
-  - Платформенно-раздельные файлы: `.web.*` 106 файлов / 12 848 строк; `.native/.ios/.android` 29 файлов / 2 801 строк. Итого ~**5.2% строк** лежат в платформенных файлах (+ inline-ветвления: `isWeb|isNative|Platform.OS` встречается 93 раза в .ts/.tsx в src). [Факт, моя команда `find|xargs cat|wc`]
-  - Структура: `App.tsx`/`App.web.tsx`, `src/alf` - общий дизайн-фреймворк (атомы, токены, темы, `web()/native()/platform()` helpers для стилей), `src/components` - платформо-агностичные примитивы (Button, Dialog, Menu...). AGENTS.md: Dialog = "Bottom sheet on native, modal on web", Menu = "Dropdown on web, bottom sheet dialog on native"; платформенные файлы по правилу "Component.web.tsx / .native.tsx" либо `index.web.tsx/index.native.tsx` в папке.
-  - Нативные модули: `modules/` (Swift/Kotlin, ~11: bottom-sheet, gif-view, image-compressor, scroll-forwarder и др.). Веб - просто RN-web bundle, отдаваемый маленьким Go-сервисом (`bskyweb`). Desktop-приложения нет. [Факт]
-  - Web-специфика: composer text input на web - TipTap (`TextInput.web.tsx`), на native - mattermost paste-input. [DeepWiki, вторично] Т.е. **богатый ввод - первое, что приходится расщеплять.**
-- **Expensify New Expensify** (`Expensify/App`, 5 146 звезды): RN 0.88.1 + react-native-web 0.21.4, rspack, `Mobile-Expensify` подмодуль; единая кодовая база iOS/Android/web; desktop по mirror-документации - Electron-оболочка (`npm run desktop`) [**не проверено первоисточником**: в корне репо сейчас нет каталога desktop, архитектуру desktop проверять не стал]. 
-- **Uniswap** (cross-platform.md): web = Vite + react-router + react-native-web **0.19.13** (отстаёт от 0.22), mobile = RN/Expo + React Navigation; `packages/ui` общий; навигация не общая. Uniswap держит RNW годами; **не нашёл** свидетельств отказа.
-- **Twitter** (2017-2018, RN-web создан там) и Uber - "используют RNW" по вторичным статьям; детали не проверены.
-- Известные боли [Факт из вторичных источников + мнение]: Curai: "doesn't support every React Native primitive", StyleSheets влияют на web-производительность сильнее ([Curai](https://medium.com/curai-tech/53202945b0b3)); a11y требует явных props, иначе доступность страдает ([level up](https://levelup.gitconnected.com/what-i-learned-rebuilding-my-portfolio-with-react-native-web-d26514246b01)). Бoльшего (постмортемов Twitter/Expensify/Discord по RNW) **не нашёл** - поиск вернул мало. Не утверждаю, что проблем нет: они в issue-трекерах, но систематического сбора я не делал.
-
-### 3.2 Где RN-web окупается
-- Простые формы, списки, карточки, переключатели, модалки - кошелёк целиком попадает сюда. Оценка [Мнение]: 85-95% экранов кошелька (баланс, отправка, получение, история, настройки, онбординг, backup) - "простой" контент.
-- Один дизайн-токен-слой и один набор состояний (loading/empty/error) - меньше багов консистентности (в кошельке критично: одна и та же confirm-экранная семантика подписи на всех платформах).
-- Тесты: один набор компонентных тестов + Playwright/Maestro.
-
-### 3.3 Где проваливается
-- Богатый текст/редакторы/таблицы/диффы (T3-тип UI), data-grid, drag-n-drop, hover/context menu, keyboard-first desktop UX.
-- Строго нативный вид (iOS 26 glass, UIKit-sheets) - противоречит DOM-подобному слою.
-- Доступность в нетривиальных виджетах; IME/ввод; скролл-виртуализация на web (FlatList на web тяжелее нативного списка). [Мнение, не измерял]
-- Размер бандла Metro-web против Vite (cross-platform.md). Для кошелька вторично (SEO не нужен).
-- Зависимость от одного-двух мейнтейнеров RNW (necolas) и версионного отставания: Uniswap web на 0.19.x, Bluesky на 0.21.4, актуальный 0.22.0 (2026-12-14). [Факт]
-- react-strict-dom всё ещё 0.0.x - не фундамент (cross-platform.md).
-
-### 3.4 Что делать (мнение)
-Брать подход Bluesky: общий агностичный слой компонентов (`Button/Dialog/Menu/TextField` с одним контрактом, разные реализации внутри), `web()/native()` стилевые helpers и платформенные файлы **только на листьях**, общий токен-слой, правило "в фиче никаких Platform.OS". Это именно "платформенный разброс в слое примитивов", как у T3 (layer 4), но без дублирования экранов.
+### 2.7 Tauri vs Electron+napi for a Rust core (opinion)
+- Tauri: the core is linked into the application process without an FFI bridge, Rust<->TS types via specta (tauri-specta etc. - [not verified]), smaller surface (no Node). 
+- Electron+napi/UtilityProcess: Ledger and Bitwarden do exactly this in production - **maturity and hiring are higher**. The core in the same `.node` can be reused for Node tests/CLI.
+- If the core is compiled to WASM for web anyway, desktop can use THE SAME WASM in the renderer, and "native Rust on desktop" is not mandatory. But constant-time/memory isolation in WASM is weaker (cross-platform.md 2.8).
 
 ---
 
-## 4. Почему Uniswap/Ledger/Bitwarden/MetaMask выбрали свои схемы (критично)
-(основа - cross-platform.md; здесь только пересмотр причин)
-- **MetaMask**: extension (React DOM, 2016+) и mobile (RN, позже, отдельная команда/репо) возникли независимо; общий код - controllers (`MetaMask/core`) - вынос логики произошёл **потом** из-за боли дублирования, не изначально. Причина раздельного UI - история, а не оптимум. [Мнение; историю MM не перепроверял]
-- **Ledger Live**: desktop (Electron, 2018) раньше mobile (RN); `libs/ui` содержит отдельные react/native/web подпапки - попытка общего UI-кита. [Факт: `gh api libs/ui` показал список общих пакетов; детали структуры не проверял глубоко]
-- **Bitwarden**: Angular (web/desktop/browser), mobile - отдельный нативный (MAUI/Xamarin → отдельный репо). Причина - наследие Angular и отдельная mobile-команда. [Не проверено]
-- **Uniswap**: самый близкий к "общему UI" (RNW web + RN mobile + `packages/ui`); навигация раздельна. Это **частичный** share, а не "по платформам".
-Общая закономерность [Мнение]: раздельный UI = результат порядка появления платформ и разных команд; общая логика = результат боли дублирования; никто не доказал, что раздельный UI лучше по качеству.
+## 3. RN-web: when it pays off and when it does not
+
+### 3.1 Real data
+- **Bluesky social-app** (shallow clone 2026-12-19, expo 58, RN 0.88.1, react-native-web ^0.21.4; repo created 2022-06-07, 18 456 stars):
+  - `src/` 2 037 ts/tsx files (excluding tests), 1 372 tsx, ~300k lines.
+  - Platform-split files: `.web.*` 106 files / 12 848 lines; `.native/.ios/.android` 29 files / 2 801 lines. In total ~**5.2% of lines** are in platform files (+ inline branching: `isWeb|isNative|Platform.OS` occurs 93 times in .ts/.tsx in src). [Fact, my command `find|xargs cat|wc`]
+  - Structure: `App.tsx`/`App.web.tsx`, `src/alf` - a shared design framework (atoms, tokens, themes, `web()/native()/platform()` helpers for styles), `src/components` - platform-agnostic primitives (Button, Dialog, Menu...). AGENTS.md: Dialog = "Bottom sheet on native, modal on web", Menu = "Dropdown on web, bottom sheet dialog on native"; platform files by the rule "Component.web.tsx / .native.tsx" or `index.web.tsx/index.native.tsx` in a folder.
+  - Native modules: `modules/` (Swift/Kotlin, ~11: bottom-sheet, gif-view, image-compressor, scroll-forwarder and others). Web is just an RN-web bundle served by a small Go service (`bskyweb`). There is no desktop application. [Fact]
+  - Web specifics: the composer text input on web is TipTap (`TextInput.web.tsx`), on native the mattermost paste-input. [DeepWiki, secondary] That is, **rich input is the first thing that has to be split.**
+- **Expensify New Expensify** (`Expensify/App`, 5 146 stars): RN 0.88.1 + react-native-web 0.21.4, rspack, a `Mobile-Expensify` submodule; a single iOS/Android/web codebase; desktop according to mirrored documentation is an Electron shell (`npm run desktop`) [**not checked against the primary source**: there is currently no desktop directory in the repo root, I did not examine the desktop architecture]. 
+- **Uniswap** (cross-platform.md): web = Vite + react-router + react-native-web **0.19.13** (behind 0.22), mobile = RN/Expo + React Navigation; `packages/ui` shared; navigation not shared. Uniswap has kept RNW for years; **I did not find** evidence of abandonment.
+- **Twitter** (2017-2018, RN-web was created there) and Uber - "use RNW" according to secondary articles; details not verified.
+- Known pains [Fact from secondary sources + opinion]: Curai: "doesn't support every React Native primitive", StyleSheets affect web performance more strongly ([Curai](https://medium.com/curai-tech/53202945b0b3)); a11y requires explicit props, otherwise accessibility suffers ([level up](https://levelup.gitconnected.com/what-i-learned-rebuilding-my-portfolio-with-react-native-web-d26514246b01)). **I did not find** more (Twitter/Expensify/Discord postmortems on RNW) - the search returned little. I am not claiming there are no problems: they are in the issue trackers, but I did not collect them systematically.
+
+### 3.2 Where RN-web pays off
+- Simple forms, lists, cards, toggles, modals - a wallet falls entirely here. Estimate [Opinion]: 85-95% of wallet screens (balance, send, receive, history, settings, onboarding, backup) are "simple" content.
+- One design token layer and one set of states (loading/empty/error) - fewer consistency bugs (critical in a wallet: the same confirm-screen semantics for signing on all platforms).
+- Tests: one set of component tests + Playwright/Maestro.
+
+### 3.3 Where it fails
+- Rich text/editors/tables/diffs (T3-type UI), data grid, drag-n-drop, hover/context menu, keyboard-first desktop UX.
+- A strictly native look (iOS 26 glass, UIKit sheets) - contradicts a DOM-like layer.
+- Accessibility in non-trivial widgets; IME/input; scroll virtualization on web (FlatList on web is heavier than a native list). [Opinion, not measured]
+- Metro-web bundle size against Vite (cross-platform.md). Secondary for a wallet (SEO not needed).
+- Dependency on one or two RNW maintainers (necolas) and version lag: Uniswap web is on 0.19.x, Bluesky on 0.21.4, the current one is 0.22.0 (2026-12-14). [Fact]
+- react-strict-dom is still 0.0.x - not a foundation (cross-platform.md).
+
+### 3.4 What to do (opinion)
+Take the Bluesky approach: a shared agnostic component layer (`Button/Dialog/Menu/TextField` with one contract, different implementations inside), `web()/native()` style helpers and platform files **only at the leaves**, a shared token layer, the rule "no Platform.OS in a feature". This is exactly the "platform spread in the primitives layer", as at T3 (layer 4), but without duplicating screens.
 
 ---
 
-## 5. Варианты и рекомендация
+## 4. Why Uniswap/Ledger/Bitwarden/MetaMask chose their schemes (critically)
+(basis - cross-platform.md; here only a reconsideration of the reasons)
+- **MetaMask**: extension (React DOM, 2016+) and mobile (RN, later, a separate team/repo) arose independently; the shared code is controllers (`MetaMask/core`) - extraction of logic happened **later** because of duplication pain, not from the start. The reason for separate UI is history, not an optimum. [Opinion; I did not re-check MM's history]
+- **Ledger Live**: desktop (Electron, 2018) came before mobile (RN); `libs/ui` contains separate react/native/web subfolders - an attempt at a shared UI kit. [Fact: `gh api libs/ui` showed the list of shared packages; I did not check the structure details deeply]
+- **Bitwarden**: Angular (web/desktop/browser), mobile is a separate native one (MAUI/Xamarin → a separate repo). The reason is the Angular legacy and a separate mobile team. [Not verified]
+- **Uniswap**: the closest to a "shared UI" (RNW web + RN mobile + `packages/ui`); navigation is separate. This is a **partial** share, not "per platform".
+General pattern [Opinion]: separate UI = a result of the order in which platforms appeared and of different teams; shared logic = a result of duplication pain; nobody has proven that separate UI is better in quality.
 
-Оценки: Увер./Надёжн./Сложн. по 10; объём - порядок на первую рабочую версию UI-слоя (без ядра), строки.
+---
 
-**Вариант 1 (рекомендую): единый UI mobile+web (Expo + RN-web, паттерны Bluesky) + Rust-ядро + desktop = оболочка.** 🎯 7   🛡️ 7   🧠 6   ~12-20k строк UI + 2-3k оболочка
-- Один набор экранов, токенов, a11y-правил, i18n. Платформенные листья (secure storage, biometrics, QR scan, диалоги).
-- Desktop: сначала **Electron** (зрелость, Ledger/Bitwarden-паттерн UtilityProcess+napi) или **Tauri** по результатам спайков.
-- Риск: RNW-ограничения, свой desktop-слой.
+## 5. Options and recommendation
 
-**Вариант 2: логика общая, UI раздельный (T3/Ledger-стиль): Expo mobile + Vite web + Electron.** 🎯 8   🛡️ 8   🧠 7   ~25-40k строк UI
-- Максимальное "нативное" качество на каждой платформе, но 2 UI-кода x 2 набора багов; для кошелька - две реализации confirm-экранов (риск расхождения в безопасности).
-- Оправдан, если web-версия - плотный desktop-интерфейс, а mobile - нативный.
+Scores: Confidence/Reliability/Complexity out of 10; volume is the order of magnitude for the first working version of the UI layer (without the core), lines.
 
-**Вариант 3: web-only PWA + Capacitor/Tauri mobile.** 🎯 5   🛡️ 5   🧠 4   ~8-12k строк
-- Минимум кода; хуже нативная интеграция (biometrics/secure enclave/push), слабее UX на mobile. Для MVP-демо, не для кошелька с реальными ключами.
+**Option 1 (I recommend it): single mobile+web UI (Expo + RN-web, Bluesky patterns) + Rust core + desktop = shell.** 🎯 7   🛡️ 7   🧠 6   ~12-20k lines of UI + 2-3k shell
+- One set of screens, tokens, a11y rules, i18n. Platform leaves (secure storage, biometrics, QR scan, dialogs).
+- Desktop: **Electron** first (maturity, the Ledger/Bitwarden UtilityProcess+napi pattern) or **Tauri** depending on the spike results.
+- Risk: RNW limitations, our own desktop layer.
 
-Моя рекомендация [Мнение]: **Вариант 1, но закрепить "швы" как у T3** (интерфейсы платформенных сервисов, `client-runtime`-подобный пакет, lint-границы, dependency-graph тест), и оставить дверь в Вариант 2: так как UI-слой отделён от ядра, замена UI на раздельный на одной платформе возможна без переписывания ядра (T3 `mobile-nitro` это доказал на практике: замена всего UI-рантайма при неизменном `client-runtime`).
+**Option 2: shared logic, separate UI (T3/Ledger style): Expo mobile + Vite web + Electron.** 🎯 8   🛡️ 8   🧠 7   ~25-40k lines of UI
+- Maximum "native" quality on each platform, but 2 UI codebases x 2 sets of bugs; for a wallet - two implementations of the confirm screens (risk of divergence in security).
+- Justified if the web version is a dense desktop interface and mobile is native.
 
-### Риски (по убыванию)
-1. Rust-ядро в mobile: `uniffi-bindgen-react-native` 0.31.0-8 (pre-1.0, один мейнтейнер, 582 звезды) - в цепочке подписи. Страховка: узкий байтовый API ядра, возможность заменить на Nitro-обёртку. [cross-platform.md]
-2. Подпись/ключи в WASM на web: нет constant-time/изоляции; решение - Worker + минимальная поверхность, ключ не хранится в JS-куче дольше операции. [Мнение]
-3. Electron: конфигурация (fuses, sandbox, IPC sender, CSP, никакого удалённого кода); регулярные апдейты Chromium. История Exodus/Symbol/MyCrypto/Mist.
-4. Tauri: нет крупных кошельков-прецедентов; 3 движка WebView; нет найденного публичного аудита; потеря ключа апдейтера = нельзя обновлять.
-5. RNW: отставание версий, a11y/вводы, нужен `.web` для богатых виджетов; bus factor.
-6. Экспо/RN churn (Expo 58, RN 0.89.1): частые мажорные обновления, патчи (у MetaMask - патчи RN).
-7. Bundle: Metro-web тяжёлый; для кошелька допустимо, измерить.
-8. Организационный: без дисциплины "никаких Platform.OS в фичах" единый UI превращается в "ромб" расширений (cross-platform.md 2.7).
-9. Мой отчёт: часть утверждений (Electron/Tauri размер/память, RN-web производительность, Expensify desktop, Uniswap/Tamagui) **не проверены измерением** - помечено выше.
+**Option 3: web-only PWA + Capacitor/Tauri mobile.** 🎯 5   🛡️ 5   🧠 4   ~8-12k lines
+- Minimum code; worse native integration (biometrics/secure enclave/push), weaker UX on mobile. For an MVP demo, not for a wallet with real keys.
 
-## 6. Спайки, которые закроют неизвестное (по 1-3 дня каждый)
-1. **Bluesky-like slice (2 дня)**: Expo + RN-web, экран "Send" + QR + ввод суммы + dialog подтверждения; проверить a11y (axe), IME, текстовый ввод на web, размер бандла Metro-web vs Vite, скролл длинной истории (FlatList web).
-2. **Rust core x3 (3 дня)**: один крейт (заглушка ML-DSA подпись) -> wasm-bindgen (web Worker), UniFFI/uniffi-bindgen-react-native (iOS+Android), napi-rs в Electron UtilityProcess; замерить время подписи, размеры, DX сборки; проверить замену биндинга без правки ядра.
-3. **Electron vs Tauri shell (2 дня)**: один и тот же web-бандл; Keychain + biometrics (macOS/Windows), deep link, автообновление с подписью, fuses/CSP/IPC-валидация; **Tauri на Ubuntu LTS (WebKitGTK), старом macOS и Windows 10** - рендер/WASM/WebAuthn; замерить install size/RAM/start time.
-4. **Dependency-graph + platform-seam (1 день)**: интерфейсы платформенных сервисов (как T3 `client-runtime/platform`), lint-правило против `Platform.OS` в features.
-5. **Threat-model review** (критик, high): Electron vs Tauri для сценария "XSS в UI -> попытка подписать" и "supply-chain npm" (Tauri Isolation pattern vs Electron preload).
+My recommendation [Opinion]: **Option 1, but fix the "seams" as at T3** (interfaces of platform services, a `client-runtime`-like package, lint boundaries, a dependency-graph test), and leave the door open to Option 2: since the UI layer is separated from the core, replacing the UI with a separate one on one platform is possible without rewriting the core (T3 `mobile-nitro` proved this in practice: the whole UI runtime was replaced with `client-runtime` unchanged).
 
-## 7. Источники
-- t3code: https://github.com/pingdotgg/t3code (создан 2026-02-08; PR #123; apps/mobile-nitro/README.md; docs/internals/11-13)
+### Risks (in descending order)
+1. Rust core on mobile: `uniffi-bindgen-react-native` 0.31.0-8 (pre-1.0, one maintainer, 582 stars) - in the signing chain. Insurance: a narrow byte API of the core, the option to replace it with a Nitro wrapper. [cross-platform.md]
+2. Signing/keys in WASM on web: no constant-time/isolation; solution - a Worker + minimal surface, the key is not kept in the JS heap longer than the operation. [Opinion]
+3. Electron: configuration (fuses, sandbox, IPC sender, CSP, no remote code); regular Chromium updates. The history of Exodus/Symbol/MyCrypto/Mist.
+4. Tauri: no major wallet precedents; 3 WebView engines; no public audit found; loss of the updater key = cannot update.
+5. RNW: version lag, a11y/inputs, `.web` needed for rich widgets; bus factor.
+6. Expo/RN churn (Expo 58, RN 0.89.1): frequent major updates, patches (MetaMask has RN patches).
+7. Bundle: Metro-web is heavy; acceptable for a wallet, measure it.
+8. Organizational: without the discipline of "no Platform.OS in features", a single UI turns into a "diamond" of extensions (cross-platform.md 2.7).
+9. My report: some claims (Electron/Tauri size/memory, RN-web performance, Expensify desktop, Uniswap/Tamagui) are **not verified by measurement** - marked above.
+
+## 6. Spikes that will close the unknowns (1-3 days each)
+1. **Bluesky-like slice (2 days)**: Expo + RN-web, the "Send" screen + QR + amount input + confirmation dialog; check a11y (axe), IME, text input on web, Metro-web vs Vite bundle size, scrolling a long history (FlatList web).
+2. **Rust core x3 (3 days)**: one crate (a stub ML-DSA signature) -> wasm-bindgen (web Worker), UniFFI/uniffi-bindgen-react-native (iOS+Android), napi-rs in an Electron UtilityProcess; measure signing time, sizes, build DX; check that the binding can be replaced without changing the core.
+3. **Electron vs Tauri shell (2 days)**: one and the same web bundle; Keychain + biometrics (macOS/Windows), deep link, auto-update with signature, fuses/CSP/IPC validation; **Tauri on Ubuntu LTS (WebKitGTK), old macOS and Windows 10** - rendering/WASM/WebAuthn; measure install size/RAM/start time.
+4. **Dependency-graph + platform-seam (1 day)**: interfaces of platform services (like T3 `client-runtime/platform`), a lint rule against `Platform.OS` in features.
+5. **Threat-model review** (critic, high): Electron vs Tauri for the scenario "XSS in the UI -> attempt to sign" and "supply-chain npm" (Tauri Isolation pattern vs Electron preload).
+
+## 7. Sources
+- t3code: https://github.com/pingdotgg/t3code (created 2026-02-08; PR #123; apps/mobile-nitro/README.md; docs/internals/11-13)
 - Bluesky: https://github.com/bluesky-social/social-app (AGENTS.md, src/alf, bskyweb)
 - Expensify: https://github.com/Expensify/App
 - Electron security: https://www.electronjs.org/docs/latest/tutorial/security ; fuses: https://www.electronjs.org/docs/latest/tutorial/fuses
 - Tauri: https://v2.tauri.app/security/ ; https://v2.tauri.app/reference/webview-versions/ ; https://v2.tauri.app/plugin/updater/ ; https://v2.tauri.app/concept/inter-process-communication/isolation/
 - Ledger Live: https://github.com/LedgerHQ/ledger-live (window-lifecycle.ts, coin-zcash main-host.ts); Bitwarden: https://github.com/bitwarden/clients (window.main.ts)
-- Инциденты: CertiK https://www.certik.com/resources/blog/vulnerability-electron-based-application-malicious-code-execution ; Exodus CVE https://advisories.gitlab.com/npm/electron/CVE-2018-1000006/ ; Mist https://cure53.de/pentest-report_mist.pdf
+- Incidents: CertiK https://www.certik.com/resources/blog/vulnerability-electron-based-application-malicious-code-execution ; Exodus CVE https://advisories.gitlab.com/npm/electron/CVE-2018-1000006/ ; Mist https://cure53.de/pentest-report_mist.pdf
 - RNW: https://medium.com/curai-tech/53202945b0b3

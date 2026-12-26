@@ -29,8 +29,8 @@ if [[ "$OSTYPE" == "darwin"* ]]; then
 
     if [[ -z "${CC_wasm32_unknown_unknown:-}" ]] && ! clang --target=wasm32-unknown-unknown -c -x c /dev/null -o /tmp/wasm32-clang-check.o 2>/dev/null; then
         echo
-        echo "--> wasm32 build requires a wasm-capable clang on macOS (Apple clang обычно не поддерживает wasm32)."
-        echo "    Установи LLVM (например, 'brew install llvm') и повтори:"
+        echo "--> wasm32 build requires a wasm-capable clang on macOS (Apple clang usually does not support wasm32)."
+        echo "    Install LLVM (for example, 'brew install llvm') and try again:"
         echo "      CC_wasm32_unknown_unknown=/path/to/clang ./check"
         echo
         exit 1

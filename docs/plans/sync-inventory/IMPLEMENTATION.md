@@ -1,292 +1,292 @@
-# Порядок реализации синхронизации Qaspa
+# Qaspa synchronization implementation order
 
-Рабочий runbook для исполнителя и его агентов. Вход — [START_HERE](./START_HERE.md),
-source/evidence — [VALIDATION](./VALIDATION.md), решения по продукту/протоколу —
-[DECISIONS](./DECISIONS.md), команды — [TEST_COMMANDS](./TEST_COMMANDS.md).
-**Это план будущей реализации. Карточка и существующая команда не означают PASS.**
+Working runbook for the implementer and their agents. Entry point - [START_HERE](./START_HERE.md),
+source/evidence - [VALIDATION](./VALIDATION.md), product/protocol decisions -
+[DECISIONS](./DECISIONS.md), commands - [TEST_COMMANDS](./TEST_COMMANDS.md).
+**This is a plan of future implementation. A card and an existing command do not mean PASS.**
 
-Актуальные refs: Qaspa `625fba6976268fe26ec49806ab3f97ab8fdecd85`, upstream
+Current refs: Qaspa `625fba6976268fe26ec49806ab3f97ab8fdecd85`, upstream
 `68cf8a51ff7c39a82b85d85c85eb818a51c2b6d1`, common base
-`3be6630fea6eccc87c906b632f3cd1ec2152907a`. Перед работой сверить живой master и
-изменения после этих refs. Canonical ledger содержит 397 строк: 172 upstream и
-225 Qaspa-side. Не начинать аудит неизменившихся строк заново; исторические
-source/runtime proofs на `66aef64f…` сохраняют свой исходный scope и не становятся
-проверкой нового integration tree.
+`3be6630fea6eccc87c906b632f3cd1ec2152907a`. Before working, check the live master and
+changes after these refs. The canonical ledger contains 397 rows: 172 upstream and
+225 Qaspa-side. Do not restart the audit of unchanged rows; historical
+source/runtime proofs on `66aef64f…` keep their original scope and do not become
+a check of the new integration tree.
 
-Принятое направление продукта задают [QASPA_MVP](../../product/QASPA_MVP.md),
-[product decisions](../../product/DECISION_REGISTER.md) и
-[B→A compatibility](../../product/UPGRADE_COMPATIBILITY.md): сначала полный
-transparent strict-PQ **B**, затем совместимый invoice-only **A** с receiver
-unlinkability. B включает wallet/recovery, настоящие mining rewards, сеть,
-физический ASIC, explorer/operator services и release rehearsal. CLI-only и
-software-miner devnet — промежуточные milestones, не замена полного B. A остаётся
-в полном продуктовом scope; ни B, ни A не обещают скрытие amounts, sender, graph или network.
-Accepted direction не означает frozen bytes/parameters, qualification или
-разрешение публичного запуска. Sync `DEC-01…10` и product `D01…D19` — разные
-пространства решений; crosswalk находится в [DECISIONS](./DECISIONS.md).
+The accepted product direction is set by [QASPA_MVP](../../product/QASPA_MVP.md),
+[product decisions](../../product/DECISION_REGISTER.md) and
+[B→A compatibility](../../product/UPGRADE_COMPATIBILITY.md): first the full
+transparent strict-PQ **B**, then a compatible invoice-only **A** with receiver
+unlinkability. B includes wallet/recovery, real mining rewards, network,
+physical ASIC, explorer/operator services and release rehearsal. CLI-only and
+software-miner devnet are intermediate milestones, not a replacement for full B. A remains
+in the full product scope; neither B nor A promises to hide amounts, sender, graph or network.
+Accepted direction does not mean frozen bytes/parameters, qualification or
+permission for public launch. Sync `DEC-01…10` and product `D01…D19` are different
+decision spaces; the crosswalk is in [DECISIONS](./DECISIONS.md).
 
-## 1. Источники, карта и статусы
+## 1. Sources, map and statuses
 
-[implementation-map.tsv](./implementation-map.tsv) содержит ровно 172 upstream
-SHA и сохраняет их canonical decisions: 11 PORT, 44 ADAPT, 23 REJECT, 94 DEFER.
-Это маршрут исполнения поверх [commit ledger](./commit-review-ledger.tsv),
-а не второй набор решений. Открывай строку по полному SHA и читай вместе source
-`disposition`, `tests_evidence`, package action, trigger и acceptance.
+[implementation-map.tsv](./implementation-map.tsv) contains exactly 172 upstream
+SHAs and preserves their canonical decisions: 11 PORT, 44 ADAPT, 23 REJECT, 94 DEFER.
+It is an execution route on top of the [commit ledger](./commit-review-ledger.tsv),
+not a second set of decisions. Open a row by full SHA and read together the source
+`disposition`, `tests_evidence`, package action, trigger and acceptance.
 
-- `PORT/ADAPT` не означает обязательный повторный patch: эквивалент мог уже попасть
-  в Qaspa или PR #20; `retain/no replay` требует подтверждения присутствия.
-- `DEFER` имеет названный пакет и событие возврата. Сначала выполнить entry
-  prerequisites/contract; после кода — acceptance. Нельзя требовать незапущенный
-  будущий E2E как условие начала написания этого же кода.
-- `REJECT` исключает прямой replay указанного patch. Если появляется отсутствовавший
-  consumer, вернуться к evidence и явно пересмотреть применимость; полезный fix
-  для этого consumer не теряется.
-- Merge-коммиты распадаются на source constituents. Не cherry-pick исторический
-  merge целиком и не считать второй раз его already-imported ancestors.
-- Дополнительно остаются 225 Qaspa-side строк, preservation contract, полный
-  overlap/one-sided path review по актуальным manifests, dependency matrix и
-  PR #20 intake. 172-row map их не заменяет.
+- `PORT/ADAPT` does not mean a mandatory repeated patch: an equivalent may already have landed
+  in Qaspa or PR #20; `retain/no replay` requires confirmation of presence.
+- `DEFER` has a named package and a return event. First fulfil the entry
+  prerequisites/contract; after the code - acceptance. One must not require a not-yet-run
+  future E2E as a condition for starting to write that same code.
+- `REJECT` excludes a direct replay of the given patch. If a previously absent
+  consumer appears, return to the evidence and explicitly reconsider applicability; a useful fix
+  for that consumer is not lost.
+- Merge commits break down into source constituents. Do not cherry-pick a historical
+  merge as a whole and do not count its already-imported ancestors a second time.
+- In addition there remain 225 Qaspa-side rows, the preservation contract, a full
+  overlap/one-sided path review against current manifests, the dependency matrix and
+  PR #20 intake. The 172-row map does not replace them.
 
-### Поля execution map
+### Execution map fields
 
-| Поле | Как использовать |
+| Field | How to use |
 |---|---|
-| `sha`, `decision` | Точный upstream commit и неизменённая canonical категория |
-| `package_id`, `handling` | Основная карточка и implement / retain / exclude / conditional |
-| `prerequisites`, `unlock_condition` | Входные contracts/artifacts и конкретный trigger; это не требование QUALIFIED всех siblings |
-| `type`, `owner_decision_ids` | Основной вид зависимости; NONE означает отсутствие ссылки на DEC-01…10, конкретный local contract остаётся в unlock_condition; DEC ID читается с его freeze/activation стадией |
-| `acceptance_gate` | Что должно быть проверено после реализации |
-| `scope_note`, `secondary_routes` | Обязательная декомпозиция mixed patches; JSON routes нельзя игнорировать |
-| `source_review_status` | Метод source review, не runtime PASS |
-| `source_evidence_sha256`, `source_disposition_sha256` | SHA256 точного UTF-8 значения соответствующего decoded TSV поля, без trim/normalization |
-| `subject` | Навигация по Git history, не замена patch/evidence |
+| `sha`, `decision` | The exact upstream commit and the unchanged canonical category |
+| `package_id`, `handling` | Primary card and implement / retain / exclude / conditional |
+| `prerequisites`, `unlock_condition` | Input contracts/artifacts and a specific trigger; this is not a requirement that all siblings be QUALIFIED |
+| `type`, `owner_decision_ids` | Main kind of dependency; NONE means no reference to DEC-01…10, the specific local contract stays in unlock_condition; a DEC ID is read with its freeze/activation stage |
+| `acceptance_gate` | What must be checked after implementation |
+| `scope_note`, `secondary_routes` | Mandatory decomposition of mixed patches; JSON routes must not be ignored |
+| `source_review_status` | Source review method, not a runtime PASS |
+| `source_evidence_sha256`, `source_disposition_sha256` | SHA256 of the exact UTF-8 value of the corresponding decoded TSV field, without trim/normalization |
+| `subject` | Navigation through Git history, not a replacement for patch/evidence |
 
-Главный `handling` не покрывает автоматически все hunks mixed commit. Для
-14 таких строк читай `secondary_routes`: selected fix может идти сейчас,
-activation/SMT slice — позже, foreign metadata — исключаться в том же patch.
-Source hashes делают routing явно устаревшим при изменении canonical disposition
-или evidence. Они не кодируют выполнение tests.
-`owner_decision` может обозначать явно названного владельца локального contract
-(например wallet-maintainer policy для optional non-SIGHASH_ALL), а не новое
-согласование пользователя. Existing conservative defaults сохраняются; обычные
-engineering choices выполняются по правилам DECISIONS §1.
+The main `handling` does not automatically cover all hunks of a mixed commit. For
+14 such rows read `secondary_routes`: the selected fix may go now,
+the activation/SMT slice later, foreign metadata is excluded within the same patch.
+Source hashes make the routing visibly stale when the canonical disposition
+or evidence changes. They do not encode test execution.
+`owner_decision` may denote an explicitly named owner of a local contract
+(for example the wallet-maintainer policy for optional non-SIGHASH_ALL), not a new
+approval by the user. Existing conservative defaults are preserved; ordinary
+engineering choices are made by the rules of DECISIONS §1.
 
-Новые work packages уточняют старые §70–73/112–113/122. Канонические TSV и текущие
-refs имеют приоритет над историческими числами и ранними предложениями действий.
-Технические решения принимает исполнитель по совместимости и evidence; owner
-choice требуется для публичного контракта/scope/activation по DECISIONS, а не
-для каждого исправления, теста или dependency patch.
+The new work packages refine the old §70–73/112–113/122. The canonical TSV and current
+refs take priority over historical numbers and early action proposals.
+Technical decisions are made by the implementer on compatibility and evidence; an owner
+choice is required for a public contract/scope/activation per DECISIONS, not
+for every fix, test or dependency patch.
 
-Статус implementation записывать отдельно от source decision:
-`PLANNED → IN_PROGRESS → IMPLEMENTED → QUALIFIED`, либо `RETAIN_VERIFIED` /
-`EXCLUDED` / `WAITING_FOR_NAMED_CONTRACT`. Смена статуса не меняет `decision` в ledger.
-Для результата нужны source/base SHA, integration commit, фактические проверки,
-артефакты и ограничения. `QUALIFIED` относится только к перечисленным scenarios.
+Record implementation status separately from the source decision:
+`PLANNED → IN_PROGRESS → IMPLEMENTED → QUALIFIED`, or `RETAIN_VERIFIED` /
+`EXCLUDED` / `WAITING_FOR_NAMED_CONTRACT`. A status change does not change `decision` in the ledger.
+A result needs the source/base SHA, integration commit, actual checks,
+artifacts and limitations. `QUALIFIED` applies only to the listed scenarios.
 
-### Граница полного поручения на синхронизацию
+### Boundary of the full synchronization assignment
 
-Для поручения «вся согласованная синхронизация по PR #18» фиксируется upstream
-pin из §1 и все **55 PORT/ADAPT rows** execution map: **34 implement и 21 retain**.
-Для mixed patch входят только выбранные primary/secondary implement/retain slices;
-retain требует доказательства эквивалента в целевом integration tree. Merge и
-его constituents учитываются один раз. Это не требование 55 новых коммитов/PR.
-225 Qaspa-side rows задают preservation и intake; они не назначают самостоятельную
-реализацию всех Qaspa/product направлений.
+For the assignment "all agreed synchronization under PR #18", the upstream
+pin from §1 and all **55 PORT/ADAPT rows** of the execution map are fixed: **34 implement and 21 retain**.
+For a mixed patch only the selected primary/secondary implement/retain slices are included;
+retain requires proof of an equivalent in the target integration tree. A merge and
+its constituents are counted once. This is not a requirement for 55 new commits/PRs.
+The 225 Qaspa-side rows set preservation and intake; they do not assign independent
+implementation of all Qaspa/product directions.
 
-- **Полнота:** очередь 0–5 ниже задаёт старт. После неё закрыть оставшиеся выбранные
-  routes всех 55 rows. Название WP не назначает всю широкую карточку: обязательны
-  конкретные disposition/scope_note, выбранные routes и относящиеся к ним acceptance.
-- **Исключения:** 23 REJECT, 94 DEFER и conditional/exclude subroutes не включаются
-  автоматически. Выполненный prerequisite/trigger сам по себе не расширяет
-  поручение. Зафиксированный scope/decision нельзя самовольно сузить или перевести
-  незаконченный selected slice в DEFER/REJECT ради завершения цели.
-- **Сопутствующие правки:** допускаются минимальные изменения существующих callers,
-  типов, errors, dependency edges или fixtures, необходимые для выбранного slice,
-  сохранения его контракта и обязательной проверки integration tree. В том же PR
-  указать связь с конкретным slice и проверкой. Использовать текущую архитектуру
-  и тестовую инфраструктуру; обычные совместимые engineering choices решать локально.
-  Прямо выбранные API/transport, dependency, config и build-info изменения входят
-  в работу по своим точным routes и acceptance.
-- **Без попутного расширения:** общая чистка warnings/кода, dependency update вне
-  выбранной матрицы, wholesale lockfile replacement,
-  новый notification/RPC/test framework, observability platform, новые универсальные
-  abstractions/configuration и поддержка гипотетических consumers не входят в поручение.
-  Независимое улучшение записать в существующих заметках/PR и продолжать selected work.
-- **Продукт отдельно:** новые genesis/Chain ID/PQ output/encoding, P0 corpus/freeze,
-  activation/economic upgrades, новый wallet/recovery/UI, deployment services и
-  physical-ASIC campaign относятся к отдельно назначенным product packages.
-  Их описания здесь — requirements/consumer context. Не создавать второй продукт
-  ради sync-карточки; при действительно отсутствующем внешнем contract назвать
-  требуемый вход, продолжать независимые slices и сохранять незаконченный статус.
-- **Уже выбранная maintenance:** bb738ee0 входит в эти 55 rows только как narrow
-  write-only bookkeeping adaptation после проверки consumers и сохранности spender
-  index. Это не основание переписывать mempool или объявлять доказанную уязвимость.
-  TOTAL SPM 34b6c3fe остаётся DEFER; mixed arithmetic/guards не разрешают общий
-  lint replay, mass/activation/IBD protocol changes или чужую release metadata.
-  Слова optional/cleanup не отменяют назначенный implement route, включая
-  c6819f3b. Если исходная предпосылка противоречит текущим consumers, зафиксировать
-  source evidence и оставить строку открытой до явного решения об изменении scope;
-  не удалять нужное состояние и не исключать назначенную работу молча.
+- **Completeness:** queue 0–5 below sets the start. After it, close the remaining selected
+  routes of all 55 rows. A WP name does not assign the whole broad card: the specific
+  disposition/scope_note, selected routes and the acceptance relating to them are mandatory.
+- **Exclusions:** the 23 REJECT, 94 DEFER and conditional/exclude subroutes are not included
+  automatically. A fulfilled prerequisite/trigger does not by itself widen
+  the assignment. The recorded scope/decision must not be narrowed on one's own authority, and an
+  unfinished selected slice must not be moved to DEFER/REJECT for the sake of completing the goal.
+- **Accompanying edits:** minimal changes of existing callers,
+  types, errors, dependency edges or fixtures are allowed when needed for the selected slice,
+  to preserve its contract and for the mandatory check of the integration tree. In the same PR,
+  state the link to the specific slice and check. Use the current architecture
+  and test infrastructure; decide ordinary compatible engineering choices locally.
+  Directly selected API/transport, dependency, config and build-info changes are part
+  of the work according to their exact routes and acceptance.
+- **No incidental expansion:** general cleanup of warnings/code, dependency updates outside
+  the selected matrix, wholesale lockfile replacement,
+  a new notification/RPC/test framework, an observability platform, new universal
+  abstractions/configuration and support for hypothetical consumers are not part of the assignment.
+  Record an independent improvement in existing notes/PRs and continue the selected work.
+- **Product is separate:** new genesis/Chain ID/PQ output/encoding, P0 corpus/freeze,
+  activation/economic upgrades, new wallet/recovery/UI, deployment services and
+  the physical-ASIC campaign belong to separately assigned product packages.
+  Their descriptions here are requirements/consumer context. Do not create a second product
+  for the sake of a sync card; when an external contract is really missing, name
+  the required input, continue independent slices and keep the unfinished status.
+- **Already selected maintenance:** bb738ee0 is part of these 55 rows only as a narrow
+  write-only bookkeeping adaptation after checking consumers and the integrity of the spender
+  index. It is no grounds for rewriting the mempool or declaring a proven vulnerability.
+  TOTAL SPM 34b6c3fe stays DEFER; mixed arithmetic/guards do not permit a general
+  lint replay, mass/activation/IBD protocol changes or foreign release metadata.
+  The words optional/cleanup do not cancel an assigned implement route, including
+  c6819f3b. If the original premise contradicts current consumers, record the
+  source evidence and leave the row open until an explicit decision to change scope;
+  do not delete needed state and do not silently exclude assigned work.
 
-**Готовность всего поручения:** для всех 55 rows выбранные implement slices
-реализованы и проверены либо доказан уже присутствующий эквивалент; retain bindings
-подтверждены; implementation/evidence ссылки обновлены; обязательные проверки
-окончательного integration source и фактического test-merge успешны. Необработанный
-selected slice или WAITING_FOR_NAMED_CONTRACT не является выполненной работой.
-Будущие gates широких WP и полный B→A этим результатом не закрываются.
+**Readiness of the whole assignment:** for all 55 rows the selected implement slices
+are implemented and checked, or an already present equivalent is proven; retain bindings
+are confirmed; implementation/evidence links are updated; the mandatory checks
+of the final integration source and the actual test-merge have succeeded. An unprocessed
+selected slice or WAITING_FOR_NAMED_CONTRACT is not completed work.
+Future gates of the broad WPs and the full B→A are not closed by this result.
 
-## 2. Начальная очередь полного объёма синхронизации
+## 2. Initial queue of the full synchronization scope
 
-Это конкретный старт, а не предложение исполнителю заново придумать backlog.
-Для полного поручения после этой очереди продолжить остальные выбранные routes
-по [границе scope](#граница-полного-поручения-на-синхронизацию).
-Каждый пакет может состоять из нескольких логических коммитов в **одной основной
-integration ветке/PR**. Перед replay сверить master и paused PR #20: готовый
-эквивалент интегрировать один раз с сохранением provenance и регрессий.
+This is a concrete start, not an invitation for the implementer to invent the backlog anew.
+For the full assignment, after this queue continue with the other selected routes
+per the [scope boundary](#boundary-of-the-full-synchronization-assignment).
+Each package may consist of several logical commits in **one primary
+integration branch/PR**. Before a replay, check master and the paused PR #20: integrate a ready
+equivalent once, preserving provenance and regressions.
 
-| Очередь | Пакет и source | Что сделать | Выход |
+| Queue | Package and source | What to do | Output |
 |---|---|---|---|
-| 0 | WP-00/01 | Recovery, refs, полный inventory; baseline fixtures и новый delta | Воспроизводимый исходный state, exact source/evidence |
-| 1 | WP-02: PR #23, `91888a4a`, `24854ef8` | Сохранить проверенный spin/MASM slice; сверить его фактический diff и parent с integration baseline | Package archive + Windows/Linux и root checks на integration SHA |
-| 2 | WP-10.A: `c7d73f25`, `3563f06b`, `580fa8b5`, `cfafeb4c` | xprv equality, native/WASM sighash, request types и совместимый JSON slice | Focused regression + сохранённые клиентские контракты |
-| 3 | WP-11.A: `3cef6ada`, `d7f9b159`, `a07d8b38`, `78fc1c16`, `7de0d4ac`, `2a47b249` | Bounded Stratum input/lifecycle/metrics и selected arithmetic, без общего activation/lint replay | Обычный miner protocol, детерминированные bounds/lifecycle assertions |
-| 4 | WP-07 + WP-11.B: `eb0a856d`, `778b21e2`, `bb738ee0` | Coinbase admission invariant, defensive index subset и selected narrow write-only maintenance | RPC/P2P ingress parity, active-spender/reorg invariants |
-| 5 | WP-05.BASELINE: `d2901794`, `1fe3697b`, `530402be`, `ecb9b1f5`, `da2a3d13` | Узкие guard/shutdown/notification/error/test corrections по точному ledger; для частично имеющегося `530402be` проверить только residual delta | Целевые тесты, unchanged baseline hashes/rewards/PQ behavior |
+| 0 | WP-00/01 | Recovery, refs, full inventory; baseline fixtures and the new delta | Reproducible starting state, exact source/evidence |
+| 1 | WP-02: PR #23, `91888a4a`, `24854ef8` | Keep the checked spin/MASM slice; check its actual diff and parent against the integration baseline | Package archive + Windows/Linux and root checks on the integration SHA |
+| 2 | WP-10.A: `c7d73f25`, `3563f06b`, `580fa8b5`, `cfafeb4c` | xprv equality, native/WASM sighash, request types and a compatible JSON slice | Focused regression + preserved client contracts |
+| 3 | WP-11.A: `3cef6ada`, `d7f9b159`, `a07d8b38`, `78fc1c16`, `7de0d4ac`, `2a47b249` | Bounded Stratum input/lifecycle/metrics and selected arithmetic, without a general activation/lint replay | Ordinary miner protocol, deterministic bounds/lifecycle assertions |
+| 4 | WP-07 + WP-11.B: `eb0a856d`, `778b21e2`, `bb738ee0` | Coinbase admission invariant, defensive index subset and selected narrow write-only maintenance | RPC/P2P ingress parity, active-spender/reorg invariants |
+| 5 | WP-05.BASELINE: `d2901794`, `1fe3697b`, `530402be`, `ecb9b1f5`, `da2a3d13` | Narrow guard/shutdown/notification/error/test corrections per the exact ledger; for the partly present `530402be` check only the residual delta | Targeted tests, unchanged baseline hashes/rewards/PQ behavior |
 
-Исторический package slice PR #23 квалифицирован на зафиксированных в его evidence
-SHA; это не автоматическое разрешение merge и не перенос PASS на обновлённый
-integration tree. После merge актуального master нужны его exact-head/root и
-Linux/Windows package checks. Компиляционное исправление ML-DSA fixture уже есть
-в master `625fba69`; не переносить его повторно. Этот fixture остаётся ignored
-и не закрывает monetary product E2E.
+The historical package slice of PR #23 is qualified on the SHAs recorded in its evidence;
+this is not automatic permission to merge and not a transfer of PASS to an updated
+integration tree. After merging the current master, its exact-head/root and
+Linux/Windows package checks are needed. The compilation fix of the ML-DSA fixture is already
+in master `625fba69`; do not port it again. This fixture remains ignored
+and does not close the monetary product E2E.
 
-Назначенные product lanes параллельно с очередью 1–5 начинают independent P0
-inspection/shared contracts, P1 wallet/storage, P2 identity/mining и service fixtures
-по конкретным входам H0–H3 ниже. Sync-only исполнитель поставляет назначенные slices
-и потребляет эти contracts; ему не назначается весь product scope автоматически.
-Очередь maintenance не является общим барьером для этих работ.
-DEC-01/02/03 product input contracts, signed PQ corpus и полный WP-13 harness
-готовят отдельно назначенные product lanes. Sync выполняет baseline fixtures и
-consumer checks своих selected slices. Решение по Toccata не нужно для independent
-maintenance; его применимость к runtime baseline решается отдельно от B→A.
-SECURITY.md/advisory/dependency изменения выполняются по выбранным rows WP-02,
-без автоматического обновления остальных crates или всей широкой карточки;
-уже имеющиеся UTF-8 fixes повторно не переносить.
+Assigned product lanes, in parallel with queue 1–5, start independent P0
+inspection/shared contracts, P1 wallet/storage, P2 identity/mining and service fixtures
+according to the specific H0–H3 inputs below. A sync-only implementer delivers the assigned slices
+and consumes these contracts; they are not automatically assigned the whole product scope.
+The maintenance queue is not a common barrier for this work.
+DEC-01/02/03 product input contracts, the signed PQ corpus and the full WP-13 harness
+are prepared by separately assigned product lanes. Sync performs baseline fixtures and
+consumer checks of its selected slices. The Toccata decision is not needed for independent
+maintenance; its applicability to the runtime baseline is decided separately from B→A.
+SECURITY.md/advisory/dependency changes are made according to the selected WP-02 rows,
+without automatically updating the other crates or the whole broad card;
+do not port already present UTF-8 fixes again.
 
-## 3. Порядок полного выполнения
+## 3. Order of full execution
 
-| Этап | Начало | Результат и следующий переход |
+| Stage | Start | Result and next transition |
 |---|---|---|
-| Baseline | WP-00/01, buildable workspace, P0-01/H0 | Source/recovery, known baseline fixtures, bounded maintenance и independent product work |
-| Identity/PQ contract | Consumer map и accepted product direction, P0/H1 | Settled candidate fields для разработки; measured/reviewed freeze перед публичным ABI/genesis |
-| Основной денежный путь B | WP-03.IDENTITY, WP-06.PQ_SPEND, WP-07/08, WP-10.B, WP-11.C | Covered payout H2 → real reward H3 → maturity → pay/change → receive/spend → restart/restore/spend H4 |
-| Storage/transport | WP-04/09 contracts, версии и recovery | Fresh/resumed IBD, restart/reorg, old/new peer/schema matrix |
-| Coherent upgrade при выборе | DEC-04 + общий tx/VM/mass/state/wire contract | WP-06/08/09/04 + WP-10.E/F/G совместно квалифицированы до activation |
-| Обязательные B services/network | H3/H4 fixtures, P2/P3 и WP-12.A | Node→indexer→Postgres→API/socket→browser H5, operator recovery, actual ASIC |
-| Полная B приёмка | Все applicable B gates и measured contracts готовы | WP-13/14, exact qualified candidate, затем опубликованный тот же B artifact set H6 |
-| Совместимый A | P4 потребляет B inventory/recovery, H6 actual released artifacts | Invoice-only receiver unlinkability, populated upgrade/recovery и unchanged B node/core services H7 |
-| Дополнительные продукты | Отдельно выбранные pool/public faucet/Flutter | Их собственные live/recovery gates; сохранённый source не означает inclusion или readiness |
+| Baseline | WP-00/01, buildable workspace, P0-01/H0 | Source/recovery, known baseline fixtures, bounded maintenance and independent product work |
+| Identity/PQ contract | Consumer map and accepted product direction, P0/H1 | Settled candidate fields for development; measured/reviewed freeze before public ABI/genesis |
+| Main money path of B | WP-03.IDENTITY, WP-06.PQ_SPEND, WP-07/08, WP-10.B, WP-11.C | Covered payout H2 → real reward H3 → maturity → pay/change → receive/spend → restart/restore/spend H4 |
+| Storage/transport | WP-04/09 contracts, versions and recovery | Fresh/resumed IBD, restart/reorg, old/new peer/schema matrix |
+| Coherent upgrade if chosen | DEC-04 + common tx/VM/mass/state/wire contract | WP-06/08/09/04 + WP-10.E/F/G qualified jointly before activation |
+| Mandatory B services/network | H3/H4 fixtures, P2/P3 and WP-12.A | Node→indexer→Postgres→API/socket→browser H5, operator recovery, actual ASIC |
+| Full B acceptance | All applicable B gates and measured contracts are ready | WP-13/14, exact qualified candidate, then the published same B artifact set H6 |
+| Compatible A | P4 consumes B inventory/recovery, H6 actual released artifacts | Invoice-only receiver unlinkability, populated upgrade/recovery and unchanged B node/core services H7 |
+| Additional products | Separately chosen pool/public faucet/Flutter | Their own live/recovery gates; preserved source does not mean inclusion or readiness |
 
-Общие interfaces согласовать до зависимых format changes. Код, tests и adapters
-можно писать параллельно по контракту. Не превращать co-requisites для активации
-в циклический граф запретов начала работы. Optional LowIo/UA/analytics/ZK/Flutter
-не блокируют части продукта, которые их не используют. Минимальные
-explorer/operator services уже включены в полный B; новые V2/accepting-block
-utility endpoints остаются conditional. Toccata и иные consensus upgrades не
-становятся скрытым prerequisite первого A.
+Agree on common interfaces before dependent format changes. Code, tests and adapters
+may be written in parallel against the contract. Do not turn co-requisites for activation
+into a cyclic graph of prohibitions on starting work. Optional LowIo/UA/analytics/ZK/Flutter
+do not block the parts of the product that do not use them. Minimal
+explorer/operator services are already included in full B; new V2/accepting-block
+utility endpoints stay conditional. Toccata and other consensus upgrades do not
+become a hidden prerequisite of the first A.
 
-### Связь source work packages с product lanes и H0–H7
+### How source work packages link to product lanes and H0–H7
 
-31 карточка WP и 172 source routes ниже сохраняют source decisions. Product plan
-содержит свои 49 существующих пакетов: таблица связывает их, не создаёт второй
-backlog или PR на каждый handoff. Полные входы/выходы:
-[TEAM_EXECUTION](../../product/TEAM_EXECUTION.md) и
+The 31 WP cards and 172 source routes below preserve the source decisions. The product plan
+contains its own 49 existing packages: the table links them, it does not create a second
+backlog or a PR for every handoff. Full inputs/outputs:
+[TEAM_EXECUTION](../../product/TEAM_EXECUTION.md) and
 [DELIVERY_HANDOFFS](../../product/details/DELIVERY_HANDOFFS.md).
 
-| Handoff / lanes | Existing product packages и выход | Кто потребляет в sync runbook |
+| Handoff / lanes | Existing product packages and output | Who consumes it in the sync runbook |
 |---|---|---|
-| H0 — C/integration | P0-01: actual SHA/tree/profile, PR #18/#19/#20 intake, collision/version map | WP-00/01 и все lanes; unrelated upstream DEFER не блокирует P0 |
-| H1 — C с W/N/S review | P0 + P1-01…03: один candidate contract/corpus, identity/output/preimage/context/resources, явные provisional значения | WP-03/06/08/10/11/12 реализуют settled slices; release freeze позднее после измерений/review |
-| H2 — W | P1-04: persist/verify covering backup/reserve/expose/restore, writer boundary | WP-10.B send/change; WP-11.C получает covered reward destination; позднее A использует тот же inventory |
-| H3 — N | P2-01…03: реальный PQ reward, amount/outpoint/acceptance, maturity condition и exact fixture/node | WP-10.B/13 и WP-12.A; не ждать всех P2 cases, полного wallet restore или физического ASIC |
-| H4 — W+C+N | P1-08: reward→mature→pay/change→receive/spend→restart→restore/spend | WP-13; S получает один общий набор денежных fixtures, N расширяет DAG/network cases |
-| H5 — N+S с W | P3-01…05: acceptance authority, exact amounts/keys, cursor/coverage/checkpoint/reorg | WP-12.A API/socket/browser; не придумывать отдельное значение paid или второй набор wallet fixtures |
-| H6 — integration с C/W/N/S | P0-15 + P2 + P3-06…08: qualified candidate, затем разрешённый опубликованный тот же B artifact set | WP-14 сохраняет binaries/config/contract/corpus/data/backups; A тестирует фактически released B |
-| H7 — W с N/S | P4 + P3-09: populated upgrade, recovery/late payment, unchanged B node/core services и privacy review | WP-13/14 закрывают A; необходимость нового consensus/relay/genesis/asset/sweep/reindex возвращает дизайн на пересмотр |
+| H0 — C/integration | P0-01: actual SHA/tree/profile, PR #18/#19/#20 intake, collision/version map | WP-00/01 and all lanes; unrelated upstream DEFER does not block P0 |
+| H1 — C with W/N/S review | P0 + P1-01…03: one candidate contract/corpus, identity/output/preimage/context/resources, explicit provisional values | WP-03/06/08/10/11/12 implement settled slices; release freeze later after measurements/review |
+| H2 — W | P1-04: persist/verify covering backup/reserve/expose/restore, writer boundary | WP-10.B send/change; WP-11.C gets a covered reward destination; later A uses the same inventory |
+| H3 — N | P2-01…03: real PQ reward, amount/outpoint/acceptance, maturity condition and exact fixture/node | WP-10.B/13 and WP-12.A; do not wait for all P2 cases, full wallet restore or a physical ASIC |
+| H4 — W+C+N | P1-08: reward→mature→pay/change→receive/spend→restart→restore/spend | WP-13; S gets one common set of money fixtures, N extends the DAG/network cases |
+| H5 — N+S with W | P3-01…05: acceptance authority, exact amounts/keys, cursor/coverage/checkpoint/reorg | WP-12.A API/socket/browser; do not invent a separate meaning of paid or a second set of wallet fixtures |
+| H6 — integration with C/W/N/S | P0-15 + P2 + P3-06…08: qualified candidate, then the permitted published same B artifact set | WP-14 preserves binaries/config/contract/corpus/data/backups; A tests the actually released B |
+| H7 — W with N/S | P4 + P3-09: populated upgrade, recovery/late payment, unchanged B node/core services and privacy review | WP-13/14 close A; a need for new consensus/relay/genesis/asset/sweep/reindex returns the design for reconsideration |
 
-C отвечает за общий byte/semantic contract; W — wallet/recovery; N — mining/network;
-S — services/release. Integration responsibility может нести одна из этих lanes:
-это не требование пятого человека и не назначение конкретных людей. Один исполнитель
-владеет shared file/contract в момент правки, остальные передают review/fixture slice.
-Перед выдачей работы запиши в существующей задаче/PR: результат, WP и связанные P IDs,
-одного владельца реализации, входной contract, shared paths, consumer/handoff и
-критерии приёмки. Для одного общего результата используются одна реализация и её
-применимые evidence, на которые ссылаются оба ID; отдельно назначенные review/tests
-не создают второго владельца кода или второй бюджет. Sync-only поручение закрывает
-назначенные source slices и их регрессии/передачу; владелец соответствующей product lane
-закрывает общий продуктовый gate после интеграции. Неготовый вход другого владельца
-фиксируется явно, независимые slices продолжаются. Полный B не объявляется готовым
-по завершении только sync-среза, а полный WP-13 product campaign назначается явно.
-Receipt handoff фиксирует producer/consumer, source и contract revision, полученное
-поведение, evidence либо `NOT RUN`, недостающий вход и изменившиеся gates. Обычные
-совместимые engineering choices не требуют повторного owner approval; материальные
-изменения accepted scope/security/money/public release оформляются конкретно.
+C is responsible for the common byte/semantic contract; W - wallet/recovery; N - mining/network;
+S - services/release. Integration responsibility may be carried by one of these lanes:
+this is not a requirement for a fifth person and not an assignment of specific people. One implementer
+owns a shared file/contract at the moment of editing, the others pass their review/fixture slice.
+Before handing out work, record in the existing task/PR: the result, WP and related P IDs,
+one implementation owner, the input contract, shared paths, consumer/handoff and
+acceptance criteria. For one common result, one implementation and its
+applicable evidence are used, referenced by both IDs; separately assigned reviews/tests
+do not create a second code owner or a second budget. A sync-only assignment closes
+the assigned source slices and their regressions/handoff; the owner of the corresponding product lane
+closes the common product gate after integration. Another owner's unready input
+is recorded explicitly, independent slices continue. Full B is not declared ready
+upon completion of only the sync slice, and the full WP-13 product campaign is assigned explicitly.
+A handoff receipt records producer/consumer, source and contract revision, the received
+behavior, evidence or `NOT RUN`, the missing input and changed gates. Ordinary
+compatible engineering choices do not require repeated owner approval; material
+changes of accepted scope/security/money/public release are written up concretely.
 
-## 4. Общие пакеты
+## 4. Common packages
 
 ### WP-00
 
-**Защитить исходное состояние.** Сверить branch/worktree и незакоммиченные данные;
-сохранить точные refs, Git objects и recovery instructions. Восстановить baseline
-в отдельной disposable директории и сравнить tracked tree. Не удалять пользовательские
-datadir, volumes, restored services или историю. Для будущей DB migration отдельно
-подготовить проверенный data backup/recovery: Git bundle его не заменяет.
+**Protect the initial state.** Check the branch/worktree and uncommitted data;
+preserve exact refs, Git objects and recovery instructions. Restore the baseline
+in a separate disposable directory and compare the tracked tree. Do not delete user
+datadirs, volumes, restored services or history. For a future DB migration, separately
+prepare a verified data backup/recovery: a Git bundle does not replace it.
 
 ### WP-01
 
-**Использовать готовый аудит.** Выполнить команду START_HERE; ожидаемые 172+225=397
-ledger rows, полный overlap/one-sided set из актуальных manifests и 0 unreviewed.
-Сверить runtime baseline, полный source ledger и
-execution map. Разложить свежий master/PR #20 delta по commits/paths/duplicates;
-не переносить paused PR как один пакет. Сохранить source proof для retained fixes.
-При новом upstream update повторно проверять новые источники/consumers; механизм
-refresh сохраняет решения по неизменившимся SHA, но не переносит runtime PASS.
+**Use the ready audit.** Run the START_HERE command; expected 172+225=397
+ledger rows, the full overlap/one-sided set from current manifests and 0 unreviewed.
+Check the runtime baseline, the full source ledger and
+execution map. Break the fresh master/PR #20 delta down by commits/paths/duplicates;
+do not port the paused PR as one package. Keep the source proof for retained fixes.
+On a new upstream update, re-check new sources/consumers; the
+refresh mechanism keeps decisions for unchanged SHAs, but does not carry over runtime PASS.
 
 ### WP-02
 
-**Workspace, dependency и packaging.** Начать с qualified PR #23. Для остальных
-crates применять [dependency matrix](./dependency-refresh-review.tsv): выбранные
-patches, feature/MSRV/native/WASM/FFI matrix, `cargo metadata/tree` до/после,
-актуальный advisory context. Не заменять Qaspa lockfile целиком и не приносить
-Risc0/chacha consumer ради формального совпадения upstream lock.
+**Workspace, dependency and packaging.** Start with the qualified PR #23. For the other
+crates apply the [dependency matrix](./dependency-refresh-review.tsv): selected
+patches, feature/MSRV/native/WASM/FFI matrix, `cargo metadata/tree` before/after,
+current advisory context. Do not replace the Qaspa lockfile as a whole and do not bring in
+a Risc0/chacha consumer for the sake of formal matching of the upstream lock.
 
-Tonic/prost/workflow/TLS согласовать с WP-10.E; compression/concurrency с DB/P2P.
-Проект объявляет Rust 1.88, поэтому более высокий MSRV — явно проверяемая часть
-контракта, а не следствие того, что CI использовал новый stable. Проверить все
-заявленные targets и feature combinations. Для package gate использовать настоящий
-Cargo archive с обычной verification, byte identity MASM и Windows MSVC build.
-SECURITY.md адаптировать под Qaspa disclosure policy без чужих reward promises.
+Coordinate Tonic/prost/workflow/TLS with WP-10.E; compression/concurrency with DB/P2P.
+The project declares Rust 1.88, so a higher MSRV is an explicitly checked part
+of the contract, not a consequence of CI having used a new stable. Check all
+declared targets and feature combinations. For the package gate use a real
+Cargo archive with ordinary verification, MASM byte identity and a Windows MSVC build.
+Adapt SECURITY.md to the Qaspa disclosure policy without others' reward promises.
 
 ### WP-07
 
-**UTXO и mempool invariant.** WP-11.B владеет отдельными admission/bookkeeping
-patches, WP-08 — единицами mass/fee/policy. Зафиксировать block-context coinbase,
-maturity, active-spender ownership, orphan/dependency, duplicate transaction и
-reorg behavior. Для каждого ingress RPC/P2P используется одна проверка admission.
-Не называть удаление write-only `pool_unspent_outputs` исправлением доказанного
-double spend; сохранить реально используемый spender index.
+**UTXO and mempool invariant.** WP-11.B owns the separate admission/bookkeeping
+patches, WP-08 the units of mass/fee/policy. Fix block-context coinbase,
+maturity, active-spender ownership, orphan/dependency, duplicate transaction and
+reorg behavior. Every RPC/P2P ingress uses one admission check.
+Do not call the removal of the write-only `pool_unspent_outputs` a fix of a proven
+double spend; keep the spender index that is actually used.
 
-Вход: legacy WP-05 fixtures; новый tx class требует WP-06/DEC-02/03 contract.
-Приёмка: block acceptance не сломан guard'ом mempool; parent/child removal,
-revalidation/reorg и fee/budget accounting согласованы. Проверки `mining` и
-`rpc-integration` в TEST_COMMANDS дополняются новыми точными assertions.
+Input: legacy WP-05 fixtures; a new tx class requires the WP-06/DEC-02/03 contract.
+Acceptance: block acceptance is not broken by the mempool guard; parent/child removal,
+revalidation/reorg and fee/budget accounting are consistent. The `mining` and
+`rpc-integration` checks in TEST_COMMANDS are extended with new exact assertions.
 
-## 5. Consensus, database, P2P: технические карточки
+## 5. Consensus, database, P2P: technical cards
 
-Ниже конкретные source paths, действия и acceptance. Короткие source SHA
-однозначно разрешаются полными SHA из implementation-map и canonical ledger.
-Команды с пометкой existing проверены по исходникам как доступные targets;
-будущие assertions нужно реализовать и выполнить. Они не объявлены уже пройденными.
+Below are specific source paths, actions and acceptance. Short source SHAs
+resolve unambiguously to full SHAs from the implementation-map and canonical ledger.
+Commands marked existing have been checked against the sources as available targets;
+future assertions have to be implemented and executed. They are not declared already passed.
 
 ### WP-03.IDENTITY
 
@@ -312,16 +312,16 @@ revalidation/reorg и fee/budget accounting согласованы. Провер
 
 ### WP-06.PQ_SPEND
 
-**Qaspa node-side PQ output/VM/consensus eligibility: отдельный пакет от Toccata.**
+**Qaspa node-side PQ output/VM/consensus eligibility: a package separate from Toccata.**
 
-- **Исходники:** `crypto/mldsa/src/params.rs`, `crypto/txscript/src/{lib.rs,opcodes/mod.rs,script_builder.rs,script_class.rs,standard.rs}`, `consensus/core/src/hashing/`, `consensus/src/processes/transaction_validator/`, `consensus/src/processes/coinbase.rs`, `mining/src/mempool/{config.rs,check_transaction_standard.rs}`, `mining/src/block_template/`. Это Qaspa-specific работа, поэтому отсутствие отдельного upstream SHA не исключает её из плана.
-- **Принятый contract direction:** [P0/D03–D06](../../product/phases/PHASE_0_PROTOCOL_FREEZE.md) задаёт один compact ordinary/change/reward output и distinct versioned Qaspa verifier/template, chain-bound signing preimage, фиксированный nonempty context и квалифицированный hedged signer. Generic unrestricted ScriptHash сам по себе не обеспечивает этот контракт. Compact standard Bech32m — выбранное направление; digest construction/length, exact address/opcode/version/context bytes, RNG/API и resource constants ещё нужно зафиксировать и проверить. Общие выходы P0 — **planned** `docs/protocol/PQ_PAYMENT_V1.md` и `testing/fixtures/pq_payment_v1.json`; сейчас это не готовые normative artifacts и не вторая спецификация в этой карточке.
-- **Suite:** квалифицировать условно принятый ML-DSA-44. ML-DSA-65 — optional researched alternative, если 44 не удовлетворит принятой security/resource цели; переход требует явного решения о материальном изменении. Сравнительный corpus допустим, но два production suites не являются обязательным scope.
-- **Реализовать:** verifier dispatch, canonical output/witness builder, class detection и coinbase/template payout. Для нового public B применять strict-PQ eligibility на creation, spend, reward и block-consensus boundaries, включая unsupported monetary versions; одного mempool guard недостаточно. Сохранить historical ledger decision `4e8f3135`, source/serialized compatibility и legacy behavior в явно названных supporting/development profiles, без classical monetary fallback или переноса legacy UTXO в свежий B genesis. Раздельно ограничить class/version-aware VM element, полный script, relay scriptSig, mass/compute и block budget; согласовать единый contract с WP-10.B и WP-08.
-- **Фактическая граница baseline:** `check_mldsa_signature` принимает signature 2,420 bytes, public key 1,312 bytes и `MlDsaLevel::Level2`. Для optional Level3/ML-DSA-65 params задают 3,309/1,952 bytes: signature+sighash=3,310 не помещается в текущий 2,500-byte push-element limit VM/ScriptBuilder; full signature+key reveal содержит минимум 5,261 raw bytes до framing/opcodes. Whole-scriptSig relay cap также 2,500. Это анализ альтернативы 65, не размер выбранного B witness; candidate 3,739/4,000 для 44 тоже не frozen constants. Одного wallet switch или глобального поднятия cap недостаточно.
-- **Начать сейчас:** selected-44 corpus и размеры candidate witnesses, opcode/class registry, сохранённые baseline vectors, typed prototype и node/wallet harness. Для settled candidate slices не ждать готового WP-13 или полного P0 release freeze. DEC-04 нужен только для действительно выбранных Toccata/SMT/ZK rules; B→A сам по себе не выбирает эту runtime базу.
-- **Приёмка:** existing Level2 и supporting-profile legacy golden vectors сохранены; selected compact contract проверен при настоящем transaction/block/reward admission; unsupported classes/versions и неверный suite/witness отвергаются на соответствующей consensus boundary; builder/VM/node/wallet согласны по bytes, size и mass. Full B monetary readiness требует WP-13 с WP-10.B/WP-11.C и independent cryptographic review. Первый A переиспользует released B output/signer/consensus/relay без нового opcode или скрытого upgrade.
-- **Существующие targets:** `txscript`, `core`, `mining`, `wallet-integration`, `rpc-integration` в TEST_COMMANDS. Новый ordinary PQ output/VM corpus и production monetary tests ещё нужно реализовать; ignored ML-DSA fixture их не заменяет.
+- **Sources:** `crypto/mldsa/src/params.rs`, `crypto/txscript/src/{lib.rs,opcodes/mod.rs,script_builder.rs,script_class.rs,standard.rs}`, `consensus/core/src/hashing/`, `consensus/src/processes/transaction_validator/`, `consensus/src/processes/coinbase.rs`, `mining/src/mempool/{config.rs,check_transaction_standard.rs}`, `mining/src/block_template/`. This is Qaspa-specific work, so the absence of a separate upstream SHA does not exclude it from the plan.
+- **Accepted contract direction:** [P0/D03–D06](../../product/phases/PHASE_0_PROTOCOL_FREEZE.md) sets one compact ordinary/change/reward output and a distinct versioned Qaspa verifier/template, chain-bound signing preimage, a fixed nonempty context and a qualified hedged signer. A generic unrestricted ScriptHash does not by itself provide this contract. Compact standard Bech32m is the chosen direction; digest construction/length, exact address/opcode/version/context bytes, RNG/API and resource constants still have to be fixed and checked. The common P0 outputs are the **planned** `docs/protocol/PQ_PAYMENT_V1.md` and `testing/fixtures/pq_payment_v1.json`; at present these are not ready normative artifacts and not a second specification in this card.
+- **Suite:** qualify the conditionally accepted ML-DSA-44. ML-DSA-65 is an optional researched alternative if 44 does not satisfy the accepted security/resource goal; the switch requires an explicit decision on a material change. A comparative corpus is allowed, but two production suites are not mandatory scope.
+- **Implement:** verifier dispatch, canonical output/witness builder, class detection and coinbase/template payout. For the new public B apply strict-PQ eligibility at creation, spend, reward and block-consensus boundaries, including unsupported monetary versions; a single mempool guard is not enough. Preserve the historical ledger decision `4e8f3135`, source/serialized compatibility and legacy behavior in explicitly named supporting/development profiles, without a classical monetary fallback or porting legacy UTXOs into the fresh B genesis. Limit separately the class/version-aware VM element, the full script, relay scriptSig, mass/compute and block budget; agree on a single contract with WP-10.B and WP-08.
+- **Actual boundary of the baseline:** `check_mldsa_signature` accepts a signature of 2,420 bytes, a public key of 1,312 bytes and `MlDsaLevel::Level2`. For the optional Level3/ML-DSA-65 the params set 3,309/1,952 bytes: signature+sighash=3,310 does not fit into the current 2,500-byte push-element limit of VM/ScriptBuilder; a full signature+key reveal contains at least 5,261 raw bytes before framing/opcodes. The whole-scriptSig relay cap is also 2,500. This is an analysis of the 65 alternative, not the size of the chosen B witness; the candidate 3,739/4,000 for 44 are also not frozen constants. A single wallet switch or a global raise of the cap is not enough.
+- **Start now:** selected-44 corpus and candidate witness sizes, opcode/class registry, preserved baseline vectors, typed prototype and node/wallet harness. For settled candidate slices do not wait for a ready WP-13 or the full P0 release freeze. DEC-04 is needed only for actually selected Toccata/SMT/ZK rules; B→A does not by itself choose this runtime base.
+- **Acceptance:** existing Level2 and supporting-profile legacy golden vectors are preserved; the selected compact contract is checked at real transaction/block/reward admission; unsupported classes/versions and a wrong suite/witness are rejected at the corresponding consensus boundary; builder/VM/node/wallet agree on bytes, size and mass. Full B monetary readiness requires WP-13 with WP-10.B/WP-11.C and independent cryptographic review. The first A reuses the released B output/signer/consensus/relay without a new opcode or a hidden upgrade.
+- **Existing targets:** `txscript`, `core`, `mining`, `wallet-integration`, `rpc-integration` in TEST_COMMANDS. The new ordinary PQ output/VM corpus and production monetary tests still have to be implemented; the ignored ML-DSA fixture does not replace them.
 
 ### WP-06.TXV1_VM
 
@@ -440,7 +440,7 @@ revalidation/reorg и fee/budget accounting согласованы. Провер
 - **New acceptance scenarios:** independent valid/rejected proof vectors, exact field width and input arity, trailing-byte rejection, context/image/journal binding, meter accounting before variable decode, native/Node/browser parity, static/dynamic image builder equivalence to the selected verifier contract, legacy tag/path compatibility where retained and resource measurements on minimum hardware. These are defensive acceptance scenarios, not an instruction to reproduce third-party exploits.
 - **MVP:** optional conditional track; defer with a named revisit trigger unless the owner selects the full verifier/activation/pricing bundle. It does not block a qualified PQ reward/spend MVP that does not use these proof systems.
 
-## 6. Wallet, RPC, mining и services: технические карточки
+## 6. Wallet, RPC, mining and services: technical cards
 
 ### WP-10.A
 
@@ -856,134 +856,134 @@ revalidation/reorg и fee/budget accounting согласованы. Провер
 
 **Exit:** Per-selected-service live qualification and recovery evidence. Deferred components remain preserved with explicit future gates.
 
-## 7. Финальная приёмка реализации
+## 7. Final implementation acceptance
 
 ### WP-13
 
-**Полный денежный и продуктовый путь B, затем совместимый A.** Расширить существующий
-`testing/integration`/CLI/network/service harness под общий contract/corpus и
-[H2–H7](../../product/details/DELIVERY_HANDOFFS.md). Это будущая работа: helper-wallet,
-ignored transaction fixture или root CI не переименовывать в monetary PASS.
+**The full money and product path of B, then compatible A.** Extend the existing
+`testing/integration`/CLI/network/service harness to the common contract/corpus and
+[H2–H7](../../product/details/DELIVERY_HANDOFFS.md). This is future work: do not rename a helper wallet,
+an ignored transaction fixture or root CI into a monetary PASS.
 
-1. Зафиксировать actual source/tree, node/wallet/service artifacts, toolchain,
-   trusted chain identity, candidate contract/corpus revision и конфигурации
-   изолированных datadir. Development overrides экономических/сетевых параметров
-   обозначить отдельно от production B freeze.
-2. Выполнить H2: создать typed ordinary PQ payment account и bounded key inventory,
-   проверить durable persist и независимый covering backup до allocation/exposure
-   receive/change/reward. Записать только public identity/key-set references и
-   assertions; секреты передавать штатно и не включать в evidence.
-3. Получить H3 через реальный template/mining/node path: reward amount/script/outpoint,
-   accepting context и actual UTXO entry DAA score. Проверить independent reward
-   ledger и maturity boundary. Faucet, preallocation и прямые DB insert не
-   заменяют награду; H3 не ждёт полной wallet recovery или физического ASIC.
-4. Закрыть H4 реальными CLI/узлами: mature reward → pay/change → receive/spend →
-   restart → clean restore/spend. Проверить exact signed bytes/txid/full-hash
-   semantics, actual mass/fee и одинаковое accepted/UTXO state независимых узлов.
-   Каждый новый change/receive key должен быть durably covered до exposure.
-5. Проверить failure/recovery contract: ambiguous submit и повтор тех же signed
-   bytes, cancellation/late result/profile change, crash до/после durable boundary,
-   stale backup/journal, полный retained-key rescan, exhaustion и невозможность
-   восстановить later independent keys из старого seed. Pending/invoice metadata
-   recovery не подменяет доказательство владения funds keys или backup coverage.
-6. Расширить P2 network/reward proof: blue/red/non-DAA rewards, maturity/reorg,
-   partition/reconnect, fresh/resumed IBD и restart; реальные named ASIC/firmware
-   jobs/targets/share/block/payout records обязательны для полного B. Local software
-   evidence остаётся отдельным ранним milestone, позволяющим другим lanes работать.
-7. Закрыть H5/P3 теми же H3/H4 fixture IDs: B-profile node → indexer → Postgres →
+1. Record the actual source/tree, node/wallet/service artifacts, toolchain,
+   trusted chain identity, candidate contract/corpus revision and the configurations
+   of isolated datadirs. Mark development overrides of economic/network parameters
+   separately from the production B freeze.
+2. Perform H2: create a typed ordinary PQ payment account and a bounded key inventory,
+   check durable persist and an independent covering backup before allocation/exposure of
+   receive/change/reward. Record only public identity/key-set references and
+   assertions; pass secrets the standard way and do not include them in evidence.
+3. Get H3 through a real template/mining/node path: reward amount/script/outpoint,
+   accepting context and actual UTXO entry DAA score. Check an independent reward
+   ledger and the maturity boundary. Faucet, preallocation and direct DB inserts do not
+   replace a reward; H3 does not wait for full wallet recovery or a physical ASIC.
+4. Close H4 with real CLI/nodes: mature reward → pay/change → receive/spend →
+   restart → clean restore/spend. Check exact signed bytes/txid/full-hash
+   semantics, actual mass/fee and identical accepted/UTXO state of independent nodes.
+   Every new change/receive key must be durably covered before exposure.
+5. Check the failure/recovery contract: ambiguous submit and retry of the same signed
+   bytes, cancellation/late result/profile change, crash before/after the durable boundary,
+   stale backup/journal, full retained-key rescan, exhaustion and the impossibility of
+   recovering later independent keys from an old seed. Pending/invoice metadata
+   recovery does not stand in for proof of ownership of funds keys or backup coverage.
+6. Extend the P2 network/reward proof: blue/red/non-DAA rewards, maturity/reorg,
+   partition/reconnect, fresh/resumed IBD and restart; real named ASIC/firmware
+   jobs/targets/share/block/payout records are mandatory for full B. Local software
+   evidence remains a separate early milestone that lets other lanes work.
+7. Close H5/P3 with the same H3/H4 fixture IDs: B-profile node → indexer → Postgres →
    REST → Socket.IO → browser, exact amounts/acceptance/coverage/cursors, backfill,
-   quiet tail, reorg и operator recovery. Explorer/operator services и release
-   rehearsal являются частью полного B, не опциональным приложением к CLI spend.
-8. Собрать H6: все applicable measured/reviewed B gates, exact qualified candidate
-   artifacts, contract/corpus/parameters, representative data/backups и release
-   runbook. После отдельного разрешения публикации сохранить именно опубликованный
-   qualified B set и release references для последующей проверки A.
+   quiet tail, reorg and operator recovery. Explorer/operator services and release
+   rehearsal are part of full B, not an optional appendix to CLI spend.
+8. Assemble H6: all applicable measured/reviewed B gates, exact qualified candidate
+   artifacts, contract/corpus/parameters, representative data/backups and release
+   runbook. After separate permission to publish, preserve precisely the published
+   qualified B set and release references for the later check of A.
 
-A остаётся следующей частью полного scope по
-[P4](../../product/phases/PHASE_4_PRIVATE_RECEIVE.md), а не условием запуска B.
-H7 проверяет invoice-only receiver unlinkability поверх B inventory/recovery:
-populated upgrade, invoice reserve/expose/lifecycle, late payments и restore,
-реальную оплату/расход и independent privacy review на **фактически released B**
-node/core-service binaries. Пересборка под тем же version label не заменяет эти
-артефакты. Для первого A нельзя скрыто требовать новый genesis/asset, sweep/reindex,
-consensus opcode/relay rule или изменённый core indexer/API/socket; такая потребность
-возвращает дизайн на пересмотр. Optional A presentation changes проверяются отдельно.
-Amounts, sender, graph и network anonymity не становятся заявленными свойствами.
+A remains the next part of the full scope per
+[P4](../../product/phases/PHASE_4_PRIVATE_RECEIVE.md), not a condition of launching B.
+H7 checks invoice-only receiver unlinkability on top of B inventory/recovery:
+populated upgrade, invoice reserve/expose/lifecycle, late payments and restore,
+real payment/spend and independent privacy review on the **actually released B**
+node/core-service binaries. A rebuild under the same version label does not replace these
+artifacts. For the first A, one must not covertly require a new genesis/asset, sweep/reindex,
+consensus opcode/relay rule or a changed core indexer/API/socket; such a need
+returns the design for reconsideration. Optional A presentation changes are checked separately.
+Amounts, sender, graph and network anonymity do not become claimed properties.
 
-Pool accounting/public faucet/Flutter остаются сохранёнными optional products с
-собственными future gates. Если они отдельно включены в scope, их live payouts,
-real bridge и recovery нельзя заменять mocks/HTTP smoke. Master/delegation/airgap
-preservation проверять в своих поддерживаемых profiles, не объявляя их ordinary
-public B payment path или доказательством A.
+Pool accounting/public faucet/Flutter remain preserved optional products with
+their own future gates. If they are separately included in scope, their live payouts,
+real bridge and recovery must not be replaced by mocks/HTTP smoke. Check master/delegation/airgap
+preservation in their supported profiles, without declaring them an ordinary
+public B payment path or proof of A.
 
-При выбранном coherent SeqCommit/SMT upgrade обязательны root/readback/next-block
-equality после настоящего export/import в новую БД и после restart, вместе с
-wire/schema compatibility. Этот conditional sync track не является автоматической
-частью B→A. Для codec/bounds использовать локальные контролируемые fixtures.
+With a selected coherent SeqCommit/SMT upgrade, root/readback/next-block
+equality after a real export/import into a new DB and after restart is mandatory, together with
+wire/schema compatibility. This conditional sync track is not automatically
+part of B→A. For codec/bounds use local controlled fixtures.
 
-**Evidence:** один versioned fixture manifest; точная команда/entrypoint и source,
-реально выполненные scenarios, per-step assertions, process exit codes, bounded
-logs и handoff receipts. Ноль matched tests, missing fixture, unsupported signer
-или skip обязательного шага оставляют соответствующий gate открытым. Existing
-workspace skips/ignored перечислять отдельно: они не квалифицируют money path и
-не требуют запуска всех несвязанных ignored diagnostics ради одного пакета.
+**Evidence:** one versioned fixture manifest; the exact command/entrypoint and source,
+actually executed scenarios, per-step assertions, process exit codes, bounded
+logs and handoff receipts. Zero matched tests, a missing fixture, an unsupported signer
+or a skip of a mandatory step leave the corresponding gate open. List existing
+workspace skips/ignored separately: they do not qualify the money path and
+do not require running all unrelated ignored diagnostics for the sake of one package.
 
 ### WP-14
 
-**Интеграция и выпуск.** Одна основная integration branch/PR с logical package
-commits, текущим decision record и evidence index. Сверить final HEAD/base/test-merge,
-все обязательные checks, versioned schema/key/consumer fixtures и preservation
-contract. Получить независимый review и необходимое разрешение владельца без
-обхода branch protection. Не назначать reviewers автоматически.
+**Integration and release.** One primary integration branch/PR with logical package
+commits, a current decision record and evidence index. Check the final HEAD/base/test-merge,
+all mandatory checks, versioned schema/key/consumer fixtures and the preservation
+contract. Obtain independent review and the necessary owner permission without
+bypassing branch protection. Do not assign reviewers automatically.
 
-Подготовить package/versioned release artifacts, reproducibility, подписи и
-migration/recovery/runbook там, где нужны. H6 различает qualified B candidate и
-позднее опубликованный тот же artifact set; сохранить его точные binaries/config,
-contract/corpus, representative data/backups и release references для H7, не только
-version label. Merge, release, activation и production deployment отражать отдельно.
-CI queue/running ждать штатно; реальная ошибка требует анализа и исправления,
-а не отключения проверки. DEC-10 относится к готовому reviewable результату,
-а не к разрешению начинать independent код. Accepted product direction не
-подменяет независимый review или конкретное разрешение public launch.
+Prepare package/versioned release artifacts, reproducibility, signatures and
+migration/recovery/runbook where needed. H6 distinguishes the qualified B candidate and
+the same artifact set published later; preserve its exact binaries/config,
+contract/corpus, representative data/backups and release references for H7, not only the
+version label. Reflect merge, release, activation and production deployment separately.
+Wait out CI queue/running as normal; a real error requires analysis and a fix,
+not disabling the check. DEC-10 applies to a ready reviewable result,
+not to permission to start independent code. Accepted product direction does not
+substitute for independent review or a specific permission for public launch.
 
-## 8. Контроль сохранности Qaspa
+## 8. Qaspa preservation control
 
-| Сохраняемый контракт | Кто проверяет | Что считать evidence |
+| Preserved contract | Who checks | What counts as evidence |
 |---|---|---|
-| Network/genesis/economics | WP-03, WP-05, DEC-01/04/07 | Baseline vectors и supporting profiles сохранены; trusted 32-byte Chain ID/genesis, strict-PQ B и отдельно frozen new economics без foreign defaults |
-| ML-DSA и PQ protected spends | WP-06, WP-08, WP-10.B | Selected-44 contract, typed signer, covered inventory/durable send, реальный WP-13; 65 только conditional researched alternative |
-| Master/delegation/airgap | WP-10.C | Payload/version fixtures, revoke/restore/lifecycle, независимый review изменённых assumptions |
-| Stealth source/history/recovery | WP-10.C, DEC-05 | Сохранённые paths и compatibility; отдельная честная runtime/PQ qualification |
-| DB/UTXO/mempool | WP-07/09 | Recovery, restart/reorg и точный state/root corpus |
-| Mining/Stratum | WP-11 | Нормальные targets/jobs, bounded lifecycle, настоящий reward/hardware evidence |
-| RPC/SDK/FFI/WASM | WP-10.E/F/G | Version/tag registry и реально проверенные native/Node/browser/consumer matrices |
-| Restored services/controller/UI | WP-12, WP-10.D | Restoration ledger, preserved source и live tests каждого включённого продукта |
+| Network/genesis/economics | WP-03, WP-05, DEC-01/04/07 | Baseline vectors and supporting profiles preserved; trusted 32-byte Chain ID/genesis, strict-PQ B and separately frozen new economics without foreign defaults |
+| ML-DSA and PQ protected spends | WP-06, WP-08, WP-10.B | Selected-44 contract, typed signer, covered inventory/durable send, real WP-13; 65 only as a conditional researched alternative |
+| Master/delegation/airgap | WP-10.C | Payload/version fixtures, revoke/restore/lifecycle, independent review of changed assumptions |
+| Stealth source/history/recovery | WP-10.C, DEC-05 | Preserved paths and compatibility; separate honest runtime/PQ qualification |
+| DB/UTXO/mempool | WP-07/09 | Recovery, restart/reorg and an exact state/root corpus |
+| Mining/Stratum | WP-11 | Normal targets/jobs, bounded lifecycle, real reward/hardware evidence |
+| RPC/SDK/FFI/WASM | WP-10.E/F/G | Version/tag registry and actually checked native/Node/browser/consumer matrices |
+| Restored services/controller/UI | WP-12, WP-10.D | Restoration ledger, preserved source and live tests of every included product |
 
-Не заменять behavioral preservation числом неизменившихся файлов. Для PR #23
-byte-preservation доказан в пределах его малого diff; для будущей runtime migration
-потребуются новые semantic/consumer proofs.
+Do not replace behavioral preservation with a count of unchanged files. For PR #23,
+byte preservation is proven within its small diff; a future runtime migration
+will require new semantic/consumer proofs.
 
-## 9. Объём изменений и оценка
+## 9. Change volume and estimate
 
-Измеренный endpoint diff common base → pinned upstream, Git Myers,
-rename detection 50%, без external diff/textconv: **651 file change records,
-+57,860 / −8,663 строк** (net +49,197; churn 66,523). Из них 648 text records и
-3 binary fixtures. 18 rename records; учёт обоих путей даёт 669 paths в inventory.
+Measured endpoint diff common base → pinned upstream, Git Myers,
+rename detection 50%, without external diff/textconv: **651 file change records,
++57,860 / −8,663 lines** (net +49,197; churn 66,523). Of these, 648 text records and
+3 binary fixtures. 18 rename records; counting both paths gives 669 paths in the inventory.
 Rust: 550 records, +51,166 / −6,677; Rust+Proto: 554, +51,419 / −6,680.
-Это весь upstream delta со всеми DEFER/REJECT и тестами, а не бюджет переноса.
+This is the whole upstream delta with all DEFER/REJECT and tests, not a porting budget.
 
-Воспроизводимый источник: `git diff --numstat -z --find-renames=50%
+Reproducible source: `git diff --numstat -z --find-renames=50%
 --diff-algorithm=myers --no-ext-diff --no-textconv <base> <upstream>`; NUL-aware
-parser обязан обрабатывать оба пути rename. Не суммировать first-parent churn
-всех 172 commits: повторные изменения и merges дадут другой смысл числа.
+the parser must handle both paths of a rename. Do not sum the first-parent churn
+of all 172 commits: repeated changes and merges would give the number a different meaning.
 
-Для выбранных bounded packages оценка authored implementation/test/config lines
-ниже уточняется после первого diff. Это инженерные диапазоны, не измеренный
-будущий код и не сумма исторических patches. Полную смету PQ/activation/SMT/UI
-невозможно честно получить умножением числа commits; она зависит от выбранного
-scope DEC-02/03/04/06/08 и проверенной совместимости.
+For the selected bounded packages, the estimate of authored implementation/test/config lines
+below is refined after the first diff. These are engineering ranges, not measured
+future code and not a sum of historical patches. A full PQ/activation/SMT/UI estimate
+cannot honestly be obtained by multiplying the number of commits; it depends on the selected
+DEC-02/03/04/06/08 scope and verified compatibility.
 
-| Bounded slice | Implementation LOC | Tests LOC | Config/generated LOC | Сложность / уверенность (из 10) |
+| Bounded slice | Implementation LOC | Tests LOC | Config/generated LOC | Complexity / confidence (out of 10) |
 |---|---:|---:|---:|---|
 | WP-10.A.1: xprv equality correction | 1–10 | 30–70 | 0 | 2 / 9 |
 | WP-10.A.2: WASM six sighash mappings | 6–20 | 35–90 | 0 | 2 / 9 |
@@ -997,45 +997,45 @@ scope DEC-02/03/04/06/08 и проверенной совместимости.
 | WP-11.B.2: Bounds-checked parent outpoint population and error propagation | 25–70 | 60–140 | 0 | 4 / 7 |
 | WP-11.B.3: Write-only mempool UTXO bookkeeping cleanup | 20–60 | 60–140 | 0 | 4 / 6 |
 
-Диапазоны предполагают отсутствие уже интегрированного эквивалента. Для WP-10.A.3
-отдельно 10–35 example/docs lines; WP-11.B.3 может удалить 50–100 implementation
-lines. Для этих 11 slices арифметическая сумма составляет 421–955 implementation,
-735–1,730 tests, 0–50 config/generated; общий код helpers может уменьшить сумму.
-Это **только выбранная часть начальной очереди**. FD/extranonce corrections входят
-в WP-11.A, но не входят в сумму этих 11 LOC slices: WP-11.A.2 оценивает только две
-difficulty divisions. Сумма также не включает PQ account, Toccata,
-storage migration, UI/services, hardware и total-SPM policy. Надёжность будущей
-реализации не оценена числом: она подтверждается её gates; confidence относится
-к диапазону LOC, complexity — к интеграционной сложности.
+The ranges assume there is no already integrated equivalent. For WP-10.A.3
+separately 10–35 example/docs lines; WP-11.B.3 may remove 50–100 implementation
+lines. For these 11 slices the arithmetic sum is 421–955 implementation,
+735–1,730 tests, 0–50 config/generated; common helper code may reduce the sum.
+This is **only the selected part of the initial queue**. FD/extranonce corrections are part
+of WP-11.A, but are not included in the sum of these 11 LOC slices: WP-11.A.2 estimates only two
+difficulty divisions. The sum also does not include the PQ account, Toccata,
+storage migration, UI/services, hardware and total-SPM policy. The reliability of the future
+implementation is not scored as a number: it is confirmed by its gates; confidence refers
+to the LOC range, complexity to integration difficulty.
 
-Отдельно [product execution map](../../product/README.md) оценивает P1–P3 в
-**6,600–14,000 changed handwritten implementation/test/configuration LOC**, с
-общей confidence около 5/10 до первого integrated slice/reuse review. Поздний A
-P4 — **1,860–4,050 incremental LOC**; shared inventory/signer/recovery уже отнесены
-к P1. P0 structured corpus/helpers оцениваются отдельно в 150–350 lines, его prose
-не является production code. Это rough planning ranges, не измеренный future diff
-или обещание сроков. Их нельзя складывать с 11 maintenance slices как независимые
-стоимости без проверки overlap/reuse; copied upstream, generated bindings, lockfile
-churn, broad formatting и product-plan prose исключены. Hardware/review/hosting
-time и cost тоже не кодируются LOC. Optional Flutter не включён в эти product totals.
+Separately, the [product execution map](../../product/README.md) estimates P1–P3 at
+**6,600–14,000 changed handwritten implementation/test/configuration LOC**, with
+overall confidence of about 5/10 until the first integrated slice/reuse review. The late A
+P4 is **1,860–4,050 incremental LOC**; shared inventory/signer/recovery are already attributed
+to P1. P0 structured corpus/helpers are estimated separately at 150–350 lines, its prose
+is not production code. These are rough planning ranges, not a measured future diff
+or a promise of timelines. They cannot be added to the 11 maintenance slices as independent
+costs without checking overlap/reuse; copied upstream, generated bindings, lockfile
+churn, broad formatting and product-plan prose are excluded. Hardware/review/hosting
+time and cost are not encoded by LOC either. Optional Flutter is not included in these product totals.
 
-Для full upgrade сначала закрыть contract matrix и baseline consumer deltas,
-потом оценить каждый selected slice раздельно: authored production, tests/fixtures,
-config/generated, удаление и integration overlap. Не складывать пересекающиеся
-карточки VM/mass/RPC как независимые totals. В отчёте указывать confidence и причину
-диапазона; исторические оценки §112 не выдавать за новый замер.
+For a full upgrade, first close the contract matrix and baseline consumer deltas,
+then estimate each selected slice separately: authored production, tests/fixtures,
+config/generated, removal and integration overlap. Do not add up overlapping
+VM/mass/RPC cards as independent totals. In the report, state the confidence and the reason
+for the range; do not present the historical estimates of §112 as a new measurement.
 
-## 10. Следующее upstream update
+## 10. Next upstream update
 
-Сохранить старые refs/evidence; запустить refresh; рассмотреть только новые или
-изменившие применимость источники. Для новых SHA добавить execution routing и
-concrete revisit trigger. Сверить ровно один map row на каждый UPSTREAM SHA,
-каноническое decision, известные package/DEC IDs и непустые entry/acceptance.
-Новая версия map не должна терять оставшиеся DEFER и Qaspa preservation gates.
+Preserve the old refs/evidence; run refresh; consider only new sources or those
+whose applicability changed. For new SHAs add execution routing and a
+concrete revisit trigger. Check exactly one map row for each UPSTREAM SHA,
+the canonical decision, known package/DEC IDs and nonempty entry/acceptance.
+A new map version must not lose the remaining DEFER and Qaspa preservation gates.
 
-Inventory tool проверяет source ledger и tree manifests; семантику package cards,
-решения владельца и runtime PASS он не устанавливает. Структурную проверку новой
-execution map выполняет отдельный read-only `scripts/upstream-sync/check_implementation_map.py`
-локально и в CI; результат фиксируется в логе своего шага. Семь generated inventory
-payloads остаются отдельным source snapshot; прежние CI artifacts не подтверждают
-новую карту или её будущую runtime реализацию.
+The inventory tool checks the source ledger and tree manifests; it does not establish the semantics of package cards,
+owner decisions and runtime PASS. The structural check of the new
+execution map is done by a separate read-only `scripts/upstream-sync/check_implementation_map.py`
+locally and in CI; the result is recorded in the log of its step. The seven generated inventory
+payloads remain a separate source snapshot; earlier CI artifacts do not confirm
+the new map or its future runtime implementation.

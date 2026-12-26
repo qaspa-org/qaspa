@@ -35,7 +35,7 @@ type GetActiveAddressesHistoryRow struct {
 	ActiveCount float64     `json:"active_count"`
 }
 
-// История активных адресов по дням
+// Active address history by day
 func (q *Queries) GetActiveAddressesHistory(ctx context.Context, arg GetActiveAddressesHistoryParams) ([]*GetActiveAddressesHistoryRow, error) {
 	rows, err := q.db.Query(ctx, getActiveAddressesHistory, arg.FromTime, arg.ToTime, arg.SubnetworkID)
 	if err != nil {
@@ -71,7 +71,7 @@ type GetActiveAddressesInRangeParams struct {
 	SubnetworkID string `json:"subnetwork_id"`
 }
 
-// Количество уникальных адресов за период
+// Number of unique addresses in a period
 func (q *Queries) GetActiveAddressesInRange(ctx context.Context, arg GetActiveAddressesInRangeParams) (int32, error) {
 	row := q.db.QueryRow(ctx, getActiveAddressesInRange, arg.FromTime, arg.ToTime, arg.SubnetworkID)
 	var count int32
@@ -91,7 +91,7 @@ type GetBlockCountInRangeParams struct {
 	ToTime   int64 `json:"to_time"`
 }
 
-// Количество блоков за период
+// Number of blocks in a period
 func (q *Queries) GetBlockCountInRange(ctx context.Context, arg GetBlockCountInRangeParams) (int64, error) {
 	row := q.db.QueryRow(ctx, getBlockCountInRange, arg.FromTime, arg.ToTime)
 	var count int64
@@ -123,7 +123,7 @@ type GetTPSHistoryRow struct {
 	Tps float64     `json:"tps"`
 }
 
-// История TPS по дням
+// TPS history by day
 func (q *Queries) GetTPSHistory(ctx context.Context, arg GetTPSHistoryParams) ([]*GetTPSHistoryRow, error) {
 	rows, err := q.db.Query(ctx, getTPSHistory, arg.FromTime, arg.ToTime, arg.SubnetworkID)
 	if err != nil {
@@ -164,9 +164,9 @@ type GetTransactionCountInRangeParams struct {
 // =============================================================================
 // STATS QUERIES
 // =============================================================================
-// Константа для исключения coinbase
+// Constant for excluding coinbase
 // coinbaseSubnetworkID = "0100000000000000000000000000000000000000"
-// Количество транзакций за период (исключая coinbase)
+// Number of transactions in a period (excluding coinbase)
 func (q *Queries) GetTransactionCountInRange(ctx context.Context, arg GetTransactionCountInRangeParams) (int64, error) {
 	row := q.db.QueryRow(ctx, getTransactionCountInRange, arg.FromTime, arg.ToTime, arg.SubnetworkID)
 	var count int64
@@ -199,7 +199,7 @@ type GetVolumeHistoryRow struct {
 	Volume float64     `json:"volume"`
 }
 
-// История объёма по дням
+// Volume history by day
 func (q *Queries) GetVolumeHistory(ctx context.Context, arg GetVolumeHistoryParams) ([]*GetVolumeHistoryRow, error) {
 	rows, err := q.db.Query(ctx, getVolumeHistory, arg.FromTime, arg.ToTime, arg.SubnetworkID)
 	if err != nil {
@@ -236,7 +236,7 @@ type GetVolumeInRangeParams struct {
 	SubnetworkID string `json:"subnetwork_id"`
 }
 
-// Общий объём транзакций за период
+// Total transaction volume in a period
 func (q *Queries) GetVolumeInRange(ctx context.Context, arg GetVolumeInRangeParams) (int64, error) {
 	row := q.db.QueryRow(ctx, getVolumeInRange, arg.FromTime, arg.ToTime, arg.SubnetworkID)
 	var volume int64

@@ -80,9 +80,9 @@ let address = Address::new(
 ```
 
 **Kasplex L2 Requirements:**
-- Распознавать `Version::PubKeyMLDSA` (2) и выдерживать payload до 2592 байт.
-- Маппинг в EVM: `keccak(payload)` → 20/32 байта, одинаково для Schnorr и MLDSA.
-- VM/bridge не интерпретирует `MasterAnchor`, но relayer/syncer могут логировать anchor, полученный через RPC.
+- Recognise `Version::PubKeyMLDSA` (2) and accept payloads of up to 2592 bytes.
+- Mapping to EVM: `keccak(payload)` → 20/32 bytes, the same for Schnorr and MLDSA.
+- The VM/bridge does not interpret `MasterAnchor`, but the relayer/syncer may log an anchor received over RPC.
 
 **Solution (pseudocode):**
 ```rust
@@ -93,7 +93,7 @@ match address.version {
 }
 ```
 
-**Status:** ⚠️ Требуется поддержка Version::PubKeyMLDSA и буферов больших размеров в L2.
+**Status:** ⚠️ L2 needs support for Version::PubKeyMLDSA and for large buffers.
 
 ---
 
@@ -646,7 +646,7 @@ fn test_l2_mixed_signatures() {
 
 ```go
 func TestSyncerMLDSA(t *testing.T) {
-    // payload/sig sizes из FFI, без хардкодов
+    // payload/sig sizes from FFI, no hardcoded values
     pkSize := kaspa_mldsa_get_level2_pubkey_size()
     sigSize := kaspa_mldsa_get_level2_signature_size()
 
@@ -657,7 +657,7 @@ func TestSyncerMLDSA(t *testing.T) {
     require.NoError(t, err)
     require.Len(t, txs, 1)
 
-    // Keccak(payload) → EVM адрес фиксированной длины
+    // Keccak(payload) → EVM address of fixed length
     require.True(t, len(txs[0].From) == 42 || len(txs[0].From) == 66)
 }
 ```

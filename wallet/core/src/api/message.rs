@@ -318,7 +318,7 @@ pub struct MasterDelegationBuildResponse {
     pub request_json: String,
 }
 
-// Алиасы для совместимости с транспортными макросами (они ожидают типы `<Op>Request`/`<Op>Response`)
+// Aliases for compatibility with the transport macros (they expect the types `<Op>Request`/`<Op>Response`)
 pub type MasterDelegationBuildRequestRequest = MasterDelegationBuildRequest;
 pub type MasterDelegationBuildRequestResponse = MasterDelegationBuildResponse;
 

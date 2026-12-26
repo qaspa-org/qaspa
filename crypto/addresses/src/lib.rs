@@ -333,7 +333,7 @@ impl Address {
         // Stealth prefixes must only be used with Stealth addresses (and vice versa).
         // This prevents ambiguous / misleading address strings such as `qs:` with a legacy version byte.
         debug_assert!(prefix.is_stealth() == (version == Version::Stealth), "invalid stealth prefix/version combination");
-        // В debug-сборках проверяем, что размер payload соответствует версии адреса.
+        // In debug builds, check that the payload size matches the address version.
         if version == Version::PubKeyMLDSA || !prefix.is_test() {
             debug_assert_eq!(payload.len(), version.public_key_len());
         }

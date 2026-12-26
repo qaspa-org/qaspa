@@ -10,11 +10,11 @@ hero:
       text: Explore Qaspa
       link: /guide/overview
     - theme: alt
-      text: Operator runbook
-      link: /reference/generated/operator/runbook
+      text: Run a node
+      link: /reference/generated/docs/guides/run-a-node
     - theme: alt
-      text: Project status
-      link: /reference/generated/docs/product/status
+      text: Mine
+      link: /reference/generated/docs/guides/mine
 features:
   - title: Ownership first
     details: Independent genesis and post-quantum payment authorization, without an inherited classical-wallet migration.

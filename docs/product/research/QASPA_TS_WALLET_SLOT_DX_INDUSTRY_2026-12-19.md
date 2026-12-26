@@ -1,35 +1,35 @@
-# DX слотов и точек расширения при большом числе вкладов (отчёт агента, 2026-12-19)
+# DX of slots and extension points with a large number of contributions (agent report, 2026-12-19)
 
 **Date:** 19 December 2026. **Status:** research evidence, not a decision. It does not approve an architecture, package, D-item, CI gate or implementation branch; owner decisions still need Decision Register entries. Direction context: [TS wallet direction](QASPA_TS_WALLET_DIRECTION_2026-12-19.md).
 
 **How produced:** research subagents using primary sources (repository clones, `gh api`, `npm view`, official documentation); figures were collected on 19 December 2026 and were not independently re-verified. Labels for facts, opinions and unverified items are kept as in the source. The source lists not verified: react-slot-fill, Module Federation, Strapi/Payload, Kubernetes; Eclipse only partly.
 
-Проверено по первичным источникам: VS Code, Backstage, Grafana, Medusa, WordPress add_action; Eclipse частично; не проверено: react-slot-fill, Module Federation, Strapi/Payload, Kubernetes.
+Verified against primary sources: VS Code, Backstage, Grafana, Medusa, WordPress add_action; Eclipse partially; not verified: react-slot-fill, Module Federation, Strapi/Payload, Kubernetes.
 
-## Факты
+## Facts
 
 VS Code (https://code.visualstudio.com/api/references/contribution-points, https://code.visualstudio.com/api/references/activation-events)
-- Вклады и события активации декларируются в package.json. Порядок внутри группы меню: суффикс `@<number>` (`"group": "myGroup@1"`), `navigation` всегда сверху. Видимость: `when`-выражения. С 1.74 события активации выводятся из `contributes` автоматически. Событие `*` рекомендуют только если ничего другого не подходит.
+- Contributions and activation events are declared in package.json. Order within a menu group: the `@<number>` suffix (`"group": "myGroup@1"`), `navigation` is always on top. Visibility: `when` expressions. Since 1.74 activation events are derived from `contributes` automatically. The `*` event is recommended only if nothing else fits.
 
-Backstage, новая frontend-система (https://backstage.io/docs/frontend-system/architecture/extension-blueprints, .../extensions, .../building-apps/app-visualizer)
-- Вклад создаётся blueprint-ом: `PageBlueprint.make({ params: { path, loader: () => import(...) } })`. Свой blueprint: `createExtensionBlueprint({ kind, attachTo: { id, input }, output, factory })`. Типизированные data refs: `createExtensionDataRef<string>().with({ id })`. Формат id: `[<kind>:][<namespace>][/][<name>]`, namespace по умолчанию id плагина. Расширение attach-ится ровно к одному input. Дубли id: ошибка или override. Включение через конфиг ставит расширение в конец списка. Есть app-visualizer (tree/graph/detailed/text). Документация помечает систему alpha.
+Backstage, new frontend system (https://backstage.io/docs/frontend-system/architecture/extension-blueprints, .../extensions, .../building-apps/app-visualizer)
+- A contribution is created with a blueprint: `PageBlueprint.make({ params: { path, loader: () => import(...) } })`. Custom blueprint: `createExtensionBlueprint({ kind, attachTo: { id, input }, output, factory })`. Typed data refs: `createExtensionDataRef<string>().with({ id })`. Id format: `[<kind>:][<namespace>][/][<name>]`, namespace defaults to the plugin id. An extension attaches to exactly one input. Duplicate ids: error or override. Enabling via config puts the extension at the end of the list. There is an app-visualizer (tree/graph/detailed/text). The documentation marks the system as alpha.
 
 Grafana (https://grafana.com/developers/plugin-tools/how-to-guides/ui-extensions/register-an-extension.md, .../create-an-extension-point)
-- Вклад: `new AppPlugin().addLink({ title, targets: [PluginExtensionPoints.DashboardPanelMenu], path })`, `.addComponent(...)`. Потребитель: `usePluginLinks({ extensionPointId, context, limitPerPlugin })`. Id точки с префиксом владельца (`grafana/` или `{plugin-id}/`). Вклады надо перечислять в plugin.json (дрейф кода и метаданных). Контекст иммутабелен. API ломали несколько раз (extensionPointId -> targets, getPluginExtensions удалён в Grafana 12).
+- Contribution: `new AppPlugin().addLink({ title, targets: [PluginExtensionPoints.DashboardPanelMenu], path })`, `.addComponent(...)`. Consumer: `usePluginLinks({ extensionPointId, context, limitPerPlugin })`. The point id carries an owner prefix (`grafana/` or `{plugin-id}/`). Contributions must be listed in plugin.json (drift between code and metadata). The context is immutable. The API was broken several times (extensionPointId -> targets, getPluginExtensions removed in Grafana 12).
 
 Medusa admin (https://docs.medusajs.com/learn/fundamentals/admin/widgets)
-- `defineWidgetConfig({ zone: "product.details" })`, id по умолчанию выводится из пути файла; префикс против коллизий рекомендован. Суффиксы зон `.before/.after` deprecated с v2.17.2: виджеты встают в конец зоны, позицию меняет пользователь через Layout Configurations.
+- `defineWidgetConfig({ zone: "product.details" })`, the id is by default derived from the file path; a prefix against collisions is recommended. The zone suffixes `.before/.after` are deprecated since v2.17.2: widgets go to the end of the zone, and the user changes the position via Layout Configurations.
 
-WordPress (https://developer.wordpress.org/reference/functions/add_action/): приоритет по умолчанию 10, равные по порядку добавления.
+WordPress (https://developer.wordpress.org/reference/functions/add_action/): default priority is 10, equal priorities run in the order they were added.
 
-## Что масштабируется / что болит
-- Масштабируется: декларация вкладов без запуска кода; автогенерация служебных деклараций; префиксы владельца в id; blueprint на вид вклада; типизированный payload через ref; dev-визуализатор дерева.
-- Болит: порядок (Backstage: в конец списка; Medusa отказалась от before/after); коллизии id; дрейф метаданных и кода (Grafana); частые breaking-изменения API; лимиты вкладов на плагин (`limitPerPlugin`).
-- Мнение агента (не проверено первоисточником): WordPress страдает от строковых хуков без типов, числовых приоритетов (все берут 10 или 9999) и скрытой связности.
+## What scales / what hurts
+- Scales: declaring contributions without running code; auto-generation of boilerplate declarations; owner prefixes in ids; a blueprint per contribution kind; typed payload via ref; a dev visualizer of the tree.
+- Hurts: ordering (Backstage: to the end of the list; Medusa dropped before/after); id collisions; drift between metadata and code (Grafana); frequent breaking API changes; limits on contributions per plugin (`limitPerPlugin`).
+- Agent's opinion (not verified against a primary source): WordPress suffers from untyped string hooks, numeric priorities (everyone takes 10 or 9999) and hidden coupling.
 
-## Рекомендации поверх @extension-foundation/core (мнение агента)
-1. Типизированные `defineSlot` / `contribute` (~150-300 строк).
-2. Lint манифестов в CI: уникальность id, существование точки, совместимость ревизии (~200-400).
-3. `explain()` - текстовый дамп "точка -> вклады -> кто отклонён и почему" (~100-250); UI-оверлей позже.
-4. Contract test kit при 10-20 вкладах (~150-300).
-Избегать: числовых приоритетов как основного механизма; кодогенерации id раньше typed refs; permission-модели до сторонних плагинов; параллельных старого и нового API.
+## Recommendations on top of @extension-foundation/core (agent's opinion)
+1. Typed `defineSlot` / `contribute` (~150-300 lines).
+2. Manifest lint in CI: id uniqueness, existence of the point, revision compatibility (~200-400).
+3. `explain()` - a text dump "point -> contributions -> who was rejected and why" (~100-250); a UI overlay later.
+4. Contract test kit at 10-20 contributions (~150-300).
+Avoid: numeric priorities as the main mechanism; id codegen before typed refs; a permission model before third-party plugins; old and new API in parallel.

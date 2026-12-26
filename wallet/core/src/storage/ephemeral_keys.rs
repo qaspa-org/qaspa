@@ -32,9 +32,9 @@ pub enum EphemeralKeyStatus {
     Pending { added_daa_score: u64 },
     /// UTXO has sufficient confirmations
     Confirmed { confirmed_daa_score: u64 },
-    /// Делегация не покрывает UTXO, но ключ сохранён
+    /// The delegation does not cover the UTXO, but the key is kept
     Orphaned { reason: OrphanReason },
-    /// Ключ очищен после истечения окна действия
+    /// The key was removed after the validity window expired
     Expired,
 }
 
@@ -139,9 +139,9 @@ pub struct EphemeralKeyEntry {
     pub master_anchor: Option<[u8; 32]>,
     /// Optional delegation id associated with this UTXO (Iteration 4)
     pub delegation_id: Option<u64>,
-    /// DAA высота фиксации UTXO кошельком (Iteration 5)
+    /// DAA height at which the wallet recorded the UTXO (Iteration 5)
     pub created_daa_score: u64,
-    /// DAA после которой делегация перестаёт покрывать UTXO (Iteration 5)
+    /// DAA after which the delegation stops covering the UTXO (Iteration 5)
     pub valid_until_daa: Option<u64>,
 }
 
@@ -222,7 +222,7 @@ pub struct EphemeralKeyStore {
     /// Delegation metadata (Iteration 4)
     delegations: DashMap<TransactionOutpoint, (Option<[u8; 32]>, Option<u64>)>,
 
-    /// DAA метаданные (Iteration 5)
+    /// DAA metadata (Iteration 5)
     created_daa_scores: DashMap<TransactionOutpoint, u64>,
     valid_until_daa: DashMap<TransactionOutpoint, Option<u64>>,
 
@@ -333,12 +333,12 @@ impl EphemeralKeyStore {
         let valid_until = self.valid_until_daa.get(outpoint).and_then(|v| *v.value());
         let status = self.statuses.get(outpoint).map(|s| s.clone()).unwrap_or_default();
 
-        // Если у выхода нет `valid_until_daa`, то он не будет очищен по окну валидности.
-        // При этом после spend/reorg ключ больше не нужен (кроме reorg-окна), поэтому
-        // ставим best-effort TTL, чтобы не расти бесконечно.
+        // If an output has no `valid_until_daa`, it will not be removed by the validity window.
+        // After a spend/reorg the key is no longer needed (except within the reorg window), so
+        // set a best-effort TTL to avoid endless growth.
         //
-        // Важно: НЕ используем `created_daa_score` как TTL для живых UTXO — иначе можно
-        // потерять ключи для старых, но всё ещё не потраченных выходов.
+        // Important: do NOT use `created_daa_score` as a TTL for live UTXOs, otherwise
+        // keys for old but still unspent outputs may be lost.
         let ttl_daa = current_daa_score.saturating_add(STALE_ENTRY_MAX_AGE_DAA);
         let planned_expiry = match valid_until {
             Some(limit) => Some(limit.min(ttl_daa)),
@@ -371,7 +371,7 @@ impl EphemeralKeyStore {
             let explicitly_expired = matches!(status, EphemeralKeyStatus::Expired);
             let created = self.created_daa_scores.get(&outpoint).map(|v| *v.value()).unwrap_or(0);
 
-            // `created` оставляем для обратной совместимости/диагностики, но не используем как TTL для живых UTXO.
+            // `created` stays for backward compatibility/diagnostics, but is not used as a TTL for live UTXOs.
             let _ = created;
 
             if expired_by_window || explicitly_expired {

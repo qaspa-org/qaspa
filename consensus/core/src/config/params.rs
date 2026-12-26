@@ -647,7 +647,7 @@ pub const MAINNET_PARAMS: Params = Params {
 
     // Roughly 2025-05-05 1500 UTC
     crescendo_activation: ForkActivation::new(110_165_000),
-    // Mainnet: MLDSA master включён по умолчанию
+    // Mainnet: MLDSA master is enabled by default
     mldsa_master_activation: ForkActivation::always(),
 };
 
@@ -710,7 +710,7 @@ pub const TESTNET_PARAMS: Params = Params {
 
     // 18:30 UTC, March 6, 2025
     crescendo_activation: ForkActivation::new(88_657_000),
-    // Testnet: MLDSA master включён по умолчанию
+    // Testnet: MLDSA master is enabled by default
     mldsa_master_activation: ForkActivation::always(),
 };
 

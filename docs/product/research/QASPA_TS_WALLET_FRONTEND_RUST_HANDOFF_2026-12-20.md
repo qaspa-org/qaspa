@@ -1,355 +1,355 @@
-# Хендофф: TypeScript-кошелёк Qaspa (фронтенд-стек, встраивание Rust wallet-core, подтверждение платежа)
+# Handoff: Qaspa TypeScript wallet (frontend stack, embedding the Rust wallet-core, payment confirmation)
 
-Дата: 20 декабря 2026; точечная актуализация 21 декабря по master `d3bfb8c6597569d40de74561051723d3ad2cb947`. Исторические исследования и спайки ниже сохраняют свои исходные ревизии и не считаются проверенными на новом master. Статус документа: хендофф для следующего агента. Это свод фактов, решений владельца и открытых вопросов. Сам документ НЕ является решением и не создаёт D-пунктов, пакетов, CI-гейтов или полей консенсуса (AGENTS.md: исследования это доказательства, а не нормативные спецификации).
+Date: 20 December 2026; targeted update on 21 December against master `d3bfb8c6597569d40de74561051723d3ad2cb947`. The historical studies and spikes below keep their original revisions and are not considered verified on the new master. Document status: handoff for the next agent. It is a digest of facts, the owner's decisions and open questions. The document itself is NOT a decision and creates no D-items, packages, CI gates or consensus fields (AGENTS.md: research is evidence, not normative specifications).
 
-Ветка и PR: `docs/ts-wallet-platform-research`, draft PR https://github.com/qaspa-org/qaspa/pull/133 (только документы, без мержа). Worktree: `<repo>`. Основной checkout: `<repo>` (ветка master).
+Branch and PR: `docs/ts-wallet-platform-research`, draft PR https://github.com/qaspa-org/qaspa/pull/133 (documents only, no merge). Worktree: `<repo>`. Main checkout: `<repo>` (branch master).
 
-Читать в таком порядке: раздел 0 (правила), 1 (что решено), 2 (что только предложено), затем нужные технические разделы. Раздел 11 содержит все открытые вопросы, раздел 12 всё непроверенное.
-
----
-
-## 0. Правила работы, обязательные для любого агента
-
-Источник: `AGENTS.md` репозитория и глобальные инструкции владельца.
-
-- Владелец говорит по-русски, отвечать ему по-русски. Короткие итоги, без промежуточной хроники.
-- Не тегать, не упоминать, не линковать оригинальный проект Kaspa и его мейнтейнеров в issue/PR/комментариях Qaspa. Происхождение кода только простым текстом: SHA коммита и путь к файлу. Не публиковать ничего в upstream-репозиториях.
-- Не создавать новых D-пунктов, пакетов, CI-гейтов, полей консенсуса и веток реализации без явного решения владельца.
-- Не снимать платформенный гейт подписи (`crypto/mldsa/src/payment.rs:88-90`), не менять консенсус, D05 и формат кошелька «ради спайка».
-- Коммиты: от имени текущего пользователя из локального git config репозитория (`iliya <iliyazelenkog@gmail.com>`), без упоминаний ИИ и Claude, без Co-Authored-By, без переопределения user.email через `-c`. Коммитить только явные пути: `git commit -- файлы`, никогда `git add -A`.
-- Новые PR только Draft. Мерж только с явного апрува владельца. Деструктивные git-команды (`checkout --`, `restore`, `reset --hard`, `clean -f`, `stash drop`, `branch -D`) запрещены.
-- Не оставлять комментарии на GitHub и не делать значимых действий без разрешения. На GitHub писать дружелюбно, человеческим языком, без длинных тире и «умных» кавычек.
-- Устанавливать только последние стабильные версии, без alpha/beta/RC/canary, если владелец не просил иного.
-- Юнит-тесты только на самое важное и рискованное. ORM вместо raw SQL.
-- Оценка вариантов в ответах владельцу: `🎯 N   🛡️ N   🧠 N` и примерный объём строк. Не добавлять в комментарии другим людям.
-- Перед сборками проверять свободное место; исторические данные и административные сведения — в [приложении](QASPA_TS_WALLET_HANDOFF_ADMIN_APPENDIX_2026-12-21.md). Действуют актуальные общие и проектные инструкции.
-- Другой агент владельца параллельно работает в том же worktree над плагинами/SPI. В нём есть НЕЗАКОММИЧЕННЫЕ чужие файлы (см. раздел 10.4). Не трогать, не коммитить, не откатывать.
+Read in this order: section 0 (rules), 1 (what is decided), 2 (what is only proposed), then the technical sections needed. Section 11 contains all open questions, section 12 everything unverified.
 
 ---
 
-## 1. Что решено владельцем (исходный текст решений, не мои предположения)
+## 0. Working rules, mandatory for any agent
 
-1. Кошелёк на TypeScript: Expo + react-native-web + Electron. Tauri исключён явно. Flutter-кошелёк заморожен и будет удалён позже. Explorer сейчас не трогаем.
-2. Граница безопасности: подпись и ключи только в Rust-ядре. Плагины и живые обновления только для UI. Не заменяемые экраны: подтверждение отправки, бэкап, мнемоника.
-3. Вариант D принят («ок»): в production-сборках кошелька Live Module Updates (LMU) выключены по умолчанию на всех платформах (как на mobile), включены в dev/staging. Архитектура остаётся основанной на LMU. Отдельное окно подписи признано слишком сложным и не основным путём.
-4. Универсальный Plugin SPI (не только для кошелька). Разделитель id в плагинах: `/`. Dev-инспектор позже и ориентирован на агентов. Тестов поменьше, только ключевые. Сомнения записывать «как есть», даже после критика.
-5. История переименования backend-шаблона и проверок перенесена в [административное приложение](QASPA_TS_WALLET_HANDOFF_ADMIN_APPENDIX_2026-12-21.md).
-6. TypeScript: принят вариант A. TypeScript 7.1.2 везде в новом кошельке, Oxlint с type-aware проверками (oxlint-tsgolint), Jest с babel-jest. Две версии TS одновременно не нужны. Правило организации «TypeScript >= 7.0.2, включая встроенные compiler API» принимается для нового кошелька. Весь Engineering Quality Standard организации автоматически на Qaspa не распространяется. `expo.install.exclude` для typescript разрешён только с задокументированным обоснованием и проверкой совместимости при каждом обновлении Expo. Не требуется покрывать все правила typescript-eslint один в один.
-7. Rust-спайки разрешены, разделены на три независимые части: Electron Linux x86_64 через napi-rs; iOS/Android через Expo Modules + классический UniFFI; отдельное проектирование подтверждения платежа. Без реальных средств, без снятия гейта, изолированно.
-8. Решения по дизайну подтверждения (переданы от владельца, раздел 7):
-   - Адрес сдачи пользователю не показываем. Показываем сумму сдачи и текст «Вернётся в ваш кошелёк». Адрес, commitment, fingerprint сдачи остаются внутри Rust.
-   - Для следующего desktop-спайка принят асинхронный системный диалог, вызываемый Electron main; полную сводку должен формировать Rust (сеть, полный адрес получателя, сумма получения, комиссия, итоговое списание, сдача). Renderer может запросить показ, но не должен сам утверждать согласие; отдельное окно подписи не делаем. В исходном renderer-прогоне диалог подменялся тест-швом. Позднее на Linux/Xvfb запущен настоящий диалог с Rust-оценкой; её привязка к фактически подписанной транзакции не обеспечена (§8).
-   - Выбран формат 1R-v4 (отдельное состояние `Reserved`, версия формата 4), сразу для продуктовой реализации. Промежуточный 1R-v3 не реализуем. Старые бинарники должны чисто отказывать в открытии нового формата. Новый клиент читает старые кошельки и бэкапы. Миграцию НЕ привязываем к ML-DSA-87: версия формата хранения и версия криптоалгоритма независимы.
-   - Подтверждение фиксируется вместе с `Signed`, без отдельной записи согласия до подписи, при пяти условиях (раздел 7.4). Эту интерпретацию нужно отразить в документации Phase 1 (только как предложенный текст, файлы не правились).
-   - Компакция журнала: порог 75% как предварительный порог предупреждения и запуска компакции; окно 7 дней как начальное, только для отменённых неподписанных операций, отсчёт от момента отмены; окончательные значения после замеров. Компакция не считается решением долгосрочной ёмкости.
-   - Контракт `WALLET_RECOVERY.md:120` сохраняется: после durable-резервирования change-ключ при отмене НЕ возвращается в `Fresh`.
-   - D1 — архитектура с addon в Electron main и слабой изоляцией; для её первого спайка выбран системный диалог из Electron main. D1 принят только для Devnet и Testnet без реальных средств. Для денежных релизов целевая архитектура D2 (отдельный Rust-агент внутри приложения, автоматически запускаемый, с платформенной защитой ключей и независимым нативным подтверждением). Ограничение суммы платежа не считается компенсацией слабой изоляции D1. OS keystore защищает локальный доступ, восстановление средств после потери устройства должно сохраняться независимо от него. Linux прорабатывать отдельно, одинаковую защиту на всех ОС до практической проверки не обещать.
-   - Формулировка «сильная изоляция на мобильных» считается гипотезой до проверки реальных нативных модулей.
-   - Требуется согласовать v4 с `docs/product/execution/PQ_ROOT_WALLET_PLAN.md:343` (там тоже предложен «v4» для mnemonic/root-recovery) и спроектировать проверяемый checkpoint перед необратимой миграцией. Рекомендации «сделайте экспорт» в release notes недостаточно.
-   - Четыре уточнения по napi-спайку (stop(), sandbox, full_hash, потерянный ответ) выполнены на исходной ревизии (раздел 8); исправление stop позже вошло в master.
+Source: the repository `AGENTS.md` and the owner's global instructions.
+
+- The owner speaks Russian, answer them in Russian. Short summaries, without intermediate chronicle.
+- Do not tag, mention or link the original Kaspa project and its maintainers in Qaspa issues/PRs/comments. Code provenance in plain text only: commit SHA and file path. Publish nothing in upstream repositories.
+- Do not create new D-items, packages, CI gates, consensus fields and implementation branches without an explicit owner decision.
+- Do not remove the signing platform gate (`crypto/mldsa/src/payment.rs:88-90`), do not change consensus, D05 and the wallet format "for the sake of a spike".
+- Commits: in the name of the current user from the repository's local git config (`iliya <iliyazelenkog@gmail.com>`), without mentions of AI and Claude, without Co-Authored-By, without overriding user.email via `-c`. Commit only explicit paths: `git commit -- <files>`, never `git add -A`.
+- New PRs Draft only. Merge only with the owner's explicit approval. Destructive git commands (`checkout --`, `restore`, `reset --hard`, `clean -f`, `stash drop`, `branch -D`) are forbidden.
+- Do not leave comments on GitHub and do not take significant actions without permission. On GitHub write in a friendly way, in human language, without long dashes and "smart" quotes.
+- Install only the latest stable versions, without alpha/beta/RC/canary, unless the owner asked otherwise.
+- Unit tests only for what is most important and risky. ORM instead of raw SQL.
+- Assessment of options in answers to the owner: `🎯 N   🛡️ N   🧠 N` and an approximate number of lines. Do not add to comments to other people.
+- Before builds check free space; historical data and administrative information are in the [appendix](QASPA_TS_WALLET_HANDOFF_ADMIN_APPENDIX_2026-12-21.md). The current general and project instructions apply.
+- Another agent of the owner works in parallel in the same worktree on plugins/SPI. It contains UNCOMMITTED files of others (see section 10.4). Do not touch, do not commit, do not revert.
 
 ---
 
-## 2. Что только предложено (НЕ решение владельца)
+## 1. What the owner decided (the original text of the decisions, not my assumptions)
 
-- Единое Expo-приложение для iOS/Android/web (статический экспорт RNW) плюс Electron, грузящий экспортированный web-билд по привилегированной схеме `app://` с fallback на `index.html`. Одобрено критиком (GO), владельцем явно не фиксировалось кроме Electron+Expo+RNW.
-- Платформенные возможности через runtime-инъецируемые порты с `capabilities()`: SecretVault, UserPresence, QrScanner, QrEncoder, ClipboardGuard, ScreenGuard, AppLifecycle, DeepLinks.
-- UI: собственный фирменный дизайн и библиотечно-независимый API компонентов, каждый компонент в отдельной папке. Base UI и Ark UI + Zag — равноправные web-кандидаты; React Native Reusables и Tamagui также исследуются. Окончательный выбор не сделан. Оценки, запуски и ограничения — в [сравнительном отчёте](QASPA_TS_WALLET_UNIVERSAL_UI_DECISION_PREPARATION_2026-12-21.md).
-- Дизайн плагинов: типизированные `definePoint`/`contribute`, owner-prefix id `<moduleId>/<local>`, порядок через `ordering: set|grouped|chain`, `placement`, `layout`, ContributionGuard, trust tiers (подробно в `QASPA_TS_WALLET_PLUGIN_SPI_HANDOFF_2026-12-20.md` и `..._PLUGIN_SLOT_ORDER_REGISTRY_ISOLATION_...`). Подтверждён владельцем только разделитель `/`.
-- Тонкий TS-клиент над узким Rust-фасадом: `prepare_payment` → план, подтверждение, `sign_and_submit`, баланс/ключи/бэкап. Платёжная логика в TS не дублируется. Рекомендация моя и критика, формального решения владельца «тонкий клиент vs частичная логика в TS» нет.
-- Мобильный мост: Expo Modules API + классический UniFFI (не prerelease `uniffi-bindgen-react-native` 0.31.0-8, он нарушает правило владельца про pre-release).
-- Матрица платформ подписи S1/S4 (раздел 8). Решение D05 не принято.
-- Создание `typescript-frontend-template`: НЕ создан, ждёт подтверждения стека (раздел 10.5).
+1. Wallet in TypeScript: Expo + react-native-web + Electron. Tauri is explicitly excluded. The Flutter wallet is frozen and will be removed later. We are not touching the Explorer now.
+2. Security boundary: signing and keys only in the Rust core. Plugins and live updates for UI only. Non-replaceable screens: send confirmation, backup, mnemonic.
+3. Option D accepted ("ok"): in production wallet builds Live Module Updates (LMU) are off by default on all platforms (as on mobile), on in dev/staging. The architecture remains based on LMU. A separate signing window was judged too complex and not the main path.
+4. A universal Plugin SPI (not only for the wallet). Id separator in plugins: `/`. The dev inspector comes later and is agent-oriented. Fewer tests, only key ones. Record doubts "as they are", even after the critic.
+5. The history of renaming the backend template and of the checks has been moved to the [administrative appendix](QASPA_TS_WALLET_HANDOFF_ADMIN_APPENDIX_2026-12-21.md).
+6. TypeScript: option A accepted. TypeScript 7.1.2 everywhere in the new wallet, Oxlint with type-aware checks (oxlint-tsgolint), Jest with babel-jest. Two TS versions at once are not needed. The organisation's rule "TypeScript >= 7.0.2, including embedded compiler APIs" is adopted for the new wallet. The organisation's whole Engineering Quality Standard does not automatically extend to Qaspa. `expo.install.exclude` for typescript is allowed only with a documented justification and a compatibility check at every Expo update. It is not required to cover all typescript-eslint rules one to one.
+7. Rust spikes are allowed, split into three independent parts: Electron Linux x86_64 via napi-rs; iOS/Android via Expo Modules + classic UniFFI; separate design of payment confirmation. No real funds, no removing the gate, isolated.
+8. Decisions on confirmation design (passed on from the owner, section 7):
+   - We do not show the change address to the user. We show the change amount and the text «Will return to your wallet». The change address, commitment and fingerprint stay inside Rust.
+   - For the next desktop spike an asynchronous system dialog called by Electron main was accepted; Rust must form the full summary (network, full recipient address, amount received, fee, total debit, change). The renderer may request the display but must not itself assert consent; we do not make a separate signing window. In the original renderer run the dialog was replaced by a test seam. Later, on Linux/Xvfb, a real dialog with a Rust estimate was launched; its binding to the actually signed transaction is not ensured (§8).
+   - The 1R-v4 format was chosen (a separate `Reserved` state, format version 4), straight for the product implementation. We do not implement the intermediate 1R-v3. Old binaries must cleanly refuse to open the new format. The new client reads old wallets and backups. We do NOT tie the migration to ML-DSA-87: the storage format version and the crypto algorithm version are independent.
+   - Confirmation is recorded together with `Signed`, without a separate consent record before signing, under five conditions (section 7.4). This interpretation has to be reflected in the Phase 1 documentation (only as proposed text, the files were not edited).
+   - Journal compaction: a 75% threshold as a preliminary threshold for warning and starting compaction; a 7-day window as initial, only for cancelled unsigned operations, counted from the moment of cancellation; final values after measurements. Compaction is not considered a solution for long-term capacity.
+   - The `WALLET_RECOVERY.md:120` contract is preserved: after a durable reservation the change key is NOT returned to `Fresh` on cancellation.
+   - D1 is the architecture with an addon in Electron main and weak isolation; for its first spike a system dialog from Electron main was chosen. D1 is accepted only for Devnet and Testnet without real funds. For money releases the target architecture is D2 (a separate Rust agent inside the application, started automatically, with platform key protection and independent native confirmation). Limiting the payment amount is not considered compensation for D1's weak isolation. The OS keystore protects local access, recovery of funds after loss of the device must remain independent of it. Work out Linux separately, do not promise equal protection on all OSes before practical verification.
+   - The wording "strong isolation on mobile" is considered a hypothesis until real native modules are checked.
+   - v4 needs to be reconciled with `docs/product/execution/PQ_ROOT_WALLET_PLAN.md:343` (a "v4" for mnemonic/root-recovery is proposed there too) and a verifiable checkpoint before the irreversible migration needs to be designed. A recommendation to "make an export" in the release notes is not enough.
+   - The four clarifications on the napi spike (stop(), sandbox, full_hash, lost response) were carried out on the original revision (section 8); the stop fix later went into master.
 
 ---
 
-## 3. Архитектура целиком (предлагаемая)
+## 2. What is only proposed (NOT an owner decision)
+
+- A single Expo application for iOS/Android/web (static RNW export) plus Electron loading the exported web build over the privileged `app://` scheme with fallback to `index.html`. Approved by the critic (GO), not explicitly recorded by the owner apart from Electron+Expo+RNW.
+- Platform capabilities through runtime-injected ports with `capabilities()`: SecretVault, UserPresence, QrScanner, QrEncoder, ClipboardGuard, ScreenGuard, AppLifecycle, DeepLinks.
+- UI: own branded design and a library-independent component API, each component in a separate folder. Base UI and Ark UI + Zag are equal web candidates; React Native Reusables and Tamagui are also being studied. The final choice is not made. Estimates, runs and limitations are in the [comparative report](QASPA_TS_WALLET_UNIVERSAL_UI_DECISION_PREPARATION_2026-12-21.md).
+- Plugin design: typed `definePoint`/`contribute`, owner-prefix id `<moduleId>/<local>`, order via `ordering: set|grouped|chain`, `placement`, `layout`, ContributionGuard, trust tiers (in detail in `QASPA_TS_WALLET_PLUGIN_SPI_HANDOFF_2026-12-20.md` and `..._PLUGIN_SLOT_ORDER_REGISTRY_ISOLATION_...`). The owner confirmed only the `/` separator.
+- A thin TS client over a narrow Rust facade: `prepare_payment` → plan, confirmation, `sign_and_submit`, balance/keys/backup. Payment logic is not duplicated in TS. This is my recommendation and the critic's, there is no formal owner decision on "thin client vs partial logic in TS".
+- Mobile bridge: Expo Modules API + classic UniFFI (not the prerelease `uniffi-bindgen-react-native` 0.31.0-8, it violates the owner's rule about pre-releases).
+- S1/S4 signing platform matrix (section 8). Decision D05 is not taken.
+- Creation of `typescript-frontend-template`: NOT created, waits for stack confirmation (section 10.5).
+
+---
+
+## 3. The whole architecture (proposed)
 
 ```
-Общий TS UI (Expo Router, RN screens, токены)
-   -> узкий контракт WalletClient (TS-типы, без секретов)
-      -> Electron: napi-rs addon в main (D1 для Devnet/Testnet) / отдельный Rust-агент (D2 для денег)
+Shared TS UI (Expo Router, RN screens, tokens)
+   -> narrow WalletClient contract (TS types, no secrets)
+      -> Electron: napi-rs addon in main (D1 for Devnet/Testnet) / separate Rust agent (D2 for money)
       -> iOS/Android: Expo Modules + UniFFI
-         -> Rust Wallet (существующий wallet-core): PaymentPlan, журнал операций,
-            хранение/восстановление, ядро подписи (crypto/mldsa)
+         -> Rust Wallet (existing wallet-core): PaymentPlan, operation journal,
+            storage/recovery, signing core (crypto/mldsa)
 ```
 
-- Web: без приватных ключей, только публичные данные и подготовка черновика. Окончательный план строит доверенный кошелёк. Web watch-only НЕ автоматически: `pq_balance` требует Secret, выдача адреса резервирует ключ, покрытый бэкапом (`payments.rs:426-443`), нужен отдельный публичный view.
-- Секреты (seed, пароль, мнемоника, ключи) никогда не проходят через JS, включая Electron main. В спайке `open(path, secret)` принимает секрет из файла внутри Rust, что для продукта недопустимо (нужен opaque handle).
-- Подтверждение: в D1-спайке Electron main показал настоящий системный диалог с Rust-оценкой; автоматический клик и Devnet-платёж проверены на Linux/Xvfb, повторены на проверенном master `c217e466` ([результат](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md#t-дополнение-21-декабря-повтор-electron-devnet-e2e-на-проверенном-master)). Оценка не связана с последующей транзакцией: при изменении состояния показанная сдача может устареть (§8). D2 — отдельный Rust-агент с независимым нативным подтверждением. Универсальный `confirm(plan_id, true)` из JS в production не принимается (§7.9).
-- Общий код: 72% без Electron-слоя (215/299 строк кода спайка), 49% с ним (оценка ревьюера). Выборка маленькая, как прогноз стоимости продукта её использовать нельзя.
+- Web: no private keys, only public data and draft preparation. The final plan is built by the trusted wallet. Web watch-only is NOT automatic: `pq_balance` requires a Secret, issuing an address reserves a key covered by a backup (`payments.rs:426-443`), a separate public view is needed.
+- Secrets (seed, password, mnemonic, keys) never pass through JS, including Electron main. In the spike `open(path, secret)` takes the secret from a file inside Rust, which is unacceptable for the product (an opaque handle is needed).
+- Confirmation: in the D1 spike Electron main showed a real system dialog with a Rust estimate; an automatic click and a Devnet payment were checked on Linux/Xvfb, repeated on the verified master `c217e466` ([result](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md#t-addendum-21-december-repeat-of-the-electron-devnet-e2e-on-the-verified-master)). The estimate is not bound to the subsequent transaction: on a state change the shown change may become stale (§8). D2 is a separate Rust agent with independent native confirmation. A universal `confirm(plan_id, true)` from JS is not accepted in production (§7.9).
+- Shared code: 72% without the Electron layer (215/299 lines of spike code), 49% with it (reviewer's estimate). The sample is small, it cannot be used as a forecast of product cost.
 
 ---
 
-## 4. Фронтенд-стек: факты и ограничения
+## 4. Frontend stack: facts and limitations
 
-### 4.1 Версии, проверенные в спайках
-Expo 58.1.4 (SDK 58), React Native 0.88.2, react-native-web 0.21.4, Electron 45.8.2 (Node 24), Base UI 1.10.0, TypeScript 7.1.2, oxlint 1.98.0 + oxlint-tsgolint 7.1.2000, jest 30.5.2 + babel-jest (Babel 8 не подходит, нужен 7.29.x), typescript-eslint 8.76.0 (не используется), uniffi 0.33.0, napi-rs.
+### 4.1 Versions checked in spikes
+Expo 58.1.4 (SDK 58), React Native 0.88.2, react-native-web 0.21.4, Electron 45.8.2 (Node 24), Base UI 1.10.0, TypeScript 7.1.2, oxlint 1.98.0 + oxlint-tsgolint 7.1.2000, jest 30.5.2 + babel-jest (Babel 8 does not fit, 7.29.x is needed), typescript-eslint 8.76.0 (not used), uniffi 0.33.0, napi-rs.
 
-### 4.2 Что подтверждено запусками
-- Web-экспорт ~394 КБ gzip. Expo Router работает под `app://` (спайк). axe: 0 нарушений.
-- В исходном ограниченном экране тестовая строгая CSP работала: `style-src 'self' 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='` (хеш пустой строки) + Base UI `CSPProvider disableStyleElements` + вынесенный `expo-reset`: 332 правила RNW, 0 нарушений. Вариант без хеша: 0 применённых правил и 1 нарушение. ОГОВОРКА: `csp-test.mjs:14-17` без assertions, а дефолт `main.ts:17` всё ещё содержит `unsafe-inline`.
-- Повтор 21 декабря с assertions и отрицательным контролем на тестовой копии Electron main подтвердил результат для одного экрана; исходная конфигурация и production не квалифицированы. Подробнее: [подготовка выбора UI](QASPA_TS_WALLET_UNIVERSAL_UI_DECISION_PREPARATION_2026-12-21.md).
-- iOS и Android собираются и запускаются. Для iOS на Xcode 26.3 нужен патч в 2 строки (`UncheckedSendable` в `expo-modules-jsi` `JavaScriptObject.swift`; фикстура `docs/product/research/fixtures/ts_wallet_spike_shell_jsi_slot.patch`). Expo SDK 58 официально требует Xcode 26.4+ (macOS 26.2), на машине macOS 15.6.1.
-- Defects в спайке: заголовок наезжает на статус-бар (исправлено `useSafeAreaInsets` в копии `spike-ts7`), метка «Asset» на web была serif (нет `fontFamily` в `Select.web.tsx:15`, исправлено добавлением `font.family` в токены; также id захардкожен). Не проверены: клавиатура, крупные шрифты, VoiceOver/TalkBack, длинные локализованные строки, ввод десятичной запятой.
+### 4.2 What is confirmed by runs
+- Web export ~394 KB gzip. Expo Router works under `app://` (spike). axe: 0 violations.
+- In the original limited screen a test strict CSP worked: `style-src 'self' 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='` (hash of the empty string) + Base UI `CSPProvider disableStyleElements` + an extracted `expo-reset`: 332 RNW rules, 0 violations. The variant without the hash: 0 applied rules and 1 violation. CAVEAT: `csp-test.mjs:14-17` has no assertions, and the default `main.ts:17` still contains `unsafe-inline`.
+- A repeat on 21 December with assertions and a negative control on a test copy of Electron main confirmed the result for one screen; the original configuration and production are not qualified. More: [UI choice preparation](QASPA_TS_WALLET_UNIVERSAL_UI_DECISION_PREPARATION_2026-12-21.md).
+- iOS and Android build and launch. For iOS on Xcode 26.3 a 2-line patch is needed (`UncheckedSendable` in `expo-modules-jsi` `JavaScriptObject.swift`; fixture `docs/product/research/fixtures/ts_wallet_spike_shell_jsi_slot.patch`). Expo SDK 58 officially requires Xcode 26.4+ (macOS 26.2), the machine has macOS 15.6.1.
+- Defects in the spike: the header overlaps the status bar (fixed with `useSafeAreaInsets` in the `spike-ts7` copy), the «Asset» label on web was serif (no `fontFamily` in `Select.web.tsx:15`, fixed by adding `font.family` to the tokens; the id is also hardcoded). Not checked: keyboard, large fonts, VoiceOver/TalkBack, long localised strings, entering a decimal comma.
 
-### 4.3 TypeScript 7.1.2 (спайк `spike-ts7`)
-- `tsc --noEmit` проходит с 0 ошибок для дефолтного конфига и для `moduleSuffixes [".native",""]` (так проверяются и native-файлы), `apps/desktop` чистый.
-- `expo export -p web` и `-p ios` (Hermes `.hbc` 2,5 МБ) проходят. `expo start` отдаёт `/send`, 0 ошибок в консоли. `app.config.ts` грузится (в Expo 58 явная поддержка TS 7.1 API через `typescript/sync`).
-- Typed routes генерируются, неверный `href` ловится TS2322.
-- `expo-doctor`: одна жалоба по TS (`expected ~6.0.3 found 7.1.2`), убирается `expo.install.exclude: ["typescript"]`. Expo официально ждёт 6.0.x: работаем вне матрицы поддержки, отвечаем за совместимость сами. Ещё 2 падения expo-doctor не про TS.
-- pnpm: один lockfile, без overrides, единственная версия `typescript@7.1.2`. Corepack-шим pnpm 12.30.1 был сломан, агент запускал бинарь напрямую.
-- В TS 7 нет старого `require('typescript')` JS API в корневом экспорте; есть `typescript/sync`, `typescript/async`, `typescript/ast` и др. (проверено `npm view typescript@7.1.2 exports`). Моё раннее утверждение «JS-инструменты не заработают» было неполным и исправлено.
-- Не совместимы с правилом TS >= 7: ts-jest (peer `<7`), ts-morph (по метаданным тянет свой TS 6.0.2), typedoc (peer до 6.0.x), typescript-eslint 8.76 (peer `<6.1.0`, на чистом TS 7 не запускается; экспериментальный бэкенд tsgo требует TS 6 как `typescript`, что нарушает правило).
-- Babel/Metro убирают типы своим парсером, пакет `typescript` в JS-бандл не входит; побайтовое сравнение бандлов TS 6/7 не делали. Expo читает TS в `@expo/require-utils` (app.config.ts), `expo install --check`, expo-doctor, typedRoutes. Перепроверять при каждом апгрейде Expo (tsc, expo export, expo-doctor).
+### 4.3 TypeScript 7.1.2 (spike `spike-ts7`)
+- `tsc --noEmit` passes with 0 errors for the default config and for `moduleSuffixes [".native",""]` (this is how native files are checked too), `apps/desktop` is clean.
+- `expo export -p web` and `-p ios` (Hermes `.hbc` 2,5 MB) pass. `expo start` serves `/send`, 0 errors in the console. `app.config.ts` loads (Expo 58 has explicit support for the TS 7.1 API via `typescript/sync`).
+- Typed routes are generated, a wrong `href` is caught by TS2322.
+- `expo-doctor`: one complaint about TS (`expected ~6.0.3 found 7.1.2`), removed by `expo.install.exclude: ["typescript"]`. Expo officially expects 6.0.x: we work outside the support matrix and are responsible for compatibility ourselves. 2 more expo-doctor failures are not about TS.
+- pnpm: one lockfile, without overrides, a single `typescript@7.1.2` version. The Corepack shim of pnpm 12.30.1 was broken, the agent ran the binary directly.
+- TS 7 has no old `require('typescript')` JS API in the root export; there are `typescript/sync`, `typescript/async`, `typescript/ast` and others (checked with `npm view typescript@7.1.2 exports`). My earlier statement that "JS tools will not work" was incomplete and has been corrected.
+- Not compatible with the TS >= 7 rule: ts-jest (peer `<7`), ts-morph (per metadata pulls its own TS 6.0.2), typedoc (peer up to 6.0.x), typescript-eslint 8.76 (peer `<6.1.0`, does not run on pure TS 7; the experimental tsgo backend requires TS 6 as `typescript`, which violates the rule).
+- Babel/Metro strip types with their own parser, the `typescript` package does not go into the JS bundle; a byte-for-byte comparison of TS 6/7 bundles was not done. Expo reads TS in `@expo/require-utils` (app.config.ts), `expo install --check`, expo-doctor, typedRoutes. Re-check at every Expo upgrade (tsc, expo export, expo-doctor).
 
-### 4.4 Oxlint против typescript-eslint
-- strict-type-checked: 71 из 71 по смыслу (67 напрямую, 4 закрыты базовыми eslint-версиями); stylistic-type-checked 21 из 21. На тестовом файле сработали `no-floating-promises`, `no-misused-promises`, `no-unsafe-*`, `exhaustive-deps`, `rules-of-hooks`. Вывод правил с typescript-eslint один в один НЕ сравнивали.
-- Покрыты react (85), jsx-a11y (36), import (33), promise (16).
-- Пробелы: нет eslint-plugin-react-native (сырой текст вне `<Text>`) и react-native-a11y (jsx-a11y рассчитан на DOM); в import нет `no-restricted-paths`, `no-extraneous-dependencies`, `no-unresolved`, `order`; нет кастомных type-aware правил. Идеи закрытия (не проверены): `no-restricted-imports`, обязательные a11y-пропсы в примитивах UI, свой скрипт на `typescript/sync`, dependency-cruiser или knip, e2e с axe. jsPlugins для RN-плагинов не проверялись.
-- Минимальный конфиг: `<scratch>/qaspa-spike-r2/spike-ts7/.oxlintrc.recommended.json`; дал 13 осмысленных замечаний, не правились. Правило `prefer-tag-over-role` на RN спорное.
+### 4.4 Oxlint versus typescript-eslint
+- strict-type-checked: 71 of 71 by meaning (67 directly, 4 covered by base eslint versions); stylistic-type-checked 21 of 21. On a test file `no-floating-promises`, `no-misused-promises`, `no-unsafe-*`, `exhaustive-deps`, `rules-of-hooks` fired. The output of the rules was NOT compared one to one with typescript-eslint.
+- Covered: react (85), jsx-a11y (36), import (33), promise (16).
+- Gaps: no eslint-plugin-react-native (raw text outside `<Text>`) and react-native-a11y (jsx-a11y is designed for the DOM); in import there is no `no-restricted-paths`, `no-extraneous-dependencies`, `no-unresolved`, `order`; no custom type-aware rules. Ideas for closing them (not verified): `no-restricted-imports`, mandatory a11y props in UI primitives, an own script on `typescript/sync`, dependency-cruiser or knip, e2e with axe. jsPlugins for RN plugins were not checked.
+- Minimal config: `<scratch>/qaspa-spike-r2/spike-ts7/.oxlintrc.recommended.json`; it gave 13 meaningful remarks, they were not fixed. The `prefer-tag-over-role` rule is debatable on RN.
 
-### 4.5 Нативные сборки с TS 7.1.2
-iOS Release arm64 simulator BUILD SUCCEEDED, запущен, скриншот. Android arm64-v8a release и debug собраны (1 ч 18 мин), release запущен, `/send` отрисован. Debug APK не запускался; в logcat падения `com.android.bluetooth`, не разбирались. Скриншоты: `<scratch>/qaspa-spike-r2/spike-ts7/shots/` (ios-send, android-send, ts7-web-send).
+### 4.5 Native builds with TS 7.1.2
+iOS Release arm64 simulator BUILD SUCCEEDED, launched, screenshot. Android arm64-v8a release and debug built (1 h 18 min), release launched, `/send` rendered. The debug APK was not launched; in logcat there are `com.android.bluetooth` crashes, not investigated. Screenshots: `<scratch>/qaspa-spike-r2/spike-ts7/shots/` (ios-send, android-send, ts7-web-send).
 
-### 4.6 Прочие ориентиры
-- T3 Code: общая логика/контракты, но UI дублируется (45 одноимённых компонентов; ИИ-ассистированный проект без денег) — слабый прецедент. Bluesky: хороший прецедент RN-web (~5% строк с платформенными расщеплениями).
-- NitroUI: мобильный, alpha, не берём. react-strict-dom 0.0.55, мало коммитов. Unistyles: один мейнтейнер, частые breaking minors.
-- Electron: рекомендованная схема `app://` (Electron security checklist), built-in autoUpdater не поддерживается на Linux, нужен подписанный пакет, fuses, ASAR integrity и отдельный доверенный Linux-апдейтер (не проработано).
-- Сторы: Apple (§3.1.5) требует организационный аккаунт для крипто-кошельков; Google Play требует финансовую декларацию (non-custodial). Проверить издателя и страны до плана публичного релиза.
-
----
-
-## 5. Ключевые факты по Rust-коду
-
-Исходный анализ сделан на master `2e192a382` и PR #90 `d2c068209`; только помеченные ниже изменения сверены с master `d3bfb8c6597569d40de74561051723d3ad2cb947`. Номера строк исторического анализа могли измениться.
-
-- Платёжный путь: `wallet/core/src/wallet/payments.rs`. `pq_prepare_from` ~1010 подписывает внутри (`pending.try_sign()` ~1086, затем запись `Signed`). `pq_resume` ~1161-1188 из `Preparing` доходит до подписи без нового подтверждения. В `WalletApi`/wRPC/wasm нет PQ-методов. Wallet daemon/gRPC в репозитории нет.
-- `wallet/core/src/storage/payment_keys.rs`: `OperationState` = `Preparing` («intent confirmed and change key reserved; nothing signed»), `Signed`, `Submitting`, `Submitted`, `Accepted`, `Cancelled`, `Abandoned`. `holds_inputs()` истинно только для `Signed|Submitting|Submitted|Accepted` (~1264-1269). `PaymentOperation` поля: id, chain, destination, amount, sweep, from, max_fee, state, inputs, change, fee, transaction, attempts, restored. Запись формата уже содержит suite и версию; неизвестный suite блокирует и открытие кошелька (`interface.rs:173`), и restore (`payment_keys.rs:60-65,115`). Серилизатор отказывает чисто на «newer version» (`serializer.rs:36-44`). `attach_signed` под writer отказывает конфликтующей операции (~1454): двойного резерва на диске нет.
-- Отмена `Preparing` возвращает change-ключ в `Fresh` (`payment_keys.rs:1653-1660`) — это уже нарушает `WALLET_RECOVERY.md:120`. Комментарий в коде про «адрес не покидал кошелёк» неверен: `pq_scan` отправляет ноде адреса всего inventory, включая `Fresh` (`payments.rs:449-461`, `payment_keys.rs:441-444`), `pq_watch` подписывается на них.
-- `begin_operation` и `begin_sweep` сейчас создают операцию для любого неизвестного id (пробел для компакции, раздел 7.6).
-- ID транзакции не зависит от подписи и mass (`hashing/tx.rs:30-37`): план можно привязать к txid до подписи.
-- Генератор: на проверенном master PQ-режим определяется типом change-адреса и `PqProfile::from_network_id` допускает Devnet1 и Testnet2, проверяя префикс и настройки (`wallet/core/src/tx/generator/generator.rs`, `consensus/core/src/config/params.rs`). Signer в конструкторе опционален; отдельная сборка спайка без signer'а не запускалась. Поддержка генератора не снимает платформенный гейт подписи (§6). Минимальная комиссия зависит от compute mass (`wallet/core/src/tx/mass.rs:343-357`). Константы под ML-DSA-44: `PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE=3739`, `PQ_PAYMENT_MAX_INPUTS=6` (`consensus/core/src/constants.rs` ~46-47).
-- Старый `pq_resume` для send-all заново выбирает доступные выходы и проверяет число и сумму, не идентичность набора входов (`payments.rs:1030-1035`, 1161-1165): реальный риск совместимости v3.
-- Гарантии записи файла кошелька POSIX-ориентированы: на Windows нет fsync каталога, на macOS оговорка про кэш диска (`wallet/core/src/storage/local/wallet.rs:92-95,154-157`). Это второй платформенный блокер после RNG.
-- На master `d3bfb8c65` после мержа #90: 2048 сохранённых ключей и 2048 записей операций, батч до 64, `PaymentCapacity` (`wallet/core/src/storage/payment_keys.rs`). Это ограниченные ёмкости, не обещание срока службы кошелька.
-- Хранилище wallet-core: process-global `static mut` каталога, один профиль-каталог на процесс.
-- Ошибка гейта в wallet-core превращается в `Error::Custom(String)` (`MlDsaError` теряет тип): гейт распознаётся только по тексту. Нужен типизированный вариант.
-- Решения мастера от 20 декабря (`ed2066b29`): первый Testnet на ML-DSA-44; Mainnet по умолчанию ML-DSA-87. 24-словная мнемоника утверждённая цель до Mainnet (`docs/product/execution/PQ_ROOT_WALLET_PLAN.md:25-29,48-52`); текущий PQ-путь использует независимые случайные ключи, мнемоника не восстановит старые независимые ключи, журнал платежей и отсутствующие подписанные транзакции (два режима восстановления нужно различать заранее).
-- Flutter-кошелёк: чистый Dart, 52 из 54 методов `UnimplementedError`; контракта для сохранения нет.
+### 4.6 Other reference points
+- T3 Code: shared logic/contracts, but the UI is duplicated (45 same-named components; an AI-assisted project without money) - a weak precedent. Bluesky: a good RN-web precedent (~5% of lines with platform splits).
+- NitroUI: mobile, alpha, we do not take it. react-strict-dom 0.0.55, few commits. Unistyles: one maintainer, frequent breaking minors.
+- Electron: the recommended `app://` scheme (Electron security checklist), the built-in autoUpdater is not supported on Linux, a signed package, fuses, ASAR integrity and a separate trusted Linux updater are needed (not worked out).
+- Stores: Apple (§3.1.5) requires an organisation account for crypto wallets; Google Play requires a financial declaration (non-custodial). Check the publisher and countries before the public release plan.
 
 ---
 
-## 6. Платформенный гейт подписи (блокер)
+## 5. Key facts about the Rust code
 
-`crypto/mldsa/src/payment.rs:88-90` `require_signing_platform`: `PaymentKey::generate` и `sign` разрешены только на linux x86_64. Причины: ОС-генератор случайных чисел не квалифицирован как утверждённый RBG ≥192 бит (решение D05), `ml-dsa 0.1.2` не имеет независимого аудита. `from_seed`, `verify_payment`, `payment_commitment` не под гейтом. CVE-2026-22705 (RUSTSEC-2025-0144): патч в `>=0.1.0-rc.3`, `0.1.2` внутри исправленного диапазона (проверено); вопрос независимого аудита остаётся. `getrandom 0.2.17` имеет системные источники на всех остальных нативных ОС, но это не закрывает D05; требования FIPS 204 §3.6.1 к RNG для варианта 87 отличаются.
+The original analysis was done on master `2e192a382` and PR #90 `d2c068209`; only the changes marked below were checked against master `d3bfb8c6597569d40de74561051723d3ad2cb947`. Line numbers of the historical analysis may have changed.
 
-Варианты (подробно в `QASPA_TS_WALLET_SIGNING_PLATFORM_OPTIONS_2026-12-20.md`): S1 поэтапно (Linux x86_64 desktop → macOS/Windows → mobile → web последним); S2 подпись только на доверенном устройстве; S3 один RNG-профиль сейчас; S4 три класса квалификации. Критик рекомендует сочетание S1+S4, Linux x86_64 первым. Решения нет.
-
-Следствие для мобильных: на iOS и Android нельзя создать ни одного ключа (`pq_generate_keys` вызывает закрытый `PaymentKey::generate`), поэтому адрес и отправка недостижимы; чистая типизированная ошибка `ERR_UNSUPPORTED_PLATFORM` появляется на `generate_keys`.
-
-Измерения (M1 Max, не реальные устройства): ML-DSA-44 sign wasm ~1,0 мс, native 0,31 мс. ML-DSA-87: pk 2592 Б, подпись 4627 Б, sign wasm 1,91 мс (Node)/1,8 мс (Chromium), native 0,58 мс, verify 0,65 мс, keygen 0,86 мс; wasm после wasm-opt 97,9 КБ (gzip 33,3 КБ; голый ml-dsa, не сравним с 136 КБ полного графа). Hermes WebAssembly: интерпретируется с февраля 2026, «not production ready», в Expo не подтверждено. Замечено: 87 означает многокадровые QR для подписей, ~7,2 КБ на вход против 3,7 КБ. Утверждения «комиссия ×2» и «максимум 3 входа» преждевременны (замер в отдельной обёртке, не в реальном платёжном контексте). Подпись в браузере/wasm как основной путь отклонена (`QASPA_OPERATOR_WEB_FIRST_PLAN:263` и критик).
-
----
-
-## 7. Дизайн подтверждения платежа 1R-v4
-
-Полный текст: `docs/product/research/QASPA_TS_WALLET_CONFIRM_FLOW_DESIGN_2026-12-20.md` (ред. 4, прошлые ревизии `.v1/.v2/.v3.bak.md` лежат в scratchpad `.../scratchpad/research/`). Всё по исходникам, код не запускался.
-
-### 7.1 История и ошибка первых версий
-Вариант 1 (резерв после подписи) нарушал `PHASE_1_PQ_WALLET.md:160` и `WALLET_RECOVERY.md:117-119,152` (durable-резерв входов и сдачи ДО подписи, одна операция при конкурентных подтверждениях). Агент признал ошибку. Варианты: 1 (память, резерв после подписи) отклонён; 1R-v3 (черновик как `Preparing` с заполненными `inputs/change/fee/from/max_fee`, формат v3 не меняется) 🎯 7 🛡️ 8 🧠 6 ~1200-1700 строк, но старый бинарник по `pq resume` может подписать черновик без подтверждения; 1R-v4 **выбран**; 1R-A (черновик как Abandoned) отвергнут; вариант 2 (состояние `Planned` на диске) и 3 (неподписанная транзакция на диске) отвергнуты ранее.
-
-### 7.2 Формат v4
-`Reserved` добавляется последним вариантом `OperationState`; payload версии 4; ревизия черновика и метки компактированных handle в боковом векторе (как `chain`), структура `PaymentOperation` не меняется. Новый клиент читает v0-v3; ключи, coverage, scope, журнал и chain-записи переносятся без изменений. Откат после первой записи v4 невозможен. Legacy `Preparing` остаётся как есть, но новый код никогда не подписывает его по `resume`. Старый бинарник со своими v3-файлами ведёт себя по-старому.
-
-### 7.3 Поток
-1. Предпросмотр комиссии: без записи, без операции и резерва; change подставляется заглушкой той же длины (масса совпадает).
-2. Явное действие пользователя: prepare без writer'а и signer'а, короткая запись черновика (`Reserved`) под writer'ом, показ диалога. Writer не удерживается во время диалога и RPC.
-3. Диалог показывает сеть, полный адрес, сумму получения, комиссию, итоговое списание, сдачу (без адреса сдачи). Для send-all подтверждается точная сумма `total − fee`.
-4. После подтверждения повторные проверки: сессия, профиль, TTL, сеть, те же UTXO у ноды, неизменность плана. При устаревании: никакой авто-пересборки и подписи, нужен новый план и новое подтверждение.
-5. Подпись, затем короткий коммит в `Signed` с повторной проверкой ревизии. Поздний результат подписи после отмены выбрасывается. Привязка: digest всего неизменяемого плана (UTXO входов, сеть, genesis, комиссия, change, хеш показанной сводки); txid только дополнительная проверка.
-6. Согласие (consent) живёт только в памяти, ~120 с, истекает, требуя нового подтверждения; черновик `Reserved` остаётся на диске. Входы освобождает только явная «Отменить платёж»; закрытие окна отменой не считается. UI обязан показывать незавершённые черновики.
-
-### 7.4 Подтверждение вместе с Signed (условия)
-До диалога операция и резервы на диске; согласие одноразовое, привязано к ревизии плана и сессии; после сбоя до сохранения `Signed` нужно новое подтверждение; после сохранения `Signed` используются только исходные подписанные байты; перед сохранением результата подписи повторно проверяются сессия, ревизия, состояние и отсутствие отмены. Предложенный текст для `PHASE_1_PQ_WALLET.md:161` и сопутствующая правка `WALLET_RECOVERY.md:118` есть в отчёте дизайна (файлы не правились).
-
-### 7.5 Change-ключи
-После резерва ключ никогда не возвращается в `Fresh`. Экономия: предпросмотр без записи, резерв только после явного действия, `replan` той же операции использует прежний ключ, остаток через `PaymentCapacity` с ранним предупреждением. Цена: каждый отменённый черновик навсегда занимает один change-ключ, новые батчи требуют проверенного бэкапа. При текущем лимите 2048 ключей расход 3 ключа в день даёт теоретически около 682 дней (упрощённый расчёт, не измерение и не обещание).
-
-### 7.6 Компакция журнала
-`retired_through` убран (при чередовании удалённых и живых записей водяной знак врёт). Правило поиска: запись есть, возвращаем её; записи нет, scope текущий и номер ≤ `next_operation` → «retired»; номер > `next_operation` → «unknown»; другой scope → «unavailable». Создание операции разрешить только для только что выданного id (закрывает пробел `begin_operation`/`begin_sweep`). Удаляются только `Cancelled` без транзакции, старше 7 дней от отмены, при заполнении журнала от 75%. Для старых v3-записей отсчёт от момента миграции. Не удаляются подписанные и нерешённые операции. Каждая запись перезаписывает весь снимок. В master записан нативный замер 48 362 699 байт для 1024 ключей и 2048 записей и проекция для 2048×2048; полный угол 2048×2048 и формат 1R-v4 отдельно не измерены.
-
-### 7.7 Миграция и checkpoint
-Перед необратимой миграцией формируется проверяемый checkpoint: формат v3 с консервативной разметкой как у экспорта (свободные ключи списаны, неподписанные операции `Abandoned`); имя файла не похоже на профиль (клиент не откроет его как живой кошелёк); проверка изолированным восстановлением; только затем одна запись v4. Если checkpoint положить на место живого файла, он ведёт себя как восстановленная копия (тихого отката нет). Ручную подмену полной старой копии профиля это не защищает.
-
-Согласование с root-планом: правило «номер версии назначается при мерже, следующий несовместимый формат получает собственный номер и читает все предыдущие»; предложенный текст для A3.2 root-плана в отчёте.
-
-### 7.8 Тесты (15 в отчёте)
-Запись разбита на три стадии: `TempSynced` (основной файл не заменён; обычная ошибка, откат памяти, прежнее состояние на диске, авто-подписи нет), `Renamed` (долговечность замены не подтверждена; ошибка неопределённой записи, все дальнейшие записи запрещены, после переоткрытия проверяются оба исхода), `DirSynced` (запись завершила нужную синхронизацию; после переоткрытия `Signed` и тот же `full_hash`) — отдельно для записи черновика и для записи `Signed`. Плюс: потеря ответа после `Signed`, блокировка кошелька при открытом диалоге, завершение подписи после отмены, e2e восстановление из `Preparing` (существующий `wallet/e2e/run.sh:~144` проверяет только уже отправленную подписанную транзакцию), точная сумма send-all, отсутствие change-адреса и секретов в DTO, миграция v0-v3, чистый отказ старого формата, legacy `Preparing` без подписи, регрессия send-all, удержание ключа при отмене, компакция, предпросмотр без записи, отсутствие `confirm` из JS в продуктовой сборке.
-
-### 7.9 Граница доверия
-- Исходный прототип: `confirmPayment` из renderer инициировал диалог в Electron main, но выбор подменялся тест-швом и точной комиссии в сводке не было. В последующей изолированной версии настоящий системный диалог под Xvfb получил Rust-оценку сети, адреса, суммы, комиссии, списания и сдачи; XTest проверил Cancel и Send (§8).
-- Граница D1 остаётся открытой: оценка генератора не резервирует входы и change-ключ и не привязана к повторной сборке `pq_send`. При изменении состояния под открытым диалогом фактическая сдача отличалась от оценки; нужен проверяемый контракт согласия с конкретным планом. Renderer не задаёт согласие произвольным boolean (§8).
-- Отдельная исследовательская альтернатива: нативный UI, вызываемый непосредственно из Rust addon, и предположение о тестовом `confirm` под cargo-feature. Она не равна выбранному диалогу Electron main и не доказана прогоном; отдельного решения владельца для неё не зафиксировано. Для D2 целевой доверенный UI относится к отдельному Rust-агенту; точный API и парольный ввод ещё требуют проектирования.
-- Платформы (оценки строк агента): iOS+Android (UI в одном процессе) ~600-1000 на обе, изоляция гипотеза; Desktop D1 с нативным UI из addon — альтернативная оценка ~700-1100, изоляция слабая (Node в main сам может запускать нативный код); Desktop D2 (отдельный Rust-агент внутри bundle, запускается автоматически, принимает подключение только от родителя, свой нативный UI) ~1800-3000, защита частичная (память закрыта, но main читает файл кошелька и может подделать запрос пароля). Против подделки запроса пароля нужен ключ устройства в OS keystore с подтверждением присутствия (~400-800 строк macOS/Windows, ~400-700 Linux); бэкап остаётся защищён только паролем, чтобы восстановление не зависело от keystore. Цена: потеря ключа устройства означает восстановление из бэкапа с потерей незабэкапленного журнала.
-- Linux: Secret Service и kernel keyring слабы против другого процесса того же пользователя; TPM2 с PIN средне; FIDO2 хорошо, но нужно оборудование. Равенство защиты на всех ОС не обещается.
-- Мобильные: главный путь атаки: JS-модуль работы с файлами читает файл кошелька, а поддельный JS-экран выманивает пароль, поэтому ключ устройства нужен и на мобильных; критерий снятия гипотезы записан в отчёте.
-- Фасад не должен принимать секрет в каждом методе: в ядре нет unlock-сессии, фасаду придётся держать Secret в памяти на время сессии (или выносить в D2-агент).
-
-Объём ядра и фасада ~2100-3050 строк; D2 1800-3000; ключ устройства 400-800/400-700.
+- Payment path: `wallet/core/src/wallet/payments.rs`. `pq_prepare_from` ~1010 signs inside (`pending.try_sign()` ~1086, then writes `Signed`). `pq_resume` ~1161-1188 goes from `Preparing` to signing without a new confirmation. There are no PQ methods in `WalletApi`/wRPC/wasm. There is no wallet daemon/gRPC in the repository.
+- `wallet/core/src/storage/payment_keys.rs`: `OperationState` = `Preparing` («intent confirmed and change key reserved; nothing signed»), `Signed`, `Submitting`, `Submitted`, `Accepted`, `Cancelled`, `Abandoned`. `holds_inputs()` is true only for `Signed|Submitting|Submitted|Accepted` (~1264-1269). `PaymentOperation` fields: id, chain, destination, amount, sweep, from, max_fee, state, inputs, change, fee, transaction, attempts, restored. The format record already contains suite and version; an unknown suite blocks both opening the wallet (`interface.rs:173`) and restore (`payment_keys.rs:60-65,115`). The serialiser refuses cleanly on a «newer version» (`serializer.rs:36-44`). `attach_signed` under the writer refuses a conflicting operation (~1454): there is no double reservation on disk.
+- Cancelling `Preparing` returns the change key to `Fresh` (`payment_keys.rs:1653-1660`) — this already violates `WALLET_RECOVERY.md:120`. The code comment that "the address never left the wallet" is wrong: `pq_scan` sends the node the addresses of the whole inventory, including `Fresh` (`payments.rs:449-461`, `payment_keys.rs:441-444`), `pq_watch` subscribes to them.
+- `begin_operation` and `begin_sweep` currently create an operation for any unknown id (a gap for compaction, section 7.6).
+- The transaction ID does not depend on signature and mass (`hashing/tx.rs:30-37`): a plan can be bound to a txid before signing.
+- Generator: on the verified master PQ mode is determined by the type of the change address, and `PqProfile::from_network_id` admits Devnet1 and Testnet2, checking prefix and settings (`wallet/core/src/tx/generator/generator.rs`, `consensus/core/src/config/params.rs`). The signer is optional in the constructor; a separate spike build without a signer was not run. Generator support does not remove the signing platform gate (§6). The minimum fee depends on compute mass (`wallet/core/src/tx/mass.rs:343-357`). Constants for ML-DSA-44: `PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE=3739`, `PQ_PAYMENT_MAX_INPUTS=6` (`consensus/core/src/constants.rs` ~46-47).
+- The old `pq_resume` for send-all chooses the available outputs anew and checks the count and sum, not the identity of the input set (`payments.rs:1030-1035`, 1161-1165): a real v3 compatibility risk.
+- The wallet file write guarantees are POSIX-oriented: on Windows there is no directory fsync, on macOS there is a caveat about the disk cache (`wallet/core/src/storage/local/wallet.rs:92-95,154-157`). This is the second platform blocker after RNG.
+- On master `d3bfb8c65` after the #90 merge: 2048 stored keys and 2048 operation records, batch up to 64, `PaymentCapacity` (`wallet/core/src/storage/payment_keys.rs`). These are limited capacities, not a promise of the wallet's lifetime.
+- wallet-core storage: a process-global `static mut` directory, one profile directory per process.
+- A gate error in wallet-core turns into `Error::Custom(String)` (`MlDsaError` loses its type): the gate is recognised only by text. A typed variant is needed.
+- Master decisions of 20 December (`ed2066b29`): the first Testnet on ML-DSA-44; Mainnet by default ML-DSA-87. A 24-word mnemonic is an approved goal before Mainnet (`docs/product/execution/PQ_ROOT_WALLET_PLAN.md:25-29,48-52`); the current PQ path uses independent random keys, the mnemonic will not restore old independent keys, the payment journal and missing signed transactions (the two recovery modes must be distinguished in advance).
+- Flutter wallet: pure Dart, 52 of 54 methods are `UnimplementedError`; there is no contract to preserve.
 
 ---
 
-## 8. Спайк Electron + napi-rs (Linux x86_64)
+## 6. Signing platform gate (blocker)
 
-Отчёт: `docs/product/research/QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md`.
+`crypto/mldsa/src/payment.rs:88-90` `require_signing_platform`: `PaymentKey::generate` and `sign` are allowed only on linux x86_64. Reasons: the OS random number generator is not qualified as an approved RBG ≥192 bit (decision D05), `ml-dsa 0.1.2` has no independent audit. `from_seed`, `verify_payment`, `payment_commitment` are not under the gate. CVE-2026-22705 (RUSTSEC-2025-0144): patched in `>=0.1.0-rc.3`, `0.1.2` is inside the fixed range (checked); the question of an independent audit remains. `getrandom 0.2.17` has system sources on all other native OSes, but this does not close D05; the FIPS 204 §3.6.1 RNG requirements for the 87 variant differ.
 
-**Сверка происхождения:** текущая worker-копия без `.git` сопоставлена с commit `2e192a3823e817d679e22849c162edc5b1bb5af2`: 4086 из 4091 отслеживаемого файла совпали, пять исследовательских изменений перечислены в [§S отчёта](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md#s-дополнение-21-декабря-сверка-текущего-исследовательского-source-tree). Это не доказывает точный source state прежних бинарников и не квалифицирует текущий master.
+Options (in detail in `QASPA_TS_WALLET_SIGNING_PLATFORM_OPTIONS_2026-12-20.md`): S1 in stages (Linux x86_64 desktop → macOS/Windows → mobile → web last); S2 signing only on a trusted device; S3 one RNG profile now; S4 three qualification classes. The critic recommends the combination S1+S4, Linux x86_64 first. No decision.
 
+Consequence for mobile: on iOS and Android not a single key can be created (`pq_generate_keys` calls the closed `PaymentKey::generate`), so an address and sending are unreachable; the clean typed error `ERR_UNSUPPORTED_PLATFORM` appears on `generate_keys`.
 
-- Spike-крейт napi-rs 253 строки, JSON-фасад над `pq_*`, свой tokio runtime с явными start/stop/reopen. Секрет читается из файла внутри Rust (в продукте: handle).
-- Сеть: изолированный `kaspad --pq-devnet` и `miner-agent` на a Linux x86-64 host; только devnet-средства.
-- Happy path в plain Node и Electron 45.8.2 (Node 24, xvfb): open, balance, address, send, reconcile, `accepted` после майнинга. Пересборка addon под Electron не понадобилась.
-- 10 платежей, 7 с `kill -9` (после сканирования до подписи, после подписи, во время submit): журнал `preparing`/`signed`/`submitting`; для уже подписанных операций `resume` отправляет те же байты и txid совпадает; исторический `resume` из `preparing` может подписать операцию; каждый платёж получен ровно один раз; входы не зависают. Итого 23 операции = 23 платежа получателю.
-- `full_hash` и подписанная транзакция до краша и после resume совпадают; в повторном submit-кадре отличаются только 8 байт id запроса, остальные 4001 байт идентичны.
-- Потерянный ответ (нода приняла, клиент убит): resume получает «уже в mempool» и возвращает ошибку, но операция доходит до `accepted` без двойной траты. Недоработка API: resume на транзакцию в mempool должен возвращать `submitted`.
-- Второй процесс на том же профиле отклонён («Wallet profile is in use by another writer»). Kill -9 внутри записи кошелька дал состояния «операции нет», `preparing`, `signed`, `submitting`; recover прошёл во всех. После kill остаётся `.tmp` (копия зашифрованного файла), `open` его не чистит.
-- Сборка: холодная ~1м25с до первой ошибки + 1-2 мин; kaspad+miner-agent 3м14с на общем target; `.node` 19,9 МБ.
-- На исходной ревизии спайка `Wallet::stop()` зависал в 25–50% вызовов. Причина (подтверждена трассировкой): в `Wallet::start_task` (`wallet/core/src/wallet/mod.rs`) два таска слушают один приёмник stop-запроса; если запрос достаётся watcher'у, основной таск не отвечает и `signal` ждёт вечно. Экспериментальный фикс в worktree дал 40 из 40 stop без таймаута; позже в master вошёл отдельный фикс `94cbcf482` с независимым stop watcher и его ожиданием, плюс регрессионный тест `wallet_task_shutdown_joins_watcher_and_releases_wallet`. Это подтверждение наличия исправления и теста в исходниках, а не нового запуска данного теста. Патч: `<scratch>/spike-napi-20261220/wallet-core-trace-and-fix.diff`. Reopen после stop с таймаутом: 10 циклов, потоки (27) и дескрипторы (25) не растут, блокировка освобождается. Tokio: после `shutdown_timeout` незавершённые задачи могут продолжать выполнение (риск при reopen; в тесте утечки не найдено).
-- Sandbox: Ubuntu 24.04 запрещает userns-песочницу через AppArmor, `chrome-sandbox` из npm без setuid; заработало после `chown root:root` и `chmod 4755` на копии. AppArmor-профиль и AppImage не проверялись. `--no-sandbox` в production недопустим.
-- Renderer: `BrowserWindow` с `contextIsolation`, `sandbox`, preload отдаёт только `requestPayment` и `confirmPayment`; нативный диалог собирается в main из сохранённого там интента, токен одноразовый; отправитель проверяется по `sender`, `senderFrame.parent`, `senderFrame.url`. Второе окно, неверный токен, повтор и отказ отклонены, операции не создаются. Клик по диалогу под xvfb подменён тест-швом `QASPA_TEST_DIALOG` (настоящий нативный диалог не кликался).
-- Слабости спайка (по ревью): Electron сначала запускался без окон (затем добавлен renderer-сценарий); `change-key одноразовый`: 4 ключа первой партии кончились на 5-й отправке, нужна новая партия с бэкапом; runtime нельзя дропать внутри async-контекста.
-- Что менять в wallet-core (не применялось): разрезать `pq_send` на prepare/sign/submit (без этого нет привязанного `prepare_payment`; экспериментальная неподписанная оценка показана отдельно ниже); типизированные ошибки; serde для `PaymentOperation` и `PqBalance`; сессия без `&Secret` в каждом методе; урезать default features.
-- В исходном прогоне ещё не проверялись настоящий системный диалог, kill между rename и fsync каталога и reorg; ограниченные отдельные прогоны выполнены позже, как описано ниже. Playwright `_electron` не проверял тот платёжный сценарий.
+Measurements (M1 Max, not real devices): ML-DSA-44 sign wasm ~1,0 ms, native 0,31 ms. ML-DSA-87: pk 2592 B, signature 4627 B, sign wasm 1,91 ms (Node)/1,8 ms (Chromium), native 0,58 ms, verify 0,65 ms, keygen 0,86 ms; wasm after wasm-opt 97,9 KB (gzip 33,3 KB; bare ml-dsa, not comparable with the 136 KB of the full graph). Hermes WebAssembly: interpreted since February 2026, «not production ready», not confirmed in Expo. Noted: 87 means multi-frame QR codes for signatures, ~7,2 KB per input vs 3,7 KB. The claims "fee ×2" and "at most 3 inputs" are premature (a measurement in a separate wrapper, not in a real payment context). Signing in the browser/wasm as the main path is rejected (`QASPA_OPERATOR_WEB_FIRST_PLAN:263` and the critic).
 
 ---
 
-**Граница записи, 21 декабря:** в отдельной Linux/Devnet-копии с тестовой паузой и `strace` процесс дважды убит сразу после rename и до fsync каталога: `preparing` и `signed` восстановились, затем оба тестовых платежа подтвердились по одному разу; для `signed` байты до/после resume совпали. Это SIGKILL, не проверка отключения питания или гарантии других ОС; исторический `resume` при `preparing` подписал транзакцию. [§M отчёта Electron/napi](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md).
+## 7. Payment confirmation design 1R-v4
 
-**Devnet reorg, 21 декабря:** на двух изолированных нодах доказана смена выбранной цепи (15 удалённых блоков); `accepted` → `submitted`, повторная отправка тех же байтов получила `orphan is disallowed`, после 7 блоков операция снова `accepted`, получатель имеет один выход на тестовую сумму. Несмотря на смену цепи выход получателя оставался виден в UTXO; реальный резерв входа в этом сценарии не удалось наблюдать. [§L отчёта Electron/napi](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md). Это один неконфликтующий случай на историческом стенде, не квалификация reorg вообще.
+Full text: `docs/product/research/QASPA_TS_WALLET_CONFIRM_FLOW_DESIGN_2026-12-20.md` (rev. 4, past revisions `.v1/.v2/.v3.bak.md` lie in the scratchpad `.../scratchpad/research/`). All from sources, the code was not run.
 
-**Конфликт при reorg:** в другом изолированном прогоне две ветки приняли разные транзакции с одним тестовым входом. После смены цепи у получателя остался только выход победившей ветки; исторический кошелёк второй операции перешёл `accepted → submitted`, а после `resume` с теми же байтами оставался `submitting` с ошибкой `orphan is disallowed`. Это не явный статус конфликта и не квалификация всех reorg. [§R отчёта](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md#r-дополнение-21-декабря-reorg-с-конфликтующими-devnet-платежами).
+### 7.1 History and the error of the first versions
+Option 1 (reservation after signing) violated `PHASE_1_PQ_WALLET.md:160` and `WALLET_RECOVERY.md:117-119,152` (durable reservation of inputs and change BEFORE signing, one operation on concurrent confirmations). The agent admitted the error. Options: 1 (memory, reservation after signing) rejected; 1R-v3 (draft as `Preparing` with filled `inputs/change/fee/from/max_fee`, format v3 unchanged) 🎯 7 🛡️ 8 🧠 6 ~1200-1700 lines, but an old binary can sign the draft without confirmation via `pq resume`; 1R-v4 **chosen**; 1R-A (draft as Abandoned) rejected; option 2 (`Planned` state on disk) and 3 (unsigned transaction on disk) rejected earlier.
 
-**Открытый диалог и изменение данных:** в изолированном Xvfb Devnet намеренная промежуточная отправка выполнена, пока был открыт настоящий диалог Electron. После автоматического Send фактическая сдача отличалась от переданной в диалог оценки; оба тестовых платежа подтвердились. Интерливинг специально инициирован внутри исследовательского main, а не через renderer. [§Q отчёта](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md#q-дополнение-21-декабря-изменение-состояния-при-открытом-системном-диалоге).
+### 7.2 Format v4
+`Reserved` is added as the last variant of `OperationState`; payload version 4; the draft revision and the marks of compacted handles are in a side vector (like `chain`), the `PaymentOperation` structure does not change. The new client reads v0-v3; keys, coverage, scope, journal and chain records carry over unchanged. Rollback after the first v4 write is impossible. Legacy `Preparing` stays as is, but new code never signs it on `resume`. An old binary with its own v3 files behaves the old way.
 
-**Изменение после предпросмотра, 21 декабря:** в отдельном Devnet после первой оценки другая тестовая отправка заняла выбранный вход. Следующий платёж прошёл с другим входом и сдачей: 1 499 984 060 вместо первоначальной оценки 2 499 984 060 sompi; комиссия в этом случае не изменилась. Оба намеренных платежа подтверждены. Это воспроизведение риска непривязанного плана, без открытого диалога: [§P отчёта](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md#p-дополнение-21-декабря-изменение-состояния-после-rust-предпросмотра).
+### 7.3 Flow
+1. Fee preview: without writing, without an operation and reservation; change is substituted with a placeholder of the same length (the mass matches).
+2. Explicit user action: prepare without writer and signer, a short write of the draft (`Reserved`) under the writer, showing the dialog. The writer is not held during the dialog and RPC.
+3. The dialog shows the network, full address, amount received, fee, total debit, change (without the change address). For send-all the exact amount `total − fee` is confirmed.
+4. After confirmation, repeated checks: session, profile, TTL, network, the same UTXOs at the node, immutability of the plan. On staleness: no auto-rebuild and signing, a new plan and a new confirmation are needed.
+5. Signing, then a short commit to `Signed` with a repeated revision check. A late signing result after cancellation is thrown away. Binding: a digest of the whole immutable plan (input UTXOs, network, genesis, fee, change, hash of the shown summary); txid is only an additional check.
+6. Consent lives only in memory, ~120 s, expires, requiring a new confirmation; the `Reserved` draft stays on disk. Inputs are released only by an explicit «Cancel payment»; closing the window does not count as cancellation. The UI must show unfinished drafts.
 
-**Rust-предпросмотр, 21 декабря:** в отдельном spike-addon генератор с `signer=None` сформировал оценку без новой операции и без изменения файла; системный диалог получил сеть, адрес, сумму, оценку комиссии, списания и сдачи. В одном стабильном Devnet-прогоне эти значения совпали с операцией `accepted`. Предпросмотр не резервирует входы и не привязан к последующей повторной сборке `pq_send`; это не безопасный подтверждённый план и не решение для денег. Подробности — [§K отчёта Electron/napi](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md).
+### 7.4 Confirmation together with Signed (conditions)
+Before the dialog the operation and reservations are on disk; consent is one-time, bound to the plan revision and session; after a failure before `Signed` is saved a new confirmation is needed; after `Signed` is saved only the original signed bytes are used; before saving the signing result the session, revision, state and absence of cancellation are re-checked. The proposed text for `PHASE_1_PQ_WALLET.md:161` and the accompanying edit to `WALLET_RECOVERY.md:118` are in the design report (the files were not edited).
 
-**Devnet E2E, 21 декабря:** в изолированной копии стенда настоящий системный диалог Electron/Xvfb проверен на Cancel и Send; после Send операция стала `accepted`, получатель получил ровно 1 500 000 000 тестовых sompi. Тестовый диалоговый шов не использовался. В этом первом платёжном прогоне сводка сформирована в Electron main и не содержит точной комиссии, сдачи и сети; в отдельном последующем опыте §K показана Rust-оценка, но не привязанный план. Ревизия скопированных исходников независимо не подтверждена. Подробности — [§J отчёта Electron/napi](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md).
+### 7.5 Change keys
+After reservation a key never returns to `Fresh`. Savings: preview without writing, reservation only after an explicit action, `replan` of the same operation uses the previous key, the remainder via `PaymentCapacity` with early warning. Price: every cancelled draft permanently occupies one change key, new batches require a verified backup. With the current limit of 2048 keys, a consumption of 3 keys a day gives theoretically about 682 days (a simplified calculation, not a measurement and not a promise).
 
-**Дополнение 21 декабря:** отдельно от сетевого спайка настоящий системный `showMessageBox` с `type: none` в Linux/Xvfb получил Cancel от автоматической клавиши XTest; тест не подключал кошелёк и не проверяет платёж. Вариант `type: question` на том же хосте аварийно завершился из-за GTK/SVG. Подробности и ограничения — [§I отчёта Electron/napi](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md).
+### 7.6 Journal compaction
+`retired_through` is removed (when removed and live records interleave, a watermark lies). Lookup rule: the record exists, return it; the record is absent, the scope is current and the number ≤ `next_operation` → «retired»; number > `next_operation` → «unknown»; another scope → «unavailable». Allow operation creation only for a just-issued id (closes the `begin_operation`/`begin_sweep` gap). Only `Cancelled` without a transaction, older than 7 days from cancellation, are removed, when the journal is 75% or more full. For old v3 records the count starts from the moment of migration. Signed and unresolved operations are not removed. Each write rewrites the whole snapshot. Master records a native measurement of 48 362 699 bytes for 1024 keys and 2048 records and a projection for 2048×2048; the full 2048×2048 corner and the 1R-v4 format were not measured separately.
+
+### 7.7 Migration and checkpoint
+Before the irreversible migration a verifiable checkpoint is formed: format v3 with conservative marking as on export (free keys written off, unsigned operations `Abandoned`); the file name does not look like a profile (the client will not open it as a live wallet); verification by isolated recovery; only then a single v4 write. If the checkpoint is put in place of the live file, it behaves like a restored copy (no silent rollback). It does not protect against manually substituting a full old copy of the profile.
+
+Reconciliation with the root plan: the rule "the version number is assigned at merge, the next incompatible format gets its own number and reads all previous ones"; the proposed text for A3.2 of the root plan is in the report.
+
+### 7.8 Tests (15 in the report)
+A write is split into three stages: `TempSynced` (the main file is not replaced; an ordinary error, memory rollback, the previous state on disk, no auto-signing), `Renamed` (durability of the replacement is not confirmed; an indeterminate write error, all further writes are forbidden, after reopening both outcomes are checked), `DirSynced` (the write completed the needed synchronisation; after reopening `Signed` and the same `full_hash`) — separately for the draft write and for the `Signed` write. Plus: lost response after `Signed`, wallet lock while the dialog is open, signing completing after cancellation, e2e recovery from `Preparing` (the existing `wallet/e2e/run.sh:~144` checks only an already sent signed transaction), exact send-all amount, absence of the change address and secrets in the DTO, v0-v3 migration, clean refusal of the old format, legacy `Preparing` without signing, send-all regression, key retention on cancellation, compaction, preview without writing, absence of `confirm` from JS in the product build.
+
+### 7.9 Trust boundary
+- The original prototype: `confirmPayment` from the renderer initiated a dialog in Electron main, but the choice was replaced by a test seam and the summary had no exact fee. In a later isolated version a real system dialog under Xvfb received a Rust estimate of network, address, amount, fee, debit and change; XTest checked Cancel and Send (§8).
+- The D1 boundary remains open: the generator estimate does not reserve inputs and the change key and is not bound to the rebuild in `pq_send`. When the state changed under an open dialog, the actual change differed from the estimate; a verifiable contract of consent to a specific plan is needed. The renderer does not set consent with an arbitrary boolean (§8).
+- A separate research alternative: native UI called directly from the Rust addon, and an assumption of a test `confirm` under a cargo feature. It is not equal to the chosen Electron main dialog and is not proven by a run; no separate owner decision for it is recorded. For D2 the target trusted UI belongs to the separate Rust agent; the exact API and password entry still require design.
+- Platforms (agent's line estimates): iOS+Android (UI in one process) ~600-1000 for both, isolation is a hypothesis; Desktop D1 with native UI from the addon — an alternative estimate of ~700-1100, isolation is weak (Node in main can itself run native code); Desktop D2 (a separate Rust agent inside the bundle, started automatically, accepts a connection only from the parent, its own native UI) ~1800-3000, protection is partial (memory is closed, but main reads the wallet file and can fake a password request). Against a faked password request a device key in the OS keystore with presence confirmation is needed (~400-800 lines macOS/Windows, ~400-700 Linux); the backup stays protected only by the password, so that recovery does not depend on the keystore. Price: loss of the device key means recovery from a backup with loss of the journal that was not backed up.
+- Linux: Secret Service and the kernel keyring are weak against another process of the same user; TPM2 with a PIN is medium; FIDO2 is good, but needs hardware. Equal protection on all OSes is not promised.
+- Mobile: the main attack path: a JS file-handling module reads the wallet file, and a fake JS screen lures out the password, so a device key is needed on mobile too; the criterion for lifting the hypothesis is written in the report.
+- The facade must not take the secret in every method: there is no unlock session in the core, the facade will have to keep the Secret in memory for the duration of the session (or move it into the D2 agent).
+
+Size of core and facade ~2100-3050 lines; D2 1800-3000; device key 400-800/400-700.
 
 ---
 
-**Ошибка fsync, 21 декабря:** в отдельных тестовых копиях `strace` вернул `EIO` при записи временного файла и при синхронизации каталога для `preparing` и `signed`. При ошибке каталога следующая отправка в том же процессе была отклонена; после переоткрытия `signed` возобновилась теми же байтами и подтвердилась с одним выходом. Это ограниченная инъекция syscall на историческом дереве, не квалификация реального накопителя или всех изменяющих API. [§O отчёта](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md#o-дополнение-21-декабря-искусственная-ошибка-fsync-на-devnet).
+## 8. Electron + napi-rs spike (Linux x86_64)
 
-**Дополнение: границы записи.** В изолированном Linux Devnet исследованы SIGKILL после `temp fsync`, `rename` и `dir fsync` первой и второй записи; для `signed` проверено повторное использование байтов и один выход получателя. Это не проверка потери питания или текущего master. Случай после `temp fsync` первой записи оставил временный файл и не создал операцию. Подробности и ограничения — [§M–N отчёта](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md#n-дополнение-21-декабря-sigkill-после-fsync-временного-файла-и-каталога).
+Report: `docs/product/research/QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md`.
 
-## 9. Спайк iOS/Android + UniFFI
+**Provenance check:** the current worker copy without `.git` was matched against commit `2e192a3823e817d679e22849c162edc5b1bb5af2`: 4086 of 4091 tracked files matched, the five research changes are listed in [§S of the report](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md#s-addendum-21-december-check-of-the-current-research-source-tree). This does not prove the exact source state of the earlier binaries and does not qualify the current master.
 
-Отчёт: `docs/product/research/QASPA_TS_WALLET_SPIKE_RUST_UNIFFI_MOBILE_2026-12-20.md`.
 
-- Фасад `spike/qwallet-ffi` (UniFFI 0.33.0, tokio) в worktree `<scratch>/qaspa-spike-r2/spike-uniffi/repo`, делегирует в `Wallet::pq_*`; секрет за opaque-хэндлом `QWallet`; ошибки типизированы (`WalletError`); метод `close` переименован в `shutdown` (конфликт с Kotlin `AutoCloseable`).
-- Сборка wallet-core (`default-features=false`, wRPC-клиент + LocalStore) без правок: `aarch64-apple-ios-sim` 46 мин холодно (dylib 16,2 МБ stripped), `aarch64-apple-ios` 18 мин, `aarch64-linux-android` 31 мин (`.so` 17,8 МБ). `x86_64-linux-android` падает на `crypto/hashes/build.rs`; лечится одной строкой `"linux" | "android" =>` (применено только в worktree), затем 19,3 МБ. Время завышено медленным диском Transcend. Один раз rustc 1.97.1 упал с ICE при пересборке под Android (`optimized_mir` для `console::utils::style`); повтор прошёл. Граф тянет wasm-bindgen, js-sys, web-sys (лишний вес).
-- Запуск (release, arm64, симулятор/эмулятор, без физических устройств): профиль создаётся в песочнице (`wasCreated=true`; open 237 мс на iOS, 652 мс на Android); `generate_keys` даёт `ERR_UNSUPPORTED_PLATFORM`, ключей 0; RPC к `ws://127.0.0.1:9` даёт `ERR_CONNECT_FAILED` без падения; `balance` без ноды даёт нетипизированный `ERR_OTHER` (нужен тип «не подключён»); после kill и перезапуска профиль подхвачен (`wasCreated=false`; сохранность ключей и операций не проверена, ключей нет); background/foreground: PID не менялся (iOS 40244, Android 4072), выгрузка системой не проверялась.
-- Обвязка: метаданные UniFFI есть только в iOS-dylib, в stripped Android `.so` их нет, биндинги надо генерировать из iOS-dylib автоматически; iOS: один modulemap в `hdr/` (дубль `qwallet_ffiFFI` ломал сборку), для app-таргета нужен `SWIFT_INCLUDE_PATHS`, устаревший `XCFrameworkIntermediates` чистить, CocoaPods не копирует library-xcframework (для нормального пайплайна нужен `vendored_libraries`); Android: R8 в release требует `-dontwarn java.awt.**` (JNA) и keep-правила для `com.sun.jna` и `uniffi`.
-- Размеры: Android APK 47,4 МБ (arm64), `.so` 17,8 МБ; iOS dylib 16,2 МБ.
-- Прочие находки: папка хранилища wallet-core process-global; гейт распознаётся по тексту.
-- Не проверено: физические устройства, реальная нода и devnet, `pq_watch` и колбэки, обнуление секретов, подпись iOS (только симулятор), запуск x86_64 Android, рантайм-поведение tokio в мобильных жизненных циклах (в отчёте только рассуждения).
-- Правки вне worktree: в `spike-shell` (`apps/app`) добавлен `modules/qwallet`, заменён `app/index.tsx`; оригинал `index.tsx` сохранён как `<scratch>/qaspa-spike-r2/spike-uniffi/index.tsx.orig`.
+- Spike crate napi-rs, 253 lines, JSON facade over `pq_*`, its own tokio runtime with explicit start/stop/reopen. The secret is read from a file inside Rust (in the product: handle).
+- Network: an isolated `kaspad --pq-devnet` and `miner-agent` on a Linux x86-64 host; devnet funds only.
+- Happy path in plain Node and Electron 45.8.2 (Node 24, xvfb): open, balance, address, send, reconcile, `accepted` after mining. Rebuilding the addon for Electron was not needed.
+- 10 payments, 7 with `kill -9` (after scanning before signing, after signing, during submit): journal `preparing`/`signed`/`submitting`; for already signed operations `resume` sends the same bytes and the txid matches; historical `resume` from `preparing` can sign the operation; each payment was received exactly once; inputs do not get stuck. In total 23 operations = 23 payments to the recipient.
+- `full_hash` and the signed transaction before the crash and after resume match; in the repeated submit frame only 8 bytes of the request id differ, the other 4001 bytes are identical.
+- Lost response (the node accepted, the client was killed): resume gets "already in mempool" and returns an error, but the operation reaches `accepted` without a double spend. An API shortcoming: resume on a transaction in the mempool should return `submitted`.
+- A second process on the same profile is rejected («Wallet profile is in use by another writer»). Kill -9 inside a wallet write gave the states "no operation", `preparing`, `signed`, `submitting`; recover passed in all. After kill a `.tmp` remains (a copy of the encrypted file), `open` does not clean it.
+- Build: cold ~1m25s to the first error + 1-2 min; kaspad+miner-agent 3m14s on a shared target; `.node` 19,9 MB.
+- On the original spike revision `Wallet::stop()` hung in 25–50% of calls. The cause (confirmed by tracing): in `Wallet::start_task` (`wallet/core/src/wallet/mod.rs`) two tasks listen to one stop-request receiver; if the request goes to the watcher, the main task does not respond and `signal` waits forever. An experimental fix in a worktree gave 40 of 40 stops without a timeout; later a separate fix `94cbcf482` with an independent stop watcher and waiting for it went into master, plus the regression test `wallet_task_shutdown_joins_watcher_and_releases_wallet`. This confirms the presence of the fix and the test in the sources, not a new run of this test. Patch: `<scratch>/spike-napi-20261220/wallet-core-trace-and-fix.diff`. Reopen after a stop with a timeout: 10 cycles, threads (27) and descriptors (25) do not grow, the lock is released. Tokio: after `shutdown_timeout` unfinished tasks may continue running (a risk on reopen; no leak was found in the test).
+- Sandbox: Ubuntu 24.04 forbids the userns sandbox through AppArmor, `chrome-sandbox` from npm has no setuid; it worked after `chown root:root` and `chmod 4755` on a copy. The AppArmor profile and AppImage were not checked. `--no-sandbox` is unacceptable in production.
+- Renderer: a `BrowserWindow` with `contextIsolation`, `sandbox`, preload exposes only `requestPayment` and `confirmPayment`; the native dialog is assembled in main from the intent saved there, the token is one-time; the sender is checked by `sender`, `senderFrame.parent`, `senderFrame.url`. A second window, a wrong token, a repeat and a refusal are rejected, no operations are created. The click on the dialog under xvfb was replaced by the test seam `QASPA_TEST_DIALOG` (the real native dialog was not clicked).
+- Spike weaknesses (per review): Electron at first ran without windows (a renderer scenario was added later); `change-key is one-time`: the 4 keys of the first batch ran out on the 5th send, a new batch with a backup is needed; the runtime must not be dropped inside an async context.
+- What to change in wallet-core (not applied): split `pq_send` into prepare/sign/submit (without this there is no bound `prepare_payment`; an experimental unsigned estimate is shown separately below); typed errors; serde for `PaymentOperation` and `PqBalance`; a session without `&Secret` in every method; trim default features.
+- In the original run the real system dialog, kill between rename and directory fsync, and reorg had not yet been checked; limited separate runs were carried out later, as described below. Playwright `_electron` did not check that payment scenario.
 
 ---
 
-## 10. Файлы, артефакты и внешние изменения
+**Write boundary, 21 December:** in a separate Linux/Devnet copy with a test pause and `strace` the process was killed twice right after rename and before the directory fsync: `preparing` and `signed` recovered, then both test payments were confirmed once each; for `signed` the bytes before/after resume matched. This is SIGKILL, not a check of power loss or a guarantee for other OSes; historical `resume` at `preparing` signed the transaction. [§M of the Electron/napi report](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md).
 
-### 10.1 Документы в PR #133 (`docs/product/research/`, префикс `QASPA_TS_WALLET_`, суффикс даты)
-Закоммичены мной: `DIRECTION_2026-12-19`, `T3_CODE_ARCHITECTURE_...19`, `CROSS_PLATFORM_SHARING_...19`, `WALLET_NATIVE_PORTS_...19`, `PLUGIN_SLOT_ORDER_REGISTRY_ISOLATION_...19`, `STYLING_STACK_...19`, `SLOT_DX_INDUSTRY_...19`, `PLUGIN_SPI_HANDOFF_2026-12-20` (подробный хендофф плагинов, раздел 12a/12d открытые вопросы), `SLOTS_FRAMEWORKS_ORDERING_CRITIQUE_...20`, `NITROUI_AND_RENDERER_ALTERNATIVES_...20`, `CRITICAL_T3_ELECTRON_RNWEB_...20`, `SPIKE_WASM_PQ_SIGNING_...20`, `MOBILE_SIGNING_BRIDGE_...20`, `SPIKE_FFI_SIGNING_...20`, `SPIKE_SHELL_EXPO_ELECTRON_...20`, `FRONTEND_STACK_PROPOSAL_...20`, `FRONTEND_STACK_CRITIQUE_...20`, `FRONTEND_STACK_CRITIQUE_2_...20` (коммит `4adcab88a`), `SIGNING_PLATFORM_OPTIONS_...20`, `SPIKE_SHELL_ROUND2_...20`, `SPIKE_WASM_PQ_87_...20`, `WALLET_CORE_EMBEDDING_...20`, `SPIKE_TS7_...20` (`883575baa`), `SPIKE_RUST_NAPI_ELECTRON`, `SPIKE_RUST_UNIFFI_MOBILE` (`ecf0d8da2`), `CONFIRM_FLOW_DESIGN`, `SPIKE_TS7_OXLINT_NATIVE` (`1f8350067`), фикстура `fixtures/ts_wallet_spike_shell_jsi_slot.patch`. Этот хендофф: `QASPA_TS_WALLET_FRONTEND_RUST_HANDOFF_2026-12-20.md`.
-В `README.md` индекса строки есть не для всех (нет строк для ROUND2, PQ_87, WALLET_CORE_EMBEDDING, SIGNING_OPTIONS, SPIKE_TS7, обоих Rust-спайков, CONFIRM_FLOW, TS7_OXLINT_NATIVE и этого хендоффа): README содержит чужие незакоммиченные правки, поэтому строки нужно добавлять после того, как другой агент закоммитит свои.
+**Devnet reorg, 21 December:** on two isolated nodes a change of the selected chain was proven (15 removed blocks); `accepted` → `submitted`, resubmitting the same bytes got `orphan is disallowed`, after 7 blocks the operation is `accepted` again, the recipient has one output for the test amount. Despite the chain change the recipient's output stayed visible in the UTXOs; the real input reservation could not be observed in this scenario. [§L of the Electron/napi report](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md). This is one non-conflicting case on a historical bench, not a qualification of reorg in general.
 
-### 10.2 Scratchpad (на основном диске, живёт сессию)
-`<session>/scratchpad/research/`: все сырые отчёты (t3, cross-platform, wallet-native, plugin-*, slots-*, styling-deep, nitroui, critical-t3-electron-rnweb, spike-wasm-pq, spike-wasm-pq-87, spike-ffi, mobile-signing-bridge, spike-shell, spike-shell-round2, wallet-core-embedding, spike-ts7, spike-ts7-oxlint-native, spike-rust-napi-electron, spike-rust-uniffi-mobile, confirm-flow-design (+ `.v1/.v2/.v3.bak.md`), frontend-stack-proposal/critique, rename-alternatives). Эти файлы могут исчезнуть после перезагрузки: актуальные копии в PR #133 (кроме `.bak` версий дизайна подтверждения и rename-alternatives).
+**Conflict on reorg:** in another isolated run two branches accepted different transactions with one test input. After the chain change only the output of the winning branch remained at the recipient; the historical wallet of the second operation moved `accepted → submitted`, and after `resume` with the same bytes it stayed `submitting` with the error `orphan is disallowed`. This is not an explicit conflict status and not a qualification of all reorgs. [§R of the report](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md#r-addendum-21-december-reorg-with-conflicting-devnet-payments).
 
-### 10.3 Артефакты на Transcend (`<scratch>/`)
-- `qaspa-spike-r2/spike-shell` (Expo+Electron спайк, скриншоты в `shots/`: ios-send, android-send, web-send-phone, web-send-desktop, web-select-open, electron-send, electron-settings-reload, csp-A..E)
-- `qaspa-spike-r2/spike-ts7` (TS 7.1.2 спайк, `shots/`, `.oxlintrc.recommended.json`)
+**Open dialog and data change:** in an isolated Xvfb Devnet a deliberate intermediate send was performed while the real Electron dialog was open. After an automatic Send the actual change differed from the estimate passed to the dialog; both test payments were confirmed. The interleaving was deliberately initiated inside the research main, not through the renderer. [§Q of the report](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md#q-addendum-21-december-state-change-while-the-system-dialog-is-open).
+
+**Change after preview, 21 December:** in a separate Devnet, after the first estimate another test send took the selected input. The next payment went through with another input and change: 1 499 984 060 instead of the initial estimate of 2 499 984 060 sompi; the fee did not change in this case. Both intended payments are confirmed. This is a reproduction of the risk of an unbound plan, without an open dialog: [§P of the report](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md#p-addendum-21-december-state-change-after-the-rust-preview).
+
+**Rust preview, 21 December:** in a separate spike addon the generator with `signer=None` formed an estimate without a new operation and without changing the file; the system dialog received the network, address, amount, estimate of fee, debit and change. In one stable Devnet run these values matched the `accepted` operation. The preview does not reserve inputs and is not bound to the subsequent rebuild in `pq_send`; this is not a safe confirmed plan and not a solution for money. Details are in [§K of the Electron/napi report](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md).
+
+**Devnet E2E, 21 December:** in an isolated copy of the bench the real Electron/Xvfb system dialog was checked on Cancel and Send; after Send the operation became `accepted`, the recipient received exactly 1 500 000 000 test sompi. The test dialog seam was not used. In this first payment run the summary was formed in Electron main and does not contain the exact fee, change and network; a separate later experiment §K shows a Rust estimate, but not a bound plan. The revision of the copied sources is not independently confirmed. Details are in [§J of the Electron/napi report](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md).
+
+**Addendum of 21 December:** separately from the network spike, a real system `showMessageBox` with `type: none` on Linux/Xvfb received Cancel from an automatic XTest key press; the test did not connect a wallet and does not check a payment. The `type: question` variant on the same host crashed because of GTK/SVG. Details and limitations are in [§I of the Electron/napi report](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md).
+
+---
+
+**fsync error, 21 December:** in separate test copies `strace` returned `EIO` on writing the temporary file and on synchronising the directory for `preparing` and `signed`. On a directory error the next send in the same process was rejected; after reopening, `signed` resumed with the same bytes and was confirmed with one output. This is a limited syscall injection on a historical tree, not a qualification of a real drive or of all mutating APIs. [§O of the report](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md#o-addendum-21-december-artificial-fsync-error-on-devnet).
+
+**Addendum: write boundaries.** In an isolated Linux Devnet, SIGKILL after `temp fsync`, `rename` and `dir fsync` of the first and second writes was studied; for `signed` reuse of the bytes and one recipient output were checked. This is not a check of power loss or of the current master. The case after `temp fsync` of the first write left a temporary file and created no operation. Details and limitations are in [§M–N of the report](QASPA_TS_WALLET_SPIKE_RUST_NAPI_ELECTRON_2026-12-20.md#n-addendum-21-december-sigkill-after-fsync-of-the-temporary-file-and-directory).
+
+## 9. iOS/Android + UniFFI spike
+
+Report: `docs/product/research/QASPA_TS_WALLET_SPIKE_RUST_UNIFFI_MOBILE_2026-12-20.md`.
+
+- Facade `spike/qwallet-ffi` (UniFFI 0.33.0, tokio) in worktree `<scratch>/qaspa-spike-r2/spike-uniffi/repo`, delegates to `Wallet::pq_*`; the secret is behind the opaque handle `QWallet`; errors are typed (`WalletError`); the `close` method is renamed to `shutdown` (conflict with Kotlin `AutoCloseable`).
+- Build of wallet-core (`default-features=false`, wRPC client + LocalStore) without edits: `aarch64-apple-ios-sim` 46 min cold (dylib 16,2 MB stripped), `aarch64-apple-ios` 18 min, `aarch64-linux-android` 31 min (`.so` 17,8 MB). `x86_64-linux-android` fails on `crypto/hashes/build.rs`; cured by one line `"linux" | "android" =>` (applied only in the worktree), then 19,3 MB. Time is inflated by the slow Transcend disk. Once rustc 1.97.1 crashed with an ICE on an Android rebuild (`optimized_mir` for `console::utils::style`); a repeat passed. The graph pulls wasm-bindgen, js-sys, web-sys (extra weight).
+- Launch (release, arm64, simulator/emulator, without physical devices): the profile is created in the sandbox (`wasCreated=true`; open 237 ms on iOS, 652 ms on Android); `generate_keys` gives `ERR_UNSUPPORTED_PLATFORM`, 0 keys; RPC to `ws://127.0.0.1:9` gives `ERR_CONNECT_FAILED` without a crash; `balance` without a node gives the untyped `ERR_OTHER` (a "not connected" type is needed); after kill and restart the profile is picked up (`wasCreated=false`; preservation of keys and operations not checked, there are no keys); background/foreground: the PID did not change (iOS 40244, Android 4072), unloading by the system was not checked.
+- Plumbing: UniFFI metadata is only in the iOS dylib, the stripped Android `.so` has none, bindings must be generated automatically from the iOS dylib; iOS: one modulemap in `hdr/` (the duplicate `qwallet_ffiFFI` broke the build), the app target needs `SWIFT_INCLUDE_PATHS`, the stale `XCFrameworkIntermediates` must be cleaned, CocoaPods does not copy a library xcframework (a normal pipeline needs `vendored_libraries`); Android: R8 in release requires `-dontwarn java.awt.**` (JNA) and keep rules for `com.sun.jna` and `uniffi`.
+- Sizes: Android APK 47,4 MB (arm64), `.so` 17,8 MB; iOS dylib 16,2 MB.
+- Other findings: the wallet-core storage folder is process-global; the gate is recognised by text.
+- Not checked: physical devices, a real node and devnet, `pq_watch` and callbacks, zeroisation of secrets, iOS signing (simulator only), running x86_64 Android, runtime behaviour of tokio in mobile lifecycles (only reasoning in the report).
+- Edits outside the worktree: in `spike-shell` (`apps/app`) `modules/qwallet` was added, `app/index.tsx` was replaced; the original `index.tsx` is saved as `<scratch>/qaspa-spike-r2/spike-uniffi/index.tsx.orig`.
+
+---
+
+## 10. Files, artifacts and external changes
+
+### 10.1 Documents in PR #133 (`docs/product/research/`, prefix `QASPA_TS_WALLET_`, date suffix)
+Committed by me: `DIRECTION_2026-12-19`, `T3_CODE_ARCHITECTURE_...19`, `CROSS_PLATFORM_SHARING_...19`, `WALLET_NATIVE_PORTS_...19`, `PLUGIN_SLOT_ORDER_REGISTRY_ISOLATION_...19`, `STYLING_STACK_...19`, `SLOT_DX_INDUSTRY_...19`, `PLUGIN_SPI_HANDOFF_2026-12-20` (detailed plugin handoff, section 12a/12d open questions), `SLOTS_FRAMEWORKS_ORDERING_CRITIQUE_...20`, `NITROUI_AND_RENDERER_ALTERNATIVES_...20`, `CRITICAL_T3_ELECTRON_RNWEB_...20`, `SPIKE_WASM_PQ_SIGNING_...20`, `MOBILE_SIGNING_BRIDGE_...20`, `SPIKE_FFI_SIGNING_...20`, `SPIKE_SHELL_EXPO_ELECTRON_...20`, `FRONTEND_STACK_PROPOSAL_...20`, `FRONTEND_STACK_CRITIQUE_...20`, `FRONTEND_STACK_CRITIQUE_2_...20` (commit `4adcab88a`), `SIGNING_PLATFORM_OPTIONS_...20`, `SPIKE_SHELL_ROUND2_...20`, `SPIKE_WASM_PQ_87_...20`, `WALLET_CORE_EMBEDDING_...20`, `SPIKE_TS7_...20` (`883575baa`), `SPIKE_RUST_NAPI_ELECTRON`, `SPIKE_RUST_UNIFFI_MOBILE` (`ecf0d8da2`), `CONFIRM_FLOW_DESIGN`, `SPIKE_TS7_OXLINT_NATIVE` (`1f8350067`), fixture `fixtures/ts_wallet_spike_shell_jsi_slot.patch`. This handoff: `QASPA_TS_WALLET_FRONTEND_RUST_HANDOFF_2026-12-20.md`.
+The `README.md` index does not have rows for all of them (no rows for ROUND2, PQ_87, WALLET_CORE_EMBEDDING, SIGNING_OPTIONS, SPIKE_TS7, both Rust spikes, CONFIRM_FLOW, TS7_OXLINT_NATIVE and this handoff): the README contains others' uncommitted edits, so rows need to be added after the other agent commits theirs.
+
+### 10.2 Scratchpad (on the main disk, lives for the session)
+`<session>/scratchpad/research/`: all raw reports (t3, cross-platform, wallet-native, plugin-*, slots-*, styling-deep, nitroui, critical-t3-electron-rnweb, spike-wasm-pq, spike-wasm-pq-87, spike-ffi, mobile-signing-bridge, spike-shell, spike-shell-round2, wallet-core-embedding, spike-ts7, spike-ts7-oxlint-native, spike-rust-napi-electron, spike-rust-uniffi-mobile, confirm-flow-design (+ `.v1/.v2/.v3.bak.md`), frontend-stack-proposal/critique, rename-alternatives). These files may disappear after a reboot: the current copies are in PR #133 (except the `.bak` versions of the confirmation design and rename-alternatives).
+
+### 10.3 Artifacts on Transcend (`<scratch>/`)
+- `qaspa-spike-r2/spike-shell` (Expo+Electron spike, screenshots in `shots/`: ios-send, android-send, web-send-phone, web-send-desktop, web-select-open, electron-send, electron-settings-reload, csp-A..E)
+- `qaspa-spike-r2/spike-ts7` (TS 7.1.2 spike, `shots/`, `.oxlintrc.recommended.json`)
 - `qaspa-spike-r2/spike-uniffi` (`repo` worktree, `shots/ios-1..4.png`, `and-1..4.png`, `index.tsx.orig`, `gen`, `logs`)
-- `spike-napi-20261220` (worktree `wt` со `spike/napi-wallet`, `scripts/main.cjs`, `wallet-core-trace-and-fix.diff`)
-- `qaspa-spike-r2/android-sdk` (Android SDK и эмулятор)
-- На хосте a Linux x86-64 host: `/tmp/spike-napi-20261220` (~3,6 ГБ), процессы остановлены, порты свободны.
+- `spike-napi-20261220` (worktree `wt` with `spike/napi-wallet`, `scripts/main.cjs`, `wallet-core-trace-and-fix.diff`)
+- `qaspa-spike-r2/android-sdk` (Android SDK and emulator)
+- On a Linux x86-64 host: `/tmp/spike-napi-20261220` (~3,6 GB), processes stopped, ports free.
 
-### 10.4 Чужие незакоммиченные файлы в worktree (снимок 20 декабря, НЕ ТРОГАТЬ)
-Изменены: `PLUGIN_SPI_HANDOFF_2026-12-20.md`, `README.md`. Не отслеживаются: `QASPA_TS_WALLET_PLUGIN_{AI_AUTHORING_PLAN, AUTHOR_GUIDE, COMPOSITION, EF_MIGRATION_PLAN, IMPLEMENTATION, PERMISSIONS, PLATFORM_PLAN, SPI_REVIEW}_2026-12-20.md`, `fixtures/ts_wallet_plugin_spi_probe.mts`, `fixtures/ts_wallet_live_collection.{html,mts}` и другие.
-Также в основном репозитории (checkout `<repo>`, ветка master): `M docs/product/execution/UPSTREAM_SYNC_HISTORY.md`, `?? docs/plans/LANDING_LIVE_BLOCKDAG_PLAN.md` — не относятся к этой работе.
+### 10.4 Others' uncommitted files in the worktree (snapshot of 20 December, DO NOT TOUCH)
+Modified: `PLUGIN_SPI_HANDOFF_2026-12-20.md`, `README.md`. Untracked: `QASPA_TS_WALLET_PLUGIN_{AI_AUTHORING_PLAN, AUTHOR_GUIDE, COMPOSITION, EF_MIGRATION_PLAN, IMPLEMENTATION, PERMISSIONS, PLATFORM_PLAN, SPI_REVIEW}_2026-12-20.md`, `fixtures/ts_wallet_plugin_spi_probe.mts`, `fixtures/ts_wallet_live_collection.{html,mts}` and others.
+Also in the main repository (checkout `<repo>`, branch master): `M docs/product/execution/UPSTREAM_SYNC_HISTORY.md`, `?? docs/plans/LANDING_LIVE_BLOCKDAG_PLAN.md` — unrelated to this work.
 
-### 10.5 Административная история
-Переименование шаблонов, проверки GitHub и прежние ресурсы вынесены в [приложение](QASPA_TS_WALLET_HANDOFF_ADMIN_APPENDIX_2026-12-21.md). Сведения датированы, их нужно перепроверять.
+### 10.5 Administrative history
+The renaming of templates, GitHub checks and former resources are moved to the [appendix](QASPA_TS_WALLET_HANDOFF_ADMIN_APPENDIX_2026-12-21.md). The information is dated, it must be re-checked.
 
-### 10.6 Состояние git
-Ветка `docs/ts-wallet-platform-research`, коммиты по теме: `0239cf2c4`, `733da7b33`, `5a3630420`, `c78c6d871`, `7616b0535`, `06b62d3d6`, `4adcab88a`, `883575baa`, `1f8350067`, `ecf0d8da2` (и коммит этого хендоффа). Записи worktree napi-спайка есть в `.git/worktrees` основного репозитория.
-
----
-
-## 11. Открытые вопросы и решения, которые нужны от владельца
-
-Формат: вопрос, мой вариант, вес.
-
-1. **Платформенная матрица подписи и RNG-профиль (D05).** S1/S2/S3/S4, критик за S1+S4 (Linux x86_64 первым, мобильная интеграция параллельно, каждая платформа квалифицируется отдельно). Блокер для macOS, Windows, iOS, Android, web. Решение владельца/безопасности, не агента.
-2. **Порядок мержа 1R-v4 и root/mnemonic-плана, номера версий формата.** Мой вариант: утвердить правило «номер при мерже», затем порядок. Альтернатива: объединить миграции, если обе готовы одновременно (владелец допускает, но не требует).
-3. **Вторая обёртка ключа устройства паролем.** Плюс: файл не зависит от keystore (восстановление при потере устройства). Минус: слабее защита от сценария «файл + пароль».
-4. **Что проверять на Linux первым для D2: TPM2 (с PIN) или FIDO2.** Мой вариант: TPM2 с PIN (не требует оборудования у пользователя), FIDO2 как усиление.
-5. **Окончательные пороги компакции (75%, 7 дней) после замеров** и **подход к долгосрочной ёмкости профиля** (на master лимиты 2048 ключей и 2048 операций; при постоянном расходе 3 ключа/день теоретический предел 2048 — около 682 дней без учёта другого расхода). В исходниках есть исторический замер для 1024 ключей и 2048 операций и проекция для полного предела, но полная нативная калибровка 2048×2048 ещё нужна.
-6. **Завести ли Qaspa issue** про расхождение кода и `WALLET_RECOVERY.md:120` (отмена `Preparing` возвращает ключ в `Fresh`, на master `payment_keys.rs:1874-1884`) и комментарий про «адрес не покидал кошелёк». Агент ничего не публиковал. Рекомендация: завести (существующий дефект).
-7. **`Wallet::stop()` — исправлено в master** коммитом `94cbcf482`; регрессионный тест добавлен. Отдельная задача на перенос старого экспериментального патча больше не нужна; новый прогон на интегрируемом клиенте ещё не выполнен.
-8. **Нужны ли D2 и OS keystore до значимых сумм на desktop.** Владелец уже принял D2 для денежных релизов; открыто, когда именно (какой порог и какой релиз считается «денежным»).
-9. **Формализация Rust-фасада** (разрез `pq_prepare_from`, слой экспорта, модель состояний подтверждения) как плана в `docs/product` БЕЗ нового D-пункта. Владелец пока не отвечал.
-10. **Тонкий TS-клиент над Rust-фасадом (моя рекомендация) против частичной логики в TS.** Формального решения нет.
-11. **Мобильный мост.** Expo Modules + классический UniFFI рекомендован; решение владельца не зафиксировано.
-12. **Режим восстановления.** Два режима (текущий с независимыми ключами и будущий mnemonic/root) нужно определить заранее; пользовательские сообщения про то, что мнемоника не восстановит старые ключи, журнал и подписанные транзакции.
-13. **Web.** Отдельное публичное представление для watch-only; черновик в web допустим, финальный `PaymentPlan` строит доверенный кошелёк. Подпись в браузере для первой версии: NO-GO (критик).
-14. **LMU в production-сборке.** Вариант D принят; уточнение критика: исключить загрузчик удалённого исполняемого кода из привилегированной сборки (не просто выключить флаг); dev/staging с отдельными тестовыми кошельками.
-15. **Плагины.** Открытые пункты в `PLUGIN_SPI_HANDOFF` разделы 12a и 12d; ограничение: подтверждён только разделитель `/`.
-16. **Релиз и дистрибуция.** Electron: подписанные пакеты, fuses, ASAR integrity, Linux-апдейтер; App Store §3.1.5 и Google Play декларация: издатель, страны, организационный аккаунт.
-17–18. Административные вопросы о frontend-шаблоне, пинах и процессах перенесены в [приложение](QASPA_TS_WALLET_HANDOFF_ADMIN_APPENDIX_2026-12-21.md).
-19. **Очистка спайков** (с согласия владельца): worktree napi в `.git`, `/tmp/spike-napi-20261220`, `chrome-sandbox` root:root 4755 в папке спайка, `modules/qwallet` и правки `app/index.tsx` в `spike-shell`, build-артефакты на Transcend (~95% занято).
+### 10.6 Git state
+Branch `docs/ts-wallet-platform-research`, commits on the topic: `0239cf2c4`, `733da7b33`, `5a3630420`, `c78c6d871`, `7616b0535`, `06b62d3d6`, `4adcab88a`, `883575baa`, `1f8350067`, `ecf0d8da2` (and the commit of this handoff). The napi spike worktree records are in `.git/worktrees` of the main repository.
 
 ---
 
-## 12. Непроверенное и известные слепые зоны
+## 11. Open questions and decisions needed from the owner
 
-- Дизайн 1R-v4 написан по исходникам, его код не запускался. В отдельной исторической копии генератор с `signer=None` собирал неподписанную оценку (§8), но это не квалификация 1R-v4. Не проверено: независимость storage mass от содержимого script; детерминизм генератора для пути старого бинарника; e2e-скрипты, рассчитывающие на авто-подготовку в `resume`; поведение старого CLI на файле v4; размер и производительность снимка 1R-v4 и полная нативная калибровка 2048×2048; потоки AppKit и GTK внутри addon'а (альтернативный диалог из Rust); набор нативных модулей Android; ACL в Keychain и Windows Hello; права на TPM в дистрибутивах; ссылка критика на `main.ts:95-98` относится к файлу спайка (его нет в репозитории Qaspa), замечание про `vault:get` верно для спайка.
-- Rust-платёжные спайки не покрывают подпись на macOS и Windows, физические устройства, действия человека в системном диалоге, `pq_watch` на мобильных, выгрузку приложения системой, обнуление секретов, нормальный пайплайн сборки/подписи iOS (только симулятор), x86_64 Android в запуске. Реальный диалог под Xvfb, два сценария reorg (включая один конфликт) и Linux SIGKILL между rename и fsync проверены ограниченно (§8); это не квалификация этих сценариев в целом. Отдельная UI/CSP-проверка Electron на macOS не является платёжным спайком.
-- Рантайм-поведение tokio при жизненных циклах мобильных ОС: только рассуждения.
-- ML-DSA-87 в реальном платёжном контексте: комиссии, лимит входов, массы. `ml-dsa` 0.1.2 без независимого аудита.
-- Чистая сборка Expo с физически подменённым TS 7 прошла в спайке; поведение при обновлении до SDK 59 не проверено. Нативные сборки (Xcode/Gradle) с TS 7 подтверждены, debug APK не запускался.
-- Oxlint прогонялся на специально подготовленном файле нарушений и на настоящем коде малого `spike-ts7`: рекомендованная конфигурация дала 13 замечаний. Это не проверка реального приложения кошелька и не доказательство одинаковой семантики всех правил относительно typescript-eslint.
-- Критик не проверял: сборку Expo с TS 7 (позже проверено спайком), `expo-doctor` (проверено), полный wallet-core на телефонах (проверена только компиляция и запуск фасада), долговечность вне Linux, финальные комиссии ML-DSA-87.
-- Критик и ревьюеры работали без повторных запусков; их ссылки на строки сверены агентами по `master` `2e192a382`/PR #90 `d2c068209`, но номера строк могут уйти при изменениях master. Перед использованием перепроверять.
+Format: question, my option, weight.
 
----
-
-## 13. Основные риски (чем может сломаться проект)
-
-1. Платформенный гейт и RNG (D05): без решения подпись возможна только на Linux x86_64; публичное watch-only представление для остальных платформ ещё не реализовано автоматически.
-2. Надёжность записи файла кошелька вне POSIX (Windows/macOS) — второй блокер, пока не исследован.
-3. Необратимая миграция формата v4: откат невозможен; нужен проверяемый checkpoint; конфликт номера «v4» с root-планом.
-4. Слабая граница доверия на desktop при D1: main-процесс и addon в одном контексте с Node; не годится для денег (решение владельца: только Devnet/Testnet).
-5. Утечка/поддельный запрос пароля через JS (особенно мобильные модули работы с файлами); пока гипотеза «сильной изоляции».
-6. Исчерпание change-ключей и журнала (сжигание ключей при отмене по контракту восстановления).
-7. Историческое зависание `stop()` исправлено в master `94cbcf482`; жизненный цикл и задачи при остановке/reopen через будущий клиент на всех платформах ещё не квалифицированы.
-8. TS 7.1.2 вне матрицы Expo: каждое обновление Expo требует проверки; потеря правил react-native-lint в Oxlint.
-9. Электрон: sandbox на Linux (AppArmor/chrome-sandbox), автообновление Linux, подпись и fuses.
-10. Административные и ресурсные сведения исторической сессии — в [приложении](QASPA_TS_WALLET_HANDOFF_ADMIN_APPENDIX_2026-12-21.md); фактическое место перед тяжёлой сборкой проверять заново.
+1. **Signing platform matrix and RNG profile (D05).** S1/S2/S3/S4, the critic is for S1+S4 (Linux x86_64 first, mobile integration in parallel, each platform qualified separately). A blocker for macOS, Windows, iOS, Android, web. An owner/security decision, not an agent's.
+2. **Merge order of 1R-v4 and the root/mnemonic plan, format version numbers.** My option: approve the rule "number at merge", then the order. Alternative: combine the migrations if both are ready at the same time (the owner allows but does not require it).
+3. **A second password wrapping of the device key.** Plus: the file does not depend on the keystore (recovery on loss of the device). Minus: weaker protection against the "file + password" scenario.
+4. **What to check first on Linux for D2: TPM2 (with PIN) or FIDO2.** My option: TPM2 with PIN (requires no hardware from the user), FIDO2 as a hardening.
+5. **Final compaction thresholds (75%, 7 days) after measurements** and **the approach to long-term profile capacity** (on master the limits are 2048 keys and 2048 operations; at a constant consumption of 3 keys/day the theoretical limit of 2048 is about 682 days without counting other consumption). The sources have a historical measurement for 1024 keys and 2048 operations and a projection for the full limit, but a full native calibration of 2048×2048 is still needed.
+6. **Whether to file a Qaspa issue** about the divergence between the code and `WALLET_RECOVERY.md:120` (cancelling `Preparing` returns the key to `Fresh`, on master `payment_keys.rs:1874-1884`) and the comment about "the address never left the wallet". The agent published nothing. Recommendation: file it (an existing defect).
+7. **`Wallet::stop()` — fixed in master** by commit `94cbcf482`; a regression test was added. A separate task to port the old experimental patch is no longer needed; a new run on the integrated client has not yet been done.
+8. **Whether D2 and the OS keystore are needed before significant amounts on desktop.** The owner already accepted D2 for money releases; what is open is exactly when (what threshold and which release counts as "money").
+9. **Formalising the Rust facade** (splitting `pq_prepare_from`, export layer, confirmation state model) as a plan in `docs/product` WITHOUT a new D-item. The owner has not answered yet.
+10. **A thin TS client over the Rust facade (my recommendation) versus partial logic in TS.** No formal decision.
+11. **Mobile bridge.** Expo Modules + classic UniFFI is recommended; no owner decision is recorded.
+12. **Recovery mode.** The two modes (the current one with independent keys and the future mnemonic/root) must be defined in advance; user messages about the mnemonic not restoring old keys, the journal and signed transactions.
+13. **Web.** A separate public view for watch-only; a draft in web is acceptable, the final `PaymentPlan` is built by the trusted wallet. Signing in the browser for the first version: NO-GO (critic).
+14. **LMU in the production build.** Option D accepted; the critic's refinement: exclude the loader of remote executable code from the privileged build (not just turn off a flag); dev/staging with separate test wallets.
+15. **Plugins.** Open items in `PLUGIN_SPI_HANDOFF` sections 12a and 12d; constraint: only the `/` separator is confirmed.
+16. **Release and distribution.** Electron: signed packages, fuses, ASAR integrity, Linux updater; App Store §3.1.5 and Google Play declaration: publisher, countries, organisation account.
+17–18. Administrative questions about the frontend template, pins and processes are moved to the [appendix](QASPA_TS_WALLET_HANDOFF_ADMIN_APPENDIX_2026-12-21.md).
+19. **Cleanup of spikes** (with the owner's consent): the napi worktree in `.git`, `/tmp/spike-napi-20261220`, `chrome-sandbox` root:root 4755 in the spike folder, `modules/qwallet` and the `app/index.tsx` edits in `spike-shell`, build artifacts on Transcend (~95% occupied).
 
 ---
 
-## 14. Рекомендуемые следующие шаги (мои предложения, не решения)
+## 12. Unverified and known blind spots
 
-1. Получить решения по пунктам 1, 2, 6, 9, 10 раздела 11; без них реализация подтверждения и формата v4 преждевременна.
-2. Учитывать подтверждённый статус CI backend-шаблона и отдельно непроверенный `Push on main` из [приложения](QASPA_TS_WALLET_HANDOFF_ADMIN_APPENDIX_2026-12-21.md).
-3. Спайк «настоящий Rust Wallet» продолжить: проверить привязку подтверждения в Electron main к конкретному Rust-плану и повторную проверку после изменения состояния (текущая сводка — неподтверждённая оценка); отдельно, при необходимости, исследовать альтернативный AppKit/GTK диалог из addon и его потоки; дополнительные ошибки fsync и power-loss после ограниченного Linux SIGKILL-прогона §8; дополнительные reorg, диагностика конфликта и восстановление после ограниченных прогонов §8; `pq_watch` с колбэками на мобильных; запуск на физических устройствах после решения D05.
-4. Подготовить Qaspa issues (не публиковать без разрешения): расхождение `WALLET_RECOVERY.md:120`; тип ошибки гейта (`Error::Custom(String)`); резолв resume для mempool-транзакции; очистка `.tmp` при открытии; тип ошибки «не подключён» для `balance`.
-5. Определить минимальный Rust-фасад (prepare/preview/reserve/confirm/sign/submit/resume, `PaymentCapacity`, session id, без секретов в JS) и его DTO как TS-типы; только после решений владельца.
-6. Согласовать формат v4 с root-планом и написать правку Phase 1/WALLET_RECOVERY (предложенные тексты в отчёте дизайна) как PR, по решению владельца.
-7. Следующий спайк для TS-стека: реальный пакетный монорепо (pnpm workspaces) с ядром UI, портами `capabilities()`, `WalletClient`-заглушкой и Oxlint-конфигом; проверка клавиатуры, крупных шрифтов, VoiceOver/TalkBack, локализации.
-8. После закрытия спайков: убрать следы (раздел 10 / вопрос 19) с согласия владельца.
+- The 1R-v4 design was written from the sources, its code was not run. In a separate historical copy the generator with `signer=None` assembled an unsigned estimate (§8), but this is not a qualification of 1R-v4. Not checked: independence of storage mass from the script content; determinism of the generator for the old binary path; e2e scripts relying on auto-preparation in `resume`; behaviour of the old CLI on a v4 file; size and performance of the 1R-v4 snapshot and a full native calibration of 2048×2048; AppKit and GTK threads inside the addon (alternative dialog from Rust); the set of Android native modules; ACL in Keychain and Windows Hello; TPM permissions in distributions; the critic's reference to `main.ts:95-98` relates to a spike file (it is not in the Qaspa repository), the remark about `vault:get` is true for the spike.
+- The Rust payment spikes do not cover signing on macOS and Windows, physical devices, human actions in the system dialog, `pq_watch` on mobile, unloading of the application by the system, zeroisation of secrets, a normal iOS build/signing pipeline (simulator only), x86_64 Android at launch. The real dialog under Xvfb, two reorg scenarios (including one conflict) and Linux SIGKILL between rename and fsync were checked in a limited way (§8); this is not a qualification of these scenarios as a whole. The separate UI/CSP check of Electron on macOS is not a payment spike.
+- Runtime behaviour of tokio across mobile OS lifecycles: only reasoning.
+- ML-DSA-87 in a real payment context: fees, input limit, masses. `ml-dsa` 0.1.2 without an independent audit.
+- A clean Expo build with a physically substituted TS 7 passed in the spike; behaviour on upgrade to SDK 59 was not checked. Native builds (Xcode/Gradle) with TS 7 are confirmed, the debug APK was not launched.
+- Oxlint was run on a specially prepared file of violations and on the real code of the small `spike-ts7`: the recommended configuration gave 13 remarks. This is not a check of a real wallet application and not proof of identical semantics of all rules relative to typescript-eslint.
+- The critic did not check: building Expo with TS 7 (checked later by a spike), `expo-doctor` (checked), the full wallet-core on phones (only compilation and launch of the facade checked), durability outside Linux, final ML-DSA-87 fees.
+- The critic and reviewers worked without re-runs; their line references were checked by agents against `master` `2e192a382`/PR #90 `d2c068209`, but line numbers may drift as master changes. Re-check before use.
+
+---
+
+## 13. Main risks (how the project can break)
+
+1. Platform gate and RNG (D05): without a decision signing is possible only on Linux x86_64; a public watch-only view for the other platforms is not yet implemented automatically.
+2. Reliability of wallet file writes outside POSIX (Windows/macOS) is the second blocker, not yet studied.
+3. Irreversible v4 format migration: rollback is impossible; a verifiable checkpoint is needed; the "v4" number conflicts with the root plan.
+4. A weak trust boundary on desktop with D1: the main process and the addon in one context with Node; not suitable for money (owner's decision: Devnet/Testnet only).
+5. Leak/faked password request through JS (especially mobile file-handling modules); so far the "strong isolation" hypothesis.
+6. Exhaustion of change keys and the journal (burning keys on cancellation per the recovery contract).
+7. The historical `stop()` hang is fixed in master `94cbcf482`; the lifecycle and tasks on stop/reopen through a future client on all platforms are not yet qualified.
+8. TS 7.1.2 is outside the Expo matrix: every Expo update requires a check; loss of react-native-lint rules in Oxlint.
+9. Electron: sandbox on Linux (AppArmor/chrome-sandbox), Linux auto-update, signing and fuses.
+10. Administrative and resource information of the historical session is in the [appendix](QASPA_TS_WALLET_HANDOFF_ADMIN_APPENDIX_2026-12-21.md); re-check the actual space before a heavy build.
+
+---
+
+## 14. Recommended next steps (my proposals, not decisions)
+
+1. Get decisions on items 1, 2, 6, 9, 10 of section 11; without them implementing the confirmation and the v4 format is premature.
+2. Take into account the confirmed CI status of the backend template and, separately, the unverified `Push on main` from the [appendix](QASPA_TS_WALLET_HANDOFF_ADMIN_APPENDIX_2026-12-21.md).
+3. Continue the "real Rust Wallet" spike: check the binding of confirmation in Electron main to a specific Rust plan and re-verification after a state change (the current summary is an unconfirmed estimate); separately, if necessary, research the alternative AppKit/GTK dialog from the addon and its threads; additional fsync and power-loss errors after the limited Linux SIGKILL run of §8; additional reorg, conflict diagnostics and recovery after the limited runs of §8; `pq_watch` with callbacks on mobile; running on physical devices after the D05 decision.
+4. Prepare Qaspa issues (do not publish without permission): the `WALLET_RECOVERY.md:120` divergence; the gate error type (`Error::Custom(String)`); resolving resume for a mempool transaction; cleaning `.tmp` on open; a "not connected" error type for `balance`.
+5. Define a minimal Rust facade (prepare/preview/reserve/confirm/sign/submit/resume, `PaymentCapacity`, session id, no secrets in JS) and its DTOs as TS types; only after the owner's decisions.
+6. Reconcile the v4 format with the root plan and write a Phase 1/WALLET_RECOVERY edit (proposed texts in the design report) as a PR, by the owner's decision.
+7. The next spike for the TS stack: a real package monorepo (pnpm workspaces) with a UI core, `capabilities()` ports, a `WalletClient` stub and an Oxlint config; checking keyboard, large fonts, VoiceOver/TalkBack, localisation.
+8. After the spikes are closed: remove the traces (section 10 / question 19) with the owner's consent.

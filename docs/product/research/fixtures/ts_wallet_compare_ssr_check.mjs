@@ -14,12 +14,12 @@ try {
     page.setDefaultTimeout(5000);
     try {
       const response = await page.goto(`${base}/compare?value=${value}`, {waitUntil:'domcontentloaded'});
-      const accessibleName = await page.getByRole('combobox',{name:'Основной выбор с длинной русской подписью'}).count() === 1 ? 'PASS' : 'FAIL';
+      const accessibleName = await page.getByRole('combobox',{name:'Primary select with a long label'}).count() === 1 ? 'PASS' : 'FAIL';
       const serverTrigger = page.getByRole('combobox').first();
       const label = await serverTrigger.innerText();
       const disabled = await serverTrigger.isDisabled();
       assert.equal(response.status(),200);
-      assert.match(label, value === 'item-1' ? /Вариант 1/ : /Вариант 2/);
+      assert.match(label, value === 'item-1' ? /Option 1/ : /Option 2/);
       console.log(JSON.stringify({phase:'before-js',value,label,disabled,accessibleName,status:response.status()}));
       if (accessibleName !== 'PASS') failed=true;
     } catch(e) { failed=true; console.log(JSON.stringify({phase:'before-js',value,error:e.message})); }
@@ -43,18 +43,18 @@ try {
     const axe = {};
     try {
       await page.goto(`${base}/compare?value=item-2`,{waitUntil:'networkidle',timeout:30000});
-      const named = page.getByRole('combobox',{name:'Основной выбор с длинной русской подписью'});
+      const named = page.getByRole('combobox',{name:'Primary select with a long label'});
       accessibleName = await named.count() === 1 ? 'PASS' : 'FAIL: first select has no accessible name matching its visible label';
       const trigger = page.getByRole('combobox').first();
-      assert.match(await trigger.innerText(),/Вариант 2/);
+      assert.match(await trigger.innerText(),/Option 2/);
       assert.equal(await trigger.isDisabled(),false,'control must be interactive after hydration');
       assert.match(await page.getByTestId('change-count').innerText(),/0/);
       if (!strict) axe.initial = (await new AxeBuilder({page}).analyze()).violations.map(v => ({id:v.id,impact:v.impact}));
       await trigger.click({timeout:5000});
-      await page.getByRole('option',{name:'Вариант 3',exact:true}).waitFor({timeout:5000});
+      await page.getByRole('option',{name:'Option 3',exact:true}).waitFor({timeout:5000});
       if (!strict) axe.openSelect = (await new AxeBuilder({page}).analyze()).violations.map(v => ({id:v.id,impact:v.impact}));
-      await page.getByRole('option',{name:'Вариант 3',exact:true}).click({timeout:5000});
-      assert.match(await trigger.innerText(),/Вариант 3/);
+      await page.getByRole('option',{name:'Option 3',exact:true}).click({timeout:5000});
+      assert.match(await trigger.innerText(),/Option 3/);
       assert.match(await page.getByTestId('change-count').innerText(),/1/);
     } catch(e) { interaction = `FAIL: ${e.message.split('\n')[0]}`; }
     violations.push(...await page.evaluate(() => window.__csp ?? []));

@@ -3,7 +3,7 @@
 -- =============================================================================
 
 -- name: GetTransactionByID :one
--- Получение транзакции по ID
+-- Get a transaction by ID
 SELECT
     transaction_id,
     hash,
@@ -18,7 +18,7 @@ FROM transactions
 WHERE transaction_id = $1;
 
 -- name: GetTransactionsByIDs :many
--- Batch получение транзакций по ID
+-- Batch get of transactions by ID
 SELECT
     transaction_id,
     hash,
@@ -33,21 +33,21 @@ FROM transactions
 WHERE transaction_id = ANY(@tx_ids::text[]);
 
 -- name: GetTransactionBlockHashes :many
--- Получение block hashes для транзакции
+-- Get the block hashes of a transaction
 SELECT block_hash
 FROM transaction_blocks
 WHERE transaction_id = $1
 ORDER BY block_hash;
 
 -- name: GetTransactionsBlockHashes :many
--- Batch получение block hashes для нескольких транзакций
+-- Batch get of block hashes for several transactions
 SELECT transaction_id, block_hash
 FROM transaction_blocks
 WHERE transaction_id = ANY(@tx_ids::text[])
 ORDER BY transaction_id, block_hash;
 
 -- name: GetTransactionInputs :many
--- Получение inputs для транзакции
+-- Get the inputs of a transaction
 SELECT
     input_index,
     previous_outpoint_hash,
@@ -59,7 +59,7 @@ WHERE transaction_id = $1
 ORDER BY input_index;
 
 -- name: GetTransactionsInputs :many
--- Batch получение inputs для нескольких транзакций
+-- Batch get of inputs for several transactions
 SELECT
     transaction_id,
     input_index,
@@ -72,7 +72,7 @@ WHERE transaction_id = ANY(@tx_ids::text[])
 ORDER BY transaction_id, input_index;
 
 -- name: GetTransactionOutputs :many
--- Получение outputs для транзакции с stealth data
+-- Get the outputs of a transaction with stealth data
 SELECT
     o.output_index,
     o.amount,
@@ -93,7 +93,7 @@ WHERE o.transaction_id = $1
 ORDER BY o.output_index;
 
 -- name: GetTransactionsOutputs :many
--- Batch получение outputs для нескольких транзакций с stealth data
+-- Batch get of outputs for several transactions with stealth data
 SELECT
     o.transaction_id,
     o.output_index,
@@ -115,17 +115,17 @@ WHERE o.transaction_id = ANY(@tx_ids::text[])
 ORDER BY o.transaction_id, o.output_index;
 
 -- name: ResolvePreviousOutpoint :one
--- Получение amount и address для previous outpoint
+-- Get the amount and address of a previous outpoint
 SELECT amount, script_public_key_address, script_public_key, script_version, script_type
 FROM tx_outputs
 WHERE transaction_id = $1 AND output_index = $2;
 
 -- name: GetAcceptedTransactionCount :one
--- Общее количество принятых транзакций
+-- Total number of accepted transactions
 SELECT COUNT(*)::bigint FROM transactions WHERE is_accepted = true;
 
 -- name: GetTransactionCounts :one
--- Количество regular и coinbase транзакций
+-- Number of regular and coinbase transactions
 SELECT
     COUNT(*) FILTER (WHERE EXISTS (
         SELECT 1 FROM tx_inputs WHERE tx_inputs.transaction_id = transactions.transaction_id
@@ -137,7 +137,7 @@ FROM transactions
 WHERE is_accepted = true;
 
 -- name: GetTransactionCountsByDate :one
--- Количество транзакций за конкретную дату
+-- Number of transactions on a given date
 SELECT
     COUNT(*) FILTER (WHERE EXISTS (
         SELECT 1 FROM tx_inputs WHERE tx_inputs.transaction_id = transactions.transaction_id
@@ -150,7 +150,7 @@ WHERE is_accepted = true
   AND DATE(TO_TIMESTAMP(block_time / 1000)) = @date::date;
 
 -- name: GetTransactionCountsByDays :many
--- Количество транзакций по дням за последние N дней
+-- Number of transactions by day for the last N days
 SELECT
     DATE(TO_TIMESTAMP(block_time / 1000)) AS date,
     COUNT(*) FILTER (WHERE EXISTS (

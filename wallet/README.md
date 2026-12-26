@@ -53,18 +53,18 @@ Please use `help` to get a complete list of commands.
 
 ## Fee Randomization
 
-Wallet SDK и RPC теперь поддерживают опциональную рандомизацию финального priority fee.  
-Можно задать диапазон надбавки в сомпи двумя полями:
+The Wallet SDK and RPC now support optional randomisation of the final priority fee.  
+The surcharge range in sompi is set with two fields:
 
 - `feeRandomizationMinSompi`
 - `feeRandomizationMaxSompi`
 
-Поля доступны в:
+The fields are available in:
 
 - `IAccountsSendRequest`, `IAccountsEstimateRequest`, `IAccountsTransferRequest`
-- `IGeneratorSettingsObject` (низкоуровневый конструктор `Generator`)
+- `IGeneratorSettingsObject` (the low-level `Generator` constructor)
 
-Диапазон применим только к финальной транзакции (relay-транзакции не меняются).  
-Если диапазон задан, кошелёк выбирает случайное значение `min..=max` и добавляет его к priority fee.  
-Сводка генератора (`GeneratorSummary`) содержит поле `randomFeeOffset`, чтобы можно было
-зафиксировать фактическую надбавку.
+The range applies only to the final transaction (relay transactions do not change).  
+If a range is set, the wallet picks a random value in `min..=max` and adds it to the priority fee.  
+The generator summary (`GeneratorSummary`) has the field `randomFeeOffset`, so that
+the actual surcharge can be recorded.

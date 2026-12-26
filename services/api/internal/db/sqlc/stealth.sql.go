@@ -21,7 +21,7 @@ WHERE hash = $1
 // =============================================================================
 // STEALTH QUERIES
 // =============================================================================
-// Получение DAA score блока по хэшу
+// Get the DAA score of a block by hash
 func (q *Queries) GetBlockDAAScore(ctx context.Context, hash string) (int64, error) {
 	row := q.db.QueryRow(ctx, getBlockDAAScore, hash)
 	var daa_score int64
@@ -59,7 +59,7 @@ type GetBlockViewTagsRow struct {
 	IsSpent           bool        `json:"is_spent"`
 }
 
-// Получение view tags для блока
+// Get the view tags of a block
 func (q *Queries) GetBlockViewTags(ctx context.Context, blockHash string) ([]*GetBlockViewTagsRow, error) {
 	rows, err := q.db.Query(ctx, getBlockViewTags, blockHash)
 	if err != nil {
@@ -193,7 +193,7 @@ type GetStealthStatsRow struct {
 	UnspentAmount int64 `json:"unspent_amount"`
 }
 
-// Агрегированная статистика stealth outputs
+// Aggregated statistics of stealth outputs
 func (q *Queries) GetStealthStats(ctx context.Context) (*GetStealthStatsRow, error) {
 	row := q.db.QueryRow(ctx, getStealthStats)
 	var i GetStealthStatsRow
@@ -245,7 +245,7 @@ type ListStealthOutputsAllRow struct {
 // =============================================================================
 // LIST OUTPUTS - Static queries for different filter combinations
 // =============================================================================
-// Список всех stealth outputs (без фильтров)
+// List of all stealth outputs (no filters)
 func (q *Queries) ListStealthOutputsAll(ctx context.Context, limit int32) ([]*ListStealthOutputsAllRow, error) {
 	rows, err := q.db.Query(ctx, listStealthOutputsAll, limit)
 	if err != nil {
@@ -322,7 +322,7 @@ type ListStealthOutputsAllWithCursorRow struct {
 	IsSpent           bool        `json:"is_spent"`
 }
 
-// Список всех stealth outputs с курсором
+// List of all stealth outputs with a cursor
 func (q *Queries) ListStealthOutputsAllWithCursor(ctx context.Context, arg ListStealthOutputsAllWithCursorParams) ([]*ListStealthOutputsAllWithCursorRow, error) {
 	rows, err := q.db.Query(ctx, listStealthOutputsAllWithCursor, arg.BlockDaaScore, arg.TransactionID, arg.OutputIndex, arg.Limit)
 	if err != nil {
@@ -396,7 +396,7 @@ type ListStealthOutputsByAnchorRow struct {
 	IsSpent           bool        `json:"is_spent"`
 }
 
-// Список stealth outputs по anchor hint
+// List of stealth outputs by anchor hint
 func (q *Queries) ListStealthOutputsByAnchor(ctx context.Context, arg ListStealthOutputsByAnchorParams) ([]*ListStealthOutputsByAnchorRow, error) {
 	rows, err := q.db.Query(ctx, listStealthOutputsByAnchor, arg.AnchorHint, arg.Limit)
 	if err != nil {
@@ -474,7 +474,7 @@ type ListStealthOutputsByAnchorWithCursorRow struct {
 	IsSpent           bool        `json:"is_spent"`
 }
 
-// Список stealth outputs по anchor hint с курсором
+// List of stealth outputs by anchor hint with a cursor
 func (q *Queries) ListStealthOutputsByAnchorWithCursor(ctx context.Context, arg ListStealthOutputsByAnchorWithCursorParams) ([]*ListStealthOutputsByAnchorWithCursorRow, error) {
 	rows, err := q.db.Query(ctx, listStealthOutputsByAnchorWithCursor,
 		arg.AnchorHint,
@@ -549,7 +549,7 @@ type ListStealthOutputsUnspentRow struct {
 	IsSpent           bool        `json:"is_spent"`
 }
 
-// Список непотраченных stealth outputs
+// List of unspent stealth outputs
 func (q *Queries) ListStealthOutputsUnspent(ctx context.Context, limit int32) ([]*ListStealthOutputsUnspentRow, error) {
 	rows, err := q.db.Query(ctx, listStealthOutputsUnspent, limit)
 	if err != nil {
@@ -623,7 +623,7 @@ type ListStealthOutputsUnspentByAnchorRow struct {
 	IsSpent           bool        `json:"is_spent"`
 }
 
-// Список непотраченных stealth outputs по anchor hint
+// List of unspent stealth outputs by anchor hint
 func (q *Queries) ListStealthOutputsUnspentByAnchor(ctx context.Context, arg ListStealthOutputsUnspentByAnchorParams) ([]*ListStealthOutputsUnspentByAnchorRow, error) {
 	rows, err := q.db.Query(ctx, listStealthOutputsUnspentByAnchor, arg.AnchorHint, arg.Limit)
 	if err != nil {
@@ -702,7 +702,7 @@ type ListStealthOutputsUnspentByAnchorWithCursorRow struct {
 	IsSpent           bool        `json:"is_spent"`
 }
 
-// Список непотраченных stealth outputs по anchor hint с курсором
+// List of unspent stealth outputs by anchor hint with a cursor
 func (q *Queries) ListStealthOutputsUnspentByAnchorWithCursor(ctx context.Context, arg ListStealthOutputsUnspentByAnchorWithCursorParams) ([]*ListStealthOutputsUnspentByAnchorWithCursorRow, error) {
 	rows, err := q.db.Query(ctx, listStealthOutputsUnspentByAnchorWithCursor,
 		arg.AnchorHint,
@@ -785,7 +785,7 @@ type ListStealthOutputsUnspentWithCursorRow struct {
 	IsSpent           bool        `json:"is_spent"`
 }
 
-// Список непотраченных stealth outputs с курсором
+// List of unspent stealth outputs with a cursor
 func (q *Queries) ListStealthOutputsUnspentWithCursor(ctx context.Context, arg ListStealthOutputsUnspentWithCursorParams) ([]*ListStealthOutputsUnspentWithCursorRow, error) {
 	rows, err := q.db.Query(ctx, listStealthOutputsUnspentWithCursor, arg.BlockDaaScore, arg.TransactionID, arg.OutputIndex, arg.Limit)
 	if err != nil {
@@ -860,7 +860,7 @@ type ScanByViewTagRow struct {
 	IsSpent           bool        `json:"is_spent"`
 }
 
-// Сканирование stealth outputs по view tag
+// Scan stealth outputs by view tag
 func (q *Queries) ScanByViewTag(ctx context.Context, arg ScanByViewTagParams) ([]*ScanByViewTagRow, error) {
 	rows, err := q.db.Query(ctx, scanByViewTag, arg.ViewTag, arg.BlockDaaScore, arg.Limit)
 	if err != nil {

@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
 
-# Загружаем cargo в PATH (git hooks не наследуют shell profile)
+# Load cargo into PATH (git hooks do not inherit the shell profile)
 if [ -f "$HOME/.cargo/env" ]; then
     source "$HOME/.cargo/env"
 fi

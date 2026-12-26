@@ -1,17 +1,17 @@
-# Этап 6: Frontend Integration (qaspa-explorer-ng)
+# Stage 6: Frontend integration (qaspa-explorer-ng)
 
-## Цель
+## Goal
 
-Адаптировать форк `kaspa-explorer-ng` для работы с Qaspa API:
-- Вынести API URL в конфигурацию
-- Поддержать stealth outputs и nullable addresses
-- Добавить UI для Qaspa-специфичных фич
+Adapt the `kaspa-explorer-ng` fork to the Qaspa API:
+- Move the API URL into configuration
+- Support stealth outputs and nullable addresses
+- Add UI for Qaspa-specific features
 
 ---
 
-## Ключевые изменения
+## Key changes
 
-### 1. Конфигурация API endpoints
+### 1. API endpoint configuration
 
 #### .env (Vite/React Router)
 
@@ -22,7 +22,7 @@ VITE_SOCKET_URL=http://localhost:8081
 
 # Network
 VITE_NETWORK_ID=qaspa-mainnet
-# Display policy: можно ставить `qaspa` (для mainnet) — backend всё равно принимает и `kaspa`, и `qaspa`.
+# Display policy: `qaspa` can be set (for mainnet); the backend accepts both `kaspa` and `qaspa` anyway.
 VITE_ADDRESS_PREFIX=qaspa
 
 # Features
@@ -30,19 +30,19 @@ VITE_ENABLE_STEALTH=true
 VITE_ENABLE_MLDSA=true
 ```
 
-#### app/config.ts (новый файл)
+#### app/config.ts (new file)
 
 ```typescript
 export const config = {
   api: {
-    // Важно: Vite переменные доступны как import.meta.env.VITE_*
+    // Important: Vite variables are available as import.meta.env.VITE_*
     baseUrl: import.meta.env.VITE_API_BASE || 'https://api.qaspa.org',
-    // socket.io URL обычно задаём как http(s) — транспорт сам апгрейдится до ws
+    // The socket.io URL is usually http(s); the transport upgrades to ws by itself
     socketUrl: import.meta.env.VITE_SOCKET_URL || 'https://api.qaspa.org',
   },
   network: {
     id: import.meta.env.VITE_NETWORK_ID || 'qaspa-mainnet',
-    // Prefixes берём из `crypto/addresses` (в монорепо): kaspa/kaspatest/kaspasim/kaspadev + stealth qs/qstest
+    // Prefixes come from `crypto/addresses` (in the monorepo): kaspa/kaspatest/kaspasim/kaspadev + stealth qs/qstest
     addressPrefix: import.meta.env.VITE_ADDRESS_PREFIX || 'kaspa',
     stealthPrefix: ['kaspa', 'qaspa'].includes(import.meta.env.VITE_ADDRESS_PREFIX || 'kaspa') ? 'qs' : 'qstest',
   },
@@ -53,18 +53,18 @@ export const config = {
 };
 ```
 
-### 2. API Client обновление
+### 2. API client update
 
-#### Centralize base URL (upstream сейчас хардкодит `https://api.kaspa.org`)
+#### Centralize base URL (upstream currently hardcodes `https://api.kaspa.org`)
 
-Upstream в `app/hooks/*` делает `axios.get("https://api.kaspa.org/...")`, а в `app/api/socket.ts` — `SOCKET_URL = "wss://api.kaspa.org"`.
-Для Qaspa форка: выносим в `app/config.ts` и используем везде единый `apiBase`.
+Upstream calls `axios.get("https://api.kaspa.org/...")` in `app/hooks/*`, and `SOCKET_URL = "wss://api.kaspa.org"` in `app/api/socket.ts`.
+For the Qaspa fork: move this into `app/config.ts` and use one `apiBase` everywhere.
 
-Рекомендуемый минимум:
-- заменить константы на `config.api.baseUrl` / `config.api.socketUrl`
-- создать один axios instance `app/api/http.ts` и использовать его в хуках
+Recommended minimum:
+- replace the constants with `config.api.baseUrl` / `config.api.socketUrl`
+- create one axios instance `app/api/http.ts` and use it in the hooks
 
-Точки хардкода (их нужно заменить на общий client/instance):
+Hardcoded places (replace them with the shared client/instance):
 - `app/api/socket.ts`
 - `app/api/kaspa-api-client.ts` (market-data)
 - `app/hooks/useAddressBalance.ts`
@@ -85,7 +85,7 @@ Upstream в `app/hooks/*` делает `axios.get("https://api.kaspa.org/...")`,
 - `app/hooks/useHalving.ts`
 - `app/hooks/useCoinSupply.ts`
 
-#### app/api/socket.ts (замена hardcoded SOCKET_URL)
+#### app/api/socket.ts (replace the hardcoded SOCKET_URL)
 
 ```ts
 import { io } from "socket.io-client";
@@ -97,15 +97,15 @@ export const socket = io(config.api.socketUrl, {
 });
 ```
 
-#### app/hooks/* (пример замены на общий axios instance)
+#### app/hooks/* (example: switch to the shared axios instance)
 
-Было:
+Before:
 
 ```ts
 await axios.get(`https://api.kaspa.org/addresses/${address}/balance`);
 ```
 
-Стало:
+After:
 
 ```ts
 await api.get(`/addresses/${address}/balance`);
@@ -190,7 +190,7 @@ export const searchTransactions = async (txids: string[]) => {
 // === ADDRESSES ===
 
 export const getAddressBalance = async (address: string) => {
-  // Проверяем что это не stealth адрес
+  // Check that this is not a stealth address
   if (address.startsWith(config.network.stealthPrefix + ':')) {
     throw new Error('Cannot get balance for stealth address');
   }
@@ -289,9 +289,9 @@ export const getNetworkInfo = async () => {
 };
 ```
 
-### 3. Компоненты для Stealth
+### 3. Stealth components
 
-#### app/components/StealthOutput.tsx (новый)
+#### app/components/StealthOutput.tsx (new)
 
 ```tsx
 import React from 'react';
@@ -448,33 +448,33 @@ export const StealthOutputCard: React.FC<Props> = ({ output, showBlockInfo = fal
 }
 ```
 
-### 2.1 Валидация адресов (критичная правка под Qaspa prefixes)
+### 2.1 Address validation (critical change for Qaspa prefixes)
 
-Сейчас в `app/utils/kaspa.ts` валидируется только `kaspa:` и `kaspatest:` и под очень узкую длину.
-Для Qaspa нужно:
-- принимать stealth prefixes `qs:` и `qstest:`
-- **не фиксировать длину на 61-63**, так как stealth адреса заметно длиннее
+`app/utils/kaspa.ts` currently validates only `kaspa:` and `kaspatest:`, with a very narrow length range.
+Qaspa needs to:
+- accept the stealth prefixes `qs:` and `qstest:`
+- **not fix the length to 61-63**, because stealth addresses are much longer
 
-Минимальный вариант (быстрая защита от мусора, без полного bech32 decode):
+Minimal version (quick protection from garbage, without a full bech32 decode):
 
 ```ts
 export const isValidQaspaAddressSyntax = (address: string) =>
   /^(kaspa|kaspatest|kaspasim|kaspadev|qs|qstest):[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{20,200}$/.test(address);
 ```
 
-И заменить в `app/routes/addressdetails.tsx`:
+And replace in `app/routes/addressdetails.tsx`:
 - `isValidKaspaAddressSyntax` → `isValidQaspaAddressSyntax`
 
-### 4. Обновление страницы транзакции
+### 4. Transaction page update
 
-#### app/routes/transactiondetails.tsx (изменения)
+#### app/routes/transactiondetails.tsx (changes)
 
 ```tsx
 import { Link } from "react-router";
 
 import { StealthOutputCard } from "../components/StealthOutput";
 
-// В компоненте отображения outputs:
+// In the component that shows outputs:
 
 const TransactionOutputs: React.FC<{ outputs: TransactionOutput[] }> = ({ outputs }) => {
   return (
@@ -482,7 +482,7 @@ const TransactionOutputs: React.FC<{ outputs: TransactionOutput[] }> = ({ output
       {outputs.map((output, index) => (
         <div key={index} className="output-item">
           {output.stealth_data ? (
-            // Stealth output - специальное отображение
+            // Stealth output - special display
             <StealthOutputCard
               output={{
                 transaction_id: output.transaction_id,
@@ -491,7 +491,7 @@ const TransactionOutputs: React.FC<{ outputs: TransactionOutput[] }> = ({ output
                 ephemeral_pubkey: output.stealth_data.ephemeral_pubkey,
                 destination_pubkey: output.stealth_data.destination_pubkey,
                 amount: output.amount,
-                block_hash: '', // не доступно в контексте tx
+                block_hash: '', // not available in the tx context
                 block_daa_score: 0,
                 block_time: 0,
                 is_coinbase: false,
@@ -500,7 +500,7 @@ const TransactionOutputs: React.FC<{ outputs: TransactionOutput[] }> = ({ output
               }}
             />
           ) : (
-            // Обычный output
+            // Regular output
             <div className="regular-output">
               <div className="output-address">
                 {output.script_public_key_address ? (
@@ -525,19 +525,19 @@ const TransactionOutputs: React.FC<{ outputs: TransactionOutput[] }> = ({ output
 };
 ```
 
-### 5. Новая страница: Stealth Outputs в блоке (React Router route)
+### 5. New page: stealth outputs of a block (React Router route)
 
-В этом проекте роуты задаются в `app/routes.ts`.
-Добавляем новый маршрут:
+Routes of this project are defined in `app/routes.ts`.
+Add a new route:
 
 ```ts
 // app/routes.ts
 route("blocks/:blockId/stealth", "./routes/blockstealth.tsx"),
 ```
 
-И создаём файл:
+And create the file:
 
-#### app/routes/blockstealth.tsx (новый)
+#### app/routes/blockstealth.tsx (new)
 
 ```tsx
 import { useQuery } from "@tanstack/react-query";
@@ -582,9 +582,9 @@ export default function BlockStealthRoute() {
 }
 ```
 
-### 6. Обновление страницы адреса
+### 6. Address page update
 
-#### app/routes/addressdetails.tsx (изменения)
+#### app/routes/addressdetails.tsx (changes)
 
 ```tsx
 import { useParams } from "react-router";
@@ -594,7 +594,7 @@ import { config } from "../config";
 export default function AddressDetailsRoute() {
   const { address } = useParams();
   
-  // Проверяем тип адреса
+  // Check the address type
   const isStealthAddress = address.startsWith(config.network.stealthPrefix + ':');
   
   if (isStealthAddress) {
@@ -604,7 +604,7 @@ export default function AddressDetailsRoute() {
   return <RegularAddressInfo address={address} />;
 }
 
-// Для stealth адресов показываем информационную страницу
+// For stealth addresses show an information page
 const StealthAddressInfo: React.FC<{ address: string }> = ({ address }) => {
   return (
     <div className="stealth-address-page">
@@ -644,15 +644,15 @@ const StealthAddressInfo: React.FC<{ address: string }> = ({ address }) => {
   );
 };
 
-// Обычная страница адреса
+// Regular address page
 const RegularAddressInfo: React.FC<{ address: string }> = ({ address }) => {
-  // ... существующая логика
+  // ... existing logic
 };
 ```
 
-### 7. Навигация
+### 7. Navigation
 
-#### app/components/Navbar.tsx (изменения)
+#### app/components/Navbar.tsx (changes)
 
 ```tsx
 import { Link } from "react-router";
@@ -691,9 +691,9 @@ export const Navbar: React.FC = () => {
 };
 ```
 
-### 8. Утилиты для адресов
+### 8. Address utilities
 
-#### app/utils/address.ts (новый)
+#### app/utils/address.ts (new)
 
 ```typescript
 import { config } from '../config';
@@ -714,14 +714,14 @@ export function getAddressType(address: string): AddressType {
     return 'stealth';
   }
   
-  // Regular addresses - определяем по версии
-  // Это упрощённая версия, полный парсинг требует bech32
-  // Принимаем оба family prefixes: kaspa* и qaspa* (alias).
+  // Regular addresses - determined by version
+  // This is a simplified version; full parsing needs bech32
+  // Accept both family prefixes: kaspa* and qaspa* (alias).
   if (
     address.startsWith('kaspa:q') || address.startsWith('kaspatest:q') || address.startsWith('kaspasim:q') || address.startsWith('kaspadev:q') ||
     address.startsWith('qaspa:q') || address.startsWith('qaspatest:q') || address.startsWith('qaspasim:q') || address.startsWith('qaspadev:q')
   ) {
-    // Нужно декодировать и проверить version byte
+    // Needs decoding and a check of the version byte
     return 'pubkey'; // default
   }
   
@@ -751,7 +751,7 @@ export function formatAddress(address: string, short = false): string {
   return `${prefix}:${payload.slice(0, 8)}...${payload.slice(-8)}`;
 }
 
-// Display policy: в UI показываем regular-адреса как qaspa*, но принимаем kaspa* как алиас.
+// Display policy: the UI shows regular addresses as qaspa*, but accepts kaspa* as an alias.
 export function toDisplayAddress(address: string): string {
   if (!address) return '';
   if (address.startsWith('kaspa:')) return 'qaspa:' + address.slice('kaspa:'.length);
@@ -768,11 +768,11 @@ export function getAddressExplorerUrl(address: string): string {
 
 ---
 
-## Стили
+## Styles
 
 ### Stealth theme colors
 
-Добавить в глобальные стили:
+Add to the global styles:
 
 ```css
 :root {
@@ -795,9 +795,9 @@ export function getAddressExplorerUrl(address: string): string {
 
 ---
 
-## Тестирование
+## Testing
 
-### E2E тесты для stealth
+### E2E tests for stealth
 
 ```typescript
 // e2e/stealth.spec.ts
@@ -821,10 +821,10 @@ test.describe('Stealth outputs', () => {
   test('should handle null address in transaction outputs', async ({ page }) => {
     await page.goto('/txs/test-tx-with-stealth-output');
     
-    // Не должно быть ошибок
+    // There must be no errors
     await expect(page.locator('.error')).not.toBeVisible();
     
-    // Stealth output должен отображаться корректно
+    // The stealth output must be shown correctly
     await expect(page.locator('.stealth-output-card')).toBeVisible();
   });
 });
@@ -832,17 +832,17 @@ test.describe('Stealth outputs', () => {
 
 ---
 
-## Checklist готовности этапа
+## Stage completion checklist
 
-- [ ] API URL вынесен в конфигурацию
-- [ ] API client обновлён для Qaspa endpoints
-- [ ] Компонент StealthOutputCard создан
-- [ ] Страница транзакции поддерживает stealth outputs
-- [ ] Страница блока имеет ссылку на stealth outputs
-- [ ] Страница /blocks/:hash/stealth создана
-- [ ] Страница адреса корректно обрабатывает stealth адреса
-- [ ] Навигация обновлена
-- [ ] Стили для stealth элементов добавлены
-- [ ] E2E тесты написаны и проходят
-- [ ] Документация обновлена
+- [ ] API URL moved into configuration
+- [ ] API client updated for Qaspa endpoints
+- [ ] StealthOutputCard component created
+- [ ] The transaction page supports stealth outputs
+- [ ] The block page links to stealth outputs
+- [ ] The /blocks/:hash/stealth page created
+- [ ] The address page handles stealth addresses correctly
+- [ ] Navigation updated
+- [ ] Styles for stealth elements added
+- [ ] E2E tests written and passing
+- [ ] Documentation updated
 

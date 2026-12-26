@@ -23,21 +23,21 @@ try {
       await page.bringToFront();
       assert.equal(await page.evaluate(() => document.hasFocus()), true, 'document has no focus in Xvfb');
       for (let index = 0; index < 20; index++) {
-        const outer = page.getByRole('button', { name: 'Открыть диалог' });
+        const outer = page.getByRole('button', { name: 'Open dialog' });
         await outer.click();
-        const dialog = page.getByRole('dialog', { name: 'Обычный диалог' });
+        const dialog = page.getByRole('dialog', { name: 'Regular dialog' });
         await dialog.waitFor();
         assert.equal(await dialog.evaluate(element => element.contains(document.activeElement)), true, 'initial dialog focus');
         await page.keyboard.press('Tab');
         assert.equal(await dialog.evaluate(element => element.contains(document.activeElement)), true, 'Tab escaped dialog');
         await page.keyboard.press('Shift+Tab');
         assert.equal(await dialog.evaluate(element => element.contains(document.activeElement)), true, 'Shift+Tab escaped dialog');
-        const trigger = dialog.getByRole('combobox', { name: 'Выбор внутри диалога' });
+        const trigger = dialog.getByRole('combobox', { name: 'Select inside dialog' });
         await trigger.click();
-        await page.getByRole('option', { name: 'Вариант 4', exact: true }).waitFor();
+        await page.getByRole('option', { name: 'Option 4', exact: true }).waitFor();
         await page.keyboard.press('Escape');
         assert.equal(await dialog.isVisible(), true, 'first Escape closed dialog');
-        await page.getByRole('option', { name: 'Вариант 4', exact: true }).waitFor({ state: 'hidden' });
+        await page.getByRole('option', { name: 'Option 4', exact: true }).waitFor({ state: 'hidden' });
         assert.equal(await trigger.evaluate(element => element === document.activeElement), true, 'nested select did not restore focus');
         await page.keyboard.press('Escape');
         await dialog.waitFor({ state: 'hidden' });

@@ -3,7 +3,7 @@
 -- =============================================================================
 
 -- name: GetBlockByHash :one
--- Получение полного блока по хэшу
+-- Get a full block by hash
 SELECT
     hash,
     version,
@@ -27,13 +27,13 @@ FROM blocks
 WHERE hash = $1;
 
 -- name: GetDAAScoreByHash :one
--- Получение DAA score блока по хэшу (для ListAfterHash)
+-- Get the DAA score of a block by hash (for ListAfterHash)
 SELECT daa_score
 FROM blocks
 WHERE hash = $1;
 
 -- name: ListRecentBlocks :many
--- Список последних блоков с пагинацией
+-- List of the latest blocks, paginated
 SELECT
     hash,
     version,
@@ -49,7 +49,7 @@ ORDER BY daa_score DESC, hash DESC
 LIMIT $1 OFFSET $2;
 
 -- name: ListBlocksAfterDAAScore :many
--- Список блоков после указанного DAA score (для lowHash пагинации)
+-- List of blocks after a given DAA score (for lowHash pagination)
 SELECT
     hash,
     version,
@@ -69,7 +69,7 @@ ORDER BY daa_score ASC, hash ASC
 LIMIT sqlc.arg(row_limit);
 
 -- name: ListBlocksFromBlueScore :many
--- Список блоков начиная с указанного blue score
+-- List of blocks starting from a given blue score
 SELECT
     hash,
     version,
@@ -86,21 +86,21 @@ ORDER BY blue_score ASC, hash ASC
 LIMIT $2;
 
 -- name: GetBlockParentHashes :many
--- Получение родительских хэшей блока
+-- Get the parent hashes of a block
 SELECT parent_hash
 FROM block_parents
 WHERE block_hash = $1
 ORDER BY parent_level, parent_hash;
 
 -- name: GetBlockTransactionIDs :many
--- Получение ID транзакций блока
+-- Get the transaction IDs of a block
 SELECT transaction_id
 FROM transaction_blocks
 WHERE block_hash = $1
 ORDER BY transaction_id;
 
 -- name: GetBlocksTransactionIDs :many
--- Batch получение ID транзакций для нескольких блоков (избежание N+1)
+-- Batch get of transaction IDs for several blocks (avoids N+1)
 SELECT block_hash, transaction_id
 FROM transaction_blocks
 WHERE block_hash = ANY(@block_hashes::text[])

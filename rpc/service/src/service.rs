@@ -314,7 +314,7 @@ impl RpcCoreService {
         *guard = Some(provider);
     }
 
-    /// External hook (e.g. индексатор) для регистрации anchor_hint по outpoint.
+    /// External hook (e.g. the indexer) to register an anchor_hint by outpoint.
     pub fn register_anchor_hint(&self, txid: RpcTransactionId, index: u32, anchor_hint: [u8; 4]) {
         self.anchor_hint_cache.insert(txid, index, anchor_hint);
     }
@@ -1522,7 +1522,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
 
                 MLDSA_ACTIVATION_GUARD.get_or_init(|| {
                     error!(
-                        "mldsa_master_activation={} некорректен для текущего DAA {}: требуется будущее значение с буфером >= {}. Сетевой флаг master будет отключён.",
+                        "mldsa_master_activation={} is invalid for the current DAA {}: a future value with a buffer >= {} is required. The master network flag will be disabled.",
                         activation_daa, virtual_daa_score, buffer
                     );
                 });
@@ -1725,7 +1725,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             }
             Scope::StealthUtxosChanged(ref _stealth_scope) if !self.config.unsafe_rpc => {
                 // Stealth subscriptions leak view tags/anchors for every stealth UTXO.
-                // В safe-режиме запрещаем их целиком.
+                // In safe mode they are refused completely.
                 warn!("RPC subscription to StealthUtxosChanged called while node in safe RPC mode -- ignoring.");
                 Err(RpcError::UnavailableInSafeMode)
             }

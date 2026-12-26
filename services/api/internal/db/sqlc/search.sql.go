@@ -17,7 +17,7 @@ SELECT EXISTS(SELECT 1 FROM blocks WHERE hash = $1) AS exists
 // =============================================================================
 // SEARCH QUERIES
 // =============================================================================
-// Проверяет существование блока по хешу (быстрый EXISTS запрос)
+// Checks whether a block exists by hash (fast EXISTS query)
 func (q *Queries) ExistsByBlockHash(ctx context.Context, hash string) (bool, error) {
 	row := q.db.QueryRow(ctx, existsByBlockHash, hash)
 	var exists bool
@@ -29,7 +29,7 @@ const existsByTransactionID = `-- name: ExistsByTransactionID :one
 SELECT EXISTS(SELECT 1 FROM transactions WHERE transaction_id = $1) AS exists
 `
 
-// Проверяет существование транзакции по ID
+// Checks whether a transaction exists by ID
 func (q *Queries) ExistsByTransactionID(ctx context.Context, transactionID string) (bool, error) {
 	row := q.db.QueryRow(ctx, existsByTransactionID, transactionID)
 	var exists bool
@@ -41,7 +41,7 @@ const hasAddressTransaction = `-- name: HasAddressTransaction :one
 SELECT EXISTS(SELECT 1 FROM address_tx WHERE address = $1 LIMIT 1) AS exists
 `
 
-// Проверяет наличие транзакций у адреса
+// Checks whether an address has transactions
 func (q *Queries) HasAddressTransaction(ctx context.Context, address string) (bool, error) {
 	row := q.db.QueryRow(ctx, hasAddressTransaction, address)
 	var exists bool
@@ -53,7 +53,7 @@ const hasAddressUTXO = `-- name: HasAddressUTXO :one
 SELECT EXISTS(SELECT 1 FROM utxos WHERE address = $1 LIMIT 1) AS exists
 `
 
-// Проверяет наличие UTXO у адреса
+// Checks whether an address has UTXOs
 func (q *Queries) HasAddressUTXO(ctx context.Context, address string) (bool, error) {
 	row := q.db.QueryRow(ctx, hasAddressUTXO, address)
 	var exists bool

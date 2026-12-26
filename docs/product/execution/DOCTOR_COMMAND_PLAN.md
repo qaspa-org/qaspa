@@ -1,68 +1,68 @@
-# План (черновик): единая диагностика «что не так с моей нодой и сервисами»
+# Plan (draft): unified diagnostics for "what is wrong with my node and services"
 
-**Статус:** черновик задания, не принятый план реализации. Реализацию начинать только после технического плана (раздел 7), который прошёл независимое ревью.
+**Status:** draft task description, not an accepted implementation plan. Start implementation only after the technical plan (section 7) has passed independent review.
 
-## 1. Зачем
+## 1. Why
 
-Сейчас, чтобы понять, почему узел или сервисы не работают, оператор собирает картину из разных мест: `qaspa-operator status` (узел и Bridge), `pilot.sh status` и `ops.sh` (сервисы, `/ready`, курсор индексера против sink), журналы unit-ов и ручные проверки диска, времени и портов. Новый человек не знает, куда смотреть, а поддержка тратит время на одни и те же вопросы. Нужна одна команда с понятным итогом: что в порядке, что нет, и что делать дальше.
+Today, to understand why the node or the services do not work, an operator assembles the picture from different places: `qaspa-operator status` (node and Bridge), `pilot.sh status` and `ops.sh` (services, `/ready`, indexer cursor against sink), unit logs, and manual checks of disk, time and ports. A new person does not know where to look, and support spends time on the same questions. One command is needed with a clear result: what is fine, what is not, and what to do next.
 
-## 2. Что уже есть (проверить на актуальном master, не дублировать)
+## 2. What already exists (check against current master, do not duplicate)
 
-- `qaspa-operator` (`operator/helper`): one-shot status без открытия wallet и без prompt, с единым JSON-контрактом `qaspa.operator.result.v1`; наблюдение за unit-ами, диском, цепью и журналом (`observe.rs`). Недоступное значение сообщается как `unavailable` с причиной, а не как ноль.
-- `pilot.sh status`: процессы, узлы, `/ready`, покрытие, курсор против sink, Socket.IO, Explorer; код выхода 0 только если всё работает.
-- Cockpit-страница `operator/cockpit/qaspa` как потребитель того же результата.
+- `qaspa-operator` (`operator/helper`): one-shot status without opening the wallet and without a prompt, with a single JSON contract `qaspa.operator.result.v1`; observation of units, disk, chain and log (`observe.rs`). An unavailable value is reported as `unavailable` with a reason, not as zero.
+- `pilot.sh status`: processes, nodes, `/ready`, coverage, cursor against sink, Socket.IO, Explorer; exit code 0 only if everything works.
+- Cockpit page `operator/cockpit/qaspa` as a consumer of the same result.
 
-Задача состоит в том, чтобы связать это в один понятный путь, а не создавать второй наблюдатель, второй формат результата или демон.
+The task is to connect this into one clear path, not to create a second observer, a second result format or a daemon.
 
-## 3. Цель
+## 3. Goal
 
-Одна команда (имя и место решает технический план), которая:
+One command (the technical plan decides its name and place) that:
 
-1. Проверяет, по ролям (нода, нода + Bridge, сервисы), состояние: синхронизация и identity цепи, порты, часы, свободное место, версия бандла против ожидаемой, отставание индексера, `/ready`, Bridge и майнеры (если есть).
-2. Для каждой проверки выдаёт один из статусов `ok`, `warn`, `fail`, `unavailable` с короткой причиной и **следующим действием** простым языком.
-3. Печатает человекочитаемый вывод и такой же машинно-читаемый JSON; Cockpit показывает тот же результат.
-4. Только читает: не меняет ни unit, ни конфигурацию, ни БД, не открывает кошелёк, не требует пароль.
+1. Checks state by role (node, node + Bridge, services): sync and chain identity, ports, clock, free space, bundle version against the expected one, indexer lag, `/ready`, Bridge and miners (if present).
+2. For each check gives one of the statuses `ok`, `warn`, `fail`, `unavailable` with a short reason and a **next action** in plain language.
+3. Prints human-readable output and the same result as machine-readable JSON; Cockpit shows the same result.
+4. Only reads: changes no unit, configuration or DB, does not open the wallet, does not ask for a password.
 
-## 4. Не входит
+## 4. Out of scope
 
-- Автоисправление («починить одной кнопкой»), перезапуски, миграции.
-- Постоянный демон, база метрик, алерты, внешний мониторинг (это другая задача, на базе #73).
-- Изменение консенсуса, идентичности сети, bootstrap, параметров сети.
-- Поддержка Windows и macOS-хостов.
+- Auto-repair ("fix with one button"), restarts, migrations.
+- A permanent daemon, metrics database, alerts, external monitoring (a separate task, based on #73).
+- Changes to consensus, network identity, bootstrap or network parameters.
+- Support for Windows and macOS hosts.
 
-## 5. Приёмка (предварительная, уточняется в тех-плане)
+## 5. Acceptance (preliminary, refined in the technical plan)
 
-- Каждая проверка имеет тест: нормальный случай, отказ, `unavailable` (ресурс недоступен), и ни одна не превращает неизвестное в «ok».
-- Фикстуры типовых поломок: узел не синхронизирован, чужая цепь (wrong-chain), диск почти полон, индексер отстаёт, `kill -9` узла, остановленный Bridge. Для каждой ожидаемый статус и текст следующего действия.
-- Код выхода различает «всё хорошо», «есть предупреждения», «есть отказ».
-- Вывод не содержит секретов, паролей, содержимого `services.env`.
-- Время выполнения ограничено дедлайном, зависший источник не подвешивает команду.
-- Прогон на чистой VM по опубликованной инструкции (человеком, который не писал код): сообщения понятны без чтения исходников.
+- Each check has a test: normal case, failure, `unavailable` (resource not accessible), and none of them turns the unknown into "ok".
+- Fixtures for typical breakages: node not synced, foreign chain (wrong-chain), disk almost full, indexer lagging, `kill -9` of the node, stopped Bridge. For each, the expected status and next-action text.
+- The exit code distinguishes "all good", "there are warnings", "there is a failure".
+- The output contains no secrets, passwords or contents of `services.env`.
+- Execution time is bounded by a deadline; a hung source does not hang the command.
+- A run on a clean VM following the published instructions (by a person who did not write the code): the messages are understandable without reading the sources.
 
-## 6. Риски
+## 6. Risks
 
-- Дублирование трёх существующих источников статуса и расхождение их ответов: нужен один владелец контракта.
-- Ложное «ok» при недоступных данных (самый опасный дефект диагностики).
-- Утечка секретов в вывод или в журналы.
-- Рост объёма: диагностика легко превращается в мониторинг.
-- Оценки объёма ниже предварительные: **~1000-2000 строк**, сложность 5/10; точную оценку даёт тех-план.
+- Duplicating the three existing status sources and divergence of their answers: the contract needs one owner.
+- False "ok" when data is unavailable (the most dangerous defect for diagnostics).
+- Secrets leaking into output or logs.
+- Scope growth: diagnostics easily turns into monitoring.
+- The size estimates below are preliminary: **~1000-2000 lines**, complexity 5/10; the technical plan gives the precise estimate.
 
-## 7. Перед реализацией: обязательный технический план
+## 7. Before implementation: a mandatory technical plan
 
-До первого коммита с кодом исполнитель пишет **расширенный технический план** (в этот же PR, отдельным документом или расширением этого) и получает на него независимое ревью. План должен ответить минимум на следующее:
+Before the first commit with code, the implementer writes an **extended technical plan** (in this same PR, as a separate document or as an extension of this one) and gets an independent review of it. The plan must answer at least the following:
 
-1. **Инвентаризация:** какие проверки уже есть и где (`observe.rs`, `pilot.sh status`, `ops.sh`, Cockpit), что в них пересекается, что отсутствует. Таблица «проверка → источник → роль → что делает при `unavailable`».
-2. **Владелец контракта:** расширяем `qaspa.operator.result.v1` или вводим новую схему; почему. Как сервисная часть (shell/Python/Go) встраивается в Rust-хелпер или наоборот, без второго наблюдателя.
-3. **Каталог проверок** со статусами, порогами (диск, дрейф часов, отставание индексера) и их обоснованием. Пороги не выдумывать: брать из существующих констант и документов или выносить на решение владельца.
-4. **Текст «следующего действия»** для каждого отказа и где он хранится (одно место, без копий в Cockpit и CLI).
-5. **Модель безопасности:** какие права нужны, что запрещено читать, как гарантируется отсутствие секретов в выводе, поведение без root.
-6. **Тест-план:** фикстуры, что идёт в CI (`operator-fit`, `services-release-bundle`), что только на нативном x86_64, как проверяется, что ни одна проверка не даёт ложное «ok».
-7. **Разбиение на этапы и PR:** по роли (нода, Bridge, сервисы), каждый этап можно принять отдельно. Оценка строк по этапам.
-8. **Совместимость:** что меняется для Cockpit и `RUNBOOK.md`; нужно ли обновить документацию и evidence.
-9. **Открытые вопросы к владельцу** отдельным списком, без самостоятельных решений по идентичности сети, порогам и политике.
+1. **Inventory:** which checks already exist and where (`observe.rs`, `pilot.sh status`, `ops.sh`, Cockpit), what overlaps among them, what is missing. A table "check → source → role → what it does on `unavailable`".
+2. **Contract owner:** do we extend `qaspa.operator.result.v1` or introduce a new schema, and why. How the service part (shell/Python/Go) is embedded into the Rust helper or the other way round, without a second observer.
+3. **Check catalogue** with statuses, thresholds (disk, clock drift, indexer lag) and their justification. Do not invent thresholds: take them from existing constants and documents or put them to the owner for a decision.
+4. **The "next action" text** for each failure and where it is stored (one place, no copies in Cockpit and CLI).
+5. **Security model:** what permissions are needed, what must not be read, how the absence of secrets in the output is guaranteed, behaviour without root.
+6. **Test plan:** fixtures, what runs in CI (`operator-fit`, `services-release-bundle`), what runs only on native x86_64, how it is verified that no check gives a false "ok".
+7. **Split into stages and PRs:** by role (node, Bridge, services), each stage acceptable separately. Line estimates per stage.
+8. **Compatibility:** what changes for Cockpit and `RUNBOOK.md`; whether documentation and evidence need updating.
+9. **Open questions for the owner** as a separate list, with no unilateral decisions on network identity, thresholds or policy.
 
-**Порядок:** тех-план → независимое ревью плана (агент `critic` или человек) → правки → только потом код. Если ревью находит расхождения с этим документом, исправляется документ, а не код «по ходу».
+**Order:** technical plan → independent review of the plan (the `critic` agent or a person) → edits → only then code. If the review finds discrepancies with this document, the document is corrected, not the code "as we go".
 
-## 8. Связанные документы
+## 8. Related documents
 
 `OPERATOR_ONBOARDING_GOAL.md`, `operator/README.md`, `operator/RUNBOOK.md`, `services/release-bundle/RUNBOOK.md`, `services/release-bundle/PILOT.md`, `STATUS.md`.

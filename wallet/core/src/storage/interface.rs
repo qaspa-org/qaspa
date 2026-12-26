@@ -73,11 +73,11 @@ impl std::fmt::Display for StorageDescriptor {
 impl StorageDescriptor {
     /// Returns a per-wallet filesystem root for auxiliary data (stealth keys, delegations, etc.).
     ///
-    /// On native platforms `StorageDescriptor::Internal` обычно указывает на файл кошелька
-    /// (`.../<name>.wallet`). Для доп. файлов используем отдельную директорию рядом с файлом:
-    /// `.../<name>/...`, чтобы избежать конфликта "файл vs директория".
+    /// On native platforms `StorageDescriptor::Internal` usually points to the wallet file
+    /// (`.../<name>.wallet`). Extra files go into a separate directory next to the file:
+    /// `.../<name>/...`, to avoid a "file vs directory" conflict.
     ///
-    /// В web окружениях путь является логическим ключом, поэтому оставляем его как есть.
+    /// In web environments the path is a logical key, so it is left as is.
     pub fn data_root(&self) -> Option<String> {
         match self {
             StorageDescriptor::Internal(path) => Some(internal_data_root(path)),

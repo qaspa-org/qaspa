@@ -1,200 +1,200 @@
-# Плагины и слоты: порядок, типизированный реестр, изоляция сбоев (2026-12-19)
+# Plugins and slots: ordering, typed registry, failure isolation (2026-12-19)
 
 **Date:** 19 December 2026. **Status:** research evidence, not a decision. It does not approve an architecture, package, D-item, CI gate or implementation branch; owner decisions still need Decision Register entries. Direction context: [TS wallet direction](QASPA_TS_WALLET_DIRECTION_2026-12-19.md).
 
 **How produced:** research subagents using primary sources (repository clones, `gh api`, `npm view`, official documentation); figures were collected on 19 December 2026 and were not independently re-verified. Labels for facts, opinions and unverified items are kept as in the source. Items labelled as general knowledge were not re-checked in this session.
 
-Метки: [V] - проверено по первоисточнику (ссылка, дословная цитата в тексте); [К] - из общих знаний, в этой сессии НЕ перепроверено (Eclipse/OSGi, Drupal, Gatsby/Strapi/Payload, Android, browser extensions, Koa/Redux); [М] - моё мнение/предложение.
+Labels: [V] - verified against the primary source (link, verbatim quote in the text); [K] - from general knowledge, NOT re-checked in this session (Eclipse/OSGi, Drupal, Gatsby/Strapi/Payload, Android, browser extensions, Koa/Redux); [M] - my opinion/proposal.
 
-## 0. Что уже есть у нас (проверено по коду)
+## 0. What we already have (verified in the code)
 
-Источник: clone extension-foundation, `packages/core/src/features/contributions/`.
-- `matchPointContributions(input, points)` проверяет только совместимость пакета contributions с точками владельца. Docstring: "Compatibility neither executes the four operations nor selects providers, orders wrappers, creates subscriptions, grants authority or owns runtime lifetime." [V] Значит порядок в ядре вообще не решается, и это правильно: место решения - над матчером.
-- Envelope contribution строго фиксирован: ключи `contract,extensionPoint,id,operation,payload,required,schemaVersion` (schemaVersion === 2). Поля для порядка нет. [V]
-- Точка владельца может иметь несколько ревизий одного id одновременно (`Map<id, Map<revision, point>>`); дубль (id, revision) -> `invalid-owner-points`; дубль contribution id в батче -> `duplicate-contribution-identity`. Контракты внутри точки: ключ `operation:id:revision`. [V]
-- Id: `^[a-z][a-z0-9]*(?:[._/-][a-z0-9]+)*$`; id владельца (точки, контракта) обязан содержать хотя бы один разделитель (`ownerIdentity`, `+` вместо `*`). Лимит длины `contributionLimits.identityUnits`. [V]
-- В docs/research/plugin-author-contracts-and-independent-development.md (probe-таблица): "17 | Retain: Add cardinality, order and conflict are point-owned"; "20 | Replace selects one permitted provider ... protected invariants and authorization are outside replaceable points"; "18 | Probe: Observe must not alter or hold the foreground result"; "19 | Decorate uses an explicit same-generation suffix"; "No universal ordering across unrelated points is inferred." [V] То есть принцип "порядок принадлежит владельцу точки" уже принят. Мои рекомендации его не нарушают, а уточняют форму.
-- Get Modular (repo agent-teams-ai/get-modular, packages/core README): `defineModule({ moduleId: "example/app", implementationId: "example/app/default", owner: { authority: "example", path: ["app"] }, provides, slots })`, `required/optional/many`, детерминированный план + digest, "Repeated binding records for one consumer/slot are rejected with `binding.duplicate-record`; they are not merged or resolved by first/last wins." Id модуля - slash-путь, с явным `owner.authority`. [V] Диагностика "missing/ambiguous/cyclic slot failures" - probe 14 в плане extension-foundation, GM #289. [V]
+Source: clone of extension-foundation, `packages/core/src/features/contributions/`.
+- `matchPointContributions(input, points)` checks only the compatibility of a contributions package with the owner's points. Docstring: "Compatibility neither executes the four operations nor selects providers, orders wrappers, creates subscriptions, grants authority or owns runtime lifetime." [V] So ordering is not decided in the core at all, and that is correct: the place to decide it is above the matcher.
+- The contribution envelope is strictly fixed: keys `contract,extensionPoint,id,operation,payload,required,schemaVersion` (schemaVersion === 2). There is no field for ordering. [V]
+- An owner's point can have several revisions of one id at the same time (`Map<id, Map<revision, point>>`); a duplicate (id, revision) -> `invalid-owner-points`; a duplicate contribution id in a batch -> `duplicate-contribution-identity`. Contracts inside a point: key `operation:id:revision`. [V]
+- Id: `^[a-z][a-z0-9]*(?:[._/-][a-z0-9]+)*$`; an owner's id (point, contract) must contain at least one separator (`ownerIdentity`, `+` instead of `*`). Length limit `contributionLimits.identityUnits`. [V]
+- In docs/research/plugin-author-contracts-and-independent-development.md (probe table): "17 | Retain: Add cardinality, order and conflict are point-owned"; "20 | Replace selects one permitted provider ... protected invariants and authorization are outside replaceable points"; "18 | Probe: Observe must not alter or hold the foreground result"; "19 | Decorate uses an explicit same-generation suffix"; "No universal ordering across unrelated points is inferred." [V] That is, the principle "ordering belongs to the point owner" is already accepted. My recommendations do not violate it; they refine its form.
+- Get Modular (repo agent-teams-ai/get-modular, packages/core README): `defineModule({ moduleId: "example/app", implementationId: "example/app/default", owner: { authority: "example", path: ["app"] }, provides, slots })`, `required/optional/many`, deterministic plan + digest, "Repeated binding records for one consumer/slot are rejected with `binding.duplicate-record`; they are not merged or resolved by first/last wins." A module id is a slash path, with an explicit `owner.authority`. [V] The diagnostics "missing/ambiguous/cyclic slot failures" are probe 14 in the extension-foundation plan, GM #289. [V]
 
-Вывод: у нас уже есть (1) детерминированный компилятор плана с дайджестом, (2) slash-namespace для модулей, (3) принцип "порядок принадлежит точке". Не хватает: формы данных порядка, алгоритма, id-правил для точек/contribution, политики сбоев.
+Conclusion: we already have (1) a deterministic plan compiler with a digest, (2) a slash namespace for modules, (3) the principle "ordering belongs to the point". What is missing: the data shape of ordering, the algorithm, id rules for points/contributions, the failure policy.
 
 ---
 
-## A. ПОРЯДОК между contributions
+## A. ORDERING between contributions
 
-### A.1 Что делает индустрия (факты)
+### A.1 What the industry does (facts)
 
-| Система | Механизм | Источник / цитата |
+| System | Mechanism | Source / quote |
 |---|---|---|
-| Rollup | Порядок = порядок массива plugins у пользователя; у хука `order: "pre"/"post"`. | rollupjs.org/plugin-development: "all of them will be run in the specified plugin order"; `order`: "either run this plugin first ("pre"), last ("post"), or in the user-specified position"; "If several plugins use "pre" or "post", Rollup runs them in the user-specified order." [V] |
-| Vite | Фиксированные корзины (phases): alias, user `enforce:'pre'`, core, user без enforce, build, user `enforce:'post'`, post-build. Внутри корзины - порядок массива. | vite.dev/guide/api-plugin: "A Vite plugin can additionally specify an `enforce` property ... to adjust its application order." [V] |
-| tapable (webpack) | `stage` (число, по умолчанию 0) + `before` (имя таппа). | github.com/webpack/tapable: "Taps with a lower stage run before taps with a higher stage. Taps with the same stage run in registration order."; "The tap is inserted before the named tap(s). Unknown names are ignored." [V] (пересказ fetch-инструмента README; дословность не гарантирую) |
-| Babel | Позиционно: "Plugins run before Presets. Plugin ordering is first to last. Preset ordering is reversed (last to first)." | babeljs.io/docs/plugins [V] |
-| VS Code menus | `group@order`; `navigation` всегда первая; группы сортируются лексикографически; внутри группы: "The order inside a group depends on the title or an order-attribute"; видимость - `when`. | code.visualstudio.com/api/references/contribution-points [V] |
-| WordPress | Числовой priority, default 10, "Lower numbers correspond with earlier execution"; при равенстве - порядок добавления. | developer.wordpress.org/reference/functions/add_action/ [V] |
-| systemd | `Before=/After=` - ограничения-рёбра, отдельно от зависимостей: "requirement dependencies do not influence the order in which services are started or stopped"; без ordering-ребра: "no ordering takes place". Про разрешение циклов в загруженном куске страницы ничего не нашёл. | freedesktop.org systemd.unit [V]; обработка циклов (systemd удаляет job-ы, логирует "Found ordering cycle") [К] |
-| Kubernetes admission | Порядок вебхуков не фиксируется контрактом; "A single ordering of mutating admissions plugins (including webhooks) does not work for all cases"; `reinvocationPolicy` default Never, "Webhooks that use this option may be reordered to minimize the number of additional invocations."; mutating идут раньше validating (две фазы). | kubernetes.io/docs/reference/access-authn-authz/extensible-admission-controllers/ [V] |
-| Backstage frontend | Порядок прикреплённых extension = порядок в конфиге/включения; рекомендация держать order-sensitive extension выключенными по умолчанию. Дерево с одним `attachTo` на extension => циклов в дереве нет. | backstage.io/docs/frontend-system/architecture/extensions: "pushing it to the end of the list"; "the order in which their are enabled in the configuration" [V, пересказ инструмента] |
-| Medusa v2 widgets | Зона (`zone`), порядок между виджетами не специфицирован: "Widgets are now placed at the end of the zone"; `.before/.after` "have no effect ... in Medusa v2.17.2 and later" (кроме login); пользователь двигает виджеты через Layout Configurations. | docs.medusajs.com/learn/fundamentals/admin/widgets [V] |
-| Eclipse/OSGi start levels, Drupal weights, Gatsby/Strapi/Payload, Koa/Redux middleware, Android init | OSGi: числовые start levels; Drupal: числовой `weight` + алфавит при равенстве; Koa/Redux: порядок массива; Android init: `class`/`on` триггеры. | [К], не проверялось |
+| Rollup | Order = the order of the user's plugins array; a hook has `order: "pre"/"post"`. | rollupjs.org/plugin-development: "all of them will be run in the specified plugin order"; `order`: "either run this plugin first ("pre"), last ("post"), or in the user-specified position"; "If several plugins use "pre" or "post", Rollup runs them in the user-specified order." [V] |
+| Vite | Fixed buckets (phases): alias, user `enforce:'pre'`, core, user without enforce, build, user `enforce:'post'`, post-build. Inside a bucket - array order. | vite.dev/guide/api-plugin: "A Vite plugin can additionally specify an `enforce` property ... to adjust its application order." [V] |
+| tapable (webpack) | `stage` (number, default 0) + `before` (tap name). | github.com/webpack/tapable: "Taps with a lower stage run before taps with a higher stage. Taps with the same stage run in registration order."; "The tap is inserted before the named tap(s). Unknown names are ignored." [V] (the fetch tool's retelling of the README; I do not guarantee it is verbatim) |
+| Babel | Positional: "Plugins run before Presets. Plugin ordering is first to last. Preset ordering is reversed (last to first)." | babeljs.io/docs/plugins [V] |
+| VS Code menus | `group@order`; `navigation` is always first; groups are sorted lexicographically; inside a group: "The order inside a group depends on the title or an order-attribute"; visibility is `when`. | code.visualstudio.com/api/references/contribution-points [V] |
+| WordPress | Numeric priority, default 10, "Lower numbers correspond with earlier execution"; on a tie - order of addition. | developer.wordpress.org/reference/functions/add_action/ [V] |
+| systemd | `Before=/After=` are edge constraints, separate from dependencies: "requirement dependencies do not influence the order in which services are started or stopped"; without an ordering edge: "no ordering takes place". I found nothing about cycle resolution in the loaded piece of the page. | freedesktop.org systemd.unit [V]; cycle handling (systemd deletes jobs, logs "Found ordering cycle") [K] |
+| Kubernetes admission | Webhook order is not fixed by the contract; "A single ordering of mutating admissions plugins (including webhooks) does not work for all cases"; `reinvocationPolicy` default Never, "Webhooks that use this option may be reordered to minimize the number of additional invocations."; mutating run before validating (two phases). | kubernetes.io/docs/reference/access-authn-authz/extensible-admission-controllers/ [V] |
+| Backstage frontend | Order of attached extensions = order in the config/of enabling; the advice is to keep order-sensitive extensions disabled by default. A tree with one `attachTo` per extension => no cycles in the tree. | backstage.io/docs/frontend-system/architecture/extensions: "pushing it to the end of the list"; "the order in which their are enabled in the configuration" [V, tool's retelling] |
+| Medusa v2 widgets | Zone (`zone`), order between widgets is not specified: "Widgets are now placed at the end of the zone"; `.before/.after` "have no effect ... in Medusa v2.17.2 and later" (except login); the user moves widgets via Layout Configurations. | docs.medusajs.com/learn/fundamentals/admin/widgets [V] |
+| Eclipse/OSGi start levels, Drupal weights, Gatsby/Strapi/Payload, Koa/Redux middleware, Android init | OSGi: numeric start levels; Drupal: numeric `weight` + alphabet on a tie; Koa/Redux: array order; Android init: `class`/`on` triggers. | [K], not checked |
 
-Наблюдения (мои выводы из фактов):
-1. Все зрелые системы объединяют не более 2 осей: грубая фаза (enforce/stage/two-phase K8s/navigation group) + тонкая настройка (позиция/before/@order). Чистый глобальный numeric priority остаётся только в WordPress/Drupal-стиле и известен гонкой "все ставят 1/-999".
-2. Регистрационный/установочный порядок ("same priority -> as added") - самая частая причина нестабильности: порядок зависит от порядка загрузки (WordPress, tapable). У нас в планах plugins приходят из composition, и "same plugins -> same order" - явное требование, значит tie-break только по каноническому ключу, не по порядку прихода.
-3. `before` на несуществующий id у tapable молча игнорируется [V]. Для сотен плагинов это тихая потеря намерения; нужна диагностика.
-4. Kubernetes сам признаёт, что единый порядок не подходит всем, и пришёл к фазам + reinvocation. Medusa отказалась от `.before/.after` и ушла в пользовательскую раскладку - сигнал, что author-declared relative ordering между чужими виджетами плохо масштабируется как публичный контракт.
+Observations (my conclusions from the facts):
+1. All mature systems combine no more than 2 axes: a coarse phase (enforce/stage/two-phase K8s/navigation group) + fine tuning (position/before/@order). A pure global numeric priority remains only in the WordPress/Drupal style and is known for the "everyone sets 1/-999" race.
+2. Registration/installation order ("same priority -> as added") is the most frequent cause of instability: the order depends on load order (WordPress, tapable). In our plans plugins come from composition, and "same plugins -> same order" is an explicit requirement, so the tie-break must be by a canonical key only, not by arrival order.
+3. `before` on a nonexistent id is silently ignored in tapable [V]. For hundreds of plugins this is a quiet loss of intent; a diagnostic is needed.
+4. Kubernetes itself admits that a single order does not suit everyone, and arrived at phases + reinvocation. Medusa dropped `.before/.after` and moved to a user layout - a signal that author-declared relative ordering between other people's widgets scales poorly as a public contract.
 
-### A.2 Рекомендация [М]: "фазы владельца + необязательные ограничения внутри фазы + детерминированный tie-break + слой пользовательской раскладки у владельца"
+### A.2 Recommendation [M]: "owner phases + optional constraints within a phase + deterministic tie-break + a user layout layer at the owner"
 
-Принцип: порядок - политика точки (point-owned), плагин лишь выражает намерение в рамках словаря, выданного владельцем.
+Principle: ordering is point policy (point-owned); a plugin only expresses intent within the vocabulary the owner issued.
 
-**Форма данных**
+**Data shape**
 
-Объявление у владельца (в `OwnerExtensionPoint`, расширение v3, или соседний `PointOrderPolicy`, привязанный к point id+revision):
+Declaration at the owner (in `OwnerExtensionPoint`, extension v3, or a neighboring `PointOrderPolicy` bound to point id+revision):
 ```ts
 interface OrderPolicy {
-  phases: readonly string[];          // упорядоченный словарь: ["first","early","default","late","last"]
-  defaultPhase: string;               // обязателен, должен быть в phases
-  constraints: "none" | "within-phase"; // разрешены ли after/before (по умолчанию within-phase)
+  phases: readonly string[];          // ordered vocabulary: ["first","early","default","late","last"]
+  defaultPhase: string;               // required, must be in phases
+  constraints: "none" | "within-phase"; // whether after/before are allowed (default within-phase)
   onCycle: "refuse-batch" | "quarantine-members";
   onUnknownTarget: "ignore-with-diagnostic" | "refuse";
-  layout?: boolean;                   // читает ли владелец пользовательскую раскладку
+  layout?: boolean;                   // whether the owner reads the user layout
 }
 ```
-Намерение у плагина (в envelope contribution, optional поле `placement`; либо в payload под схемой владельца, см. ниже):
+Intent at the plugin (in the contribution envelope, optional field `placement`; or in the payload under the owner's schema, see below):
 ```ts
 interface Placement { phase?: string; after?: readonly string[]; before?: readonly string[] } // ids contribution
 ```
-Числовых priority в публичном API нет. Свойства `first/last`-абсолютов выражаются фазами (`first` может занимать только то, что владелец разрешил: `phases` по умолчанию без `first/last` для сторонних, они резервируются для владельца - "что показывать авторам: только phases и after/before; всё остальное (onCycle, layout, reserved phases) только владельцу/хосту").
+There are no numeric priorities in the public API. The properties of `first/last` absolutes are expressed by phases (`first` can be occupied only by what the owner permitted: `phases` by default has no `first/last` for third parties, they are reserved for the owner - "what to show authors: only phases and after/before; everything else (onCycle, layout, reserved phases) only to the owner/host").
 
-**Алгоритм** (чистая функция `orderContributions(policy, matched, layout?) -> {ok, order, diagnostics}`, вне `matchPointContributions`):
-1. Валидировать phase каждого contribution против `policy.phases`; неизвестная -> диагностика `order.unknown-phase` (refuse для required, omit для optional, как уже сделано для unknown point).
-2. Применить `layout` (пользовательские оверрайды phase/position по contribution id) - только если `policy.layout`; слой данных, не код.
-3. Для каждой фазы (в порядке словаря): построить граф из `after/before` только между участниками этой фазы. Ссылка на участника другой фазы -> `order.cross-phase-constraint` (противоречие или бессмысленно, потому что фазы уже упорядочены; сообщать, не молчать). Ссылка на отсутствующий id: по `onUnknownTarget` (по умолчанию игнорировать, но с диагностикой уровня info: опциональный плагин может быть не установлен - это норма).
-4. Топологическая сортировка Kahn'ом с детерминированным выбором следующего узла: минимум по каноническому ключу `contribution.id` (кодовые единицы, не locale!). Тем самым результат зависит только от множества contributions и их ограничений, не от порядка загрузки.
-5. Циклы: обнаружить остаток после Kahn, найти SCC (Tarjan) и вернуть путь `a -> b -> c -> a`. Политика: `refuse-batch` (для критичных точек - как `required`) или `quarantine-members` (исключить участников SCC из фазы, остальные выстроить, диагностика `order.cycle` с именами). 
-6. Результат включается в план GM (компиляция уже детерминирована и имеет digest) => порядок можно сравнивать между инсталляциями дайджестом. Меняется множество плагинов - меняется digest, это ожидаемо.
+**Algorithm** (a pure function `orderContributions(policy, matched, layout?) -> {ok, order, diagnostics}`, outside `matchPointContributions`):
+1. Validate the phase of each contribution against `policy.phases`; unknown -> diagnostic `order.unknown-phase` (refuse for required, omit for optional, as already done for an unknown point).
+2. Apply `layout` (user overrides of phase/position by contribution id) - only if `policy.layout`; a data layer, not code.
+3. For each phase (in vocabulary order): build a graph from `after/before` only between the participants of this phase. A reference to a participant of another phase -> `order.cross-phase-constraint` (contradictory or meaningless, because phases are already ordered; report it, do not stay silent). A reference to a missing id: per `onUnknownTarget` (ignore by default, but with an info-level diagnostic: an optional plugin may not be installed - that is normal).
+4. Topological sort with Kahn's algorithm and a deterministic choice of the next node: minimum by the canonical key `contribution.id` (code units, not locale!). The result thus depends only on the set of contributions and their constraints, not on load order.
+5. Cycles: detect the remainder after Kahn, find the SCCs (Tarjan) and return the path `a -> b -> c -> a`. Policy: `refuse-batch` (for critical points - as `required`) or `quarantine-members` (exclude the SCC members from the phase, arrange the rest, diagnostic `order.cycle` with names). 
+6. The result is included in the GM plan (compilation is already deterministic and has a digest) => order can be compared between installations by digest. If the set of plugins changes, the digest changes; this is expected.
 
-**Стабильность**: инвариант "тот же набор + те же ограничения + тот же layout => тот же порядок" проверяется property-тестом на случайных перестановках входа (shuffle(input) даёт идентичный output). Добавление нового плагина без ограничений вставляет его в позицию по id внутри его фазы - может сдвинуть соседей по алфавиту. Это осознанный компромисс: порядок "по умолчанию" внутри фазы считать несущественным; существенный порядок должен быть выражен ограничением или отдельной фазой. Владельцу точки с существенным порядком советовать: фазы вместо длинных цепочек after.
+**Stability**: the invariant "same set + same constraints + same layout => same order" is checked by a property test on random permutations of the input (shuffle(input) gives identical output). Adding a new plugin without constraints inserts it at a position by id within its phase - it may shift its alphabetical neighbors. This is a deliberate trade-off: treat the "default" order inside a phase as not significant; a significant order must be expressed by a constraint or a separate phase. Advise the owner of a point with a significant order: phases instead of long after chains.
 
-**Режимы отказа / что критично**
-- Транзитивные "after"-гонки: A after B, B after C, C after A у независимых авторов -> цикл только при совместной установке, ни один тест автора это не поймает. Нужна диагностика на уровне плана (GM compile), а не на рантайме; и политика `quarantine-members` по умолчанию для UI-точек (лучше потерять два виджета, чем весь экран), `refuse-batch` для security/decorate-точек.
-- Ограничения как скрытая связность: `after: ["acme/billing/invoice-widget"]` связывает плагин с чужим id. Решение: ограничения мягкие (без цели - игнор), не создают зависимость установки; жёсткая зависимость - это отдельный слот/require в GM, не ordering (systemd так и разделяет: ordering ортогонален requirement [V]).
-- Расползание фаз: если владелец добавит 12 фаз, получится numeric priority под другим именем. Рекомендую 3-5 фаз, ревью словаря как публичный контракт; смена словаря = новая ревизия точки.
-- Decorate/wrapper-цепочки: порядок определяет семантику (внешний/внутренний). Для decorate не разрешать `constraints`, только фазы `outer/default/inner` и tie-break по id, иначе чужой плагин может влезть под security-обёртку. Это согласуется с их "explicit same-generation suffix" [V].
-- Смена id contribution = смена порядка при tie-break: id - часть публичного контракта, не переименовывать без revision.
-- Пользовательская раскладка (layout) сохраняется по id; при удалении плагина осиротевшие записи нужно показать/почистить, не применять молча.
+**Failure modes / what is critical**
+- Transitive "after" races: A after B, B after C, C after A from independent authors -> a cycle only on joint installation, no author's test will catch it. A diagnostic at the plan level (GM compile) is needed, not at runtime; and the `quarantine-members` policy by default for UI points (better to lose two widgets than the whole screen), `refuse-batch` for security/decorate points.
+- Constraints as hidden coupling: `after: ["acme/billing/invoice-widget"]` ties a plugin to someone else's id. Solution: constraints are soft (no target - ignored) and create no installation dependency; a hard dependency is a separate slot/require in GM, not ordering (systemd separates them the same way: ordering is orthogonal to requirement [V]).
+- Phase sprawl: if the owner adds 12 phases, the result is numeric priority under another name. I recommend 3-5 phases, review of the vocabulary as a public contract; changing the vocabulary = a new revision of the point.
+- Decorate/wrapper chains: order determines semantics (outer/inner). For decorate, do not allow `constraints`, only the phases `outer/default/inner` and tie-break by id, otherwise someone else's plugin can slip under a security wrapper. This is consistent with their "explicit same-generation suffix" [V].
+- Changing a contribution id = changing the order under tie-break: the id is part of the public contract, do not rename without a revision.
+- The user layout is saved by id; when a plugin is removed, orphaned records must be shown/cleaned up, not applied silently.
 
-**Что в LOC** [М, оценки]: `orderContributions` + типы ~170-230 строк; диагностики/Tarjan-путь ~60; расширение envelope/schemaVersion 3 и валидация `placement` ~60-100; тесты (shuffle-property, цикл, cross-phase, unknown target) ~250. Итого ~550-650 строк, уверенность оценки умеренная.
+**In LOC** [M, estimates]: `orderContributions` + types ~170-230 lines; diagnostics/Tarjan path ~60; extending the envelope/schemaVersion 3 and validating `placement` ~60-100; tests (shuffle property, cycle, cross-phase, unknown target) ~250. Total ~550-650 lines, moderate confidence in the estimate.
 
-**Placement: envelope или payload?** [М] Рекомендую поле envelope `placement` (общий словарь, общие диагностики, единая реализация на все точки - это ровно правило "одна задача - одна реализация"). Payload-вариант размножит реализации по точкам. Цена: schemaVersion 3, но breaking change на MVP допустим по вашим правилам; нужен migration note.
+**Placement: envelope or payload?** [M] I recommend an envelope field `placement` (a common vocabulary, common diagnostics, a single implementation for all points - exactly the rule "one task - one implementation"). The payload variant would multiply implementations per point. The price: schemaVersion 3, but a breaking change on the MVP is allowed by your rules; a migration note is needed.
 
-### A.3 Альтернативы
+### A.3 Alternatives
 
-**Альт. 1: числовой priority (WordPress/Drupal/tapable stage).** + проще всего (~50 строк), знакомо. - гонка чисел, не выражает "после конкретного X", магические константы, коллизии при равенстве решаются порядком загрузки (нестабильность), нужен tie-break всё равно. Годится для малых, закрытых систем, не для сотен независимых авторов.
+**Alt. 1: numeric priority (WordPress/Drupal/tapable stage).** + simplest (~50 lines), familiar. - a race of numbers, cannot express "after a specific X", magic constants, collisions on a tie are resolved by load order (instability), a tie-break is needed anyway. Fits small, closed systems, not hundreds of independent authors.
 
-**Альт. 2: глобальные before/after без фаз (systemd).** + выражает любое отношение, топосорт и циклы - понятная теория. - в масштабе сотен плагинов цикл возникает при совместной установке; нужен глобальный анализ; медленное сходимое поведение при неудачных ограничениях; чужие id в метаданных плагина. Systemd работает потому, что unit-файлы под одним дистрибутивным ревью. Medusa отказалась от `.before/.after` [V].
+**Alt. 2: global before/after without phases (systemd).** + expresses any relation, topological sort and cycles are well-understood theory. - at the scale of hundreds of plugins a cycle arises on joint installation; global analysis is needed; slowly converging behavior with unfortunate constraints; other people's ids in plugin metadata. Systemd works because unit files are under a single distribution review. Medusa dropped `.before/.after` [V].
 
-**Альт. 3: только пользовательская/владельческая раскладка (Backstage config order, Medusa Layout Configurations, VS Code group@order под управлением владельца).** + нет конфликтов между авторами, максимально честно. - нулевой разумный порядок "из коробки" без конфигурации; не воспроизводимо без конфига; для headless-цепочек (decorate) неприменимо. Хороший верхний слой (мы его включили как `layout`), но не единственный механизм.
+**Alt. 3: only a user/owner layout (Backstage config order, Medusa Layout Configurations, VS Code group@order under the owner's control).** + no conflicts between authors, maximally honest. - no reasonable order "out of the box" without configuration; not reproducible without the config; not applicable to headless chains (decorate). A good top layer (we included it as `layout`), but not the only mechanism.
 
-Итог: выбрана комбинация фаз (грубо, публично) + within-phase ограничения (тонко, опционально) + layout (владелец/пользователь) + tie-break по id. Всё остальное - не выставлять авторам.
+Outcome: chosen is a combination of phases (coarse, public) + within-phase constraints (fine, optional) + layout (owner/user) + tie-break by id. Everything else is not exposed to authors.
 
 ---
 
-## B. ТИПИЗИРОВАННЫЙ реестр и ID
+## B. TYPED registry and IDs
 
-### B.1 Факты
-- Module augmentation в TS: "You can't declare new top-level declarations in the augmentation — just patches to existing declarations."; "Default exports also cannot be augmented". Эффект применяется только если файл с `declare module` попал в программу (в примере consumer делает `import "./map"`). typescriptlang.org/docs/handbook/declaration-merging.html [V]. Мои выводы [М]: глобальный реестр через augmentation даёт тихие побочные эффекты при импорте, нет дубль-детекта по значению (конфликт интерфейсных свойств с разными типами = ошибка TS, но одинаковые типы сливаются молча), зависит от версий пакетов (два экземпляра пакета - две разные augmentation-цели), и вообще не существует в рантайме - ни id не проверить, ни манифест не собрать.
-- Backstage backend: `createExtensionPoint<T>({ id: 'scaffolder.actions' })`, точка экспортируется из node-library пакета и импортируется по ссылке; про формат id и уникальность "The doc doesn't give rules"; ломающие изменения: создать новую точку с другим именем (`...V2ExtensionPoint`). backstage.io/docs/backend-system/architecture/extension-points [V, пересказ].
-- Backstage frontend: id extension строится из kind/namespace/name, "it should ideally be unique across the entire Backstage ecosystem"; дубли дают ошибку либо override; data ref = id + TS-тип, повторный output с одной ref - конфликт/ошибка. [V]
-- Наш код: id уже регулярно валидируются в рантайме (validId) и дубли ловятся при capture (см. раздел 0). [V]
-- Branded string types, JSON schema, codegen из манифеста: [К] как классы решений; отдельных первоисточников здесь не приводил.
+### B.1 Facts
+- Module augmentation in TS: "You can't declare new top-level declarations in the augmentation — just patches to existing declarations."; "Default exports also cannot be augmented". The effect applies only if the file with `declare module` got into the program (in the example the consumer does `import "./map"`). typescriptlang.org/docs/handbook/declaration-merging.html [V]. My conclusions [M]: a global registry via augmentation gives quiet side effects on import, has no duplicate detection by value (conflicting interface properties with different types = TS error, but identical types merge silently), depends on package versions (two package instances - two different augmentation targets), and does not exist at runtime at all - neither can an id be checked nor a manifest built.
+- Backstage backend: `createExtensionPoint<T>({ id: 'scaffolder.actions' })`, the point is exported from a node-library package and imported by reference; about the id format and uniqueness "The doc doesn't give rules"; breaking changes: create a new point with a different name (`...V2ExtensionPoint`). backstage.io/docs/backend-system/architecture/extension-points [V, retelling].
+- Backstage frontend: an extension id is built from kind/namespace/name, "it should ideally be unique across the entire Backstage ecosystem"; duplicates give an error or an override; data ref = id + TS type, a repeated output with one ref is a conflict/error. [V]
+- Our code: ids are already regularly validated at runtime (validId) and duplicates are caught at capture (see section 0). [V]
+- Branded string types, JSON schema, codegen from a manifest: [K] as classes of solutions; I have not cited separate primary sources here.
 
-### B.2 Рекомендация [М]: "ref-объекты по значению (const-asserted, импорт по ссылке) + owner-prefix id как проверяемое правило + дубли ловит компилятор плана GM, рантайм - страховка"
+### B.2 Recommendation [M]: "ref objects by value (const-asserted, imported by reference) + owner-prefix id as a checkable rule + duplicates are caught by the GM plan compiler, runtime is the safety net"
 
-1. **Определение точки** возвращает неизменяемый ref с phantom-типом payload:
+1. **A point definition** returns an immutable ref with a phantom payload type:
 ```ts
 const slot = definePoint({            // @extension-foundation/core
-  id: "acme/dashboard/widgets",       // owner-prefix, см. ниже
+  id: "acme/dashboard/widgets",       // owner-prefix, see below
   revision: 1,
   contracts: [{ operation: "add", id: "acme/dashboard/widget", revision: 1, validate: isWidget }],
 } as const);                          // ref: PointRef<Id, Rev, Payload>
 ```
-`Payload` выводится из `validate` (type predicate), не декларируется второй раз.
-2. **Contribution** создаётся через ref: `contribute(slot, { id: "acme/billing/invoice-widget", payload })`; TS проверяет payload по ref, а id по шаблонному типу `` `${ModuleId}/${string}` ``, где `ModuleId` - литеральный тип id модуля-автора (из `defineModule`). Строка id в wire-формате остаётся простой строкой; ref нужен только на этапе авторинга.
-3. **Wire/рантайм не доверяет типам**: `matchPointContributions` по-прежнему проверяет всё в рантайме (уже так). TS - ergonomics, не безопасность.
-4. **Namespace-правило (единое для GM и extension-foundation)** [М]:
-   - Любой id = `<moduleId>/<local>`, где `<moduleId>` - id модуля-объявителя из Get Modular (его формат уже slash-путь, `example/app`). Для точки: `<ownerModuleId>/<pointName>`; для contribution: `<contributorModuleId>/<localName>`; контракт: `<ownerModuleId>/<contractName>`.
-   - Проверка "prefix = id объявившего модуля + `/`" выполняется в compile плане GM (он знает, какой модуль что объявил) - диагностика `id.namespace-violation`. Тем самым один владелец на id, дубли невозможны между модулями (разные префиксы) и локализованы внутри модуля.
-   - Совпадение с уже существующим `ownerIdentity` (обязателен разделитель) - естественно; разделители `[._/-]` разрешены, но для prefix-правила использовать только `/` как граница модуля. Нужно зафиксировать: module id не может заканчиваться совпадением с чужим module id + `/` (иначе `acme/app` и `acme/app/plugin` дают неоднозначность владельца). Рекомендую проверку "ни один moduleId не является строгим префиксом-по-сегментам другого", либо (проще) в id включать явную границу: `<moduleId>#<local>`. `#` сейчас не проходит `validId` - потребуется расширение regexp. Решить: [М] я бы выбрал `#` (однозначный парсинг, по образцу URL fragment), цена - расширить regexp и миграция.
-   - Это не проверено: GM может уже иметь правила сегментов/authority (`owner.authority` + `path`); перед принятием сверить с GM #289/диагностиками и source-of-truth в repo get-modular/docs. [Не проверено до конца]
-5. **Версионирование**: целочисленная `revision` (уже есть), несколько ревизий точки одновременно у владельца (поддерживается кодом [V]); правила: additive-изменение payload (необязательные поля) не меняет revision; несовместимое - новая revision, владелец держит старую N релизов. Лучше, чем Backstage `V2ExtensionPoint` именование (имя в имени), потому что matcher сам выбирает ревизию и для `required:false` даёт omit с причиной `unsupported-point-revision` [V].
-6. **Дубли**: (a) build-time: GM compile отвечает за "один id - один владелец" по prefix-правилу и за дубли `binding.duplicate-record`-стиля; (b) lint/TS: ничего не ловит (литерал в двух файлах - просто две константы), поэтому TS не считать защитой; (c) runtime: уже есть `duplicate-contribution-identity` и `invalid-owner-points` [V]. Обязательно: тест на сотнях модулей, что компиляция плана даёт один и тот же список дублей.
+`Payload` is inferred from `validate` (type predicate), not declared a second time.
+2. **A contribution** is created through the ref: `contribute(slot, { id: "acme/billing/invoice-widget", payload })`; TS checks the payload by the ref, and the id by the template type `` `${ModuleId}/${string}` ``, where `ModuleId` is the literal type of the author module's id (from `defineModule`). The id string in the wire format stays a plain string; the ref is needed only at authoring time.
+3. **Wire/runtime does not trust types**: `matchPointContributions` still checks everything at runtime (already so). TS is ergonomics, not security.
+4. **Namespace rule (single for GM and extension-foundation)** [M]:
+   - Every id = `<moduleId>/<local>`, where `<moduleId>` is the id of the declaring module from Get Modular (its format is already a slash path, `example/app`). For a point: `<ownerModuleId>/<pointName>`; for a contribution: `<contributorModuleId>/<localName>`; a contract: `<ownerModuleId>/<contractName>`.
+   - The check "prefix = id of the declaring module + `/`" is performed in the GM compile plan (it knows which module declared what) - diagnostic `id.namespace-violation`. Thus one owner per id; duplicates are impossible between modules (different prefixes) and localized within a module.
+   - Coincidence with the existing `ownerIdentity` (a separator is mandatory) is natural; the separators `[._/-]` are allowed, but for the prefix rule use only `/` as the module boundary. This must be fixed: a module id cannot end in a match with another module id + `/` (otherwise `acme/app` and `acme/app/plugin` give an ambiguity of owner). I recommend the check "no moduleId is a strict segment-wise prefix of another", or (simpler) include an explicit boundary in the id: `<moduleId>#<local>`. `#` currently does not pass `validId` - a regexp extension would be required. To decide: [M] I would choose `#` (unambiguous parsing, after the model of a URL fragment), the price is extending the regexp and a migration.
+   - This has not been checked: GM may already have segment/authority rules (`owner.authority` + `path`); before accepting, check against GM #289/diagnostics and the source of truth in the get-modular/docs repo. [Not fully verified]
+5. **Versioning**: an integer `revision` (already exists), several revisions of a point at the same time at the owner (supported by the code [V]); rules: an additive payload change (optional fields) does not change the revision; an incompatible one - a new revision, the owner keeps the old one for N releases. Better than Backstage's `V2ExtensionPoint` naming (name in the name), because the matcher itself picks the revision and for `required:false` gives omit with the reason `unsupported-point-revision` [V].
+6. **Duplicates**: (a) build time: GM compile is responsible for "one id - one owner" by the prefix rule and for duplicates in the `binding.duplicate-record` style; (b) lint/TS: catches nothing (a literal in two files is simply two constants), so do not regard TS as protection; (c) runtime: `duplicate-contribution-identity` and `invalid-owner-points` already exist [V]. Mandatory: a test on hundreds of modules that plan compilation gives the same list of duplicates.
 
-### B.3 Отвергнутые/альтернативы
-- **Альт. 1: module augmentation registry (`interface SlotRegistry { "acme/x": Payload }`).** + удобные строковые литералы, автокомплит. - см. B.1: нет рантайма, нет проверки дубля значением, зависит от импорта, ломается при двух копиях пакета, один глобальный интерфейс на сотни модулей тормозит tsserver [К]. Допустим как тонкий опциональный слой поверх ref-ов, не как источник истины.
-- **Альт. 2: codegen из манифестов (JSON schema/manifest -> .d.ts).** + единый источник для TS, рантайма и документации, дубли ловятся при генерации, подходит для сторонних плагинов без TS. - ещё один build-шаг, стейл-артефакты, больше инфраструктуры (~500-800 строк + CI). Хорош как следующий шаг, когда появятся не-TS авторы; GM уже производит план с digest, из него генерацию можно добавить позже, не меняя форму ref-ов.
-- Branded strings (`type PointId = string & {__b: "point"}`) - защищают от перепутывания id точек и contribution, дёшево (~20 строк), но не несут payload-тип; используем внутри ref-ов, не как самостоятельное решение.
+### B.3 Rejected/alternatives
+- **Alt. 1: module augmentation registry (`interface SlotRegistry { "acme/x": Payload }`).** + convenient string literals, autocomplete. - see B.1: no runtime, no duplicate check by value, depends on import, breaks with two copies of a package, one global interface for hundreds of modules slows tsserver [K]. Acceptable as a thin optional layer on top of refs, not as the source of truth.
+- **Alt. 2: codegen from manifests (JSON schema/manifest -> .d.ts).** + a single source for TS, runtime and documentation, duplicates are caught at generation, suits third-party plugins without TS. - one more build step, stale artifacts, more infrastructure (~500-800 lines + CI). Good as a next step when non-TS authors appear; GM already produces a plan with a digest, generation from it can be added later without changing the shape of refs.
+- Branded strings (`type PointId = string & {__b: "point"}`) - protect against mixing up point and contribution ids, cheap (~20 lines), but carry no payload type; used inside refs, not as a standalone solution.
 
-**LOC** [М]: `definePoint/contribute` + типы ~120-160; prefix-проверка в GM compile ~80-120 + диагностика; тесты типов (`tsd`/expectTypeOf) ~100-150. Итого ~300-430.
+**LOC** [M]: `definePoint/contribute` + types ~120-160; prefix check in GM compile ~80-120 + diagnostic; type tests (`tsd`/expectTypeOf) ~100-150. Total ~300-430.
 
-Риски: (1) "owner-prefix" ломает уже зафиксированные в фикстурах id (нужен миграционный проход, breaking допустим на MVP); (2) сложные conditional-типы замедляют TS-компиляцию при сотнях точек - держать типы простыми (литерал + generic), мерить на синтетике 1000 точек (в GM README уже есть практика "1,000 literal declarations" [V]).
-
----
-
-## C. ИЗОЛЯЦИЯ СБОЕВ
-
-### C.1 Факты
-- React: error boundaries не ловят ошибки в "Event handlers", "Server side rendering", "Errors thrown in the error boundary itself", и "Asynchronous code (e.g. setTimeout or requestAnimationFrame callbacks)" (кроме `startTransition`). react.dev/reference/react/Component [V].
-- Backstage frontend: `ExtensionBoundary` оборачивает extension в Suspense + error boundary c fallback; "it would prevent the rest of the plugin to crash." [V, пересказ]
-- VS Code: отдельный Extension Host; он предотвращает "Slowing down UI operations"; "misbehaving extensions should not impact the user experience"; есть local и remote host. code.visualstudio.com/api/advanced-topics/extension-host [V]. Что хост делает при крэше - страница не говорит [V: нет информации]; известное поведение (host рестартится, в UI выводится уведомление, при повторах расширение может быть отключено/"unresponsive" профайлинг) [К].
-- Grafana: "By default, Grafana requires all plugins to be signed before it loads them."; в dev-режиме подпись не требуется; уровни Community/Commercial, private - только внутри организации. grafana.com/developers/plugin-tools/publish-a-plugin/sign-a-plugin [V]. Grafana запускает frontend-плагины в одном JS realm с приложением [К] - подпись это trust-механизм, не изоляция.
-- Kubernetes: `failurePolicy` по умолчанию `Fail`, допускает `Ignore`; "The timeout for an admission webhook defaults to 10 seconds" (диапазон 1-30 с). [V] Это канонический пример per-extension политики отказа и таймаута у владельца точки.
-- Browser extensions (отдельный процесс/world, permissions в manifest), Android (процесс на приложение, permissions, ANR watchdog): [К], в этой сессии не подтверждено.
-
-### C.2 Рекомендация [М]: "ContributionGuard у хоста, политика по trust-tier точки, без претензии на безопасность в одном realm"
-
-Ключевая честность: для плагинов в одном JS realm (наш случай - модули в одной сборке) error boundary это защита от **ошибок**, а не от **злоумышленника**. Плагин в том же realm может переписать прототипы, повесить цикл в event loop, украсть токены. Настоящая изоляция = другой процесс/worker/iframe/sandbox (VS Code extension host, Grafana signed policy, browser extension worlds). Пока все плагины first-party/подписаны/в одном репо, достаточно guard-а; для сторонних кода нужен отдельный тир с iframe/worker и это отдельный проект (не строить сейчас).
-
-**Trust-tier точки** (владелец объявляет в политике):
-- `invariant`: нет replace/decorate для чужих; экран хоста рендерится без слотов, критичные части (подтверждение транзакции, ключи, аутентификация) вообще не являются точками. Согласуется с их "protected invariants and authorization are outside replaceable points" [V]. Допустимы только `observe`/`add` в отдельных декоративных слотах с изоляцией.
-- `first-party`: boundary + quarantine (ниже).
-- `third-party` (будущее): отдельный runtime (iframe/worker), общение по сообщениям; не входит в MVP.
-
-**Политика отказа по операции** (в policy точки, как K8s failurePolicy [V]):
-- `add` (UI слот): fallback = ничего/placeholder, остальные contributions живут.
-- `observe`: ошибки/таймауты проглатываются + телеметрия, никогда не влияют на foreground (их probe 18 [V]).
-- `decorate`: `onFailure: "skip" | "fail"`; по умолчанию `fail`-closed для security-обёрток, `skip` для косметических; решает владелец.
-- `replace`: при сбое - откат к дефолтной реализации владельца; замена не может быть единственной реализацией инварианта.
-
-**Механика** (на каждый contribution id):
-1. UI: `<ContributionBoundary id>` = ErrorBoundary + Suspense + lazy-загрузка; `resetKeys`/кнопка retry; ошибки в event handlers и async ловить явно (React не ловит [V]) через обёртки `guard(fn)` и глобальный `onerror`/`unhandledrejection` с атрибуцией по contribution id (где возможно).
-2. Headless: `await withTimeout(guard(call), policy.timeoutMs)` + `AbortSignal` (кооперативный; не прерывает синхронный бесконечный цикл - честно: это не лечится без worker/процесса). Таймаут по умолчанию задавать явно в политике точки (ориентир: K8s 10 s default [V], для UI-слотов куда меньше - сотни мс на инициализацию [М]).
-3. Quarantine (circuit breaker): счётчик отказов `N=3` за окно `W=60 s` -> состояние `quarantined` до смены generation/перезапуска; в UI - "виджет отключён" + подробности в диагностике. Не сохранять карантин между запусками тихо: либо в явной пользовательской настройке, либо сбрасывать (иначе сбой навсегда "исчезает" функцию без следа). Half-open попытка при ручном retry.
-4. Телеметрия: единый событийный контракт `{contributionId, pointId, revision, operation, phase: load|render|call, kind: error|timeout|quarantine, count, generation}`; без payload и PII.
-5. Диагностика видима: страница/панель "contributions: ok/omitted/quarantined + причина" (одна на хост) - иначе при сотнях плагинов отладка невозможна.
-
-**Режимы отказа, о которых нужно знать**
-- Бесконечный синхронный цикл/утечки памяти в одном realm не ловятся ни boundary, ни timeout. Единственные меры: watchdog + тир с worker/iframe, либо принять как риск first-party.
-- Каскадный ре-рендер: ошибочный boundary с retry без бэкоффа создаёт цикл; нужно ограничение по quarantine.
-- Тихий карантин скрывает регрессии: метрика "доля quarantined" должна быть на дашборде/в CI e2e.
-- Fallback может сам падать (ошибка в boundary не ловится [V]) - fallback должен быть примитивом хоста без плагинного кода.
-- `required: true` contribution + сбой на загрузке: уже решено на уровне match (refuse батча) [V]; на рантайме нужна политика (деградировать экран vs остановить), её задаёт владелец.
-
-**LOC** [М]: `ContributionBoundary` (React) ~70-100; `guard/withTimeout/quarantine` (headless-ядро, без React, в отдельном пакете) ~150-200; телеметрия-типы и sink-интерфейс ~40-60; policy-типы ~40; тесты (отказ, таймаут, карантин, reset) ~250. Итого ~550-650.
-
-### C.3 Альтернативы
-- **Только error boundary (Backstage-подход):** ~100 строк; достаточно для first-party UI, не покрывает headless/таймауты/повторы.
-- **Процессная/worker-изоляция (VS Code host, браузерные расширения):** настоящая защита и от зависаний, но ~2000+ строк, сериализуемый API вместо React-компонентов, плохо сочетается с React-слотами (нужен iframe/remote UI). Рекомендую только когда появятся не-first-party плагины.
+Risks: (1) "owner-prefix" breaks ids already fixed in fixtures (a migration pass is needed, breaking is allowed on the MVP); (2) complex conditional types slow TS compilation with hundreds of points - keep types simple (literal + generic), measure on a synthetic set of 1000 points (the GM README already has the practice "1,000 literal declarations" [V]).
 
 ---
 
-## D. Сводка решений для подтверждения владельцем
+## C. FAILURE ISOLATION
 
-1. Порядок: фазы владельца + within-phase `after/before` + tie-break по id + layout; без numeric priority; placement в envelope (schemaVersion 3).
-2. Реестр: `definePoint/contribute` по ref + owner-prefix id (`<moduleId>/<local>`, решить `/` против `#` как границы), проверка в GM compile, runtime как страховка; ревизии целыми числами с несколькими живыми ревизиями.
-3. Сбои: ContributionGuard + политика на операцию + quarantine + телеметрия; не обещать безопасность в одном realm.
+### C.1 Facts
+- React: error boundaries do not catch errors in "Event handlers", "Server side rendering", "Errors thrown in the error boundary itself", and "Asynchronous code (e.g. setTimeout or requestAnimationFrame callbacks)" (except `startTransition`). react.dev/reference/react/Component [V].
+- Backstage frontend: `ExtensionBoundary` wraps an extension in Suspense + an error boundary with a fallback; "it would prevent the rest of the plugin to crash." [V, retelling]
+- VS Code: a separate Extension Host; it prevents "Slowing down UI operations"; "misbehaving extensions should not impact the user experience"; there are a local and a remote host. code.visualstudio.com/api/advanced-topics/extension-host [V]. What the host does on a crash the page does not say [V: no information]; known behavior (the host restarts, a notification is shown in the UI, on repeats the extension may be disabled/"unresponsive" profiling) [K].
+- Grafana: "By default, Grafana requires all plugins to be signed before it loads them."; in dev mode a signature is not required; Community/Commercial levels, private - only inside the organization. grafana.com/developers/plugin-tools/publish-a-plugin/sign-a-plugin [V]. Grafana runs frontend plugins in one JS realm with the application [K] - the signature is a trust mechanism, not isolation.
+- Kubernetes: `failurePolicy` defaults to `Fail`, allows `Ignore`; "The timeout for an admission webhook defaults to 10 seconds" (range 1-30 s). [V] This is the canonical example of a per-extension failure policy and timeout at the point owner.
+- Browser extensions (separate process/world, permissions in the manifest), Android (a process per application, permissions, ANR watchdog): [K], not confirmed in this session.
 
-Открытые вопросы (не решал сам): `/` против `#`; точное место порядка (envelope v3 или payload); нужна ли `layout` в MVP; сверка prefix-правила с `owner.authority` в GM; отдельный пакет для guard.
+### C.2 Recommendation [M]: "a ContributionGuard at the host, policy by the point's trust tier, with no claim to security within one realm"
 
-Ограничения исследования: часть цитат получена через пересказ fetch-инструмента (помечены), страницы Eclipse/Drupal/Gatsby/Strapi/Payload/Android/browser extensions не загружались; "обработка циклов systemd" не подтверждена источником.
+The key point of honesty: for plugins in one JS realm (our case - modules in one build) an error boundary is protection against **errors**, not against a **malicious actor**. A plugin in the same realm can rewrite prototypes, hang a loop in the event loop, steal tokens. Real isolation = another process/worker/iframe/sandbox (VS Code extension host, Grafana signed policy, browser extension worlds). While all plugins are first-party/signed/in one repo, a guard is enough; for third-party code a separate tier with iframe/worker is needed, and that is a separate project (do not build it now).
+
+**Point trust tier** (the owner declares it in the policy):
+- `invariant`: no replace/decorate for others; the host screen renders without slots, critical parts (transaction confirmation, keys, authentication) are not points at all. Consistent with their "protected invariants and authorization are outside replaceable points" [V]. Only `observe`/`add` in separate decorative slots with isolation are allowed.
+- `first-party`: boundary + quarantine (below).
+- `third-party` (future): a separate runtime (iframe/worker), communication by messages; not part of the MVP.
+
+**Failure policy by operation** (in the point policy, like K8s failurePolicy [V]):
+- `add` (UI slot): fallback = nothing/placeholder, the other contributions stay alive.
+- `observe`: errors/timeouts are swallowed + telemetry, never affect the foreground (their probe 18 [V]).
+- `decorate`: `onFailure: "skip" | "fail"`; by default `fail`-closed for security wrappers, `skip` for cosmetic ones; the owner decides.
+- `replace`: on failure - fall back to the owner's default implementation; a replacement cannot be the only implementation of an invariant.
+
+**Mechanics** (per contribution id):
+1. UI: `<ContributionBoundary id>` = ErrorBoundary + Suspense + lazy loading; `resetKeys`/retry button; errors in event handlers and async must be caught explicitly (React does not catch them [V]) through `guard(fn)` wrappers and global `onerror`/`unhandledrejection` with attribution by contribution id (where possible).
+2. Headless: `await withTimeout(guard(call), policy.timeoutMs)` + `AbortSignal` (cooperative; does not interrupt a synchronous infinite loop - honestly: this cannot be cured without a worker/process). Set the default timeout explicitly in the point policy (reference: K8s 10 s default [V], for UI slots far less - hundreds of ms for initialization [M]).
+3. Quarantine (circuit breaker): a failure counter `N=3` over a window `W=60 s` -> state `quarantined` until a generation change/restart; in the UI - "widget disabled" + details in diagnostics. Do not silently persist quarantine between runs: either in an explicit user setting, or reset it (otherwise a failure makes a feature "disappear" forever without a trace). A half-open attempt on manual retry.
+4. Telemetry: a single event contract `{contributionId, pointId, revision, operation, phase: load|render|call, kind: error|timeout|quarantine, count, generation}`; no payload and no PII.
+5. Diagnostics are visible: a page/panel "contributions: ok/omitted/quarantined + reason" (one per host) - otherwise debugging is impossible with hundreds of plugins.
+
+**Failure modes to be aware of**
+- An infinite synchronous loop/memory leaks in one realm are caught neither by a boundary nor by a timeout. The only measures: a watchdog + a tier with worker/iframe, or accept it as a first-party risk.
+- Cascading re-render: a faulty boundary with retry without backoff creates a loop; a limit by quarantine is needed.
+- A quiet quarantine hides regressions: the "share quarantined" metric must be on the dashboard/in CI e2e.
+- The fallback can itself fail (an error in a boundary is not caught [V]) - the fallback must be a host primitive without plugin code.
+- A `required: true` contribution + failure at load: already decided at the match level (refuse the batch) [V]; at runtime a policy is needed (degrade the screen vs stop), set by the owner.
+
+**LOC** [M]: `ContributionBoundary` (React) ~70-100; `guard/withTimeout/quarantine` (headless core, without React, in a separate package) ~150-200; telemetry types and sink interface ~40-60; policy types ~40; tests (failure, timeout, quarantine, reset) ~250. Total ~550-650.
+
+### C.3 Alternatives
+- **Error boundary only (Backstage approach):** ~100 lines; enough for first-party UI, does not cover headless/timeouts/repeats.
+- **Process/worker isolation (VS Code host, browser extensions):** real protection against hangs too, but ~2000+ lines, a serializable API instead of React components, combines poorly with React slots (iframe/remote UI needed). I recommend it only when non-first-party plugins appear.
+
+---
+
+## D. Summary of decisions for the owner to confirm
+
+1. Ordering: owner phases + within-phase `after/before` + tie-break by id + layout; no numeric priority; placement in the envelope (schemaVersion 3).
+2. Registry: `definePoint/contribute` by ref + owner-prefix id (`<moduleId>/<local>`, decide `/` versus `#` as the boundary), check in GM compile, runtime as the safety net; integer revisions with several live revisions.
+3. Failures: ContributionGuard + per-operation policy + quarantine + telemetry; do not promise security within one realm.
+
+Open questions (I did not decide them myself): `/` versus `#`; the exact place of ordering (envelope v3 or payload); whether `layout` is needed in the MVP; checking the prefix rule against `owner.authority` in GM; a separate package for the guard.
+
+Research limitations: some quotes were obtained through the fetch tool's retelling (marked), the Eclipse/Drupal/Gatsby/Strapi/Payload/Android/browser extensions pages were not loaded; "systemd cycle handling" is not confirmed by a source.

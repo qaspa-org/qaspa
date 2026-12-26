@@ -4,424 +4,424 @@ Status: research evidence from a spike/design agent, not an owner decision. Date
 
 ---
 
-# Разделение prepare / confirm / sign для PQ-платежа: дизайн без реализации
+# Splitting prepare / confirm / sign for a PQ payment: design without implementation
 
-Дата: 2026-12-20, ред. 4 (решения владельца от 20.12). Это исследование, а не решение владельца. Изменений в репозитории нет.
-Источник: `origin/master` = `2e192a3823e817d679e22849c162edc5b1bb5af2` (после `git fetch`), чтение через `git show`.
-Сокращения: `PK` = `wallet/core/src/storage/payment_keys.rs`, `PAY` = `wallet/core/src/wallet/payments.rs`, `IF` = `wallet/core/src/storage/local/interface.rs`.
-Метки: [Ф] факт с file:line, [М] моё мнение или предложение, [Н] не проверено.
+Date: 2026-12-20, rev. 4 (the owner's decisions of 20.12). This is research, not an owner decision. There are no changes in the repository.
+Source: `origin/master` = `2e192a3823e817d679e22849c162edc5b1bb5af2` (after `git fetch`), read via `git show`.
+Abbreviations: `PK` = `wallet/core/src/storage/payment_keys.rs`, `PAY` = `wallet/core/src/wallet/payments.rs`, `IF` = `wallet/core/src/storage/local/interface.rs`.
+Labels: [F] fact with file:line, [M] my opinion or proposal, [N] not verified.
 
 ---
 
-## 0. Что делает код сегодня (кратко, [Ф])
+## 0. What the code does today (briefly, [F])
 
-- `pq_send` (PAY:882-941): гейт повторного намерения (893), скан баланса (897), затем **под writer'ом** `new_operation_id` + `begin_operation` (резерв change-ключа, запись `Preparing`) + `set_operation_inputs` (920-935), потом `pq_prepare_from` (936) и `pq_submit` (940). При ошибке подготовки `pq_cancel_unsigned` (937, 986-993).
-- `pq_prepare_from` (PAY:1010-1119) делает всё за один вызов: снимок inventory + скан UTXO (1019-1020), фильтр `mature && !reserved` (1021-1026), реконструкция ключей из seed (1047-1055), `PqPaymentSigner` (1059), `Generator` (1060-1075), **подпись** `pending.try_sign()` (1080), постпроверки формы (1085-1117) и `attach_signed` под writer'ом (1118).
-- Пользователь подтверждает только намерение (to, amount, max_fee): CLI печатает его и просит секрет (`cli/src/modules/pq.rs:231-238`). Реальные комиссия, change и входы до подписи не показываются.
-- Каждая запись идёт через `update_payment_keys` (IF:285-330): один `AsyncMutex` writer на процесс, плюс `ProfileLock` на профиль (IF:168). Запись durable до возврата.
-- ID транзакции не включает signature script и mass commitment (`consensus/core/src/hashing/tx.rs:30-37`). Значит **txid неподписанного плана равен txid подписанной транзакции**. На этом держится привязка плана (см. ниже). ML-DSA подпись хеджированная, поэтому повторная подпись даёт другой `full_hash` (PK:1276-1280).
+- `pq_send` (PAY:882-941): repeated-intent gate (893), balance scan (897), then **under the writer** `new_operation_id` + `begin_operation` (change key reservation, `Preparing` record) + `set_operation_inputs` (920-935), then `pq_prepare_from` (936) and `pq_submit` (940). On a preparation error `pq_cancel_unsigned` (937, 986-993).
+- `pq_prepare_from` (PAY:1010-1119) does everything in one call: inventory snapshot + UTXO scan (1019-1020), filter `mature && !reserved` (1021-1026), key reconstruction from seed (1047-1055), `PqPaymentSigner` (1059), `Generator` (1060-1075), **signing** `pending.try_sign()` (1080), shape post-checks (1085-1117) and `attach_signed` under the writer (1118).
+- The user confirms only the intent (to, amount, max_fee): the CLI prints it and asks for the secret (`cli/src/modules/pq.rs:231-238`). The real fee, change and inputs are not shown before signing.
+- Each write goes through `update_payment_keys` (IF:285-330): one `AsyncMutex` writer per process, plus a `ProfileLock` per profile (IF:168). The write is durable before returning.
+- The transaction ID does not include the signature script and mass commitment (`consensus/core/src/hashing/tx.rs:30-37`). So **the txid of an unsigned plan equals the txid of the signed transaction**. Plan binding rests on this (see below). The ML-DSA signature is hedged, so a repeated signature gives a different `full_hash` (PK:1276-1280).
 
-## 1. Проверка находок критика (1-4)
+## 1. Checking the critic's findings (1-4)
 
-| # | Тезис | Вердикт | Доказательство |
+| # | Claim | Verdict | Evidence |
 |---|---|---|---|
-| 1a | `Preparing` уже значит «намерение подтверждено» | **Подтверждаю** | PK:1216 `/// intent confirmed and change key reserved; nothing signed` |
-| 1b | На `pq_resume` из `Preparing` можно дойти до подписи | **Подтверждаю** | PAY:1161-1165 (send-all) и 1166-1188: `begin_operation` → `pq_prepare_from` (подпись) → `pq_submit`. Подтверждение заново не запрашивается |
-| 1c | Входы резервируются только в подписанных состояниях | **Подтверждаю** | PK:1264-1269 `holds_inputs` = Signed/Submitting/Submitted/Accepted; `reserved_outpoints` (PK:1343-1349) смотрит только на них |
-| 1d | Отсюда следует риск двойного резерва | **Частично опровергаю.** Двойного *durable*-резерва нет: `attach_signed` под writer'ом сверяет входы с `reserved_outpoints(Some(id))` и отказывает (PK:1454-1461); тест `concurrent_operations_cannot_share_inputs_or_change` (PK:656-668). Реальная проблема в другом: между показом плана и подписью входы ничем не удерживаются, план может устареть, а проигравший в гонке уже потратил подпись в памяти. Её не публикуют, но до UI это доходит только как ошибка | PK:1454, PAY:1080 против 1118 |
-| 2 | `sign_and_submit(plan_id)` сам по себе не доказывает согласие; `vault:get` отдаёт секрет | **Логически подтверждаю**: в Rust нет ни понятия сессии, ни токена согласия, `Secret` передаётся в каждый вызов (PAY:378-383 и все `pq_*`). **Ссылку `apps/desktop/src/main.ts:95-98` проверить не смог**: в `qaspa-wt-tswallet` файла нет (`git ls-files`), спайк лежит вне репозитория | — |
-| 3 | Гарантии durability только для POSIX | **Подтверждаю** | `wallet/core/src/storage/local/wallet.rs:92-95` («local POSIX filesystem… on macOS `fsync` does not flush the drive cache»), 154-157 (fsync каталога только под `cfg(unix)`, «Windows… is not a supported target») |
-| 4 | Формат уже несёт suite/version, restore отклоняет неизвестный suite | **Подтверждаю и уточняю: всё строже.** Поля `material/version/suite` есть (PK:60-62). `reconstruct` отклоняет любой кортеж, кроме (1,1,1) (PK:114-120). `validate` вызывает `reconstruct` для каждого ключа (PK:321-324), а `validate` выполняется **и при обычном открытии** (IF:173), и при импорте (IF:218). Старый бинарник не откроет кошелёк с ключом suite 2 вообще, а не только при restore. Кроме того, payload с версией новее текущей отклоняется целиком (`serializer.rs:36-44`, `payload.rs:23` = 3) | — |
+| 1a | `Preparing` already means "intent confirmed" | **Confirmed** | PK:1216 `/// intent confirmed and change key reserved; nothing signed` |
+| 1b | From `pq_resume` in `Preparing` one can get to signing | **Confirmed** | PAY:1161-1165 (send-all) and 1166-1188: `begin_operation` → `pq_prepare_from` (signing) → `pq_submit`. Confirmation is not requested again |
+| 1c | Inputs are reserved only in signed states | **Confirmed** | PK:1264-1269 `holds_inputs` = Signed/Submitting/Submitted/Accepted; `reserved_outpoints` (PK:1343-1349) looks only at them |
+| 1d | A double reservation risk follows from this | **Partly refuted.** There is no *durable* double reservation: `attach_signed` under the writer compares inputs with `reserved_outpoints(Some(id))` and refuses (PK:1454-1461); test `concurrent_operations_cannot_share_inputs_or_change` (PK:656-668). The real problem is different: between showing the plan and signing, nothing holds the inputs, the plan can become stale, and the loser of the race has already spent a signature in memory. It is not published, but it reaches the UI only as an error | PK:1454, PAY:1080 vs 1118 |
+| 2 | `sign_and_submit(plan_id)` by itself does not prove consent; `vault:get` hands out the secret | **Logically confirmed**: in Rust there is neither a session concept nor a consent token, `Secret` is passed into every call (PAY:378-383 and all `pq_*`). **I could not check the reference `apps/desktop/src/main.ts:95-98`**: the file is not in `qaspa-wt-tswallet` (`git ls-files`), the spike lies outside the repository | — |
+| 3 | Durability guarantees are POSIX only | **Confirmed** | `wallet/core/src/storage/local/wallet.rs:92-95` («local POSIX filesystem… on macOS `fsync` does not flush the drive cache»), 154-157 (directory fsync only under `cfg(unix)`, «Windows… is not a supported target») |
+| 4 | The format already carries suite/version, restore rejects an unknown suite | **Confirmed, with a refinement: it is stricter.** The `material/version/suite` fields exist (PK:60-62). `reconstruct` rejects any tuple other than (1,1,1) (PK:114-120). `validate` calls `reconstruct` for every key (PK:321-324), and `validate` runs **also on an ordinary open** (IF:173), and on import (IF:218). An old binary will not open a wallet with a suite 2 key at all, not only on restore. In addition, a payload with a version newer than the current one is rejected as a whole (`serializer.rs:36-44`, `payload.rs:23` = 3) | — |
 
-Ещё одна неточность в отчёте embedding: там сказано, что `pq_prepare_from` занимает строки 1010-1135, а `try_sign` стоит на ~1086. На master это 1010-1119 и 1080. На выводы не влияет.
+One more inaccuracy in the embedding report: it says that `pq_prepare_from` occupies lines 1010-1135, and `try_sign` is at ~1086. On master it is 1010-1119 and 1080. It does not affect the conclusions.
 
-## 2. Журнал решений владельца
+## 2. Log of owner decisions
 
-**20.12, ред. 2:** change-адрес не показывается (только сумма и «возвращается в ваш кошелёк»); для desktop-спайка принят асинхронный диалог Electron main, сводку формирует Rust.
+**20.12, rev. 2:** the change address is not shown (only the amount and «returns to your wallet»); for the desktop spike an asynchronous Electron main dialog was accepted, Rust forms the summary.
 
-**20.12, ред. 3:**
-1. **Формат: 1R-v4.** Отдельное состояние `Reserved`. Старые бинарники должны чисто отказываться открывать новый формат. Новый клиент читает старые кошельки и бэкапы, сохраняя ключи, журнал и текущие гарантии восстановления. Миграция **не привязана к ML-DSA-87**: версия формата хранения и версия криптоалгоритма развиваются независимо и объединяются, только если обе готовы одновременно. Промежуточного 1R-v3 не делаем.
-2. **Подтверждение фиксируется вместе с `Signed`**, при условиях из §5.3.
-3. **Граница доверия desktop:** спайк остаётся на диалоге main. Цель для продукта: пароль, мнемоника и ключи никогда не проходят через JS (включая main), JS получает только непрозрачный session id, реальный платёж подтверждается доверенным нативным UI. Общий `confirm(plan_id, true)` из JS для продукта неприемлем. Отдельного полного окна подписи нет.
-4. **Устранить два расхождения:** удержание change-ключа при отмене и расход `MAX_OPERATIONS`. Нужен недолговечный предпросмотр и политика уборки черновиков.
+**20.12, rev. 3:**
+1. **Format: 1R-v4.** A separate `Reserved` state. Old binaries must cleanly refuse to open the new format. The new client reads old wallets and backups, preserving keys, journal and current recovery guarantees. The migration **is not tied to ML-DSA-87**: the storage format version and the crypto algorithm version evolve independently and are merged only if both are ready at the same time. We do not make an intermediate 1R-v3.
+2. **Confirmation is recorded together with `Signed`**, under the conditions of §5.3.
+3. **Desktop trust boundary:** the spike stays on the main dialog. Goal for the product: password, mnemonic and keys never pass through JS (including main), JS receives only an opaque session id, a real payment is confirmed by trusted native UI. A general `confirm(plan_id, true)` from JS is unacceptable for the product. There is no separate full signing window.
+4. **Eliminate two divergences:** retention of the change key on cancellation and consumption of `MAX_OPERATIONS`. A non-durable preview and a draft cleanup policy are needed.
 
-Прошлые версии отчёта сохранены: `confirm-flow-design.v1.bak.md` (вариант 1 без резерва) и `confirm-flow-design.v2.bak.md` (1R-v3). Эти файлы в репозиторий не входят.
+Past versions of the report are saved: `confirm-flow-design.v1.bak.md` (option 1 without reservation) and `confirm-flow-design.v2.bak.md` (1R-v3). These files are not part of the repository.
 
-**20.12, ред. 4:**
-1. **Компакция журнала.** 75% — предварительный порог предупреждения и компакции. 7 дней — начальное окно удержания **только** для отменённых неподписанных операций, отсчёт от момента отмены, а не создания черновика. Окончательные значения — после измерений. Монотонность идентификаторов сохраняется, повторное создание удалённой операции исключено; `retired_through` нужно проверить при чередовании удалённых и живых записей; подписанные и нерешённые операции не удаляются ради места. Учесть PR #90 на `d2c068209`. Компакция — **не** долгосрочное решение ёмкости.
-2. **Change-ключи.** Контракт WALLET_RECOVERY:120 сохраняется. Аргумент «адрес не покидал Rust» неверен. Минимизировать расход, показывать остаток ключей. Разделить срок согласия и срок жизни черновика.
-3. **Desktop.** D1 — только для Devnet/Testnet без реальных средств. Для релизов с деньгами — D2 с платформенной защитой ключа и независимым нативным подтверждением. Агент — внутренняя часть приложения, без ручного запуска демона. Лимиты сумм компенсацией не считаются. OS keystore защищает локальный доступ, а восстановление средств после потери устройства от него не зависит. Linux прорабатывается отдельно.
-4. **Ещё три пункта:** (a) согласовать v4 с `PQ_ROOT_WALLET_PLAN.md:343`; (b) проверяемый checkpoint перед необратимой миграцией без тихого отката; (c) «сильная изоляция на мобильных» — гипотеза.
+**20.12, rev. 4:**
+1. **Journal compaction.** 75% is a preliminary threshold for warning and compaction. 7 days is the initial retention window **only** for cancelled unsigned operations, counted from the moment of cancellation, not of draft creation. Final values after measurements. Monotonicity of identifiers is preserved, re-creation of a removed operation is ruled out; `retired_through` must be checked with interleaved removed and live records; signed and unresolved operations are not removed for space. Take into account PR #90 at `d2c068209`. Compaction is **not** a long-term capacity solution.
+2. **Change keys.** The WALLET_RECOVERY:120 contract is preserved. The argument "the address did not leave Rust" is wrong. Minimise consumption, show the remaining keys. Separate the consent period and the draft lifetime.
+3. **Desktop.** D1 only for Devnet/Testnet without real funds. For releases with money, D2 with platform key protection and independent native confirmation. The agent is an internal part of the application, without manual daemon launch. Amount limits are not considered compensation. The OS keystore protects local access, and recovery of funds after loss of the device does not depend on it. Linux is worked out separately.
+4. **Three more items:** (a) reconcile v4 with `PQ_ROOT_WALLET_PLAN.md:343`; (b) a verifiable checkpoint before the irreversible migration without silent rollback; (c) "strong isolation on mobile" is a hypothesis.
 
-Применимые разделы прошлой версии (ред. 3), на которые ссылается этот отчёт, приведены в приложении в конце.
+The applicable sections of the previous version (rev. 3) that this report refers to are given in the appendix at the end.
 
-## 3. Проверка дополнительных фактов ревьюера
+## 3. Checking the reviewer's additional facts
 
-| Факт | Вердикт | Доказательство |
+| Fact | Verdict | Evidence |
 |---|---|---|
-| PQ-режим генератора выбирается версией change-адреса, prepare без signer выглядит реальным | **Подтверждаю.** `pq_only = change_address.version == Version::PubKeyMLDSAHash` (`wallet/core/src/tx/generator/generator.rs:393`); signer имеет тип `Option` (276, 369); `PendingTransaction::try_sign` требует signer только в момент подписи (`pending.rs:276-277`). Оговорки: PQ-режим разрешён только для Devnet/`PqDevnet` (generator.rs:394-396). Для send-all change-адрес равен адресу получателя (PAY:1037), так что режим тоже PQ. **Сборку без signer я не запускал** [Н] | — |
-| Recovery e2e проверяет уже отправленную подписанную tx; восстановление из `Preparing` не покрыто | **Подтверждаю.** `wallet/e2e/run.sh:~138-165` проверяет потерянную отправку и состояние «possibly submitted» после рестарта. `git grep -i "preparing\|abandoned" wallet/e2e/` ничего не находит | — |
-| Main и renderer в Electron — разные процессы; диалог в main защищает от ошибок и недоверенного UI, но сам main остаётся доверенной частью | **Согласен, но это общее знание о модели процессов Electron, в этом репозитории не проверял** [Н]. Критичное уточнение: Rust не может отличить «main показал диалог и получил Да» от «main просто вызвал `confirm`». Согласие ровно настолько надёжно, насколько надёжен main со всеми его зависимостями и плагинами в его контексте (находка 8) | — |
+| The generator's PQ mode is chosen by the change address version, prepare without a signer looks real | **Confirmed.** `pq_only = change_address.version == Version::PubKeyMLDSAHash` (`wallet/core/src/tx/generator/generator.rs:393`); signer has type `Option` (276, 369); `PendingTransaction::try_sign` requires a signer only at the moment of signing (`pending.rs:276-277`). Caveats: PQ mode is allowed only for Devnet/`PqDevnet` (generator.rs:394-396). For send-all the change address equals the recipient address (PAY:1037), so the mode is also PQ. **I did not run a build without a signer** [N] | — |
+| Recovery e2e checks an already sent signed tx; recovery from `Preparing` is not covered | **Confirmed.** `wallet/e2e/run.sh:~138-165` checks a lost send and the "possibly submitted" state after restart. `git grep -i "preparing\|abandoned" wallet/e2e/` finds nothing | — |
+| Main and renderer in Electron are different processes; a dialog in main protects against errors and untrusted UI, but main itself remains a trusted part | **Agreed, but this is general knowledge about the Electron process model, I did not check it in this repository** [N]. A critical refinement: Rust cannot distinguish "main showed a dialog and got Yes" from "main just called `confirm`". Consent is exactly as reliable as main with all its dependencies and the plugins in its context (finding 8) | — |
 
-## 4. Требования и новые факты ([Ф])
+## 4. Requirements and new facts ([F])
 
-- `PHASE_1_PQ_WALLET.md:160`: операция и резерв входов + покрытого change-ключа durable **до** того, как другой вызов может их занять; один workflow — одна подготовка и один handle.
-- `WALLET_RECOVERY.md:117-120`: подписывается неизменяемая ревизия; результат подписи принимается после перепроверки; отмена освобождает входы и «**conservatively retain committed change-key allocation**».
-- `WALLET_RECOVERY.md:89-91` (§4.1 п.4-6): токен сессии; поздний результат применяется только после перепроверки под коротким writer'ом; writer не держится во время RPC и ожидания пользователя.
-- `WALLET_RECOVERY.md:148, 286, 291`: компактированный handle отвечает «retired/unavailable», операция не пересоздаётся; закрытые записи можно компактировать с сохранением high-water и аллокации ключей; нерешённые — нельзя.
-- **«Адрес change не покидал Rust» — неверно, подтверждаю.**
-  - `pq_scan` строит `owned` из `inventory.addresses()` (PAY:449-451), а это «every owned destination… all keys in every state» (PK:441-444), включая `Fresh`, и отправляет их ноде одним `get_utxos_by_addresses` (PAY:461).
-  - `pq_watch` подписывает ноду на все эти адреса (PAY около 660, `UtxosChangedScope::new(owned.keys()…)`).
-  - Значит, адреса **всех** ключей, включая ещё свободные change-ключи, уже известны подключённой ноде.
-  - Тот же неверный довод стоит в комментарии кода `cancel_operation` (PK:1648-1649, «its destination never left memory»); исправить его нужно вместе с поведением.
-- **PR #90 (`d2c06820996ec74b3d3345df5b578e3e7ad4f900`, кандидат, не в master):**
-  - `MAX_INVENTORY_KEYS` = `MAX_OPERATIONS` = **2048**, `MAX_BATCH_KEYS` = 64 (`payment_keys.rs:28-37` на #90). На master — 1024 и 1024.
-  - Payload остаётся **v3**: раскладка inventory не меняется, добавлены `FIRST_PAYMENT_KEYS_VERSION` и отчёт `WalletStorage::format()`.
-  - Добавлен `PaymentCapacity { remaining_keys(), remaining_payments() }`. Его стоит переиспользовать для показа остатка ключей.
-  - Сообщение об отказе по лимиту: «new payments, including spending late funds, are stopped».
-- **`PQ_ROOT_WALLET_PLAN.md:343` (A3.2)** предлагает «Candidate writer payload v4 with one v3 reader… single current writer with optional root». Это конфликт номера версии с 1R-v4 (см. §5.3).
+- `PHASE_1_PQ_WALLET.md:160`: the operation and reservation of inputs + the covered change key are durable **before** another call can take them; one workflow means one preparation and one handle.
+- `WALLET_RECOVERY.md:117-120`: an immutable revision is signed; the signing result is accepted after re-checking; cancellation releases inputs and «**conservatively retain committed change-key allocation**».
+- `WALLET_RECOVERY.md:89-91` (§4.1 items 4-6): session token; a late result is applied only after re-checking under a short writer; the writer is not held during RPC and waiting for the user.
+- `WALLET_RECOVERY.md:148, 286, 291`: a compacted handle answers «retired/unavailable», the operation is not re-created; closed records may be compacted while preserving the high-water and key allocation; unresolved ones may not.
+- **"The change address did not leave Rust" is wrong, I confirm.**
+  - `pq_scan` builds `owned` from `inventory.addresses()` (PAY:449-451), and that is «every owned destination… all keys in every state» (PK:441-444), including `Fresh`, and sends them to the node in one `get_utxos_by_addresses` (PAY:461).
+  - `pq_watch` subscribes the node to all these addresses (PAY around 660, `UtxosChangedScope::new(owned.keys()…)`).
+  - So the addresses of **all** keys, including still-free change keys, are already known to the connected node.
+  - The same wrong argument is in the code comment of `cancel_operation` (PK:1648-1649, «its destination never left memory»); it has to be fixed together with the behaviour.
+- **PR #90 (`d2c06820996ec74b3d3345df5b578e3e7ad4f900`, a candidate, not in master):**
+  - `MAX_INVENTORY_KEYS` = `MAX_OPERATIONS` = **2048**, `MAX_BATCH_KEYS` = 64 (`payment_keys.rs:28-37` on #90). On master 1024 and 1024.
+  - The payload remains **v3**: the inventory layout does not change, `FIRST_PAYMENT_KEYS_VERSION` and the `WalletStorage::format()` report were added.
+  - `PaymentCapacity { remaining_keys(), remaining_payments() }` was added. It is worth reusing to show the remaining keys.
+  - The refusal message on the limit: «new payments, including spending late funds, are stopped».
+- **`PQ_ROOT_WALLET_PLAN.md:343` (A3.2)** proposes «Candidate writer payload v4 with one v3 reader… single current writer with optional root». This is a version number conflict with 1R-v4 (see §5.3).
 
-## 5. Дизайн 1R-v4 (ред. 4)
+## 5. 1R-v4 design (rev. 4)
 
-### 5.1 Машина состояний: срок согласия отделён от срока жизни черновика
+### 5.1 State machine: the consent period is separated from the draft lifetime
 
 ```
- preview(intent) ── только чтение: нет записи, op_id, резерва ключа; подтвердить нельзя
-        │ явное действие пользователя «Проверить и отправить»
+ preview(intent) ── read only: no record, op_id, key reservation; cannot be confirmed
+        │ explicit user action «Review and send»
         ▼
- (нет) ──reserve (короткий writer)──▶ Reserved{rev, inputs, change, fee}  ── durable; держит входы И change-ключ
+ (none) ──reserve (short writer)──▶ Reserved{rev, inputs, change, fee}  ── durable; holds inputs AND change key
                                         │
-          ┌──────────── consent (RAM): одноразовое, (op_id, rev, session, digest), TTL согласия ≈120 с ───────────┐
-          │  истёк TTL / закрыт диалог / lock / crash / stale ──▶ согласие недействительно; Reserved ОСТАЁТСЯ  │
-          │                                                       → только новое подтверждение (rev тот же,    │
-          │                                                         если план не изменился; иначе replan rev+1)│
-          │  approve ──▶ проверки после диалога ──▶ подпись в RAM ──▶ коммит ──▶ Signed ─▶ Submitting ─▶ …   │
+          ┌──────────── consent (RAM): one-time, (op_id, rev, session, digest), consent TTL ≈120 s ───────────┐
+          │  TTL expired / dialog closed / lock / crash / stale ──▶ consent invalid; Reserved STAYS           │
+          │                                                       → only a new confirmation (same rev,         │
+          │                                                         if the plan did not change; else replan rev+1)│
+          │  approve ──▶ checks after dialog ──▶ signing in RAM ──▶ commit ──▶ Signed ─▶ Submitting ─▶ …      │
           └──────────────────────────────────────────────────────────────────────────────────────────────────┘
-                                        │ ЯВНАЯ отмена («Отменить платёж» в нативном диалоге или в списке черновиков)
+                                        │ EXPLICIT cancel («Cancel payment» in the native dialog or in the draft list)
                                         ▼
-                                    Cancelled{cancelled_ms}: входы свободны; change-ключ ОСТАЁТСЯ Allocated(op_id)
-                                        │ через ≥7 дней после cancelled_ms и только если занято ≥75% журнала
+                                    Cancelled{cancelled_ms}: inputs free; change key STAYS Allocated(op_id)
+                                        │ after ≥7 days past cancelled_ms and only if ≥75% of the journal is occupied
                                         ▼
-                                    запись удалена (handle retired, ключ по-прежнему Allocated и наблюдается)
+                                    record removed (handle retired, key still Allocated and watched)
 
- v3: legacy Preparing → остаётся Preparing; никогда не подписывается автоматически (только replan → Reserved, или cancel)
- restore/export: Preparing и Reserved → Abandoned (restore_operations, PK:1590-1599, расширить на Reserved)
+ v3: legacy Preparing → stays Preparing; never signed automatically (only replan → Reserved, or cancel)
+ restore/export: Preparing and Reserved → Abandoned (restore_operations, PK:1590-1599, extend to Reserved)
 ```
 
-- **Срок согласия** — это только RAM. По его истечении нужно новое подтверждение, на диске ничего не меняется.
-- **Срок жизни черновика** — до явной отмены. Автоотмены по времени в первой версии нет: она освобождала бы входы без действия пользователя, а владелец определил, что входы освобождает явная отмена.
-- **Цена:** забытый черновик держит средства, пока пользователь не отменит его. UI обязан показывать незавершённые черновики с действиями «Продолжить» и «Отменить» и учитывать их суммы в балансе как «зарезервировано».
-- Так устранено противоречие ред. 3, где диаграмма отменяла черновик по истечении срока, а тест №3 оставлял `Reserved`.
+- **The consent period** is RAM only. When it expires a new confirmation is needed, nothing changes on disk.
+- **The draft lifetime** lasts until explicit cancellation. There is no time-based auto-cancel in the first version: it would release inputs without a user action, and the owner decided that inputs are released by explicit cancellation.
+- **Price:** a forgotten draft holds funds until the user cancels it. The UI must show unfinished drafts with the actions «Continue» and «Cancel» and count their amounts in the balance as "reserved".
+- This removes the contradiction of rev. 3, where the diagram cancelled a draft on expiry, and test #3 kept `Reserved`.
 
-### 5.2 Формат v4
+### 5.2 Format v4
 
-| Элемент | Изменение |
+| Element | Change |
 |---|---|
-| `OperationState` (PK:1215-1232) | Дописать **последним** `Reserved` (Borsh-индекс 7). Индексы 0-6 не трогать |
-| Метаданные черновика и отмены | Боковой вектор `drafts: Vec<DraftRecord { id, revision: u32, cancelled_ms: Option<u64> }>` в конце inventory (по образцу `chain`, PK:207-208). `PaymentOperation` не меняется |
-| `retired_through` | **Убран** (см. §5.6) |
-| `Payload::STORAGE_VERSION` | 3 → 4; ветка чтения `3 → PaymentKeyInventoryV3` (текущая раскладка) и `.into()`; v2 и 0/1 как сейчас (`payload.rs:85-89`; если #90 смёржен первым — его форма с `FIRST_PAYMENT_KEYS_VERSION`) |
-| Ключи, батчи, coverage, custody, `retry_scope`, `next_operation`, `chain`, все операции | Переносятся без изменений; legacy `Preparing` остаётся `Preparing` |
-| Отказ старых бинарников | `try_version` (`serializer.rs:36-44`) возвращает «newer version» при открытии и импорте. На реальном закреплённом старом CLI проверить в e2e, как требует `PQ_ROOT_WALLET_PLAN` A3.7 |
+| `OperationState` (PK:1215-1232) | Append `Reserved` **last** (Borsh index 7). Do not touch indices 0-6 |
+| Draft and cancellation metadata | A side vector `drafts: Vec<DraftRecord { id, revision: u32, cancelled_ms: Option<u64> }>` at the end of the inventory (following `chain`, PK:207-208). `PaymentOperation` does not change |
+| `retired_through` | **Removed** (see §5.6) |
+| `Payload::STORAGE_VERSION` | 3 → 4; read branch `3 → PaymentKeyInventoryV3` (current layout) and `.into()`; v2 and 0/1 as now (`payload.rs:85-89`; if #90 is merged first, its form with `FIRST_PAYMENT_KEYS_VERSION`) |
+| Keys, batches, coverage, custody, `retry_scope`, `next_operation`, `chain`, all operations | Carried over unchanged; legacy `Preparing` stays `Preparing` |
+| Refusal by old binaries | `try_version` (`serializer.rs:36-44`) returns «newer version» on open and import. Check in e2e on a real pinned old CLI, as `PQ_ROOT_WALLET_PLAN` A3.7 requires |
 
-### 5.3 Согласование с `PQ_ROOT_WALLET_PLAN.md:343` (v4 для root)
+### 5.3 Reconciliation with `PQ_ROOT_WALLET_PLAN.md:343` (v4 for root)
 
-**Проблема:** оба плана называют свой формат «v4», но с разным содержимым. Два несовместимых «v4» недопустимы.
+**Problem:** both plans call their format «v4», but with different contents. Two incompatible «v4» are unacceptable.
 
-**Правило [М]:**
-- номер версии назначается **в момент мержа писателя**, а не в плане;
-- в планах писать «next payload version»;
-- каждый следующий несовместимый формат получает свой номер и читает все предыдущие.
+**Rule [M]:**
+- the version number is assigned **at the moment the writer is merged**, not in the plan;
+- in plans write «next payload version»;
+- each following incompatible format gets its own number and reads all previous ones.
 
-| Порядок | Результат |
+| Order | Result |
 |---|---|
-| **1R первым (вероятно: нужен TS-кошельку, root — до Mainnet)** | 1R = v4 (`Reserved`, `drafts`). Root = **v5**: читает v4, v3, v2, 0/1; добавляет поля root в конец inventory |
-| Root первым | Root = v4; 1R = v5 с тем же правилом |
-| Готовы одновременно | Одна миграция и одна версия (владелец это разрешил) |
+| **1R first (likely: needed by the TS wallet, root comes before Mainnet)** | 1R = v4 (`Reserved`, `drafts`). Root = **v5**: reads v4, v3, v2, 0/1; adds root fields at the end of the inventory |
+| Root first | Root = v4; 1R = v5 with the same rule |
+| Ready at the same time | One migration and one version (the owner allowed this) |
 
-**Предлагаемая правка текста A3.2 (не применяю):** «Candidate writer payload v4…» заменить на «Candidate writer: the next unused payload version at merge time, with explicit readers for every earlier supported layout (including any intervening non-root version)».
+**Proposed edit of the A3.2 text (I do not apply it):** replace «Candidate writer payload v4…» with «Candidate writer: the next unused payload version at merge time, with explicit readers for every earlier supported layout (including any intervening non-root version)».
 
-Совместимость раскладки: и 1R, и root добавляют поля **в конец** `PaymentKeyInventory`, поэтому следующая версия добавляет один `V<n>`-ридер без перекодирования старых полей. Ортогональность: `material/version/suite` ключа (PK:60-62) не зависит от payload-версии (решение 1 ред. 3).
+Layout compatibility: both 1R and root add fields **at the end** of `PaymentKeyInventory`, so the next version adds one `V<n>` reader without re-encoding old fields. Orthogonality: the key's `material/version/suite` (PK:60-62) does not depend on the payload version (decision 1 of rev. 3).
 
-### 5.4 Проверяемый checkpoint перед необратимой миграцией
+### 5.4 Verifiable checkpoint before the irreversible migration
 
-Цель — копия, восстановимая и старым, и новым клиентом, которую нельзя тихо подложить как актуальный кошелёк.
+The goal is a copy, recoverable by both the old and the new client, that cannot be silently slipped in as the current wallet.
 
-1. **Миграция — явный шаг**, а не побочный эффект первой записи. Новый клиент открывает v3-профиль, но **не пишет** в него, пока миграция не выполнена. Открытие уже сейчас только читает (IF:166-187).
-2. **Checkpoint = экспорт-артефакт в формате v3 с консервативной разметкой restore**, как в существующем `try_export` (IF:377-387):
+1. **Migration is an explicit step**, not a side effect of the first write. The new client opens a v3 profile but **does not write** to it until migration is done. Opening already only reads now (IF:166-187).
+2. **Checkpoint = an export artifact in v3 format with conservative restore marking**, as in the existing `try_export` (IF:377-387):
    - `retire_fresh_keys()`;
-   - `restore_operations(0)`: неподписанные → `Abandoned`, подписанные помечены `restored`, scope выбирается при первой новой операции.
-   - Даже если такую копию положить на место живого файла, она поведёт себя как **восстановленная копия**: свободные ключи не выдаются повторно, старые неподписанные операции не оживают, подписанные отправляются только явно. Тихого отката к устаревшему «авторитетному» состоянию нет.
-   - Нужен v3-писатель только для checkpoint: исходник v3, поэтому `Reserved` в нём быть не может.
-3. **Публикация:** `durable::publish_new` в файл с **не-профильным** именем `<profile>.v3-checkpoint-<sha8>.qaspa-backup`, чтобы клиент никогда не открывал его как профиль. Путь по умолчанию — рядом с профилем, по выбору — внешний носитель.
-4. **Проверка:** перечитать файл с диска, сверить SHA-256 и восстановить в изоляции через существующий `restore_in_isolation` (IF:334-357, `try_import` + reopen). Сравнить множество ключей и digest каждого батча (`verify_restored_batch`, PK:345-368), а также число и исходные байты подписанных операций и chain-записи.
-5. **Только после успешной проверки** одна durable-запись v4, в inventory которой записывается `MigrationCheckpoint { sha256, from_version: 3, created_ms }`. Ошибка любого шага до `rename` этой записи, включая нехватку места, означает: миграции нет, v3 остаётся нетронутым. Ошибка после `rename` (синхронизация каталога) даёт `WalletStorageUncertain` (`wallet/core/src/storage/local/wallet.rs:148-160`): файл уже может быть v4. Тогда нельзя считать миграцию несостоявшейся и писать дальше: профиль надо открыть заново и сверить по прочитанной версии и `MigrationCheckpoint`.
-6. Coverage-квитанции старых бэкапов остаются валидными: новый клиент читает v3.
+   - `restore_operations(0)`: unsigned → `Abandoned`, signed ones are marked `restored`, the scope is chosen at the first new operation.
+   - Even if such a copy is put in place of the live file, it behaves as a **restored copy**: free keys are not issued again, old unsigned operations do not come alive, signed ones are sent only explicitly. There is no silent rollback to a stale "authoritative" state.
+   - A v3 writer is needed only for the checkpoint: the source is v3, so `Reserved` cannot be in it.
+3. **Publication:** `durable::publish_new` into a file with a **non-profile** name `<profile>.v3-checkpoint-<sha8>.qaspa-backup`, so that the client never opens it as a profile. The default path is next to the profile, optionally external media.
+4. **Verification:** re-read the file from disk, compare SHA-256 and restore in isolation through the existing `restore_in_isolation` (IF:334-357, `try_import` + reopen). Compare the set of keys and the digest of each batch (`verify_restored_batch`, PK:345-368), and the number and original bytes of signed operations and chain records.
+5. **Only after successful verification** one durable v4 write, in whose inventory `MigrationCheckpoint { sha256, from_version: 3, created_ms }` is recorded. An error of any step before the `rename` of this write, including lack of space, means: there is no migration, v3 stays untouched. An error after `rename` (directory synchronisation) gives `WalletStorageUncertain` (`wallet/core/src/storage/local/wallet.rs:148-160`): the file may already be v4. Then one cannot consider the migration not to have happened and keep writing: the profile must be reopened and checked by the version read and `MigrationCheckpoint`.
+6. Coverage receipts of old backups remain valid: the new client reads v3.
 
-**Ограничения (честно):**
-- checkpoint устаревает с первой новой операцией и не заменяет актуальный бэкап;
-- он лежит рядом с профилем и не защищает от потери устройства, если не вынесен наружу;
-- подложенная вручную старая **полная копия файла профиля** (не checkpoint) по-прежнему неотличима от актуальной (WALLET_RECOVERY:94). Этот общий предел checkpoint не устраняет.
+**Limitations (honestly):**
+- the checkpoint becomes stale with the first new operation and does not replace a current backup;
+- it lies next to the profile and does not protect against loss of the device unless taken outside;
+- a manually substituted old **full copy of the profile file** (not a checkpoint) is still indistinguishable from the current one (WALLET_RECOVERY:94). The checkpoint does not remove this general limit.
 
-### 5.5 Поток и подтверждение, фиксируемое вместе с `Signed`
+### 5.5 Flow and confirmation recorded together with `Signed`
 
-Без изменений по сравнению с ред. 3 (приложение, §5.3), с двумя уточнениями:
-- срок согласия устроен по §5.1;
-- в нативном диалоге две кнопки: «Подтвердить» и «Отменить платёж» (явная отмена). Закрытие окна — не отмена.
+Unchanged compared with rev. 3 (appendix, §5.3), with two refinements:
+- the consent period works per §5.1;
+- the native dialog has two buttons: «Confirm» and «Cancel payment» (explicit cancellation). Closing the window is not cancellation.
 
-Условия (i)-(v) и предложенный текст для `PHASE_1_PQ_WALLET.md:161` и `WALLET_RECOVERY.md:118` сохранены из ред. 3 и приведены ниже.
+Conditions (i)-(v) and the proposed text for `PHASE_1_PQ_WALLET.md:161` and `WALLET_RECOVERY.md:118` are kept from rev. 3 and given below.
 
-**Предлагаемый текст для `PHASE_1_PQ_WALLET.md:161` (предложение, не правка):**
+**Proposed text for `PHASE_1_PQ_WALLET.md:161` (a proposal, not an edit):**
 
 > | User confirmed | Consent is single-use and bound to one immutable plan revision (operation handle, revision, network/chain, exact inputs with their UTXO context, outputs, received amount, fee, total debit and change) and to the current unlock session. It is shown only after the operation and its input/change reservations are durable (`Reserved`). Consent is not stored as a separate record: it becomes durable together with the signed result. Before that result is persisted, the wallet rechecks, under the short profile writer, the session, revision, operation state and absence of cancellation; any mismatch discards the late signing result. Consent expiry, a crash or a lost write acknowledgement before the signed record is durable requires a new confirmation, never automatic signing; the reservation stays until explicit cancellation. Once the signed record is durable, only its original bytes are submitted. A changed transaction returns to confirmation. |
 
-Риск send-all в v3 и его закрытие в v4 — как в ред. 3:
-- **v3:** PAY:1030-1035 и 1161-1165 проверяют сумму, а не идентичность набора входов.
-- **v4:** старый бинарник не открывает файл; `Reserved` хранит точные входы; коммит требует их равенства плану; legacy send-all проходит через `replan`.
+The send-all risk in v3 and its closure in v4 are as in rev. 3:
+- **v3:** PAY:1030-1035 and 1161-1165 check the amount, not the identity of the input set.
+- **v4:** an old binary does not open the file; `Reserved` stores the exact inputs; the commit requires them to equal the plan; legacy send-all goes through `replan`.
 
-### 5.6 Change-ключи, журнал и ёмкость
+### 5.6 Change keys, journal and capacity
 
-**Change-ключ (решение 2):**
-- после durable-резерва ключ **никогда** не возвращается во `Fresh`: ни при отмене `Reserved`, ни (исправление существующего кода) при отмене `Preparing` (PK:1653-1660);
-- прежний довод в коде (PK:1648-1649) неверен (§4).
+**Change key (decision 2):**
+- after durable reservation the key **never** returns to `Fresh`: neither on cancelling `Reserved` nor (a fix of the existing code) on cancelling `Preparing` (PK:1653-1660);
+- the earlier argument in the code (PK:1648-1649) is wrong (§4).
 
-**Как минимизировать расход:**
-- (1) предпросмотр без записи;
-- (2) `reserve` только по явному действию;
-- (3) `replan` той же операции переиспользует её ключ (`reserve` возвращает удерживаемый `Allocated(op_id)`, PK:409);
-- (4) закрытие диалога не отменяет операцию;
-- (5) показывать остаток покрытых свободных change-ключей (на основе `PaymentCapacity` из #90 или его аналога) и предупреждать заранее: при < 25% от последнего батча или < 8 ключей (предварительно) — «создайте и проверьте новую партию ключей»; при 0 `reserve` отказывает с `PaymentKeysExhausted(Change)` (PK:417).
+**How to minimise consumption:**
+- (1) preview without writing;
+- (2) `reserve` only on explicit action;
+- (3) `replan` of the same operation reuses its key (`reserve` returns the held `Allocated(op_id)`, PK:409);
+- (4) closing the dialog does not cancel the operation;
+- (5) show the remaining covered free change keys (based on `PaymentCapacity` from #90 or its analogue) and warn in advance: at < 25% of the last batch or < 8 keys (preliminary) «create and verify a new batch of keys»; at 0 `reserve` refuses with `PaymentKeysExhausted(Change)` (PK:417).
 
-**Компакция и монотонность. Проверка `retired_through` — опровергаю собственное предложение ред. 3.**
-- ID имеют вид `<retry_scope>-<seq>`; `seq` монотонен (PK:1550-1556), restore выбирает новый scope (PK:1590-1592, IF:220).
-- Пример с чередованием: `seq` 3 = `Signed` (живая), 5 = компактированный `Cancelled`, 6 = `Reserved`. Водяной знак `retired_through = 5` заявлял бы «всё ≤ 5 retired», хотя 3 живая. Ошибкой это стало бы, только если поиск смотрел бы на знак раньше, чем на запись.
-- **Знак не нужен вовсе.** Правило поиска: запись есть → вернуть её. Записи нет и `scope == retry_scope && seq ≤ next_operation` → «retired». Записи нет и `seq > next_operation` → «unknown, never issued». Чужой scope → «unavailable» (WALLET_RECOVERY:148).
-- Это корректно при любом чередовании, потому что записи исчезают **только** через компакцию.
-- **Нужная правка против пересоздания:** `begin_operation`/`begin_sweep` сейчас **создают** операцию для любого неизвестного id (PK:1359-1380, 1412-1430). Создание нужно разрешить только для только что выданного id (`scope == retry_scope && seq == next_operation` в той же записи, через объединённый `new_operation_id` + `begin`). Иначе путь `resume` или фасада после компакции мог бы пересоздать удалённую операцию.
-- Сегодня `pq_resume` сначала читает операцию (PAY:1158 → 1209) и на неизвестном id падает. Но это защита вызывающего кода, а не инварианта.
+**Compaction and monotonicity. Checking `retired_through`: I refute my own proposal of rev. 3.**
+- IDs have the form `<retry_scope>-<seq>`; `seq` is monotonic (PK:1550-1556), restore chooses a new scope (PK:1590-1592, IF:220).
+- An interleaving example: `seq` 3 = `Signed` (live), 5 = compacted `Cancelled`, 6 = `Reserved`. A watermark `retired_through = 5` would claim "everything ≤ 5 is retired", although 3 is live. It would become an error only if the lookup consulted the mark before the record.
+- **The mark is not needed at all.** Lookup rule: the record exists → return it. The record is absent and `scope == retry_scope && seq ≤ next_operation` → «retired». The record is absent and `seq > next_operation` → «unknown, never issued». A foreign scope → «unavailable» (WALLET_RECOVERY:148).
+- This is correct under any interleaving, because records disappear **only** through compaction.
+- **Needed fix against re-creation:** `begin_operation`/`begin_sweep` currently **create** an operation for any unknown id (PK:1359-1380, 1412-1430). Creation must be allowed only for a just-issued id (`scope == retry_scope && seq == next_operation` in the same write, through a combined `new_operation_id` + `begin`). Otherwise a `resume` or facade path after compaction could re-create a removed operation.
+- Today `pq_resume` first reads the operation (PAY:1158 → 1209) and fails on an unknown id. But this is a protection of the calling code, not an invariant.
 
-**Что можно компактировать:**
-- **только** `Cancelled` с `transaction == None` и `cancelled_ms` ≥ 7 дней назад, при занятости журнала ≥ 75%, в короткой записи создания нового `Reserved`;
-- никогда: `Reserved`, `Preparing`, `Signed`, `Submitting`, `Submitted`, `Accepted`, `Abandoned`, `Cancelled` с подписанной транзакцией;
-- старые v3-записи `Cancelled` не имеют `cancelled_ms`: компактировать их нельзя, пока окно не будет отсчитано от момента миграции (`cancelled_ms := migration_ms`). Это консервативно.
+**What can be compacted:**
+- **only** `Cancelled` with `transaction == None` and `cancelled_ms` ≥ 7 days ago, at journal occupancy ≥ 75%, in the short write that creates a new `Reserved`;
+- never: `Reserved`, `Preparing`, `Signed`, `Submitting`, `Submitted`, `Accepted`, `Abandoned`, `Cancelled` with a signed transaction;
+- old v3 `Cancelled` records have no `cancelled_ms`: they cannot be compacted until the window is counted from the moment of migration (`cancelled_ms := migration_ms`). This is conservative.
 
-**Ёмкость — отдельный расчёт (компакция её не решает).**
-- *Ключи:* каждый платёж с change навсегда тратит 1 change-ключ; каждый адрес получения — 1 ключ; каждая отменённая операция — 1 change-ключ. Ключи не удаляются никогда (§9, WALLET_RECOVERY:283).
-- *Профиль* исчерпывается примерно при `платежи_с_change + адреса_получения + отменённые ≈ MAX_INVENTORY_KEYS − служебные` (master 1024, #90 2048). Пример: 2 платежа и 1 адрес в день — около 3 ключей в день, то есть ~340 дней (1024) или ~680 дней (2048). Плюс каждые 64 ключа — новая партия с проверкой бэкапа и custody.
-- *Журнал:* подписанные записи не удаляются; лимит 1024 (master) или 2048 (#90); компакция отменённых его не продлевает.
-- *Размер снимка:* каждая запись перезаписывает весь зашифрованный снимок (IF:285-330). Операция с 6 входами ML-DSA-44 хранит около 6 × 3739 байт подписи (`constants.rs:46`), то есть ≈ 22-23 КБ. 2048 таких операций дают десятки МБ на **каждую** запись, а 1R добавляет записи (reserve, cancel). [Н] Реальные цифры даёт `snapshot_bounds_are_measured` (PK:1085; на #90 — «synthetic six-input operations»); я его не запускал. Для ML-DSA-87 размер ещё вырастет.
-- *Долгосрочные варианты* (не решения, [М]): ротация профиля (новый профиль + перевод средств); root-кошелёк с детерминированным диапазоном (PQ_ROOT_WALLET_PLAN §2.2, тот же лимит 0..2047 слотов); компакция **решённых** записей после окна удержания с последствиями для глубоких reorg (WALLET_RECOVERY:291); вынос журнала из монолитного снимка. Каждый вариант — отдельное решение после измерений.
+**Capacity is a separate calculation (compaction does not solve it).**
+- *Keys:* each payment with change permanently spends 1 change key; each receive address 1 key; each cancelled operation 1 change key. Keys are never removed (§9, WALLET_RECOVERY:283).
+- *The profile* is exhausted at about `payments_with_change + receive_addresses + cancelled ≈ MAX_INVENTORY_KEYS − service ones` (master 1024, #90 2048). Example: 2 payments and 1 address a day is about 3 keys a day, that is ~340 days (1024) or ~680 days (2048). Plus every 64 keys a new batch with backup and custody verification.
+- *Journal:* signed records are not removed; the limit is 1024 (master) or 2048 (#90); compaction of cancelled ones does not extend it.
+- *Snapshot size:* each write rewrites the whole encrypted snapshot (IF:285-330). An operation with 6 ML-DSA-44 inputs stores about 6 × 3739 bytes of signature (`constants.rs:46`), that is ≈ 22-23 KB. 2048 such operations give tens of MB on **each** write, and 1R adds writes (reserve, cancel). [N] Real figures are given by `snapshot_bounds_are_measured` (PK:1085; on #90 «synthetic six-input operations»); I did not run it. For ML-DSA-87 the size will grow further.
+- *Long-term options* (not decisions, [M]): profile rotation (new profile + transfer of funds); a root wallet with a deterministic range (PQ_ROOT_WALLET_PLAN §2.2, the same limit of 0..2047 slots); compaction of **resolved** records after a retention window with consequences for deep reorgs (WALLET_RECOVERY:291); moving the journal out of the monolithic snapshot. Each option is a separate decision after measurements.
 
-## 6. Граница доверия (ред. 4)
+## 6. Trust boundary (rev. 4)
 
-### 6.1 Уровни по релизам
+### 6.1 Levels by release
 
-| Релиз | Desktop | Мобильные |
+| Release | Desktop | Mobile |
 |---|---|---|
-| Спайк | Диалог Electron main, `confirm` под cargo-feature `spike-js-confirm` | — |
-| Devnet/Testnet без реальных средств | **D1** допустим | Нативный UI в процессе (гипотеза изоляции, §6.4) |
-| Релизы с деньгами | **D2** + платформенная защита ключа + независимое нативное подтверждение. Лимиты сумм компенсацией не считаются | Нативный UI + платформенная защита ключа + проверка гипотезы §6.4 |
+| Spike | Electron main dialog, `confirm` under the cargo feature `spike-js-confirm` | — |
+| Devnet/Testnet without real funds | **D1** acceptable | Native UI in process (isolation hypothesis, §6.4) |
+| Releases with money | **D2** + platform key protection + independent native confirmation. Amount limits are not considered compensation | Native UI + platform key protection + check of the hypothesis of §6.4 |
 
-Контракт фасада (без `confirm` из JS, только session id, `request_confirmation` внутри Rust) — как в ред. 3 §6.2.
+The facade contract (no `confirm` from JS, only session id, `request_confirmation` inside Rust) is as in rev. 3 §6.2.
 
-### 6.2 D2 как внутренняя часть приложения
+### 6.2 D2 as an internal part of the application
 
-- `qaspa-wallet-agent` собирается и подписывается вместе с приложением и лежит внутри bundle. Electron main запускает его автоматически как дочерний процесс; ручного запуска демона нет.
-- Агент владеет файлом профиля и `ProfileLock`, `Secret`, ключами, реестром планов и **своим** нативным окном: ввод пароля и подтверждение на собственном главном потоке.
-- Main общается с ним через pipe/unix socket (Windows — named pipe с ACL) по протоколу §6.2 ред. 3 и получает только view-DTO и session id.
-- **Проверка подлинности:** main проверяет подпись бинарника агента перед запуском (нотаризация/codesign на macOS, Authenticode на Windows; на Linux — пакетный менеджер или подпись пакета, [Н]). Агент принимает подключение только от родителя: socketpair/унаследованный дескриптор, а не именованный сокет.
-- **Защита от отладки:** Linux — `prctl(PR_SET_DUMPABLE, 0)`; macOS — hardened runtime без `get-task-allow`; Windows — process mitigation policies ([Н] от того же пользователя не защищают полностью).
-- **Независимое подтверждение:** сводка рисуется окном агента. Дополнительно, где возможно, — OS-подсказка присутствия с текстом из Rust: macOS `LAContext.evaluatePolicy(localizedReason:)`, Windows `UserConsentVerifier`. [Н] Насколько этот OS-текст защищён от подделки другим процессом того же пользователя, не проверено.
+- `qaspa-wallet-agent` is built and signed together with the application and lies inside the bundle. Electron main launches it automatically as a child process; there is no manual daemon launch.
+- The agent owns the profile file and `ProfileLock`, `Secret`, keys, the plan registry and **its own** native window: password entry and confirmation on its own main thread.
+- Main communicates with it over a pipe/unix socket (Windows: named pipe with ACL) using the protocol of §6.2 of rev. 3 and receives only view DTOs and a session id.
+- **Authenticity check:** main verifies the signature of the agent binary before launch (notarisation/codesign on macOS, Authenticode on Windows; on Linux a package manager or package signature, [N]). The agent accepts a connection only from the parent: socketpair/inherited descriptor, not a named socket.
+- **Anti-debugging:** Linux `prctl(PR_SET_DUMPABLE, 0)`; macOS hardened runtime without `get-task-allow`; Windows process mitigation policies ([N] do not fully protect against the same user).
+- **Independent confirmation:** the summary is drawn by the agent's window. Additionally, where possible, an OS presence prompt with text from Rust: macOS `LAContext.evaluatePolicy(localizedReason:)`, Windows `UserConsentVerifier`. [N] How well this OS text is protected against forgery by another process of the same user was not checked.
 
-### 6.3 Платформенная защита ключа, независимая от восстановления
+### 6.3 Platform key protection, independent of recovery
 
-**Схема [М]:**
-- **Локальный файл:** `Enc_device(Enc_password(payload))`. Внешний слой — ключ `K_dev` в платформенном хранилище с ACL на подпись агента и проверкой присутствия пользователя.
-- **Экспорт и бэкап:** **только** `Enc_password(payload)`, текущий формат export (IF:377-387) без device-слоя. Восстановление после потери устройства использует пароль и бэкап (позже — мнемонику), без OS keystore.
-- **Утрата или инвалидация `K_dev`** (смена биометрии, переустановка ОС) делает локальный файл нечитаемым. Восстановление — из бэкапа, и **незабэкапленный журнал** (in-flight `Signed`/`Submitting`) теряется. Поэтому:
-  - (а) ACL выбирать так, чтобы ключ не инвалидировался сменой биометрии: `.userPresence`, а не `.biometryCurrentSet`;
-  - (б) предупреждение в UI;
-  - (в) [М] рассмотреть вторую обёртку `K_dev`, зашифрованную паролем, чтобы потеря keystore не делала файл нечитаемым. Это ослабляет защиту от кражи файла и пароля — решение владельца.
-- **Что даёт:** украденный файл и выманенный пароль бесполезны без `K_dev`, а `K_dev` выдаётся только агенту с правильной подписью после присутствия пользователя (macOS и Windows Hello).
+**Scheme [M]:**
+- **Local file:** `Enc_device(Enc_password(payload))`. The outer layer is a key `K_dev` in the platform store with an ACL on the agent's signature and a user presence check.
+- **Export and backup:** **only** `Enc_password(payload)`, the current export format (IF:377-387) without the device layer. Recovery after loss of the device uses the password and backup (later the mnemonic), without the OS keystore.
+- **Loss or invalidation of `K_dev`** (biometry change, OS reinstall) makes the local file unreadable. Recovery is from a backup, and **the journal not backed up** (in-flight `Signed`/`Submitting`) is lost. Therefore:
+  - (a) choose the ACL so that the key is not invalidated by a biometry change: `.userPresence`, not `.biometryCurrentSet`;
+  - (b) a warning in the UI;
+  - (c) [M] consider a second wrapping of `K_dev` encrypted with the password, so that losing the keystore does not make the file unreadable. This weakens protection against theft of file and password; an owner decision.
+- **What it gives:** a stolen file and a lured-out password are useless without `K_dev`, and `K_dev` is given only to an agent with the right signature after user presence (macOS and Windows Hello).
 
-| ОС | Механизм | Защита от вредоноса того же пользователя | Примечание |
+| OS | Mechanism | Protection against malware of the same user | Note |
 |---|---|---|---|
-| macOS | Keychain item с `SecAccessControl(.userPresence)` и ACL на code signature агента; Secure Enclave-ключ для обёртки | Хорошая [Н] | Нужна подпись Developer ID; [Н] data-protection keychain требует entitlements |
-| Windows | Windows Hello `KeyCredentialManager` (TPM-ключ, подтверждение пользователя) | Средняя-хорошая [Н] | **DPAPI не подходит:** читается любым процессом того же пользователя |
-| Linux, Secret Service (libsecret: gnome-keyring, KWallet) | Хранение `K_dev` в разблокированной сессии | **Слабая:** любой процесс пользователя читает элементы через D-Bus; per-app ACL нет | Защищает только «в покое» вне сессии |
-| Linux, kernel keyring (`keyctl`) | Кэш ключа в user/session keyring в течение сессии | Слабая против того же UID; не переживает перезагрузку | Полезен как не-swap-кэш, не как защита |
-| Linux, TPM 2.0 (tpm2-tss): seal `K_dev` + PIN (authValue, защита от перебора) | Привязка к устройству, ограничение попыток | Средняя: без PIN процесс пользователя с доступом к `/dev/tpmrm0` (группа `tss`) может распечатать | Наличие и права на TPM у дистрибутивов разные [Н] |
-| Linux, FIDO2-ключ (`hmac-secret`) | `K_dev` выводится из аппаратного ключа с касанием | Хорошая (присутствие физическое) | Нужно оборудование; UX |
-| Linux, ключ из пароля (Argon2id, как сейчас) | Без привязки к устройству | Нет защиты от «файл + пароль» | Базовый уровень |
+| macOS | Keychain item with `SecAccessControl(.userPresence)` and an ACL on the agent's code signature; a Secure Enclave key for the wrapping | Good [N] | Developer ID signature needed; [N] data-protection keychain requires entitlements |
+| Windows | Windows Hello `KeyCredentialManager` (TPM key, user confirmation) | Medium to good [N] | **DPAPI does not fit:** readable by any process of the same user |
+| Linux, Secret Service (libsecret: gnome-keyring, KWallet) | Storing `K_dev` in an unlocked session | **Weak:** any user process reads the items via D-Bus; there is no per-app ACL | Protects only "at rest" outside a session |
+| Linux, kernel keyring (`keyctl`) | Key cache in the user/session keyring during the session | Weak against the same UID; does not survive reboot | Useful as a non-swap cache, not as protection |
+| Linux, TPM 2.0 (tpm2-tss): seal `K_dev` + PIN (authValue, brute-force protection) | Binding to the device, limited attempts | Medium: without a PIN a user process with access to `/dev/tpmrm0` (group `tss`) can unseal | Presence of and permissions on the TPM differ between distributions [N] |
+| Linux, FIDO2 key (`hmac-secret`) | `K_dev` is derived from a hardware key with a touch | Good (physical presence) | Needs hardware; UX |
+| Linux, key from password (Argon2id, as now) | Without binding to the device | No protection against "file + password" | Baseline |
 
-**Linux [М]:** базово — ключ из пароля; опционально, после практической проверки, — TPM2 с PIN или FIDO2. **Равной защиты на всех ОС не обещаем**: Linux, вероятно, останется самым слабым desktop до проверки.
+**Linux [M]:** baseline is the key from the password; optionally, after practical verification, TPM2 with PIN or FIDO2. **We do not promise equal protection on all OSes**: Linux will probably remain the weakest desktop until verified.
 
-**Цена D2 + защиты ключа:**
-- D2 ~1 800-3 000 строк: протокол, жизненный цикл, нативные окна на 3 ОС, упаковка и подпись второго бинарника;
-- защита ключа macOS/Windows ~400-800 строк, Linux TPM2 или FIDO2 ещё ~400-700;
-- CI на трёх ОС.
+**Price of D2 + key protection:**
+- D2 ~1 800-3 000 lines: protocol, lifecycle, native windows on 3 OSes, packaging and signing of a second binary;
+- key protection macOS/Windows ~400-800 lines, Linux TPM2 or FIDO2 another ~400-700;
+- CI on three OSes.
 
-### 6.4 Мобильные: изоляция — ГИПОТЕЗА
+### 6.4 Mobile: isolation is a HYPOTHESIS
 
-Утверждение «JS не может загрузить нативный код» верно для платформы (iOS запрещает исполнение неподписанного кода). Но **граница определяется набором нативных модулей, доступных JS**, а он не проверен. Конкретные пути атаки, которые нужно исключить проверкой:
-1. **Файловые модули** (например `expo-file-system` или аналоги): JS может прочитать зашифрованный файл кошелька из sandbox приложения. Вместе с поддельным JS-экраном пароля это та же атака «файл + пароль», что на desktop. Поэтому на мобильных тоже нужна обёртка `K_dev` (Keychain с `SecAccessControl`, Android Keystore с `setUserAuthenticationRequired` и `BiometricPrompt` с `CryptoObject`) и хранение файла вне путей, доступных JS-модулям [Н].
-2. **Модули с отражением или общим доступом** (Android JNI-мосты, eval-подобные, debug-инспектор Hermes в release, dev-menu): проверить, что в продуктовой сборке их нет.
-3. **Перерегистрация `NativeUi` или вызов нативного подтверждения из JS:** регистрация только из `AppDelegate`/`Application.onCreate`, повторная запрещена — проверить на сборке.
-4. **Overlay и tapjacking (Android):** `FLAG_SECURE`, `filterTouchesWhenObscured`, проверка на реальном устройстве.
-5. **Секреты в памяти** процесса, общей с JS-движком: нативный эксплойт JS-движка даёт доступ ко всему. Это остаточный риск без отдельного процесса.
+The statement "JS cannot load native code" is true for the platform (iOS forbids execution of unsigned code). But **the boundary is defined by the set of native modules available to JS**, and it has not been checked. Specific attack paths that must be ruled out by checking:
+1. **File modules** (for example `expo-file-system` or analogues): JS can read the encrypted wallet file from the application sandbox. Together with a fake JS password screen this is the same "file + password" attack as on desktop. So on mobile too a `K_dev` wrapping is needed (Keychain with `SecAccessControl`, Android Keystore with `setUserAuthenticationRequired` and `BiometricPrompt` with `CryptoObject`) and storing the file outside paths available to JS modules [N].
+2. **Modules with reflection or general access** (Android JNI bridges, eval-like ones, the Hermes debug inspector in release, dev menu): check that they are absent from the product build.
+3. **Re-registration of `NativeUi` or calling native confirmation from JS:** registration only from `AppDelegate`/`Application.onCreate`, a repeat is forbidden; check on the build.
+4. **Overlay and tapjacking (Android):** `FLAG_SECURE`, `filterTouchesWhenObscured`, check on a real device.
+5. **Secrets in memory** of a process shared with the JS engine: a native exploit of the JS engine gives access to everything. This is a residual risk without a separate process.
 
-**Критерий снятия гипотезы:** инвентаризация всех нативных модулей продуктовой сборки + попытки из JS прочитать файл кошелька, вызвать подтверждение и подменить UI на iOS и Android. До этого говорить только «предполагаемая изоляция».
+**Criterion for lifting the hypothesis:** an inventory of all native modules of the product build + attempts from JS to read the wallet file, invoke confirmation and replace the UI on iOS and Android. Until then, say only "presumed isolation".
 
-## 7. Точные места изменений (дополнения к ред. 3 §7)
+## 7. Exact change locations (additions to rev. 3 §7)
 
-- **PK:1353-1433:** `begin_operation`/`begin_sweep` создают запись только для только что выданного id (объединить с `new_operation_id`, PK:1550-1556).
-- **PK:1648-1669 `cancel_operation`:** ни `Reserved`, ни `Preparing` не освобождают change-ключ; исправить комментарий 1648-1649; записывать `cancelled_ms` в `drafts`.
-- **PK:199-209:** `drafts` (с `cancelled_ms`) и `MigrationCheckpoint`; **без** `retired_through`. **PK:1334-1336 `operation()`:** различать «retired», «unknown» и «unavailable» по правилу §5.6.
-- **IF:166-187, 377-387:** режим «v3 открыт только для чтения до миграции»; v3-писатель checkpoint на основе `try_export`; проверка через `restore_in_isolation` (IF:334-357).
-- **`payload.rs:23, 85-89`:** версия «следующая свободная при мерже» (сейчас 4).
-- **Фасад:** `capacity()` (остаток ключей и записей), список незавершённых черновиков, `migrate_with_checkpoint(path)`.
-- **Документы (предложения, не правки):** `PHASE_1_PQ_WALLET.md:161`, `WALLET_RECOVERY.md:118`, `PQ_ROOT_WALLET_PLAN.md:343` (номер версии).
+- **PK:1353-1433:** `begin_operation`/`begin_sweep` create a record only for a just-issued id (combine with `new_operation_id`, PK:1550-1556).
+- **PK:1648-1669 `cancel_operation`:** neither `Reserved` nor `Preparing` releases the change key; fix comment 1648-1649; record `cancelled_ms` in `drafts`.
+- **PK:199-209:** `drafts` (with `cancelled_ms`) and `MigrationCheckpoint`; **without** `retired_through`. **PK:1334-1336 `operation()`:** distinguish «retired», «unknown» and «unavailable» per the rule of §5.6.
+- **IF:166-187, 377-387:** a mode "v3 opened read-only until migration"; a v3 checkpoint writer based on `try_export`; verification through `restore_in_isolation` (IF:334-357).
+- **`payload.rs:23, 85-89`:** version "next free at merge" (currently 4).
+- **Facade:** `capacity()` (remaining keys and records), list of unfinished drafts, `migrate_with_checkpoint(path)`.
+- **Documents (proposals, not edits):** `PHASE_1_PQ_WALLET.md:161`, `WALLET_RECOVERY.md:118`, `PQ_ROOT_WALLET_PLAN.md:343` (version number).
 
-## 8. Обязательные тесты (дополнения к ред. 3 §8, №1-15; №3 и №12-13 заменены)
+## 8. Mandatory tests (additions to rev. 3 §8, #1-15; #3 and #12-13 replaced)
 
-- **№3 (заменён).** Stale или истёкшее согласие после диалога: подписей 0, `Reserved` остаётся, новое подтверждение; при изменении плана — `replan` (rev+1) с тем же change-ключом.
-- **№12 (заменён).** Отмена `Reserved` и `Preparing`: входы свободны, change-ключ `Allocated(op_id)` и никогда не `Fresh`; новая операция берёт другой ключ.
-- **№13 (заменён).** Компакция с чередованием: живые `Signed` с seq 3, удалённый `Cancelled` 5, `Reserved` 6 → `operation(3)` и `operation(6)` возвращают записи, `operation(5)` — «retired», `seq 9 > next_operation` — «unknown»; `begin_operation("…-5")` отказывает; новый id = `next_operation + 1`; подписанные и нерешённые записи не удаляются даже при 100%; `Cancelled` моложе 7 дней от **отмены** не удаляется; мигрированные v3-`Cancelled` считаются от момента миграции.
-- **№16.** Checkpoint: миграция без успешного checkpoint (нет места, неверный SHA, провал изолированного restore) не пишет v4, файл v3 побайтно тот же. Отдельно: ошибка после `rename` записи v4 даёт `WalletStorageUncertain`; после повторного открытия допустимы оба исхода, и состояние сверяется до следующей записи. Checkpoint, подложенный на место профиля, открывается как восстановленная копия: свободные ключи `Retired`, неподписанные `Abandoned`, подписанные требуют явного resume. Checkpoint импортируется **реальным закреплённым старым CLI**.
-- **№17.** Нумерация версий: ридер следующей версии (v5) читает v4 и v3; тест перечисляет все версии от 0 до максимума (по образцу `reported_versions_match_real_readers_and_writers` из #90).
-- **№18.** Предупреждение о ключах: при пороге выдаётся предупреждение, при 0 — `PaymentKeysExhausted(Change)` до записи; preview ключи не тратит.
-- **№19.** Граница (D1/D2, мобильные): продуктовая сборка без `spike-js-confirm`. D2: агент отвергает подключение не от родителя; дамп и `ptrace` агента от того же пользователя отказывают (Linux, macOS). Потеря `K_dev` не мешает восстановлению из password-only бэкапа.
-- **№20.** Мобильные (проверка гипотезы): из JS нельзя прочитать файл кошелька, вызвать подтверждение или перерегистрировать UI.
+- **#3 (replaced).** Stale or expired consent after the dialog: 0 signatures, `Reserved` remains, new confirmation; on a plan change, `replan` (rev+1) with the same change key.
+- **#12 (replaced).** Cancelling `Reserved` and `Preparing`: inputs are free, change key `Allocated(op_id)` and never `Fresh`; a new operation takes another key.
+- **#13 (replaced).** Compaction with interleaving: live `Signed` with seq 3, removed `Cancelled` 5, `Reserved` 6 → `operation(3)` and `operation(6)` return records, `operation(5)` is «retired», `seq 9 > next_operation` is «unknown»; `begin_operation("…-5")` refuses; new id = `next_operation + 1`; signed and unresolved records are not removed even at 100%; `Cancelled` younger than 7 days from **cancellation** is not removed; migrated v3 `Cancelled` are counted from the moment of migration.
+- **#16.** Checkpoint: migration without a successful checkpoint (no space, wrong SHA, failed isolated restore) does not write v4, the v3 file is byte for byte the same. Separately: an error after the `rename` of the v4 write gives `WalletStorageUncertain`; after reopening both outcomes are acceptable, and the state is checked before the next write. A checkpoint put in place of the profile opens as a restored copy: free keys `Retired`, unsigned `Abandoned`, signed ones require explicit resume. The checkpoint is imported by a **real pinned old CLI**.
+- **#17.** Version numbering: the next version's reader (v5) reads v4 and v3; a test enumerates all versions from 0 to the maximum (following `reported_versions_match_real_readers_and_writers` from #90).
+- **#18.** Key warning: at the threshold a warning is issued, at 0 `PaymentKeysExhausted(Change)` before writing; preview does not spend keys.
+- **#19.** Boundary (D1/D2, mobile): product build without `spike-js-confirm`. D2: the agent rejects a connection not from the parent; dump and `ptrace` of the agent by the same user are refused (Linux, macOS). Loss of `K_dev` does not prevent recovery from a password-only backup.
+- **#20.** Mobile (hypothesis check): from JS one cannot read the wallet file, invoke confirmation or re-register the UI.
 
-## 9. Риски и неизвестные (ред. 4)
+## 9. Risks and unknowns (rev. 4)
 
-1. **Ёмкость профиля** (ключи, журнал, размер снимка) — главный долгосрочный риск. Компакция его не решает; нужен отдельный расчёт и измерения (§5.6).
-2. **Забытые `Reserved`** держат средства до явной отмены (§5.1).
-3. **Утрата `K_dev`** означает восстановление из бэкапа с потерей незабэкапленного журнала (§6.3).
-4. **Linux-desktop** без проверенного TPM2 или FIDO2 слабее macOS и Windows; равенства не обещаем.
-5. **Изоляция на мобильных не проверена** (§6.4).
-6. **Checkpoint** не защищает от ручной подмены полной копии профиля (общий предел WALLET_RECOVERY:94).
-7. **Номер версии формата** конфликтует с root-планом, пока A3.2 не исправлен (§5.3).
-8. **Существующий код противоречит документу** (PK:1653-1660 против WALLET_RECOVERY:120) и содержит неверный комментарий (PK:1648-1649). Нужен Qaspa issue (не публикую).
-9. **Пороги** 75%, 7 дней и 8 ключей / 25% — предварительные, до измерений.
-10. [Н] Не запускал: генератор без signer; независимость storage mass от script; `snapshot_bounds_are_measured`; поведение старого CLI на v4; AppKit, Win32 и GTK в агенте; ACL Keychain и Windows Hello; права на TPM в дистрибутивах; набор мобильных модулей; `main.ts` из находки 2.
-11. PR #90 — кандидат. При его мерже лимиты станут 2048, а ридеры v4 нужно строить поверх его `FIRST_PAYMENT_KEYS_VERSION`.
+1. **Profile capacity** (keys, journal, snapshot size) is the main long-term risk. Compaction does not solve it; a separate calculation and measurements are needed (§5.6).
+2. **Forgotten `Reserved`** hold funds until explicit cancellation (§5.1).
+3. **Loss of `K_dev`** means recovery from a backup with loss of the journal not backed up (§6.3).
+4. **Linux desktop** without verified TPM2 or FIDO2 is weaker than macOS and Windows; we do not promise equality.
+5. **Isolation on mobile is not verified** (§6.4).
+6. **The checkpoint** does not protect against manual substitution of a full copy of the profile (the general limit WALLET_RECOVERY:94).
+7. **The format version number** conflicts with the root plan until A3.2 is fixed (§5.3).
+8. **The existing code contradicts the document** (PK:1653-1660 vs WALLET_RECOVERY:120) and contains a wrong comment (PK:1648-1649). A Qaspa issue is needed (I do not publish it).
+9. **The thresholds** 75%, 7 days and 8 keys / 25% are preliminary, until measurements.
+10. [N] I did not run: the generator without a signer; independence of storage mass from the script; `snapshot_bounds_are_measured`; behaviour of the old CLI on v4; AppKit, Win32 and GTK in the agent; Keychain ACL and Windows Hello; TPM permissions in distributions; the set of mobile modules; `main.ts` from finding 2.
+11. PR #90 is a candidate. When it is merged the limits become 2048, and the v4 readers must be built on top of its `FIRST_PAYMENT_KEYS_VERSION`.
 
-## 10. Рекомендация и объём (ред. 4)
+## 10. Recommendation and size (rev. 4)
 
-**1R-v4 (номер — следующий свободный при мерже):** `Reserved`, срок согласия отдельно от срока жизни черновика, явная отмена, change-ключ удерживается, компакция только `Cancelled` без транзакции через ≥7 дней после отмены, правило поиска без водяного знака, checkpoint перед миграцией. Desktop: D1 только для Devnet/Testnet; для денег D2 + `K_dev` + нативное подтверждение. Мобильные — нативный UI, изоляция под проверкой.
+**1R-v4 (number: the next free one at merge):** `Reserved`, consent period separate from draft lifetime, explicit cancellation, change key retained, compaction only of `Cancelled` without a transaction ≥7 days after cancellation, a lookup rule without a watermark, a checkpoint before migration. Desktop: D1 only for Devnet/Testnet; for money D2 + `K_dev` + native confirmation. Mobile: native UI, isolation under verification.
 
-| Часть | Оценка | Строк |
+| Part | Assessment | Lines |
 |---|---|---|
-| Ядро: v4, миграция с checkpoint (v3-писатель, проверка) | `🎯 7   🛡️ 9   🧠 7` | ~400-600 |
-| Ядро: `Reserved`, reserve/replan/commit, отмена, компакция, правило поиска, preview, остаток ключей | `🎯 7   🛡️ 8   🧠 7` | ~400-600 |
-| Фасад (сессия, реестр, `NativeUi`, DTO, capacity, список черновиков) | `🎯 7   🛡️ 8   🧠 6` | ~400-550 |
-| Тесты №1-20 | — | ~900-1 300 |
-| **Итого ядро и фасад (спайк, Devnet/Testnet с D1)** | `🎯 7   🛡️ 8   🧠 7` | **~2 100-3 050** |
-| Мобильный нативный UI (iOS + Android) | `🎯 6   🛡️ 7   🧠 6` | ~600-1 000 |
-| Проверка гипотезы мобильной изоляции | `🎯 6   🛡️ 8   🧠 5` | ~200-400 |
+| Core: v4, migration with checkpoint (v3 writer, verification) | `🎯 7   🛡️ 9   🧠 7` | ~400-600 |
+| Core: `Reserved`, reserve/replan/commit, cancellation, compaction, lookup rule, preview, remaining keys | `🎯 7   🛡️ 8   🧠 7` | ~400-600 |
+| Facade (session, registry, `NativeUi`, DTO, capacity, draft list) | `🎯 7   🛡️ 8   🧠 6` | ~400-550 |
+| Tests #1-20 | — | ~900-1 300 |
+| **Total core and facade (spike, Devnet/Testnet with D1)** | `🎯 7   🛡️ 8   🧠 7` | **~2 100-3 050** |
+| Mobile native UI (iOS + Android) | `🎯 6   🛡️ 7   🧠 6` | ~600-1 000 |
+| Check of the mobile isolation hypothesis | `🎯 6   🛡️ 8   🧠 5` | ~200-400 |
 | D1 (Testnet) | `🎯 6   🛡️ 5   🧠 7` | ~700-1 100 |
-| D2 (релизы с деньгами) | `🎯 5   🛡️ 7   🧠 9` | ~1 800-3 000 |
-| `K_dev` для macOS и Windows | `🎯 6   🛡️ 8   🧠 7` | ~400-800 |
-| `K_dev` для Linux (TPM2 / FIDO2) | `🎯 4   🛡️ 6   🧠 8` | ~400-700 |
-| Мобильный `K_dev` | `🎯 6   🛡️ 8   🧠 6` | ~300-500 |
+| D2 (releases with money) | `🎯 5   🛡️ 7   🧠 9` | ~1 800-3 000 |
+| `K_dev` for macOS and Windows | `🎯 6   🛡️ 8   🧠 7` | ~400-800 |
+| `K_dev` for Linux (TPM2 / FIDO2) | `🎯 4   🛡️ 6   🧠 8` | ~400-700 |
+| Mobile `K_dev` | `🎯 6   🛡️ 8   🧠 6` | ~300-500 |
 
-Надёжность D1 низкая, потому что изоляция от main слабая, и поэтому D1 не годится для денег.
+D1's reliability is low because isolation from main is weak, and therefore D1 is not suitable for money.
 
-**Решения, которые нужны от владельца:**
-1. Порядок мержа 1R и root, а с ним номера версий.
-2. Нужна ли вторая обёртка `K_dev` паролем (компромисс между доступностью и стойкостью).
-3. Какой Linux-механизм проверять первым: TPM2 или FIDO2.
-4. Окончательные пороги после измерений.
-5. Подход к долгосрочной ёмкости профиля.
+**Decisions needed from the owner:**
+1. The merge order of 1R and root, and with it the version numbers.
+2. Whether a second password wrapping of `K_dev` is needed (a trade-off between availability and strength).
+3. Which Linux mechanism to check first: TPM2 or FIDO2.
+4. Final thresholds after measurements.
+5. The approach to long-term profile capacity.
 
 ---
 
-## Приложение: разделы ред. 3, на которые ссылается ред. 4
+## Appendix: sections of rev. 3 that rev. 4 refers to
 
-Восстановлено по журналу той же рабочей сессии; с исходным файлом ред. 3 не сверялось, так как он не сохранился. Это исторический текст: при расхождении действует ред. 4 выше. Ссылки «§» внутри приложения относятся к ред. 3. В частности, заменены: тесты №3, №12 и №13 (§8 выше); срок согласия и отказ в диалоге (§5.1: истечение TTL и закрытие диалога не отменяют `Reserved`); `retired_through` (убран, §5.6); границы доверия desktop (§6).
+Restored from the log of the same working session; not checked against the original rev. 3 file, since it was not preserved. This is historical text: where they differ, rev. 4 above applies. The «§» references inside the appendix refer to rev. 3. In particular, replaced: tests #3, #12 and #13 (§8 above); the consent period and refusal in the dialog (§5.1: TTL expiry and dialog closing do not cancel `Reserved`); `retired_through` (removed, §5.6); desktop trust boundaries (§6).
 
-### Ред. 3, 5.3 Поток и подтверждение, фиксируемое вместе с `Signed`
+### Rev. 3, 5.3 Flow and confirmation recorded together with `Signed`
 
-1. **preview** (§5.5): без записи на диск.
+1. **preview** (§5.5): without writing to disk.
 2. **reserve(request_id, intent)**:
-   - без writer'а: `pq_verify_node` → скан → `Generator::try_new(.., None, ..)` (PQ-режим по версии change-адреса, generator.rs:393) → неподписанная `SignableTransaction` → проверки формы;
-   - короткий writer: гейт дубликата (PK:1575-1585 с учётом `Reserved`), `new_operation_id`, резерв **конкретного** change-ключа, запись `Reserved{rev=1}` с `inputs`, `change`, `fee`, `from`=входы, `max_fee`=fee;
-   - если входы успели занять, план пересобирается автоматически, потому что пользователь ещё ничего не видел;
-   - план с `digest(rev)` кладётся в реестр RAM; `request_id` дедуплицируется (WALLET_RECOVERY:152).
-3. **Диалог** (асинхронно; writer и RPC не удерживаются).
-4. **Ответ диалога** изымает план из реестра (одноразовость). Отказ превращает операцию в `Cancelled`.
-5. **Проверки после диалога, без writer'а:**
-   - сессия та же и не заблокирована, профиль тот же и не `uncertain` (IF:250-258), TTL не истёк;
-   - `pq_verify_node` (chain id, genesis, synced) и `network_id`;
-   - каждый вход есть у ноды с той же UTXO entry и mature;
-   - digest пересчитан и не изменился.
-   При любом расхождении подписи нет и авто-пересборки нет: операция остаётся `Reserved`, дальше `replan` (rev+1) и **новое** подтверждение.
-6. **Подпись в RAM** и сверка: tx без scripts и mass побайтно равна плану, fee равна плану, txid совпадает (дополнительно).
-7. **Короткий writer, коммит:** сессия, `rev` и состояние `Reserved` не изменились, отмены нет, входы держит только эта операция, change `Allocated(op_id)` → `attach_signed` → `Signed`. Иначе поздний результат выбрасывается.
-8. **`pq_submit`** без изменений (PAY:1122-1152).
+   - without the writer: `pq_verify_node` → scan → `Generator::try_new(.., None, ..)` (PQ mode by change address version, generator.rs:393) → unsigned `SignableTransaction` → shape checks;
+   - short writer: duplicate gate (PK:1575-1585 taking `Reserved` into account), `new_operation_id`, reservation of a **specific** change key, record `Reserved{rev=1}` with `inputs`, `change`, `fee`, `from`=inputs, `max_fee`=fee;
+   - if the inputs have been taken, the plan is rebuilt automatically, because the user has not seen anything yet;
+   - the plan with `digest(rev)` is put into the RAM registry; `request_id` is deduplicated (WALLET_RECOVERY:152).
+3. **Dialog** (asynchronous; writer and RPC are not held).
+4. **The dialog response** takes the plan out of the registry (one-time use). A refusal turns the operation into `Cancelled`.
+5. **Checks after the dialog, without the writer:**
+   - the session is the same and not locked, the profile is the same and not `uncertain` (IF:250-258), TTL has not expired;
+   - `pq_verify_node` (chain id, genesis, synced) and `network_id`;
+   - every input exists at the node with the same UTXO entry and is mature;
+   - the digest is recomputed and has not changed.
+   On any discrepancy there is no signature and no auto-rebuild: the operation stays `Reserved`, then `replan` (rev+1) and a **new** confirmation.
+6. **Signing in RAM** and verification: the tx without scripts and mass is byte for byte equal to the plan, the fee equals the plan, the txid matches (additionally).
+7. **Short writer, commit:** session, `rev` and `Reserved` state have not changed, there is no cancellation, only this operation holds the inputs, change is `Allocated(op_id)` → `attach_signed` → `Signed`. Otherwise the late result is thrown away.
+8. **`pq_submit`** unchanged (PAY:1122-1152).
 
-**Условия, при которых подтверждение без отдельной записи корректно** (решение 2):
-- (i) `Reserved` с резервами уже на диске до показа диалога;
-- (ii) согласие одноразовое и привязано к `(op_id, rev, session_id, digest)`;
-- (iii) крэш или потерянное подтверждение записи до durable `Signed` требует нового подтверждения;
-- (iv) после durable `Signed` используются только исходные байты (PK:1488-1503);
-- (v) перед записью результата подписи перепроверяются сессия, ревизия, состояние и отсутствие отмены.
+**Conditions under which confirmation without a separate record is correct** (decision 2):
+- (i) `Reserved` with reservations is already on disk before the dialog is shown;
+- (ii) consent is one-time and bound to `(op_id, rev, session_id, digest)`;
+- (iii) a crash or a lost write acknowledgement before durable `Signed` requires a new confirmation;
+- (iv) after durable `Signed` only the original bytes are used (PK:1488-1503);
+- (v) before writing the signing result, the session, revision, state and absence of cancellation are re-checked.
 
-**Предлагаемый текст для `PHASE_1_PQ_WALLET.md:161` (предложение, файл не правлю):**
+**Proposed text for `PHASE_1_PQ_WALLET.md:161` (a proposal, I do not edit the file):**
 
 > | User confirmed | Consent is single-use and bound to one immutable plan revision (operation handle, revision, network/chain, exact inputs with their UTXO context, outputs, received amount, fee, total debit and change) and to the current unlock session. It is shown only after the operation and its input/change reservations are durable (`Reserved`). Consent is not stored as a separate record: it becomes durable together with the signed result. Before that result is persisted, the wallet rechecks, under the short profile writer, the session, revision, operation state and absence of cancellation; any mismatch discards the late signing result. A crash or lost write acknowledgement before the signed record is durable requires a new plan revision and a new confirmation, never automatic signing. Once the signed record is durable, only its original bytes are submitted. A changed transaction returns to confirmation. |
 
-Сопутствующая правка для `WALLET_RECOVERY.md:118` (тоже как предложение): в строку «Accept signing result» добавить «…and consent for that revision is persisted only with the signed result; no separate pre-signing consent record».
+Accompanying edit for `WALLET_RECOVERY.md:118` (also as a proposal): add to the «Accept signing result» row «…and consent for that revision is persisted only with the signed result; no separate pre-signing consent record».
 
-### Ред. 3, 5.4 Риск send-all в v3 и как его закрывает v4
+### Rev. 3, 5.4 The send-all risk in v3 and how v4 closes it
 
-- **[Ф] Риск в v3.** `pq_resume` для send-all (PAY:1161-1165) вызывает `pq_prepare(.., None)` → `pq_prepare_from(.., only=None)`. Там заново выбираются **все** доступные выходы, а проверяются только их число ≤ 6 и `total == amount` (PAY:1030-1035). Идентичность исходного набора входов не проверяется: другой набор с той же суммой пройдёт.
-- **Чем это опасно.** В 1R-v3 старый бинарник, увидев черновик send-all, подписал бы по явному `resume` иной набор входов, чем был подтверждён. Плюс общий риск авто-подписи любого `Preparing`.
-- **Как v4 это закрывает:**
-  - старый бинарник файл v4 не открывает вовсе (`serializer.rs:36-44`);
-  - новый бинарник никогда не подписывает по `resume` ни `Preparing`, ни `Reserved`;
-  - `Reserved` хранит **точные** входы, и коммит (§5.3 п.7) требует их равенства плану;
-  - legacy send-all `Preparing` из v3 проходит только через `replan` → `Reserved` с явным набором → подтверждение, где в сводке видна точная сумма к получению `total − fee`.
-- **Остаточный риск:** старые бинарники продолжают так вести себя со **своими** v3-файлами до обновления. Это существующее поведение, v4 его не трогает.
+- **[F] Risk in v3.** `pq_resume` for send-all (PAY:1161-1165) calls `pq_prepare(.., None)` → `pq_prepare_from(.., only=None)`. There **all** available outputs are chosen anew, and only their count ≤ 6 and `total == amount` are checked (PAY:1030-1035). The identity of the original input set is not checked: another set with the same sum will pass.
+- **Why it is dangerous.** In 1R-v3 an old binary, seeing a send-all draft, would sign on an explicit `resume` a different input set from the confirmed one. Plus the general risk of auto-signing any `Preparing`.
+- **How v4 closes it:**
+  - an old binary does not open a v4 file at all (`serializer.rs:36-44`);
+  - the new binary never signs on `resume` either `Preparing` or `Reserved`;
+  - `Reserved` stores the **exact** inputs, and the commit (§5.3 item 7) requires them to equal the plan;
+  - a legacy send-all `Preparing` from v3 passes only through `replan` → `Reserved` with an explicit set → confirmation, where the summary shows the exact amount to receive `total − fee`.
+- **Residual risk:** old binaries continue to behave this way with their **own** v3 files until updated. This is existing behaviour, v4 does not touch it.
 
-### Ред. 3, 5.5 Недолговечный предпросмотр (fee preview)
+### Rev. 3, 5.5 Non-durable preview (fee preview)
 
 `preview_payment(intent) -> PreviewView {receive_amount, fee, total_debit, change_amount, inputs_count, warnings, estimate: true}`:
-- без writer'а, без `op_id`/`plan_id`, без резерва ключа, без записи;
-- вызывается на каждое изменение формы, с debounce на стороне UI.
-- **Change в предпросмотре:** placeholder-script того же класса и длины (PQ, 32-байтный commitment). Compute mass зависит от длины script (`wallet/core/src/tx/mass.rs:287-289`), а dust-правило — от класса script (mass.rs:68-69). Поэтому комиссия совпадает с реальной. [Н] Что storage mass не зависит от содержимого script (только от сумм), по коду не проверял; тест «preview fee == reserve fee» обязателен.
-- Предпросмотр не гарантирует результат: входы могут измениться. Обязательная сводка — только в диалоге после `reserve`.
+- without the writer, without `op_id`/`plan_id`, without key reservation, without writing;
+- called on every form change, with debounce on the UI side.
+- **Change in the preview:** a placeholder script of the same class and length (PQ, 32-byte commitment). Compute mass depends on the script length (`wallet/core/src/tx/mass.rs:287-289`), and the dust rule on the script class (mass.rs:68-69). So the fee matches the real one. [N] That storage mass does not depend on the script content (only on amounts) I did not check in the code; a test "preview fee == reserve fee" is mandatory.
+- The preview does not guarantee the result: inputs may change. The binding summary is only in the dialog after `reserve`.
 
-### Ред. 3, 5.6 Change-ключ при отмене и расход журнала
+### Rev. 3, 5.6 Change key on cancellation and journal consumption
 
-**Расхождение 1, [Ф].** `WALLET_RECOVERY.md:120` требует сохранять change-ключ при отмене. Текущий код **уже** нарушает это для `Preparing`: `cancel_operation` возвращает ключ во `Fresh` (PK:1653-1660). Прошлая версия моего дизайна это унаследовала.
+**Divergence 1, [F].** `WALLET_RECOVERY.md:120` requires keeping the change key on cancellation. The current code **already** violates this for `Preparing`: `cancel_operation` returns the key to `Fresh` (PK:1653-1660). The previous version of my design inherited this.
 
-**Решение для v4 [М]:** отмена `Reserved` переводит операцию в `Cancelled`, входы освобождаются, **change-ключ остаётся `Allocated(op_id)`** (по документу, без самостоятельного ослабления). Ветку `Preparing` в `cancel_operation` привести к тому же правилу. Это изменение кода; нужен Qaspa issue о существующем расхождении (не публикую).
+**Solution for v4 [M]:** cancelling `Reserved` moves the operation to `Cancelled`, inputs are released, **the change key stays `Allocated(op_id)`** (per the document, without weakening it on my own). Bring the `Preparing` branch of `cancel_operation` to the same rule. This is a code change; a Qaspa issue about the existing divergence is needed (I do not publish it).
 
-Цена — сожжённые ключи. Каждый отменённый черновик навсегда занимает один change-ключ. Покрытые батчи — до 64 ключей, всего до 1024 (PK:28-31). Каждый новый батч требует проверенного бэкапа и custody.
+The price is burnt keys. Each cancelled draft permanently occupies one change key. Covered batches: up to 64 keys, up to 1024 in total (PK:28-31). Each new batch requires a verified backup and custody.
 
-Меры, чтобы ключи горели редко:
-- (а) ключи не тратятся на предпросмотр (§5.5);
-- (б) `replan` той же операции переиспользует её ключ (`reserve` возвращает уже удерживаемый ключ, PK:409);
-- (в) «назад к редактированию» без изменения цели оставляет `Reserved` до TTL и не отменяет его;
-- (г) изменение суммы или получателя — это новая операция (PK:1355-1357), и старая отменяется.
+Measures so that keys burn rarely:
+- (a) keys are not spent on preview (§5.5);
+- (b) `replan` of the same operation reuses its key (`reserve` returns the already held key, PK:409);
+- (c) "back to editing" without changing the intent keeps `Reserved` until TTL and does not cancel it;
+- (d) changing the amount or recipient is a new operation (PK:1355-1357), and the old one is cancelled.
 
-Если владелец сочтёт расход неприемлемым, нужна **явная правка документа**: разрешить освобождать ключ, который никогда не был подписан и чей адрес не покидал Rust. Это прежнее поведение кода, но решение за владельцем.
+If the owner finds the consumption unacceptable, an **explicit document edit** is needed: allow releasing a key that was never signed and whose address did not leave Rust. This is the previous behaviour of the code, but the decision is the owner's.
 
-**Расхождение 2: `MAX_OPERATIONS` = 1024, записи не удаляются (PK:32-35).** Политика удержания [М], основанная на §9 (WALLET_RECOVERY:286):
-- черновики создаются только по явному действию пользователя, предпросмотр журнал не тратит;
-- **компактировать можно только** `Cancelled` без `transaction`, то есть никогда не подписанные и никогда не «possibly submitted». Запись удаляется; `next_operation` монотонен и handle не переиспользуется (PK:1550-1556); `retired_through` или retired-набор отвечает «retired/unavailable»; ключ остаётся `Allocated(op_id)` (владение и наблюдение сохраняются);
-- **не компактировать:** `Reserved`, `Signed`, `Submitting`, `Submitted`, `Accepted` (нерешённые или с исходными байтами), `Abandoned` (свидетельство restore), `Cancelled` с подписанной транзакцией (она могла утечь);
-- **когда:** в той же короткой записи, что создаёт новый `Reserved`, если занято ≥ 75% лимита. Удаляются самые старые подходящие записи старше окна удержания (предлагаю 7 дней; окно — решение владельца).
-- при 100% лимита без кандидатов на компакцию сохраняется текущее поведение: новые платежи останавливаются с понятным сообщением (PK:1435-1442).
+**Divergence 2: `MAX_OPERATIONS` = 1024, records are not removed (PK:32-35).** Retention policy [M], based on §9 (WALLET_RECOVERY:286):
+- drafts are created only by explicit user action, preview does not consume the journal;
+- **only** `Cancelled` without `transaction` **may be compacted**, that is, never signed and never «possibly submitted». The record is removed; `next_operation` is monotonic and the handle is not reused (PK:1550-1556); `retired_through` or a retired set answers «retired/unavailable»; the key stays `Allocated(op_id)` (ownership and watching are preserved);
+- **do not compact:** `Reserved`, `Signed`, `Submitting`, `Submitted`, `Accepted` (unresolved or with original bytes), `Abandoned` (restore evidence), `Cancelled` with a signed transaction (it may have leaked);
+- **when:** in the same short write that creates a new `Reserved`, if ≥ 75% of the limit is occupied. The oldest suitable records older than the retention window are removed (I propose 7 days; the window is the owner's decision).
+- at 100% of the limit without compaction candidates the current behaviour is kept: new payments stop with a clear message (PK:1435-1442).
 
-### Ред. 3, 6.2 Продукт: минимальная реализация
+### Rev. 3, 6.2 Product: minimal implementation
 
-**Контракт фасада без доверенного подтверждения из JS:**
+**Facade contract without trusted confirmation from JS:**
 
 ```
-unlock() -> SessionId                 // Rust вызывает NativeUi::password(); JS получает только непрозрачный id
+unlock() -> SessionId                 // Rust calls NativeUi::password(); JS receives only an opaque id
 lock(session_id)
 preview_payment(session_id, intent) -> PreviewView
 reserve_payment(session_id, request_id, intent) -> ReservedView{op_id, rev}
@@ -430,52 +430,52 @@ replan(session_id, op_id) -> ReservedView{rev+1}
 cancel / resume / operation / operations
 ```
 
-Нет ни `confirm(plan_id, true)`, ни приёма пароля, ни токена согласия. `request_confirmation` внутри Rust вызывает `NativeUi::confirm(summary)`, ждёт ответ **нативного** компонента и продолжает §5.3 п.4-8.
+There is neither `confirm(plan_id, true)`, nor password acceptance, nor a consent token. `request_confirmation` inside Rust calls `NativeUi::confirm(summary)`, waits for the answer of the **native** component and continues with §5.3 items 4-8.
 
-**Где реализуется `NativeUi`** (трейт Rust; регистрируется **из нативного кода при старте**, а не из JS; повторная регистрация запрещена, чтобы JS не подменил UI):
+**Where `NativeUi` is implemented** (a Rust trait; registered **from native code at startup**, not from JS; re-registration is forbidden so that JS cannot replace the UI):
 
-| Платформа | Минимум в одном процессе | Что даёт против скомпрометированного JS | Строк |
+| Platform | Minimum in one process | What it gives against compromised JS | Lines |
 |---|---|---|---|
-| **iOS** | UniFFI callback interface на Swift: `UIViewController` с `UITextField(isSecureTextEntry)` для пароля и экран сводки; `LocalAuthentication` по желанию. Регистрация в `AppDelegate` | **Сильная.** JS (Hermes) не может загрузить нативный код: iOS это запрещает, LMU выключен. Без нативного эксплойта JS не прочитает память и не нажмёт кнопку | ~300-500 |
-| **Android** | Kotlin: `Activity` или `DialogFragment` с `FLAG_SECURE` и `filterTouchesWhenObscured` (защита от overlay/tapjacking); `BiometricPrompt` по желанию. Регистрация в `Application.onCreate` | **Сильная**, при условии, что ни один нативный модуль не даёт JS загрузку кода или произвольный JNI. [Н] Это нужно проверить по набору модулей | ~300-500 |
-| **Desktop (Electron), D1** | Addon сам рисует нативные окна через OS API: macOS `NSAlert` + `NSSecureTextField` (objc2), Windows `TaskDialogIndirect` + `CredUIPromptForWindowsCredentials` (windows-rs), Linux GTK4 или отдельный pinentry-подобный процесс | **Слабая.** Защищает от renderer, от ошибок main и от JS без нативных возможностей. Но Node в main **сам по себе** умеет запускать нативный код (`process.dlopen`, `child_process`). Скомпрометированный main может прочитать память addon'а, подменить его или вызвать нативный клик | ~700-1 100 |
+| **iOS** | UniFFI callback interface in Swift: a `UIViewController` with `UITextField(isSecureTextEntry)` for the password and a summary screen; `LocalAuthentication` optional. Registration in `AppDelegate` | **Strong.** JS (Hermes) cannot load native code: iOS forbids it, LMU is off. Without a native exploit JS cannot read memory or press the button | ~300-500 |
+| **Android** | Kotlin: `Activity` or `DialogFragment` with `FLAG_SECURE` and `filterTouchesWhenObscured` (overlay/tapjacking protection); `BiometricPrompt` optional. Registration in `Application.onCreate` | **Strong**, provided that no native module gives JS code loading or arbitrary JNI. [N] This has to be checked against the set of modules | ~300-500 |
+| **Desktop (Electron), D1** | The addon itself draws native windows via OS APIs: macOS `NSAlert` + `NSSecureTextField` (objc2), Windows `TaskDialogIndirect` + `CredUIPromptForWindowsCredentials` (windows-rs), Linux GTK4 or a separate pinentry-like process | **Weak.** Protects against the renderer, against errors of main and against JS without native capabilities. But Node in main **by itself** can run native code (`process.dlopen`, `child_process`). A compromised main can read the addon's memory, replace it or invoke a native click | ~700-1 100 |
 
-**Неизвестные для D1 [Н]:** на macOS AppKit требует главный поток, а это поток Electron и Node; модальный `runModal` заблокирует event loop main на время диалога. Linux: GTK уже инициализирован Electron в главном потоке, второй GTK-цикл из addon'а рискован; безопаснее отдельный маленький процесс для UI в стиле pinentry.
+**Unknowns for D1 [N]:** on macOS AppKit requires the main thread, and that is the thread of Electron and Node; a modal `runModal` blocks main's event loop for the duration of the dialog. Linux: GTK is already initialised by Electron on the main thread, a second GTK loop from an addon is risky; a separate small pinentry-style process for the UI is safer.
 
-### Ред. 3, 7. Точные места изменений (1R-v4)
+### Rev. 3, 7. Exact change locations (1R-v4)
 
-- **PK:1215-1232:** вариант `Reserved` последним; doc-комментарии `Preparing` («legacy v3 intent; never signed automatically») и `Reserved`.
+- **PK:1215-1232:** variant `Reserved` last; doc comments of `Preparing` («legacy v3 intent; never signed automatically») and `Reserved`.
 - **PK:1264-1269:** `holds_inputs` + `Reserved`.
-- **PK:199-209:** поля `drafts` и `retired_through`; **PK:211-240:** добавить `PaymentKeyInventoryV3` и `From`. Цепочку V2 → current перепроверить: V2 сейчас отображается сразу в current.
-- **`wallet/core/src/storage/local/payload.rs:23, 85-89`:** версия 4, ветка 3.
-- **PK:1353-1433:** `reserve_draft`/`replan` на основе `begin_operation`, `begin_sweep`, `set_operation_inputs`, `reserve` (PK:404-424, вариант «ожидаемый commitment»).
-- **PK:1446-1484 `attach_signed`:** принимать только `Reserved` с равенством inputs/change/fee и rev; `Preparing` → отказ.
-- **PK:1575-1585 `matching_unresolved`:** + `Reserved`. **PK:1590-1599 `restore_operations`:** + `Reserved` → `Abandoned`. **PK:1650-1669 `cancel_operation`:** `Reserved`/`Preparing` → `Cancelled`, ключ **не** освобождать.
-- **PK:1435-1442:** компакция перед отказом по лимиту; **PK:1085-1147:** перемерить лимиты.
-- **PAY:1010-1119:** разрез на `pq_build_plan` (`signer=None`), `pq_preview` (placeholder change) и `pq_sign_plan`.
-- **PAY:882-982:** обёртки reserve → подтверждение (CLI — y/N). **PAY:1157-1191:** `Preparing`/`Reserved` → `NeedsConfirmation`. **PAY:986-993:** использовать при deny и TTL.
-- **`cli/src/modules/pq.rs:209-305`:** сводка, y/N, отображение `reserved` и legacy-намерения.
-- **Новое:** фасад с сессией, реестром и `NativeUi`; napi (только main); UniFFI; нативные UI.
-- **Не трогать:** консенсус, platform gate, `signer.rs`, `reconcile`, `PaymentKeyRecord` и suite.
+- **PK:199-209:** fields `drafts` and `retired_through`; **PK:211-240:** add `PaymentKeyInventoryV3` and `From`. Re-check the V2 → current chain: V2 currently maps directly to current.
+- **`wallet/core/src/storage/local/payload.rs:23, 85-89`:** version 4, branch 3.
+- **PK:1353-1433:** `reserve_draft`/`replan` based on `begin_operation`, `begin_sweep`, `set_operation_inputs`, `reserve` (PK:404-424, the "expected commitment" variant).
+- **PK:1446-1484 `attach_signed`:** accept only `Reserved` with equal inputs/change/fee and rev; `Preparing` → refusal.
+- **PK:1575-1585 `matching_unresolved`:** + `Reserved`. **PK:1590-1599 `restore_operations`:** + `Reserved` → `Abandoned`. **PK:1650-1669 `cancel_operation`:** `Reserved`/`Preparing` → `Cancelled`, do **not** release the key.
+- **PK:1435-1442:** compaction before refusal on the limit; **PK:1085-1147:** re-measure the limits.
+- **PAY:1010-1119:** split into `pq_build_plan` (`signer=None`), `pq_preview` (placeholder change) and `pq_sign_plan`.
+- **PAY:882-982:** wrappers reserve → confirmation (CLI: y/N). **PAY:1157-1191:** `Preparing`/`Reserved` → `NeedsConfirmation`. **PAY:986-993:** use on deny and TTL.
+- **`cli/src/modules/pq.rs:209-305`:** summary, y/N, display of `reserved` and of the legacy intent.
+- **New:** facade with session, registry and `NativeUi`; napi (main only); UniFFI; native UIs.
+- **Do not touch:** consensus, platform gate, `signer.rs`, `reconcile`, `PaymentKeyRecord` and suite.
 
-### Ред. 3, 8. Обязательные тесты
+### Rev. 3, 8. Mandatory tests
 
-1. **Одноразовость:** два параллельных ответа на одно подтверждение дают ровно один `Signed`; один `request_id` даёт один `op_id`; deny с повтором — `PlanGone`.
-2. **Конкурирующие операции:** durable-резервы входов и change не пересекаются.
-3. **Stale после диалога** (вход, нода, TTL, профиль, подмена плана в памяти): подписей 0, операция `Reserved`, только `replan` с новым подтверждением.
-4. **Блокировка при открытом диалоге:** `SessionLocked`, `Secret` обнулён, реестр пуст, `Reserved` на месте.
-5. **Подпись завершилась после отмены:** коммит отказывает, `Signed` нет, ключ остаётся `Allocated`.
-6. **Потерянный ответ после `Signed`:** повтор даёт `PlanGone`, `operation_by_request` показывает `Signed`, `resume` отправляет тот же `full_hash`, второй операции нет.
-7. **Стадии записи** (wallet.rs:142/153/158), отдельно для `reserve` и для `Signed`:
-   - **TempSynced:** обычная ошибка и откат памяти (IF:310-320), сессия пишет дальше, на диске прежнее состояние;
-   - **Renamed:** `Uncertain`, записи запрещены, отправка невозможна; после reopen проверить **оба** исхода: прежнее состояние → новое подтверждение, `Signed` → те же байты;
-   - **DirSynced:** `Uncertain`, хотя данные durable; после reopen `Signed`, тот же `full_hash`;
-   - плюс kill процесса на каждой стадии.
-8. **Миграция:** фикстуры v0/v1/v2/v3 (включая legacy `Preparing`, send-all `Preparing`, `Signed`, `Submitting`, `Accepted` с chain-записью) → чтение новым клиентом → ключи, coverage, custody, `retry_scope`, `next_operation` и chain-записи побайтно сохранены → первая запись v4 → повторное чтение.
-9. **Чистый отказ старого формата:** v4-файл и v4-бэкап, прочитанные кодом с `STORAGE_VERSION=3`, дают ошибку «newer version», а не панику или частичное чтение. В repo это проверяется подстановкой константы; реальный старый бинарник — в e2e [Н].
-10. **Legacy `Preparing` никогда не подписывается:** `resume` → `NeedsConfirmation`. Для send-all — `replan` фиксирует точный набор, коммит отказывает при ином наборе с той же суммой (регрессия §5.4).
-11. **Restore e2e из `Preparing`/`Reserved`:** `Abandoned`, без подписи; run.sh этот путь не покрывает.
-12. **Отмена сохраняет change-ключ:** `Reserved` → `Cancelled`, ключ `Allocated(op_id)`, новая операция берёт другой ключ, `replan` переиспользует тот же.
-13. **Компакция:** удаляются только `Cancelled` без транзакции; handle отвечает «retired», sequence не переиспользуется, ключ остаётся `Allocated` и наблюдается; на 100% без кандидатов новые платежи останавливаются.
-14. **Preview:** ничего не пишет (ревизия файла не меняется, `operations().len()` тот же); комиссия preview равна комиссии `reserve` при неизменных UTXO.
-15. **Граница:** в продуктовой сборке нет символа `confirm(plan_id, approved)` (feature-гейт); в DTO нет секретов и change-адреса; `NativeUi` нельзя перерегистрировать.
+1. **One-time use:** two parallel responses to one confirmation give exactly one `Signed`; one `request_id` gives one `op_id`; deny with a repeat gives `PlanGone`.
+2. **Competing operations:** durable reservations of inputs and change do not overlap.
+3. **Stale after the dialog** (input, node, TTL, profile, plan substitution in memory): 0 signatures, operation `Reserved`, only `replan` with a new confirmation.
+4. **Lock while the dialog is open:** `SessionLocked`, `Secret` zeroised, registry empty, `Reserved` in place.
+5. **Signing completed after cancellation:** the commit refuses, there is no `Signed`, the key stays `Allocated`.
+6. **Lost response after `Signed`:** a repeat gives `PlanGone`, `operation_by_request` shows `Signed`, `resume` sends the same `full_hash`, there is no second operation.
+7. **Write stages** (wallet.rs:142/153/158), separately for `reserve` and for `Signed`:
+   - **TempSynced:** an ordinary error and memory rollback (IF:310-320), the session keeps writing, the previous state is on disk;
+   - **Renamed:** `Uncertain`, writes are forbidden, sending is impossible; after reopen check **both** outcomes: previous state → new confirmation, `Signed` → the same bytes;
+   - **DirSynced:** `Uncertain`, although the data is durable; after reopen `Signed`, the same `full_hash`;
+   - plus killing the process at each stage.
+8. **Migration:** fixtures v0/v1/v2/v3 (including legacy `Preparing`, send-all `Preparing`, `Signed`, `Submitting`, `Accepted` with a chain record) → reading by the new client → keys, coverage, custody, `retry_scope`, `next_operation` and chain records preserved byte for byte → first v4 write → repeated reading.
+9. **Clean refusal of the old format:** a v4 file and a v4 backup read by code with `STORAGE_VERSION=3` give the error «newer version», not a panic or a partial read. In the repo this is checked by substituting the constant; a real old binary in e2e [N].
+10. **Legacy `Preparing` is never signed:** `resume` → `NeedsConfirmation`. For send-all, `replan` fixes the exact set, the commit refuses a different set with the same sum (the §5.4 regression).
+11. **Restore e2e from `Preparing`/`Reserved`:** `Abandoned`, without signing; run.sh does not cover this path.
+12. **Cancellation retains the change key:** `Reserved` → `Cancelled`, key `Allocated(op_id)`, a new operation takes another key, `replan` reuses the same one.
+13. **Compaction:** only `Cancelled` without a transaction are removed; the handle answers «retired», the sequence is not reused, the key stays `Allocated` and watched; at 100% without candidates new payments stop.
+14. **Preview:** writes nothing (the file revision does not change, `operations().len()` is the same); the preview fee equals the `reserve` fee with unchanged UTXOs.
+15. **Boundary:** the product build has no `confirm(plan_id, approved)` symbol (feature gate); there are no secrets or change address in the DTO; `NativeUi` cannot be re-registered.

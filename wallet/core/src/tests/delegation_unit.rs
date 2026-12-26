@@ -64,12 +64,12 @@ fn delegation_signature_survives_warned_at_and_version_bump() {
     let master = MlDsaKeypair::random(MlDsaLevel::Level2).unwrap();
     let anchor = master.anchor();
     let mut record = sample_record(*anchor.as_bytes(), 1);
-    record.version = 1; // имитируем старую запись/протокол
+    record.version = 1; // simulates an old record/protocol
     sign_with_master(&master, &mut record).expect("sign");
 
-    // Локальные мета-поля не должны ломать верификацию подписи.
+    // Local meta fields must not break signature verification.
     let mut mutated = record.clone();
-    mutated.version = 2; // например, повышено при сохранении мета-данных
+    mutated.version = 2; // for example, raised when the metadata was saved
     mutated.warned_at_daa = Some(123_456);
 
     let ok = verify_against_anchor(&anchor, master.public_key().as_bytes(), &mutated).expect("verify");

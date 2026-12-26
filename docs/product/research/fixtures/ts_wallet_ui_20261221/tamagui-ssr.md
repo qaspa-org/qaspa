@@ -1,12 +1,12 @@
-# Tamagui SSR: историческое свидетельство, 21 декабря 2026
+# Tamagui SSR: historical evidence, 21 December 2026
 
-Здесь реконструирован изолированный прототип по журналам и исходникам 21 декабря 2026 года. Проверялся фиктивный экран с Expo Router server output, а не production-развёртывание. Исходные зависимости уже находились в двух отдельных pnpm stores и подключались ссылками. Установка пакетов и нативная сборка не выполнялись. Внешние запросы браузера блокировались. Этот документ сохраняет факты и короткие переносимые выдержки, а не полный воспроизводимый пакет зависимостей.
+This reconstructs an isolated prototype from the journals and sources of 21 December 2026. A dummy screen with Expo Router server output was checked, not a production deployment. The source dependencies were already in two separate pnpm stores and were wired in via links. No package installation or native build was performed. External browser requests were blocked. This document preserves facts and short portable excerpts, not a complete reproducible dependency package.
 
-## Состав и подготовка
+## Composition and preparation
 
-Зафиксированные версии: Expo 58.1.4, Expo Router 58.1.1, React и React DOM 19.3.0, React Native 0.88.2, React Native Web 0.21.4, Tamagui и `@tamagui/config` 3.3.3, TypeScript 7.1.2. Проверка выполнялась в headless Chromium 161.0.8219.4. Тест использовал уже подготовленный локальный Expo Router fixture и отдельно установленные Tamagui-пакеты. Транзитивные версии и содержимое pnpm stores здесь не зафиксированы.
+Recorded versions: Expo 58.1.4, Expo Router 58.1.1, React and React DOM 19.3.0, React Native 0.88.2, React Native Web 0.21.4, Tamagui and `@tamagui/config` 3.3.3, TypeScript 7.1.2. The check was run in headless Chromium 161.0.8219.4. The test used an already prepared local Expo Router fixture and separately installed Tamagui packages. Transitive versions and the contents of the pnpm stores are not recorded here.
 
-Экран обёрнут в `TamaguiProvider` с `createTamagui(defaultConfig)` из `@tamagui/config/v6` и темой `light`. Маршрутизатор использовал Metro и `web.output = 'server'`. Из-за двух деревьев зависимостей Metro локально направлял `react` и его подмодули к одному экземпляру React. Ниже сохранена часть кода разрешения модулей.
+The screen is wrapped in `TamaguiProvider` with `createTamagui(defaultConfig)` from `@tamagui/config/v6` and the `light` theme. The router used Metro and `web.output = 'server'`. Because of the two dependency trees, Metro locally directed `react` and its submodules to a single React instance. Part of the module resolution code is preserved below.
 
 ```ts
 const reactRoot = realpathSync(path.join(__dirname, 'node_modules/react'))
@@ -17,32 +17,32 @@ defaults.resolver.resolveRequest = (context: any, name: string, platform: string
 }
 ```
 
-Также Metro наблюдал за обоими физическими pnpm stores. Их конкретные локальные пути не переносимы. Это конфигурация стенда, а не доказательство того, что такая настройка необходима во всех проектах. Первая сборка без дедупликации экспортировалась, но обработка SSR-запроса падала с `Cannot read properties of null (reading 'useEffect')`. После описанного разрешения React проверенный запрос работал. Это наблюдение согласуется с проблемой нескольких экземпляров React в стенде, но не является самостоятельной диагностикой внутреннего дефекта библиотеки.
+Metro also watched both physical pnpm stores. Their specific local paths are not portable. This is the bench configuration, not proof that such a setup is needed in all projects. The first build without deduplication exported, but handling the SSR request failed with `Cannot read properties of null (reading 'useEffect')`. After the described React resolution, the tested request worked. This observation is consistent with a problem of multiple React instances in the bench, but is not by itself a diagnosis of an internal library defect.
 
-После подключения зависимостей команды выполнялись из корня стенда.
+After the dependencies were wired in, the commands were run from the bench root.
 
 ```sh
-# run-env.sh задаёт CI=1, EXPO_NO_TELEMETRY=1, EXPO_OFFLINE=1,
-# EXPO_NO_DOTENV=1 и локальные TMPDIR, EXPO_HOME, XDG_CACHE_HOME.
+# run-env.sh sets CI=1, EXPO_NO_TELEMETRY=1, EXPO_OFFLINE=1,
+# EXPO_NO_DOTENV=1 and local TMPDIR, EXPO_HOME, XDG_CACHE_HOME.
 . ./run-env.sh
 (cd apps/example
 ./node_modules/.bin/tsc --noEmit
 WEB_OUTPUT=server ./node_modules/.bin/expo export -p web --max-workers 2 --output-dir "$MODE_ROOT/out/server")
-# Из корня fixture: локальный HTTP adapter и Playwright
+# From the fixture root: local HTTP adapter and Playwright
 node --experimental-strip-types check.mts
 ```
 
-Проверка сервера читала сырой HTML, открывала страницу без JS и с JS, затем выполняла клики. Вариант без JS использовал отдельную страницу браузера. Консольные ошибки, предупреждения и `pageerror` собирались на странице с JS. Внешние запросы последней блокировались. Сравнивались выбранный текст, нажатие кнопки, выбор в Select и вычисленные стили кнопки. Идентичность DOM-узла до и после гидратации не измерялась. Интерактивность сама по себе не доказывает отсутствие замены узла.
+The server check read the raw HTML, opened the page without JS and with JS, then performed clicks. The no-JS variant used a separate browser page. Console errors, warnings and `pageerror` were collected on the page with JS. External requests of the latter were blocked. The selected text, a button press, a selection in Select and the computed button styles were compared. The identity of the DOM node before and after hydration was not measured. Interactivity by itself does not prove that the node was not replaced.
 
-## Базовый экран и Select
+## Base screen and Select
 
-Фиктивная строка `Selected: Blue` была статичной и не отражала состояние Select. Начальный вариант Select использовал управляемое значение `one`, элементы `one → QSP` и `two → Test token`, но не задавал `renderValue`. В сыром HTML и при отключённом JS видимый Select показывал `one`, а не `QSP`. После включения JS выбор `Test token` работал. Кнопка с Tamagui `Button` меняла `Count 0` на `Count 1`. Ошибок и предупреждений страницы в этом сценарии не зафиксировано.
+The dummy string `Selected: Blue` was static and did not reflect the Select state. The initial Select variant used the controlled value `one`, items `one → QSP` and `two → Test token`, but did not set `renderValue`. In the raw HTML and with JS disabled, the visible Select showed `one`, not `QSP`. After enabling JS, selecting `Test token` worked. A button with a Tamagui `Button` changed `Count 0` to `Count 1`. No page errors or warnings were recorded in this scenario.
 
-Без JS вычисленный фон кнопки был `rgb(236, 234, 238)`, размер `1280 × 38` CSS-пикселей, `display: flex`, `visibility: visible`. После запуска JS зафиксированы те же значения. Это измерение конкретного окна стенда, а не универсальное требование к стилям.
+Without JS, the computed button background was `rgb(236, 234, 238)`, size `1280 × 38` CSS pixels, `display: flex`, `visibility: visible`. After JS started, the same values were recorded. This is a measurement of the bench's specific window, not a universal style requirement.
 
-## Вариант с renderValue
+## Variant with renderValue
 
-В том же управляемом Select явно сопоставили значения с видимыми метками.
+In the same controlled Select, values were explicitly mapped to visible labels.
 
 ```tsx
 const [item, setItem] = useState('one')
@@ -59,20 +59,20 @@ const [item, setItem] = useState('one')
 </Select>
 ```
 
-`tsc --noEmit` и экспорт server прошли. Проверки утверждали, что сырой HTML содержит `QSP`, Select без JS показывает `QSP`, после запуска JS показывает `QSP`, а выбор второго пункта меняет метку на `Test token`. Все утверждения прошли. Клик кнопки также сработал, ошибок и предупреждений страницы не зарегистрировано. Первую попытку этой сборки прервали преждевременно. Состояние процесса `U` само по себе не доказывало блокировку I/O. Последующий единичный повтор завершился успешно.
+`tsc --noEmit` and the server export passed. The checks asserted that the raw HTML contains `QSP`, the Select without JS shows `QSP`, after JS starts it shows `QSP`, and selecting the second item changes the label to `Test token`. All assertions passed. The button click also worked; no page errors or warnings were recorded. The first attempt of this build was interrupted prematurely. The process state `U` by itself did not prove an I/O block. A subsequent single repeat completed successfully.
 
-## Отдельная диагностика CSP
+## Separate CSP diagnostic
 
-Для той же сборки HTTP-ответу добавили `Content-Security-Policy: default-src 'self'. Script-src 'self'. Style-src 'self'`. Браузер сообщил о блокировке inline script и inline styles. Проверка отсутствия ошибок провалилась. Без JS кнопка стала `inline-block`, фоном `rgb(239, 239, 239)` и размером примерно `62.6875 × 21` CSS-пикселей. Выбор `Test token` всё же сработал в этом сценарии, но это не означает совместимости всей страницы с данной CSP. Причина отдельных inline-вставок по компонентам не изолировалась, исправление CSP не проверялось.
+For the same build, `Content-Security-Policy: default-src 'self'. Script-src 'self'. Style-src 'self'` was added to the HTTP response. The browser reported blocking of an inline script and inline styles. The no-errors check failed. Without JS the button became `inline-block`, with background `rgb(239, 239, 239)` and size about `62.6875 × 21` CSS pixels. Selecting `Test token` still worked in this scenario, but this does not mean the whole page is compatible with this CSP. The cause of the individual inline insertions was not isolated by component, and no CSP fix was tested.
 
-## Контрольные суммы исходных артефактов
+## Checksums of the source artifacts
 
-SHA-256 сняты до архивирования, по байтам исходного локального стенда. Сами артефакты в этот документ не включены. Они позволяют сопоставить экземпляр свидетельства, но не заменяют lockfile или воспроизводимую сборку.
+SHA-256 were taken before archiving, over the bytes of the original local bench. The artifacts themselves are not included in this document. They allow matching an instance of the evidence, but do not replace a lockfile or a reproducible build.
 
-| Артефакт стенда | SHA-256 |
+| Bench artifact | SHA-256 |
 | --- | --- |
 | `index-select-baseline.tsx` | `c27caa703f8fbe0ef60188acc6df7df31840791c3deae62734c0e7d1fa73a365` |
-| `apps/example/app/index.tsx` с `renderValue` | `7506feac71c323bb2f81c1f37fc1dc992d3eaf9f9920df88f54c1d7a0b8fde17` |
+| `apps/example/app/index.tsx` with `renderValue` | `7506feac71c323bb2f81c1f37fc1dc992d3eaf9f9920df88f54c1d7a0b8fde17` |
 | `check-select-baseline.log` | `b6bb1c7541896ac771d2f4051720e929087ae0851d1dfea02e4a4c416f8b0d2e` |
 | `check-render-value.log` | `25a7f751736686748d5bc5b52671740964efcc8e0ffbfc79434471243062b066` |
 | `check-csp.log` | `03a1f8c635d1a01752924a07b3a3be182a43be7de0818fc26cada38249812f05` |

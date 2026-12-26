@@ -2,59 +2,59 @@
 
 ## Executive Summary
 
-**Status:** 🟡 **Phase 2 / Iteration 10 (Observability & Telemetry) в работе**
+**Status:** 🟡 **Phase 2 / Iteration 10 (Observability & Telemetry) in progress**
 
-- Добавлены master-метрики кошелька (`wallet_master_*`) и доставка через `Events::Metrics`; healthcheck ошибок учитывается в `healthcheck_failures_total`.
-- Событие `MasterDelegationExpiringSoon` расширено данными окна предупреждения и текущего DAA, warn-window настраивается через `WalletSettings::DelegationWarnWindowDaa`.
-- Docker wallet-образ включает healthcheck `kaspa-wallet health --mode=airgap`, dev/test compose поднимается с `ENABLE_MLDSA_MASTER=1`.
-- Итерация 10 сейчас **в отладке, выкатывать не планируем** до завершения: гейтинг TLV delegation_id по сетевому флагу, мост `MasterDelegationExpiringSoon` → notify, тесты метрик/watcher и d dashboards/alerts.
-- Дальнейшие шаги: завершить интеграцию notify-пайплайна для expiring soon, добить дашборды/алерты и покрытие тестов для новых метрик.
+- Wallet master metrics (`wallet_master_*`) added and delivered through `Events::Metrics`; healthcheck errors are counted in `healthcheck_failures_total`.
+- The `MasterDelegationExpiringSoon` event now carries the warning window and the current DAA; the warning window is set with `WalletSettings::DelegationWarnWindowDaa`.
+- The Docker wallet image includes the healthcheck `kaspa-wallet health --mode=airgap`; the dev/test compose starts with `ENABLE_MLDSA_MASTER=1`.
+- Iteration 10 is **being debugged and will not be rolled out** until it is finished: gating of the TLV delegation_id by the network flag, the `MasterDelegationExpiringSoon` → notify bridge, metrics/watcher tests, dashboards and alerts.
+- Next steps: finish the notify pipeline integration for expiring soon, complete the dashboards/alerts and the test coverage for the new metrics.
 
-- Обновлены гайды `KASPLEX_INTEGRATION_GUIDE.md`, `KASPLEX_L2_COMPATIBILITY.md`, `docs/api/MLDSA_MASTER.md` под финальный FFI (`kaspa_mldsa_*`) и RPC/REST слой (masterAnchor/delegations).
-- Требование: внешние клиенты проверяют `rpc_api_revision` и используют size getters/`kaspa_mldsa_detect_level`, не хардкодят длины.
-- Smoke/артефакты FFI:
-  - `cargo test -p kaspa-mldsa-ffi --release` (derive→sign→verify, 6 тестов, ok).
-  - Собраны `target/release/libkaspa_mldsa_ffi.{dylib,a}`; экспорт `nm -gU .../libkaspa_mldsa_ffi.dylib` содержит `kaspa_mldsa_master_seed_len/derive_keypair/generate_keypair/sign/verify` и все size getters.
+- The guides `KASPLEX_INTEGRATION_GUIDE.md`, `KASPLEX_L2_COMPATIBILITY.md`, `docs/api/MLDSA_MASTER.md` are updated for the final FFI (`kaspa_mldsa_*`) and the RPC/REST layer (masterAnchor/delegations).
+- Requirement: external clients check `rpc_api_revision` and use the size getters/`kaspa_mldsa_detect_level`; they do not hardcode lengths.
+- FFI smoke tests and artifacts:
+  - `cargo test -p kaspa-mldsa-ffi --release` (derive→sign→verify, 6 tests, ok).
+  - Built `target/release/libkaspa_mldsa_ffi.{dylib,a}`; the export list `nm -gU .../libkaspa_mldsa_ffi.dylib` contains `kaspa_mldsa_master_seed_len/derive_keypair/generate_keypair/sign/verify` and all size getters.
 
-- Добавлен консенсусный флаг `mldsa_master_activation` (dev/sim/test/mainnet — always) и хелпер `mldsa_master_enabled`.
-- RPC `GetServerInfo` расширен полями `mldsa_master_enabled` и `mldsa_master_activation_daa`; поднят `RPC_API_REVISION` без смены `RPC_API_VERSION`.
-- Кошелёк читает сетевой флаг, эмитит `MasterNetworkStatus` и `MasterNetworkMismatch`, продолжает локальный мастер-режим без сетевых операций до активации.
-- Дефолт: `mldsa_master_activation = ForkActivation::always()` (в RPC это отражается как `mldsa_master_enabled=true`, `mldsa_master_activation_daa=0`).
-- Testnet deployment guide обновлён: фиксация DAA, шаги до/после активации, инварианты и rollback.
+- Added the consensus flag `mldsa_master_activation` (dev/sim/test/mainnet: always) and the helper `mldsa_master_enabled`.
+- RPC `GetServerInfo` has the new fields `mldsa_master_enabled` and `mldsa_master_activation_daa`; `RPC_API_REVISION` was raised without changing `RPC_API_VERSION`.
+- The wallet reads the network flag, emits `MasterNetworkStatus` and `MasterNetworkMismatch`, and keeps the local master mode without network operations until activation.
+- Default: `mldsa_master_activation = ForkActivation::always()` (RPC shows this as `mldsa_master_enabled=true`, `mldsa_master_activation_daa=0`).
+- The testnet deployment guide is updated: fixed DAA, steps before and after activation, invariants and rollback.
 
-Core задачи ML-DSA выполнены; доводим миграцию/документацию и rehearsal поток.
+The core ML-DSA tasks are done; the migration, documentation and rehearsal flow are being completed.
 
 **Completed:** ✅ *Phase 2 / Iteration 1 (MLDSA master root)*
-- Дет. master seed (HKDF-SHA3) добавлен в `kaspa-mldsa`.
-- FFI экспортирует `kaspa_mldsa_master_seed_len` и `kaspa_mldsa_derive_keypair`.
-- `kaspa-wallet-keys` умеет получать `(MlDsaKeypair, MasterAnchor)` из BIP39 seed.
-- Подробности: `docs/api/MLDSA_MASTER.md`.
+- Deterministic master seed (HKDF-SHA3) added to `kaspa-mldsa`.
+- FFI exports `kaspa_mldsa_master_seed_len` and `kaspa_mldsa_derive_keypair`.
+- `kaspa-wallet-keys` can derive `(MlDsaKeypair, MasterAnchor)` from a BIP39 seed.
+- Details: `docs/api/MLDSA_MASTER.md`.
 
 **Completed:** ✅ *Phase 2 / Iteration 2 (Storage & UX enablement)*
-- Новый формат `PrvKeyDataVariant::MlDsaMaster { level, anchor, seed_cipher }` + автоматическая деривация при `wallet open`.
-- Флаг `WalletSettings::EnableMldsaMaster` (CLI команды `wallet master enable/disable`) и события `MasterAnchorCreated` / `MasterSeedExported`.
-- API/CLI: `masterAnchorList`, `masterSeedExport`, `wallet master list|export|verify-anchor (--format plain|json|qr)` с подтверждением `EXPORT`.
-- Native crate `wallet/native` теперь содержит `kaspa_wallet_master_anchor_list` и C-friendly `KaspaMasterAnchorInfo`.
-- Тесты: `wallet/core` покрывает сериализацию/дешифровку MLDSA payload; `cargo check -p kaspa-wallet` используется как sanity gate.
+- New format `PrvKeyDataVariant::MlDsaMaster { level, anchor, seed_cipher }` + automatic derivation on `wallet open`.
+- The flag `WalletSettings::EnableMldsaMaster` (CLI commands `wallet master enable/disable`) and the events `MasterAnchorCreated` / `MasterSeedExported`.
+- API/CLI: `masterAnchorList`, `masterSeedExport`, `wallet master list|export|verify-anchor (--format plain|json|qr)` with the `EXPORT` confirmation.
+- The native crate `wallet/native` now has `kaspa_wallet_master_anchor_list` and the C-friendly `KaspaMasterAnchorInfo`.
+- Tests: `wallet/core` covers serialisation and decryption of the MLDSA payload; `cargo check -p kaspa-wallet` is used as a sanity gate.
 
 **Completed:** ✅ *Phase 2 / Iteration 3 (Master account + metadata)*
-- MLDSA master оформлен как отдельный `AccountKind` с payload v1, проверками длины pubkey и domain-separated подписью.
+- The MLDSA master is a separate `AccountKind` with payload v1, pubkey length checks and a domain-separated signature.
 - Wallet API: `create_account_mldsa_master`, `list_master_accounts`, `get_master_by_anchor`, `attach/detach` stealth, `rotate_master_account`.
-- CLI/WASM: создание master‑аккаунта и привязка/отвязка stealth; события `MasterAccountCreated/Rotated` доступны через notify.
-- Storage: stealth payload мигрирован на v1 (`master_anchor`, `delegation_id`), backward‑compatible чтение v0.
+- CLI/WASM: creating a master account and attaching/detaching stealth; the events `MasterAccountCreated/Rotated` are available through notify.
+- Storage: the stealth payload is migrated to v1 (`master_anchor`, `delegation_id`), with backward-compatible reading of v0.
 
 **Completed:** ✅ *Phase 2 / Iteration 4 (Delegations, TLV, RPC)*
 
 **Completed:** ✅ *Phase 2 / Iteration 6 (Airgap offline delegation)*
-- Форматы `MasterDelegationRequest/Response` и `calc_request_id` реализованы; CLI `wallet master sign-delegation` / `apply-delegation` покрывают оффлайн подпись и онлайн импорт.
-- wasm/native биндинги и FFI summary-функции для JSON запросов/ответов добавлены; WASM API включает `signMasterDelegationRequest`, FFI — `kaspa_wallet_mldsa_delegation_sign[_ex]/apply[_ex]` (версии `_ex` принимают `force_network_mismatch`).
-- Интеграционный тест `testing/integration/src/airgap_mldsa.rs` проверяет поток online → offline → online (делегации применяются, `delegation_id` попадает в эфемерные ключи).
-- CI: `.github/workflows/mldsa-tests.yml` гоняет `cargo test -p kaspa-testing-integration airgap_mldsa` вместе с MLDSA unit/integration/E2E наборами.
-- Гайд по оффлайн сценарию: `docs/guides/master_cold_storage.md`.
-- Wallet core хранит `DelegationRecordV1` и проверяет подписи мастером (`wallet/core/src/account/delegation.rs` unit suite).
-- `EphemeralKeyEntry` и `StealthSigner` поддерживают TLV `0xA1 || delegation_id`, есть property-тесты генератора.
-- RPC-service expose `register_mldsa_anchor` и `list_mldsa_delegations`; `rpc_tests::sanity_test` теперь гоняет новые методы.
-- Интеграционный тест `testing/integration/mldsa_master.rs` покрывает master → delegation → stealth spend (требует `KASPA_DISABLE_STEALTH_POLICY=1`).
+- The formats `MasterDelegationRequest/Response` and `calc_request_id` are implemented; the CLI commands `wallet master sign-delegation` / `apply-delegation` cover offline signing and online import.
+- wasm/native bindings and FFI summary functions for JSON requests/responses added; the WASM API includes `signMasterDelegationRequest`, FFI has `kaspa_wallet_mldsa_delegation_sign[_ex]/apply[_ex]` (the `_ex` versions take `force_network_mismatch`).
+- The integration test `testing/integration/src/airgap_mldsa.rs` checks the online → offline → online flow (delegations are applied, `delegation_id` gets into the ephemeral keys).
+- CI: `.github/workflows/mldsa-tests.yml` runs `cargo test -p kaspa-testing-integration airgap_mldsa` together with the MLDSA unit/integration/E2E suites.
+- Guide for the offline scenario: `docs/guides/master_cold_storage.md`.
+- Wallet core stores `DelegationRecordV1` and verifies master signatures (`wallet/core/src/account/delegation.rs` unit suite).
+- `EphemeralKeyEntry` and `StealthSigner` support the TLV `0xA1 || delegation_id`; the generator has property tests.
+- The RPC service exposes `register_mldsa_anchor` and `list_mldsa_delegations`; `rpc_tests::sanity_test` now runs the new methods.
+- The integration test `testing/integration/mldsa_master.rs` covers master → delegation → stealth spend (needs `KASPA_DISABLE_STEALTH_POLICY=1`).
 
 **Date:** 2025-12-07
 **Branch:** `main` (airgap iteration)
@@ -210,17 +210,17 @@ let address = keypair.to_address(Prefix::Mainnet);
 
 ---
 
-### ✅ Phase 2.4: Делегации, TLV и RPC (COMPLETE)
+### ✅ Phase 2.4: Delegations, TLV and RPC (COMPLETE)
 
 **Implementation:** `wallet/core/src/account/delegation.rs`, `wallet/core/src/tx/generator/stealth_signer.rs`, `rpc/{core,service}`, `testing/integration`.
 
 **Scope:**
-- ✅ `DelegationRecordV1` хранится в кошельке; unit-сюита покрывает сериализацию, CRDT `select_active`, стабильный `delegation_message_hash` и проверку подписи мастером.
-- ✅ `EphemeralKeyEntry` и `StealthSigner` включают TLV `0xA1 || delegation_id` (unit-тесты + e2e `test_generator_include_delegation_id_toggle`).
-- ✅ RPC-service считает `has_mldsa_master` по зарегистрированным anchor’ам и реализует `register_mldsa_anchor` / `list_mldsa_delegations` (gRPC + wRPC).
-- ✅ `rpc_tests::sanity_test` имеет ветки для делегаций; регрессии отслеживаются автоматически.
-- ✅ Интеграционный тест `mldsa_master::test_mldsa_master_delegation_flow` закрывает master → delegation → stealth spend (env `KASPA_DISABLE_STEALTH_POLICY=1`).
-- ✅ Персистентность делегаций проверена рестартом кошелька; TLV 0xA1 в подписи подтверждается через mempool entry.
+- ✅ `DelegationRecordV1` is stored in the wallet; the unit suite covers serialisation, the CRDT `select_active`, a stable `delegation_message_hash` and master signature verification.
+- ✅ `EphemeralKeyEntry` and `StealthSigner` include the TLV `0xA1 || delegation_id` (unit tests + e2e `test_generator_include_delegation_id_toggle`).
+- ✅ The RPC service computes `has_mldsa_master` from the registered anchors and implements `register_mldsa_anchor` / `list_mldsa_delegations` (gRPC + wRPC).
+- ✅ `rpc_tests::sanity_test` has branches for delegations; regressions are caught automatically.
+- ✅ The integration test `mldsa_master::test_mldsa_master_delegation_flow` covers master → delegation → stealth spend (env `KASPA_DISABLE_STEALTH_POLICY=1`).
+- ✅ Delegation persistence is checked by a wallet restart; the TLV 0xA1 in the signature is confirmed through the mempool entry.
 
 ---
 

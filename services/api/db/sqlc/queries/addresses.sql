@@ -3,26 +3,26 @@
 -- =============================================================================
 
 -- name: GetAddressBalance :one
--- Баланс одного адреса
+-- Balance of one address
 SELECT COALESCE(SUM(amount), 0)::bigint AS balance
 FROM utxos
 WHERE address = $1;
 
 -- name: GetAddressBalances :many
--- Балансы нескольких адресов (batch query)
+-- Balances of several addresses (batch query)
 SELECT address, COALESCE(SUM(amount), 0)::bigint AS balance
 FROM utxos
 WHERE address = ANY(@addresses::text[])
 GROUP BY address;
 
 -- name: CountAddressUTXOs :one
--- Количество UTXO для адреса
+-- Number of UTXOs of an address
 SELECT COUNT(*)::int AS count
 FROM utxos
 WHERE address = $1;
 
 -- name: GetAddressUTXOs :many
--- UTXO адреса с пагинацией
+-- UTXOs of an address, paginated
 -- script bytes and version are the actual output script (tx_outputs keeps the version)
 SELECT
     u.transaction_id,
@@ -61,13 +61,13 @@ ORDER BY block_daa_score DESC, transaction_id
 LIMIT $2 OFFSET $3;
 
 -- name: GetAddressTransactionCount :one
--- Количество уникальных транзакций для адреса
+-- Number of unique transactions of an address
 SELECT COUNT(DISTINCT transaction_id)::int AS count
 FROM address_tx
 WHERE address = $1;
 
 -- name: GetTopAddresses :many
--- Топ адресов по балансу
+-- Top addresses by balance
 SELECT address, SUM(amount)::bigint AS total_amount
 FROM utxos
 GROUP BY address
@@ -75,8 +75,8 @@ ORDER BY total_amount DESC, address
 LIMIT $1;
 
 -- name: GetAddressDistribution :many
--- Распределение адресов по тирам баланса
--- Тиры: 0 = < 1 KAS, 1 = 1-100 KAS, 2 = 100-10000 KAS, 3 = > 10000 KAS
+-- Distribution of addresses by balance tier
+-- Tiers: 0 = < 1 KAS, 1 = 1-100 KAS, 2 = 100-10000 KAS, 3 = > 10000 KAS
 WITH address_balances AS (
     SELECT address, SUM(amount) AS balance
     FROM utxos

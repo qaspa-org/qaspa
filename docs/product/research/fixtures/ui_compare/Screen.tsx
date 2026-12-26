@@ -5,7 +5,7 @@ import { Select } from './components/Select';
 import { setTheme } from './theme';
 import { ThemeContext } from './ThemeContext';
 
-const options = Array.from({ length: 20 }, (_, index) => ({ value: `item-${index + 1}`, label: `Вариант ${index + 1}` }));
+const options = Array.from({ length: 20 }, (_, index) => ({ value: `item-${index + 1}`, label: `Option ${index + 1}` }));
 
 function createPublicStore(initial: string) {
   let value = initial;
@@ -30,22 +30,22 @@ export function Screen({ initialChoice = 'item-1', long = false }: { initialChoi
   const changeFirst = (value: string) => { store.set(value); setEvents((count) => count + 1); };
   const textColor = theme === 'dark' ? '#e8eef6' : '#17202d';
   return <ThemeContext.Provider value={theme}><ScrollView role="main" contentContainerStyle={[styles.page, { backgroundColor: theme === 'dark' ? '#0b0f14' : '#f4f7fa' }, long && styles.long]}>
-    <Text role="heading" aria-level={1} style={[styles.heading, { color: textColor }]}>Сравнение интерфейсов</Text>
-    <Pressable role="button" accessibilityLabel={`Переключить тему: ${theme}`} onPress={() => setThemeState(theme === 'dark' ? 'light' : 'dark')} style={styles.button}>
-      <Text style={styles.text}>Переключить тему: {theme}</Text>
+    <Text role="heading" aria-level={1} style={[styles.heading, { color: textColor }]}>UI comparison</Text>
+    <Pressable role="button" accessibilityLabel={`Toggle theme: ${theme}`} onPress={() => setThemeState(theme === 'dark' ? 'light' : 'dark')} style={styles.button}>
+      <Text style={styles.text}>Toggle theme: {theme}</Text>
     </Pressable>
-    <Select label="Основной выбор с длинной русской подписью" value={first} options={options} onChange={changeFirst} />
-    <Select label="Второй выбор" value={second} options={options} onChange={setSecond} />
-    <Select label="Недоступный выбор" value="item-1" options={options} onChange={() => {}} disabled />
-    <View style={styles.field}><Text nativeID="amount-label" style={{ color: textColor }}>Сумма</Text>
-      <TextInput accessibilityLabel="Сумма" aria-describedby="amount-error" aria-invalid value="ошибка" editable={false} style={[styles.input, { color: textColor }]} />
-      <Text nativeID="amount-error" role="alert" style={styles.error}>Некорректная сумма</Text>
+    <Select label="Primary select with a long label" value={first} options={options} onChange={changeFirst} />
+    <Select label="Second select" value={second} options={options} onChange={setSecond} />
+    <Select label="Disabled select" value="item-1" options={options} onChange={() => {}} disabled />
+    <View style={styles.field}><Text nativeID="amount-label" style={{ color: textColor }}>Amount</Text>
+      <TextInput accessibilityLabel="Amount" aria-describedby="amount-error" aria-invalid value="error" editable={false} style={[styles.input, { color: textColor }]} />
+      <Text nativeID="amount-error" role="alert" style={styles.error}>Invalid amount</Text>
     </View>
-    <Text testID="change-count" style={{ color: textColor }}>Изменений: {events}</Text>
-    <Dialog open={open} onOpenChange={setOpen} triggerLabel="Открыть диалог" title="Обычный диалог">
-      <Select label="Выбор внутри диалога" value={nested} options={options} onChange={setNested} />
+    <Text testID="change-count" style={{ color: textColor }}>Changes: {events}</Text>
+    <Dialog open={open} onOpenChange={setOpen} triggerLabel="Open dialog" title="Regular dialog">
+      <Select label="Select inside dialog" value={nested} options={options} onChange={setNested} />
     </Dialog>
-    <Text style={{ color: textColor }}>Конец тестового экрана</Text>
+    <Text style={{ color: textColor }}>End of test screen</Text>
   </ScrollView></ThemeContext.Provider>;
 }
 

@@ -1,12 +1,12 @@
-# Техническое приложение: демонстрация дизайн-токенов
+# Technical appendix: design token demo
 
-Здесь сохранён один изолированный эксперимент. Цвета условные. Установлены Style Dictionary 5.8.1, TypeScript 7.1.2 и @types/node 26.6.12, точные версии получены из npm. Проверка выполнялась на Node 26.15.1. Данные ниже сохранены из выполненного спайка. Перенос текста сам по себе не является независимым воспроизведением.
+One isolated experiment is preserved here. The colors are placeholders. Style Dictionary 5.8.1, TypeScript 7.1.2 and @types/node 26.6.12 were installed; exact versions were obtained from npm. The check was run on Node 26.15.1. The data below is preserved from the executed spike. Carrying the text over is not by itself an independent reproduction.
 
-## Входы и реализация
+## Inputs and implementation
 
-Использован синтаксис DTCG Format и Color 2025.10 с объектным sRGB. Три файла объединяются вручную через `Object.assign` на верхнем уровне. Группы намеренно не пересекаются. Затем Style Dictionary разрешает алиасы. Это не реализация DTCG Resolver и не полная проверка соответствия DTCG. Форматтер принимает только непрозрачные sRGB и размеры px. Число для RN означает единицы макета, не физические пиксели. Генерируются отдельные CSS и TS для каждой комбинации. Потребитель выбирает одну тему.
+The DTCG Format and Color 2025.10 syntax with object sRGB is used. Three files are merged manually via `Object.assign` at the top level. The groups deliberately do not overlap. Style Dictionary then resolves aliases. This is not an implementation of the DTCG Resolver and not a full DTCG conformance check. The formatter accepts only opaque sRGB and px dimensions. A number for RN means layout units, not physical pixels. Separate CSS and TS are generated for each combination. A consumer picks one theme.
 
-Ниже полные минимальные входы и скрипты эксперимента, без lockfile и зависимостей. Имена блоков — относительные пути для восстановления файлов.
+Below are the full minimal inputs and scripts of the experiment, without the lockfile and dependencies. Block names are relative paths for restoring the files.
 
 ### `package.json`
 
@@ -107,12 +107,12 @@ for (const brand of ['ocean','forest']) for (const mode of ['light','dark']) {
  assert.deepEqual(entries.map(m=>m[1]).sort(),Object.keys(obj).sort());
  for (const [,key,value] of entries) assert.equal(value,typeof obj[key] === 'number' ? `${obj[key]}px` : obj[key]);
 }
-console.log('4 комбинации: CSS/RN, алиасы, значения и ключи проверены');
+console.log('4 combinations: CSS/RN, aliases, values and keys verified');
 ```
 
-## Воспроизведение и наблюдение
+## Reproduction and observation
 
-Сохранить блоки выше по указанным именам в новом каталоге. В архиве отсутствует lockfile. При повторе транзитивные зависимости разрешатся заново, поэтому их версии могут отличаться от проверенных.
+Save the blocks above under the stated names in a new directory. The archive has no lockfile. On a repeat, transitive dependencies are resolved anew, so their versions may differ from the verified ones.
 
 ```sh
 mkdir -p .tmp
@@ -123,15 +123,15 @@ node test.mts
 ./node_modules/.bin/tsc --noEmit
 ```
 
-В исходном эксперименте также выполнены `npm ci --ignore-scripts` по существующему lockfile, сборка, тесты и `tsc --noEmit`, все с кодом 0. Сборка создала восемь файлов. Тест проверил алиасы, ключи и значения CSS/TS для четырёх комбинаций: accent ocean `#0066cc`, forest `#009933`, фон light `#ffffff`, dark `#000000`, размер 16 и радиус 8. Вывод теста: `4 комбинации: CSS/RN, алиасы, значения и ключи проверены`. Численная проверка контраста обычного текста к фону дала 21:1 во всех комбинациях при пороге 4,5:1. Контраст accent как текста не утверждается.
+The original experiment also ran `npm ci --ignore-scripts` with the existing lockfile, the build, the tests and `tsc --noEmit`, all with code 0. The build created eight files. The test checked aliases, keys and CSS/TS values for the four combinations: accent ocean `#0066cc`, forest `#009933`, background light `#ffffff`, dark `#000000`, size 16 and radius 8. Test output: `4 combinations: CSS/RN, aliases, values and keys verified`. A numeric check of the contrast of regular text against the background gave 21:1 in all combinations with a threshold of 4.5:1. No claim is made about the contrast of accent as text.
 
-## Готовность интеграции с Tamagui
+## Readiness for Tamagui integration
 
-В этом первом эксперименте интеграция ещё не проверялась. Tamagui не устанавливался, конфигурация тем и токенов Tamagui не создавалась, приложение не запускалось. TS-словарь с плоскими ключами и числовыми размерами — демонстрационный выход, а не доказанный совместимый контракт Tamagui. До интеграционного решения нужно отдельно проверить актуальные API, преобразование имён и единиц, типизацию, переключение тем и поведение на реальных web/RN рендерах. Цвета и версии здесь не являются продуктовыми решениями. Затем выполнили [отдельную проверку с оформленной кнопкой Tamagui](tamagui-theme.md).
+In this first experiment, integration was not yet checked. Tamagui was not installed, no Tamagui theme and token configuration was created, the application was not run. The TS dictionary with flat keys and numeric sizes is a demonstration output, not a proven compatible Tamagui contract. Before an integration decision, the current APIs, name and unit conversion, typing, theme switching and behavior on real web/RN renders need to be checked separately. The colors and versions here are not product decisions. A [separate check with a styled Tamagui button](tamagui-theme.md) was then performed.
 
-## SHA-256 исходных файлов
+## SHA-256 of the source files
 
-Хеши фиксируют байты исходной демонстрации, включая lockfile, который в этот архив не включён. Восстановление из Markdown может изменить завершающие переводы строк и не гарантирует совпадение хеша.
+The hashes record the bytes of the original demo, including the lockfile, which is not included in this archive. Restoring from Markdown may change trailing newlines and does not guarantee a hash match.
 
 ```text
 e6bec0d32583655f44a8c02e6742d050262935d68cb59de343617c2c07e6c3b2  package.json

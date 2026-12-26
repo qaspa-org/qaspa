@@ -1,10 +1,10 @@
-# Эксперимент: сгенерированные токены и тема Tamagui
+# Experiment: generated tokens and a Tamagui theme
 
-Изолированный эксперимент 21 декабря 2026 года. Один Expo Router server export, фиктивный экран, без Tailwind, `unstyled`, установки пакетов, нативных сборок и внешних запросов браузера. Проверены Tamagui и `@tamagui/config` 3.3.3, Expo 58.1.4, Expo Router 58.1.1, React/React DOM 19.3.0, TypeScript 7.1.2 и headless Chromium 161.0.8219.4. Уже установленные зависимости были подключены ссылками из двух pnpm stores. Локальный Metro resolver направлял `react` и подмодули в один экземпляр. Это не полная спецификация зависимостей.
+An isolated experiment of 21 December 2026. One Expo Router server export, a dummy screen, without Tailwind, `unstyled`, package installation, native builds or external browser requests. Verified: Tamagui and `@tamagui/config` 3.3.3, Expo 58.1.4, Expo Router 58.1.1, React/React DOM 19.3.0, TypeScript 7.1.2 and headless Chromium 161.0.8219.4. Already installed dependencies were wired in via links from two pnpm stores. A local Metro resolver directed `react` and submodules to a single instance. This is not a complete dependency specification.
 
-## Метод
+## Method
 
-Четыре сгенерированных TS-файла `design-token-demo/dist/{ocean,forest}-{light,dark}.ts` скопировали в fixture и импортировали как данные. Их значения `semantic-accent`: ocean `#0066cc`, forest `#009933`; `semantic-background` и `semantic-text` — белый/чёрный для light и чёрный/белый для dark. Акцент каждой марки одинаков в обоих режимах. Данные связали с настоящими темами `createTamagui`, расширив стандартные light/dark темы. Ниже сохранён исходный экран из `apps/example/app/index.tsx`.
+Four generated TS files `design-token-demo/dist/{ocean,forest}-{light,dark}.ts` were copied into the fixture and imported as data. Their `semantic-accent` values: ocean `#0066cc`, forest `#009933`; `semantic-background` and `semantic-text` are white/black for light and black/white for dark. The accent of each brand is the same in both modes. The data was bound to real `createTamagui` themes by extending the standard light/dark themes. The original screen from `apps/example/app/index.tsx` is preserved below.
 
 ```tsx
 import React, { useState } from 'react'
@@ -23,31 +23,31 @@ export default function Home() {
 }
 ```
 
-В этом опыте использовали оформленный `Button` из Tamagui. Свойство `backgroundColor` ссылается на переменную текущей темы. Остальные значения оформления берутся из базовой конфигурации. При каждом клике состояние последовательно переключает oceanLight, oceanDark, forestLight, forestDark и обратно.
+This experiment used the styled `Button` from Tamagui. The `backgroundColor` property refers to a variable of the current theme. The other styling values are taken from the base configuration. On each click, the state cycles through oceanLight, oceanDark, forestLight, forestDark and back.
 
-В локальном fixture `run-env.sh` задавал `CI=1`, `EXPO_NO_TELEMETRY=1`, `EXPO_OFFLINE=1`, `EXPO_NO_DOTENV=1`, а также выделенные каталоги `TMPDIR`, `EXPO_HOME`, `XDG_CACHE_HOME`. Сборку и проверку выполнили в исходном стенде.
+In the local fixture, `run-env.sh` set `CI=1`, `EXPO_NO_TELEMETRY=1`, `EXPO_OFFLINE=1`, `EXPO_NO_DOTENV=1`, as well as dedicated `TMPDIR`, `EXPO_HOME`, `XDG_CACHE_HOME` directories. The build and check were performed on the original bench.
 
 ```sh
 . ./run-env.sh
 (cd apps/example
 ./node_modules/.bin/tsc --noEmit
 WEB_OUTPUT=server ./node_modules/.bin/expo export -p web --max-workers 2 --output-dir "$MODE_ROOT/out/server")
-# Из корня fixture, после экспорта:
+# From the fixture root, after export:
 ./apps/example/node_modules/.bin/tsc --noEmit -p apps/example
 node --experimental-strip-types check.mts
 ```
 
-Локальный loopback HTTP adapter обслуживал результат server export. Playwright сравнивал `getComputedStyle(button).backgroundColor` без JS для начальной темы и после запуска JS, затем нажимал кнопку и проверял название темы и фон после каждого из четырёх переходов. Проверялись ошибки и предупреждения консоли и `pageerror`. CSP не включалась. Проверка контрастности текста и идентичности DOM при гидратации не проводилась.
+A local loopback HTTP adapter served the server export result. Playwright compared `getComputedStyle(button).backgroundColor` without JS for the initial theme and after JS started, then pressed the button and checked the theme name and background after each of the four transitions. Console errors and warnings and `pageerror` were checked. CSP was not enabled. No check of text contrast or DOM identity during hydration was performed.
 
-## Результат
+## Result
 
-TypeScript и сборка прошли. При отключённом JS начальная кнопка oceanLight имела фон `rgb(0, 102, 204)`. После JS — тот же. Последовательность наблюдённых фонов: oceanLight `rgb(0, 102, 204)`, oceanDark `rgb(0, 102, 204)`, forestLight `rgb(0, 153, 51)`, forestDark `rgb(0, 153, 51)`. Все четыре клика переключили ожидаемые названия тем и вернули исходную тему. Ошибок и предупреждений страницы не зарегистрировано. Одинаковый фон light/dark соответствует входным акцентам и сам по себе не проверяет визуальное изменение остальных цветов. Отдельные SSR-открытия остальных трёх тем без JS не выполнялись. Совпадение до и после JS доказано только для начальной oceanLight. Вычисленный цвет текста и его контраст с акцентом не измерялись.
+TypeScript and the build passed. With JS disabled, the initial oceanLight button had background `rgb(0, 102, 204)`. After JS, the same. The sequence of observed backgrounds: oceanLight `rgb(0, 102, 204)`, oceanDark `rgb(0, 102, 204)`, forestLight `rgb(0, 153, 51)`, forestDark `rgb(0, 153, 51)`. All four clicks switched to the expected theme names and returned the original theme. No page errors or warnings were recorded. The identical light/dark background corresponds to the input accents and does not by itself check the visual change of the other colors. Separate SSR openings of the other three themes without JS were not performed. The match before and after JS is proven only for the initial oceanLight. The computed text color and its contrast with the accent were not measured.
 
-Metro сообщил предупреждение среды о том, что `NO_COLOR` игнорируется при заданном `FORCE_COLOR`. Это предупреждение сборки, а не ошибка страницы. Размер собственного каталога эксперимента после сборки составлял около 30 MB без разыменования ссылок на зависимости.
+Metro reported an environment warning that `NO_COLOR` is ignored when `FORCE_COLOR` is set. This is a build warning, not a page error. The size of the experiment's own directory after the build was about 30 MB without dereferencing the dependency links.
 
-## Связь с генератором и исходные результаты
+## Relation to the generator and source results
 
-Входные файлы получены из [опыта Style Dictionary](tokens.md). При архивировании сопоставлены байты всех четырёх копий с результатом генерации. Относительные имена ниже относятся к изолированному стенду. Значения SHA-256 позволяют проверить сохранившиеся экземпляры файлов.
+The input files come from the [Style Dictionary experiment](tokens.md). When archiving, the bytes of all four copies were matched with the generation result. The relative names below refer to the isolated bench. The SHA-256 values allow checking the preserved instances of the files.
 
 ```text
 325da84e2f7ebceb79569724616b2fb6d2cddcb917965ca8a391876850591914  apps/example/app/index.tsx

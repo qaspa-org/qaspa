@@ -140,8 +140,8 @@ impl MlDsaKeypair {
     /// let address = keypair.to_address(Prefix::Mainnet).unwrap();
     /// ```
     pub fn to_address(&self, prefix: Prefix) -> Result<Address, Error> {
-        // `Version::PubKeyMLDSA` в Kaspa адресах фиксирован на ML-DSA Level 2 (1312 bytes).
-        // Для уровней 3/5 on-chain адрес сформировать нельзя — возвращаем ошибку вместо panic.
+        // `Version::PubKeyMLDSA` in Kaspa addresses is fixed to ML-DSA Level 2 (1312 bytes).
+        // For levels 3/5 no on-chain address can be built: return an error instead of a panic.
         if self.level != MlDsaLevel::Level2 {
             return Err(Error::custom(format!(
                 "MLDSA address generation is only supported for Level2; current level is {:?}",

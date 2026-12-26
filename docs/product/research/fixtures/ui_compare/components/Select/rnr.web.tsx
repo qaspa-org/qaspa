@@ -14,7 +14,7 @@ export function Select({ label, value, options, onChange, disabled, error }: Sel
     <Root value={selected ? { value: selected.value, label: selected.label } : undefined}
       onValueChange={option => { if (option) onChange(option.value); }}>
       <SelectTrigger role="combobox" aria-label={label} aria-invalid={!!error} aria-describedby={error ? id : undefined} disabled={disabled}>
-        <SelectValue placeholder="Выберите" />
+        <SelectValue placeholder="Choose" />
       </SelectTrigger>
       <SelectContent>{options.map(option => <SelectItem key={option.value} value={option.value} label={option.label} disabled={option.disabled} />)}</SelectContent>
     </Root>

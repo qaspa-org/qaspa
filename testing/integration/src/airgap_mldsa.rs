@@ -123,7 +123,7 @@ async fn test_airgap_delegation_tampered_request_rejected_offline() {
     let offline_wallet = create_offline_wallet(network_id, &offline_wallet_secret, &master_secret, master_level).await;
     let mut request_body = build_delegation_request(&env, master_anchor, master_level as u8, &stealth_account, Some(1)).await;
 
-    // Подмена payload без пересчёта request_id должна отклоняться оффлайн-кошельком.
+    // A payload changed without recomputing request_id must be rejected by the offline wallet.
     request_body.delegations[0].nonce += 1;
     let tampered = offline_wallet.sign_master_delegation_request(&offline_wallet_secret, request_body, false).await;
     assert!(tampered.is_err(), "tampered request must be rejected by checksum");
@@ -149,7 +149,7 @@ async fn test_airgap_delegation_network_mismatch_rejected() {
 
     let request_body = build_delegation_request(&env, master_anchor, master_level as u8, &stealth_account, Some(1)).await;
 
-    // Оффлайн кошелёк на другой сети должен отказать без force-флага.
+    // An offline wallet on another network must refuse without the force flag.
     let offline_wallet_secret = Secret::new(b"offline-wallet-secret-03".to_vec());
     let offline_wallet =
         create_offline_wallet(NetworkId::new(NetworkType::Mainnet), &offline_wallet_secret, &master_secret, master_level).await;
@@ -185,7 +185,7 @@ async fn test_airgap_delegation_missing_account_is_skipped() {
         .await
         .expect("offline sign");
 
-    // Применяем ответ в кошельке без стелс-аккаунта: делегация должна быть пропущена и отражена в missing_accounts.
+    // Apply the response in a wallet without the stealth account: the delegation must be skipped and listed in missing_accounts.
     let missing_wallet_secret = Secret::new(b"missing-wallet-secret-05".to_vec());
     let missing_wallet = create_offline_wallet(network_id, &missing_wallet_secret, &master_secret, master_level).await;
     let result = missing_wallet
@@ -313,7 +313,7 @@ async fn test_airgap_delegation_tampered_request_checksum_rejected_online() {
         .await
         .expect("offline sign");
 
-    // Подмена поля request без пересчёта request_id должна быть отклонена на apply.
+    // A request field changed without recomputing request_id must be rejected on apply.
     let mut tampered_request = request_body.clone();
     tampered_request.network_id = NetworkId::new(NetworkType::Mainnet);
 
@@ -397,7 +397,7 @@ async fn test_airgap_delegation_missing_record_rejected_online() {
     let result = env.wallet.apply_master_delegation_response(&env.wallet_secret, request, tampered_response, false).await;
     assert!(result.is_err(), "response missing records must be rejected");
 
-    // Ошибка apply не должна оставлять частично применённые изменения в памяти/сторе.
+    // A failed apply must not leave partially applied changes in memory or in the store.
     assert!(!env.wallet.delegation_store().has_request(&signed.response.request_id), "request id must not be stored on failure");
     assert!(env.wallet.delegation_store().by_anchor(&master_anchor).is_empty(), "no delegations should be stored on failure");
     assert!(stealth_a.delegation_id().is_none(), "stealth A must not be linked on failure");
@@ -439,7 +439,7 @@ async fn test_airgap_delegation_tampered_signature_rejected_online() {
     let result = env.wallet.apply_master_delegation_response(&env.wallet_secret, request, tampered_response, false).await;
     assert!(result.is_err(), "tampered signature must be rejected online");
 
-    // Ошибка apply не должна оставлять частично применённые изменения в памяти/сторе.
+    // A failed apply must not leave partially applied changes in memory or in the store.
     assert!(env.wallet.delegation_store().by_anchor(&master_anchor).is_empty(), "no delegations should be stored on failure");
     assert!(stealth_account.delegation_id().is_none(), "stealth must not be linked on failure");
 
@@ -464,10 +464,10 @@ async fn test_airgap_delegation_expiring_soon_event() {
     stealth_account.clone().connect().await.expect("connect stealth");
     attach_stealth_to_master(&env.wallet, &env.wallet_secret, stealth_account.id(), &master_account_id).await;
 
-    // Построим делегацию с близким окном valid_until, чтобы поймать expiring soon.
+    // Build a delegation with a close valid_until to catch expiring soon.
     let server_info = env.rpc_client.get_server_info().await.expect("server info");
     let valid_from = server_info.virtual_daa_score;
-    let valid_until = valid_from + 900; // меньше warn window 1000
+    let valid_until = valid_from + 900; // less than the warn window of 1000
 
     let request = env
         .wallet
@@ -506,7 +506,7 @@ async fn test_airgap_delegation_expiring_soon_event() {
         .await
         .expect("apply response");
 
-    // Проверим, что событие expiring soon пришло для аккаунта.
+    // Check that the expiring soon event arrived for the account.
     let event_channel = env.wallet.multiplexer().channel();
     let seen = Arc::new(Mutex::new(false));
     let seen_warn_window = Arc::new(Mutex::new(0u64));
@@ -536,7 +536,7 @@ async fn test_airgap_delegation_expiring_soon_event() {
         })
     };
 
-    // Продвигаем DAA до окна предупреждения и ждём событие с таймаутом.
+    // Advance the DAA to the warning window and wait for the event with a timeout.
     let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(20);
     while tokio::time::Instant::now() < deadline {
         env.mine_blocks(1).await;
@@ -578,7 +578,7 @@ async fn test_airgap_delegation_revocation_clears_stealth_link() {
     stealth_account.clone().connect().await.expect("connect stealth");
     attach_stealth_to_master(&env.wallet, &env.wallet_secret, stealth_account.id(), &master_account_id).await;
 
-    // Создаём и применяем делегацию
+    // Create and apply a delegation
     let request = build_delegation_request(&env, master_anchor, master_level as u8, &stealth_account, Some(1)).await;
     let offline_wallet_secret = Secret::new(b"offline-wallet-secret-11".to_vec());
     let offline_wallet = create_offline_wallet(network_id, &offline_wallet_secret, &master_secret, master_level).await;
@@ -592,12 +592,12 @@ async fn test_airgap_delegation_revocation_clears_stealth_link() {
         .expect("apply response");
     assert_eq!(applied.applied, 1);
 
-    // Получаем делегацию и ревокуем
+    // Get the delegation and revoke it
     let delegations = env.wallet.delegation_store().by_anchor(&master_anchor);
     assert_eq!(delegations.len(), 1);
     let delegation_id = delegations[0].0;
 
-    // Разблокируем мастер для подписи ревокации
+    // Unlock the master to sign the revocation
     let phrase = String::from_utf8(master_secret.as_ref().to_vec()).expect("mnemonic utf8");
     let mnemonic = Mnemonic::new(phrase.as_str(), Language::English).expect("mnemonic");
     let seed = mnemonic.to_seed("");
@@ -613,7 +613,7 @@ async fn test_airgap_delegation_revocation_clears_stealth_link() {
 
     env.wallet.revoke_delegation(&env.wallet_secret, delegation_id).await.expect("revoke delegation");
 
-    // Ссылка в stealth должна быть очищена
+    // The link in the stealth account must be cleared
     let guard = env.wallet.guard();
     let guard = guard.lock().await;
     let account = env.wallet.get_account_by_id(stealth_account.id(), &guard).await.expect("account lookup").expect("stealth account");
@@ -880,7 +880,7 @@ async fn create_master_with_secret(
     level: MlDsaLevel,
     label: &str,
 ) -> ([u8; 32], kaspa_wallet_core::deterministic::AccountId) {
-    // Конвертируем заранее сгенерированную мнемонику в MLDSA master payload и сохраняем как MlDsaMaster.
+    // Convert the pre-generated mnemonic into an MLDSA master payload and save it as MlDsaMaster.
     let phrase = String::from_utf8(master_secret.as_ref().to_vec()).expect("mnemonic utf8");
     let mnemonic = Mnemonic::new(phrase.as_str(), Language::English).expect("mnemonic");
     let seed = mnemonic.to_seed("");

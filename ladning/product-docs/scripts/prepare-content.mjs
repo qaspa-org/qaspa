@@ -9,6 +9,9 @@ const destination = path.join(site, "reference/generated");
 const revision = execFileSync("git", ["rev-parse", "--verify", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
 if (!/^[a-f\d]{40}$/.test(revision)) throw new Error("Cannot identify the documentation source revision");
 const sources = [
+  "docs/guides/run-a-node.md",
+  "docs/guides/create-a-wallet.md",
+  "docs/guides/mine.md",
   "operator/RUNBOOK.md",
   "operator/README.md",
   "bridge/docs/README.md",
