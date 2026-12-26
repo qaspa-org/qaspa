@@ -145,6 +145,7 @@ impl PilotEndpoints {
         let status = |up: bool| if up { "running" } else { STATUS_UNREACHABLE }.to_string();
         let nodes = self.nodes.iter().zip(nodes_up).map(|(n, up)| ContainerInfo {
             id: n.name.clone(),
+            docker_id: None,
             name: n.name.clone(),
             container_name: n.host.clone(),
             role: "peer".to_string(),
@@ -156,6 +157,7 @@ impl PilotEndpoints {
         });
         let miners = self.miners.iter().zip(miners_up).map(|(m, up)| ContainerInfo {
             id: m.name.clone(),
+            docker_id: None,
             name: m.name.clone(),
             container_name: m.host.clone(),
             role: "miner".to_string(),

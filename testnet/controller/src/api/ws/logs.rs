@@ -9,6 +9,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::api::AppState;
 use crate::config::ClusterSourceKind;
+use crate::state::ClusterState;
 
 /// Maximum number of log lines to fetch (prevents DoS via tail=u64::MAX)
 const MAX_TAIL_LINES: u64 = 10_000;
@@ -60,19 +61,34 @@ async fn pilot_logs_notice(socket: WebSocket) {
     }
 }
 
+/// Resolve selectors within the tracked cluster. Docker must only receive daemon IDs.
+fn log_container_ids(cluster: &ClusterState, selector: Option<&str>) -> Vec<String> {
+    let members = || {
+        cluster
+            .nodes
+            .values()
+            .map(|node| (&node.id, &node.name, node.docker_id.as_ref()))
+            .chain(cluster.miners.values().map(|miner| (&miner.id, &miner.name, miner.docker_id.as_ref())))
+            .filter_map(|(id, name, docker_id)| Some((id, name, docker_id?)))
+    };
+    match selector {
+        Some(selector) => members()
+            .find(|(id, _, _)| id.as_str() == selector)
+            .or_else(|| members().find(|(_, name, _)| name.as_str() == selector))
+            .map(|(_, _, docker_id)| docker_id.clone())
+            .into_iter()
+            .collect(),
+        None => members().map(|(_, _, docker_id)| docker_id.clone()).collect(),
+    }
+}
+
 async fn handle_socket(socket: WebSocket, state: AppState, query: LogsQuery) {
     let (mut sender, mut receiver) = socket.split();
 
-    // Get list of containers to stream from
-    let containers: Vec<String> = if let Some(ref container) = query.container {
-        // Validate container belongs to this cluster
-        let container_valid = {
-            let cluster_state = state.cluster_state.read();
-            cluster_state.nodes.values().any(|n| n.id == *container || n.name == *container)
-                || cluster_state.miners.values().any(|m| m.id == *container || m.name == *container)
-        };
+    let containers = log_container_ids(&state.cluster_state.read(), query.container.as_deref());
 
-        if !container_valid {
+    if let Some(container) = query.container.as_deref() {
+        if containers.is_empty() {
             error!("Rejected logs request for unknown container: {}", container);
             let _ = sender
                 .send(Message::Text(
@@ -87,14 +103,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, query: LogsQuery) {
             let _ = sender.send(Message::Close(None)).await;
             return;
         }
-        vec![container.clone()]
-    } else {
-        // Stream from all containers
-        let cluster_state = state.cluster_state.read();
-        let mut all_containers: Vec<String> = cluster_state.nodes.keys().cloned().collect();
-        all_containers.extend(cluster_state.miners.keys().cloned());
-        all_containers
-    };
+    }
 
     if containers.is_empty() {
         info!("No containers to stream logs from");
@@ -220,4 +229,42 @@ async fn handle_socket(socket: WebSocket, state: AppState, query: LogsQuery) {
 
     let container_display = query.container.unwrap_or_else(|| "all".to_string());
     info!("WebSocket client disconnected from /ws/logs for {}", container_display);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::docker::ContainerInfo;
+
+    #[test]
+    fn log_targets_use_full_docker_ids_for_tracked_members() {
+        let member = |name: &str, role: &str, docker_id: Option<String>| ContainerInfo {
+            id: docker_id.as_ref().map_or_else(|| name.to_string(), |id| id[..16].to_string()),
+            docker_id,
+            name: name.to_string(),
+            container_name: format!("qaspa_{name}"),
+            role: role.to_string(),
+            status: "running".to_string(),
+            p2p_port: 0,
+            grpc_port: 0,
+            stats_port: 0,
+            target_node: String::new(),
+        };
+        let node_id = "a".repeat(64);
+        let miner_id = "b".repeat(64);
+        let mut cluster = ClusterState::new();
+        cluster.update_from_containers(&[
+            member("node-a", "peer", Some(node_id.clone())),
+            member("miner-1", "miner", Some(miner_id.clone())),
+            member("pilot-node", "peer", None),
+        ]);
+
+        assert_eq!(log_container_ids(&cluster, Some("node-a")), vec![node_id.clone()]);
+        assert_eq!(log_container_ids(&cluster, Some(&node_id[..16])), vec![node_id.clone()]);
+        assert_eq!(log_container_ids(&cluster, Some("miner-1")), vec![miner_id.clone()]);
+        assert_eq!(log_container_ids(&cluster, Some(&miner_id[..16])), vec![miner_id.clone()]);
+        assert!(log_container_ids(&cluster, Some("unknown")).is_empty());
+        assert!(log_container_ids(&cluster, Some("pilot-node")).is_empty());
+        assert_eq!(log_container_ids(&cluster, None), vec![node_id, miner_id]);
+    }
 }

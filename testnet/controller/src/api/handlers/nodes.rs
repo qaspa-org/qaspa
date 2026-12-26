@@ -103,6 +103,7 @@ pub async fn create_node(State(state): State<AppState>, Json(request): Json<Crea
             container.id.clone(),
             crate::state::NodeState {
                 id: container.id.clone(),
+                docker_id: container.docker_id,
                 name: container.name.clone(),
                 container_name: container.container_name.clone(),
                 role: "peer".to_string(),
