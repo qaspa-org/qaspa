@@ -87,22 +87,22 @@ async fn handle_socket(socket: WebSocket, state: AppState, query: LogsQuery) {
 
     let containers = log_container_ids(&state.cluster_state.read(), query.container.as_deref());
 
-    if let Some(container) = query.container.as_deref() {
-        if containers.is_empty() {
-            error!("Rejected logs request for unknown container: {}", container);
-            let _ = sender
-                .send(Message::Text(
-                    serde_json::json!({
-                        "type": "error",
-                        "data": { "message": "Container not found in cluster" }
-                    })
-                    .to_string()
-                    .into(),
-                ))
-                .await;
-            let _ = sender.send(Message::Close(None)).await;
-            return;
-        }
+    if let Some(container) = query.container.as_deref()
+        && containers.is_empty()
+    {
+        error!("Rejected logs request for unknown container: {}", container);
+        let _ = sender
+            .send(Message::Text(
+                serde_json::json!({
+                    "type": "error",
+                    "data": { "message": "Container not found in cluster" }
+                })
+                .to_string()
+                .into(),
+            ))
+            .await;
+        let _ = sender.send(Message::Close(None)).await;
+        return;
     }
 
     if containers.is_empty() {

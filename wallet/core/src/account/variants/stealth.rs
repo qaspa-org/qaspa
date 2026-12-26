@@ -732,10 +732,10 @@ impl StealthAccount {
         let mut cached = self.storage_secret_cache.write().await;
         let store = self.ephemeral_keys();
         let location = self.ephemeral_storage_location();
-        if let Some(EphemeralKeyStorageSecret::Wallet(secret)) = cached.as_mut() {
-            if let Some(shared) = self.wallet_secret_cache.read().await.as_ref() {
-                *secret = shared.lock().unwrap().clone();
-            }
+        if let Some(EphemeralKeyStorageSecret::Wallet(secret)) = cached.as_mut()
+            && let Some(shared) = self.wallet_secret_cache.read().await.as_ref()
+        {
+            *secret = shared.lock().unwrap().clone();
         }
         if let Some(secret) = cached.as_ref() {
             *sealed = store.revoke(secret, location.is_some()).await?;
@@ -984,13 +984,13 @@ impl StealthAccount {
             (None, self.wallet().store().location())
         };
         let mut cached = self.storage_secret_cache.write().await;
-        if let Some(EphemeralKeyStorageSecret::Wallet(secret)) = cached.as_mut() {
-            if let Some(shared) = self.wallet_secret_cache.read().await.as_ref() {
-                if session.as_ref().is_some_and(|session| !session.owns_sidecar_secret(shared)) {
-                    return Err(Error::WalletNotOpen);
-                }
-                *secret = shared.lock().unwrap().clone();
+        if let Some(EphemeralKeyStorageSecret::Wallet(secret)) = cached.as_mut()
+            && let Some(shared) = self.wallet_secret_cache.read().await.as_ref()
+        {
+            if session.as_ref().is_some_and(|session| !session.owns_sidecar_secret(shared)) {
+                return Err(Error::WalletNotOpen);
             }
+            *secret = shared.lock().unwrap().clone();
         }
         let secret = cached.as_ref();
         let wallet_folder = descriptor.ok().and_then(|d| d.data_root());

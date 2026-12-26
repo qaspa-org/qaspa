@@ -118,6 +118,9 @@ impl ProfileLock {
     }
 }
 
+type SealedSidecar = AsyncMutex<Option<Vec<u8>>>;
+type RekeyedSidecar = (Arc<SealedSidecar>, Vec<u8>);
+
 pub(crate) struct LocalStoreInner {
     pub cache: Arc<RwLock<Cache>>,
     pub store: RwLock<Arc<Store>>,
@@ -129,7 +132,7 @@ pub(crate) struct LocalStoreInner {
     /// serializes every write of the wallet file, and close
     writer: AsyncMutex<()>,
     sidecar_secret: Mutex<Weak<Mutex<Secret>>>,
-    sealed_sidecars: Mutex<Vec<Weak<AsyncMutex<Option<Vec<u8>>>>>>,
+    sealed_sidecars: Mutex<Vec<Weak<SealedSidecar>>>,
     lock: Mutex<Option<ProfileLock>>,
     closed: AtomicBool,
     /// set when a write may or may not have replaced the file; no further writes until the profile is reopened
@@ -290,7 +293,7 @@ impl LocalStoreInner {
         secret
     }
 
-    pub(crate) fn register_sealed_sidecar(&self, snapshot: &Arc<AsyncMutex<Option<Vec<u8>>>>) {
+    pub(crate) fn register_sealed_sidecar(&self, snapshot: &Arc<SealedSidecar>) {
         let mut snapshots = self.sealed_sidecars.lock().unwrap();
         snapshots.retain(|entry| entry.strong_count() > 0);
         let weak = Arc::downgrade(snapshot);
@@ -299,22 +302,22 @@ impl LocalStoreInner {
         }
     }
 
-    async fn prepare_sealed_sidecars(&self, old: &Secret, new: &Secret) -> Result<Vec<(Arc<AsyncMutex<Option<Vec<u8>>>>, Vec<u8>)>> {
+    async fn prepare_sealed_sidecars(&self, old: &Secret, new: &Secret) -> Result<Vec<RekeyedSidecar>> {
         let snapshots = self.sealed_sidecars.lock().unwrap().iter().filter_map(Weak::upgrade).collect::<Vec<_>>();
         let mut rekeyed = Vec::new();
         for snapshot in snapshots {
             let current = snapshot.lock().await;
-            if let Some(bytes) = current.as_ref() {
-                if !bytes.starts_with(crate::storage::ephemeral_keys::PAYMENT_PROTECTED_V1) {
-                    let encrypted = Encrypted::try_from_slice(bytes)?.reencrypt(old, new)?;
-                    rekeyed.push((snapshot.clone(), borsh::to_vec(&encrypted)?));
-                }
+            if let Some(bytes) = current.as_ref()
+                && !bytes.starts_with(crate::storage::ephemeral_keys::PAYMENT_PROTECTED_V1)
+            {
+                let encrypted = Encrypted::try_from_slice(bytes)?.reencrypt(old, new)?;
+                rekeyed.push((snapshot.clone(), borsh::to_vec(&encrypted)?));
             }
         }
         Ok(rekeyed)
     }
 
-    async fn commit_sealed_sidecars(snapshots: Vec<(Arc<AsyncMutex<Option<Vec<u8>>>>, Vec<u8>)>) {
+    async fn commit_sealed_sidecars(snapshots: Vec<RekeyedSidecar>) {
         for (snapshot, bytes) in snapshots {
             *snapshot.lock().await = Some(bytes);
         }
