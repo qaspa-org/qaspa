@@ -1,4 +1,4 @@
-use std::{cmp::min, ops::Deref, sync::Arc};
+use std::{cmp::min, iter::once, sync::Arc};
 
 use itertools::Itertools;
 use kaspa_consensus_core::errors::sync::{SyncManagerError, SyncManagerResult};
@@ -16,7 +16,7 @@ use crate::model::{
     },
 };
 
-use super::traversal_manager::DagTraversalManager;
+use super::{ghostdag::ordering::SortableBlock, traversal_manager::DagTraversalManager};
 
 #[derive(Clone)]
 pub struct SyncManager<
@@ -73,7 +73,7 @@ impl<
     /// Returns the hashes of the blocks between low's antipast and high's antipast, or up to `max_blocks`, if provided.
     /// The result excludes low and includes high. If low == high, returns nothing. If max_blocks is some then it MUST be >= MergeSetSizeLimit
     /// because it returns blocks with MergeSet granularity, so if MergeSet > max_blocks, the function will return nothing which is undesired behavior.
-    pub fn antipast_hashes_between(&self, low: Hash, high: Hash, max_blocks: Option<usize>) -> (Vec<Hash>, Hash) {
+    pub fn antipast_hashes_between(&self, low: Hash, high: Hash, max_blocks: Option<usize>) -> SyncManagerResult<(Vec<Hash>, Hash)> {
         let max_blocks = max_blocks.unwrap_or(usize::MAX);
         assert!(max_blocks >= self.mergeset_size_limit as usize);
 
@@ -82,23 +82,39 @@ impl<
         // high's chain.
         // We keep original_low to filter out blocks in its past later down the road
         let original_low = low;
-        let low = self.find_highest_common_chain_block(low, high);
+        let low = self.find_highest_common_chain_block(low, high)?;
 
-        let low_bs = self.ghostdag_store.get_blue_score(low).unwrap();
-        let high_bs = self.ghostdag_store.get_blue_score(high).unwrap();
+        // A valid header status can outlive level-0 GHOSTDAG data after pruning.
+        let blue_score = |hash| self.ghostdag_store.get_blue_score(hash).map_err(|_| SyncManagerError::MissingGhostdagData(hash));
+        let low_bs = blue_score(low)?;
+        let high_bs = blue_score(high)?;
         assert!(low_bs <= high_bs);
 
         let mut highest_reached = low; // The highest chain block we reached before completing/reaching a limit
         let mut blocks = Vec::with_capacity(min(max_blocks, (high_bs - low_bs) as usize));
         for current in self.reachability_service.forward_chain_iterator(low, high, true).skip(1) {
-            let gd = self.ghostdag_store.get_data(current).unwrap();
+            let gd = self.ghostdag_store.get_data(current).map_err(|_| SyncManagerError::MissingGhostdagData(current))?;
             if blocks.len() + gd.mergeset_size() > max_blocks {
                 break;
             }
-            blocks.extend(
-                gd.consensus_ordered_mergeset(self.ghostdag_store.deref())
-                    .filter(|hash| !self.reachability_service.is_dag_ancestor_of(*hash, original_low)),
-            );
+            let sort_key = |&hash| -> SyncManagerResult<SortableBlock> {
+                let work = self.ghostdag_store.get_blue_work(hash).map_err(|_| SyncManagerError::MissingGhostdagData(hash))?;
+                Ok(SortableBlock::new(hash, work))
+            };
+            // Merge the two sorted lists in consensus order. Yield an error as
+            // soon as either list cannot supply a sort key.
+            let mergeset = gd
+                .mergeset_blues
+                .iter()
+                .skip(1)
+                .map(sort_key)
+                .merge_by(gd.mergeset_reds.iter().map(sort_key), |a, b| a.as_ref().ok() <= b.as_ref().ok());
+            for hash in once(Ok(gd.selected_parent)).chain(mergeset.map(|block| block.map(|block| block.hash))) {
+                let hash = hash?;
+                if !self.reachability_service.is_dag_ancestor_of(hash, original_low) {
+                    blocks.push(hash);
+                }
+            }
             highest_reached = current;
         }
 
@@ -107,14 +123,14 @@ impl<
             blocks.push(highest_reached);
         }
 
-        (blocks, highest_reached)
+        Ok((blocks, highest_reached))
     }
 
-    pub fn find_highest_common_chain_block(&self, low: Hash, high: Hash) -> Hash {
+    pub fn find_highest_common_chain_block(&self, low: Hash, high: Hash) -> SyncManagerResult<Hash> {
         self.reachability_service
             .default_backward_chain_iterator(low)
             .find(|candidate| self.reachability_service.is_chain_ancestor_of(*candidate, high))
-            .expect("because of the pruning rules such block has to exist")
+            .ok_or(SyncManagerError::NoCommonChainBlock(low, high))
     }
 
     /// Returns a logarithmic amount of blocks sampled from the virtual selected chain between `low` and `high`.
@@ -194,7 +210,7 @@ impl<
             return Ok(vec![]);
         };
 
-        let (mut hashes_between, _) = self.antipast_hashes_between(highest_with_body.unwrap(), high, None);
+        let (mut hashes_between, _) = self.antipast_hashes_between(highest_with_body.unwrap(), high, None)?;
         let statuses = self.statuses_store.read();
         hashes_between.retain(|&h| statuses.get(h).unwrap().is_header_only());
 

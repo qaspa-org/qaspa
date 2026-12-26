@@ -1212,7 +1212,7 @@ impl ConsensusApi for Consensus {
         self.validate_block_exists(low)?;
         self.validate_block_exists(high)?;
 
-        Ok(self.services.sync_manager.antipast_hashes_between(low, high, Some(max_blocks)))
+        Ok(self.services.sync_manager.antipast_hashes_between(low, high, Some(max_blocks))?)
     }
 
     fn get_header(&self, hash: Hash) -> ConsensusResult<Arc<Header>> {
@@ -1527,6 +1527,29 @@ impl ConsensusApi for Consensus {
             .chain((0..pruning_index).rev().map(|ind| self.past_pruning_points_store.get(ind).unwrap()))
             .take(n)
             .collect_vec()
+    }
+}
+
+#[cfg(test)]
+mod sync_range_tests {
+    use super::*;
+    use crate::{config::ConfigBuilder, consensus::test_consensus::TestConsensus, model::stores::ghostdag::GhostdagStore};
+    use kaspa_consensus_core::{config::params::pq_devnet_params, errors::sync::SyncManagerError};
+
+    #[test]
+    fn sync_range_reports_missing_ghostdag_data() {
+        let config = ConfigBuilder::new(pq_devnet_params()).build();
+        let consensus = TestConsensus::new(&config);
+        let hash = config.genesis.hash;
+        let limit = config.mergeset_size_limit() as usize + 1;
+
+        assert_eq!(consensus.get_hashes_between(hash, hash, limit).unwrap(), (vec![], hash));
+        consensus.ghostdag_store().delete(hash).unwrap();
+
+        assert!(matches!(
+            consensus.get_hashes_between(hash, hash, limit),
+            Err(ConsensusError::SyncManagerError(SyncManagerError::MissingGhostdagData(missing))) if missing == hash
+        ));
     }
 }
 
