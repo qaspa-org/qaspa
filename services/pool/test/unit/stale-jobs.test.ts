@@ -4,6 +4,10 @@ import { redisJobCache } from '../../src/stratum/redis-job-cache';
 
 // Local invalidation does not perform proof-of-work validation.
 vi.mock('../../src/stratum/pow', () => ({ PowValidator: class {} }));
+vi.mock('../../src/instance-identity', () => ({
+  getInstanceId: () => 'issuer',
+  isInstanceIdInitialized: () => true,
+}));
 
 describe('stale job notifications', () => {
   afterEach(() => vi.restoreAllMocks());
@@ -47,7 +51,7 @@ describe('stale job notifications', () => {
     manager.markJobStale('first');
     expect(validator.getJob('first')?.isStale).toBe(true);
     expect(markStale).toHaveBeenCalledTimes(1);
-    expect(markStale).toHaveBeenCalledWith('first');
+    expect(markStale).toHaveBeenCalledWith('first', 'issuer');
 
     manager.markAllJobsStale();
     expect(validator.getJob('second')?.isStale).toBe(true);

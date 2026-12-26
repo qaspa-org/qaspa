@@ -71,6 +71,12 @@ model Miner {
 // SHARES
 // =============================================================================
 
+model AcceptedShareClaim {
+  powHash Bytes @id @map("pow_hash")
+
+  @@map("accepted_share_claims")
+}
+
 model Share {
   id            BigInt   @id @default(autoincrement())
   minerId       String   @map("miner_id") @db.VarChar(255)
