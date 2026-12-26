@@ -698,6 +698,11 @@ impl FlowContext {
 #[async_trait]
 impl ConnectionInitializer for FlowContext {
     async fn initialize_connection(&self, router: Arc<Router>) -> Result<(), ProtocolError> {
+        let remote_ip = router.net_address().ip().into();
+        if !router.is_permanent() && self.address_manager.lock().is_banned(remote_ip) {
+            return Err(ProtocolError::Other("Peer IP is banned"));
+        }
+
         // Build the handshake object and subscribe to handshake messages
         let mut handshake = KaspadHandshake::new(&router);
 
@@ -760,6 +765,11 @@ impl ConnectionInitializer for FlowContext {
 
         // Send and receive the ready signal
         handshake.exchange_ready_messages().await?;
+
+        // A ban may have been recorded while the handshake was in progress.
+        if !router.is_permanent() && self.address_manager.lock().is_banned(remote_ip) {
+            return Err(ProtocolError::Other("Peer IP is banned"));
+        }
 
         info!("Registering p2p flows for peer {} for protocol version {}", router, applied_protocol_version);
 
