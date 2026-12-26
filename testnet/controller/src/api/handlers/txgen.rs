@@ -20,13 +20,11 @@ pub async fn get_status(State(state): State<AppState>) -> Result<Json<TxGenStatu
 /// gracefully and return an appropriate error.
 pub async fn start_txgen(State(state): State<AppState>) -> Result<Json<SuccessResponse>> {
     // Find rothschild container
-    let containers = state.docker.list_by_role("txgen").await?;
-
-    if let Some(container) = containers.first() {
-        if container.status != "running" {
+    if let Some(target) = state.docker.first_txgen().await? {
+        if target.info.status != "running" {
             // Handle race condition: container might be removed between check and start
-            state.docker.start_container(&container.id).await?;
-            info!("Started tx generator {}", container.name);
+            state.docker.start_container(&target).await?;
+            info!("Started tx generator {}", target.info.name);
         }
         Ok(Json(SuccessResponse::ok("Transaction generator started")))
     } else {
@@ -39,14 +37,12 @@ pub async fn start_txgen(State(state): State<AppState>) -> Result<Json<SuccessRe
 /// Stop tx generator
 /// Note: Same race window consideration as start_txgen.
 pub async fn stop_txgen(State(state): State<AppState>) -> Result<Json<SuccessResponse>> {
-    let containers = state.docker.list_by_role("txgen").await?;
-
-    if let Some(container) = containers.first() {
-        if container.status == "running" {
+    if let Some(target) = state.docker.first_txgen().await? {
+        if target.info.status == "running" {
             // Handle race condition: container might be removed between check and stop
-            match state.docker.stop_container(&container.id).await {
+            match state.docker.stop_container(&target).await {
                 Ok(()) => {
-                    info!("Stopped tx generator {}", container.name);
+                    info!("Stopped tx generator {}", target.info.name);
                 }
                 Err(e) => {
                     // Container was likely removed - treat as already stopped
