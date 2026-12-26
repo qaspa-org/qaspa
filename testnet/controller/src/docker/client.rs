@@ -207,6 +207,7 @@ impl DockerManager {
 
         Ok(ContainerInfo {
             id: safe_truncate(&response.id, CONTAINER_ID_LENGTH),
+            docker_id: Some(response.id),
             name: name.to_string(),
             container_name: container_name.clone(),
             role: role.to_string(),
@@ -294,6 +295,7 @@ impl DockerManager {
 
         Ok(ContainerInfo {
             id: safe_truncate(&response.id, CONTAINER_ID_LENGTH),
+            docker_id: Some(response.id),
             name: name.to_string(),
             container_name: container_name.clone(),
             role: labels::ROLE_MINER.to_string(),
@@ -339,8 +341,11 @@ impl DockerManager {
         Ok(())
     }
 
-    /// Stream logs from a container
+    /// Stream logs using the full Docker ID of a tracked container.
     pub async fn stream_logs(&self, container_id: &str, tail: u64, tx: broadcast::Sender<String>) -> Result<()> {
+        if container_id.len() != 64 || !container_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(ControllerError::Internal("Log streaming requires a full Docker container ID".to_string()));
+        }
         let options = LogsOptions::<String> { follow: true, stdout: true, stderr: true, tail: tail.to_string(), ..Default::default() };
 
         let mut stream = self.docker.logs(container_id, Some(options));
@@ -385,6 +390,8 @@ impl DockerManager {
 #[derive(Debug, Clone)]
 pub struct ContainerInfo {
     pub id: String,
+    /// Full daemon ID; absent for pilot endpoints.
+    pub(crate) docker_id: Option<String>,
     pub name: String,
     /// Docker container name (for DNS resolution within Docker network)
     pub container_name: String,
@@ -445,6 +452,7 @@ impl ContainerInfo {
 
         Some(Self {
             id: safe_truncate(id, CONTAINER_ID_LENGTH),
+            docker_id: Some(id.clone()),
             name,
             container_name,
             role,
