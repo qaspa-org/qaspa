@@ -284,6 +284,10 @@ impl MldsaMasterAccount {
     pub async fn sign_delegation_hash(&self, payload: &[u8]) -> Result<MlDsaSignature> {
         let guard = self.unlocked_keypair.read().await;
         let keypair = guard.as_ref().ok_or(Error::AccountLocked)?;
+        Self::sign_delegation_hash_with_keypair(keypair, payload)
+    }
+
+    pub(crate) fn sign_delegation_hash_with_keypair(keypair: &MlDsaKeypair, payload: &[u8]) -> Result<MlDsaSignature> {
         let signature =
             mldsa_try_sign(payload, &keypair.inner().secret_key).map_err(|e| Error::Custom(format!("MLDSA signing failed: {e}")))?;
         MasterMetrics::global().inc_sign_ops();
