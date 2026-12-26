@@ -173,7 +173,7 @@ impl PruningProcessor {
         true
     }
 
-    fn advance_pruning_point_if_possible(&self) {
+    fn advance_pruning_point_if_possible(&self) -> bool {
         // A queued notification may predate catch-up. Read the current sink under the update lock.
         let sink = self.virtual_stores.read().state.get().unwrap().ghostdag_data.selected_parent;
         let sink_ghostdag_data = self.ghostdag_store.get_compact_data(sink).unwrap();
@@ -213,13 +213,14 @@ impl PruningProcessor {
             // Advance the pruning point utxoset to the state of the new pruning point using chain-block UTXO diffs
             if !self.advance_pruning_utxoset(current_pruning_point, new_pruning_point) {
                 debug!("Pruning point UTXO advancement deferred");
-                return;
+                return false;
             }
             info!("Updated the pruning point UTXO set");
 
             // Finally, prune data in the new pruning point past
-            self.prune(new_pruning_point, adjusted_retention_period_root);
+            return self.prune(new_pruning_point, adjusted_retention_period_root);
         }
+        true
     }
 
     fn advance_pruning_utxoset(&self, utxoset_position: Hash, new_pruning_point: Hash) -> bool {
@@ -296,7 +297,14 @@ impl PruningProcessor {
             Err(ConsensusError::PruningPointInsufficientDepth) => return false,
             Err(err) => panic!("could not prepare pruning point trusted data: {err}"),
         };
-        let proof = self.pruning_proof_manager.get_pruning_point_proof();
+        let proof = match self.pruning_proof_manager.get_pruning_point_proof() {
+            Ok(proof) => proof,
+            Err(err) => {
+                // Leave the retention checkpoint unchanged so recovery retries before the next pruning point advance.
+                warn!("Deferring data pruning: {err}");
+                return false;
+            }
+        };
 
         let genesis = self.past_pruning_points_store.get(0).unwrap();
 
@@ -653,7 +661,13 @@ impl PruningProcessor {
 
     fn assert_proof_rebuilding(&self, ref_proof: Arc<PruningPointProof>, new_pruning_point: Hash) {
         info!("Rebuilding the pruning proof after pruning data (sanity test)");
-        let built_proof = self.pruning_proof_manager.build_pruning_point_proof(new_pruning_point);
+        let built_proof = match self.pruning_proof_manager.build_pruning_point_proof(new_pruning_point) {
+            Ok(proof) => proof,
+            Err(err) => {
+                warn!("Skipping pruning proof rebuild sanity check: {err}");
+                return;
+            }
+        };
         if ref_proof.len() != built_proof.len() {
             panic!("Rebuilt proof does not match the original one ({} ref vs. {} rebuilt levels)", ref_proof.len(), built_proof.len());
         }
