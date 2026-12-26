@@ -2073,7 +2073,7 @@ impl Wallet {
         let guard = guard.lock().await;
         let account = self.get_account_by_id(account_id, &guard).await?.ok_or(Error::AccountNotFound(*account_id))?;
         let stealth = account.as_stealth_account()?;
-        stealth.lock().await;
+        stealth.lock().await?;
         Ok(())
     }
 
