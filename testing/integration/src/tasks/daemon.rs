@@ -7,7 +7,7 @@ use clap::Parser;
 use kaspa_addresses::Address;
 use kaspa_consensus_core::network::NetworkType;
 use kaspa_core::{trace, warn};
-use kaspa_utils::{fd_budget, triggers::SingleTrigger};
+use kaspa_utils::{fd_budget, networking::ContextualNetAddress, triggers::SingleTrigger};
 use kaspad_lib::args::Args;
 use std::{iter::once, sync::Arc};
 use tokio::task::JoinHandle;
@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 /// Arguments for configuring a [`DaemonTask`]
 #[derive(Parser, Debug)]
 pub struct DaemonArgs {
-    /// Port of gRPC server
+    /// Port of the loopback-only gRPC server
     #[arg(long)]
     pub rpc: u16,
 
@@ -106,21 +106,31 @@ impl DaemonArgs {
         )
     }
 
-    #[cfg(feature = "devnet-prealloc")]
     pub fn apply_to(&self, args: &mut Args) {
-        args.rpclisten = Some(format!("0.0.0.0:{}", self.rpc).try_into().unwrap());
+        // Simnet enables unsafe RPC for the local benchmark clients.
+        args.rpclisten = Some(ContextualNetAddress::loopback().with_port(self.rpc));
         args.listen = Some(format!("0.0.0.0:{}", self.p2p).try_into().unwrap());
-        args.prealloc_address = Some(self.prealloc_address().to_string());
+        #[cfg(feature = "devnet-prealloc")]
+        {
+            args.prealloc_address = Some(self.prealloc_address().to_string());
+        }
         args.max_tracked_addresses = self.max_tracked_addresses;
         args.utxoindex = self.utxoindex;
     }
+}
 
-    #[cfg(not(feature = "devnet-prealloc"))]
-    pub fn apply_to(&self, args: &mut Args) {
-        args.rpclisten = Some(format!("0.0.0.0:{}", self.rpc).try_into().unwrap());
-        args.listen = Some(format!("0.0.0.0:{}", self.p2p).try_into().unwrap());
-        args.max_tracked_addresses = self.max_tracked_addresses;
-        args.utxoindex = self.utxoindex;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::SocketAddr;
+
+    #[test]
+    fn benchmark_child_rpc_uses_parent_loopback_endpoint() {
+        let daemon_args = DaemonArgs::new(16610, 16611, format!("{:064x}", 1), None, 100, true);
+        let mut args = Args::default();
+        daemon_args.apply_to(&mut args);
+        let rpc_addr = SocketAddr::from(args.rpclisten.unwrap().normalize(0));
+        assert_eq!(rpc_addr, SocketAddr::from(([127, 0, 0, 1], 16610)));
     }
 }
 
