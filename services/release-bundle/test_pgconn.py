@@ -9,6 +9,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import pgconn
 
@@ -90,6 +91,19 @@ class Parsing(unittest.TestCase):
         self.assertEqual(pgconn.child_env(self.URL, base={}, dbname="postgres")["PGDATABASE"], "postgres")
         # the key=value form is libpq's too
         self.assertEqual(pgconn.child_env("host=h dbname='a b'", base={})["PGDATABASE"], "a b")
+
+    def test_an_inherited_server_address_is_refused_before_connecting(self):
+        url = "host=localhost dbname=qaspa"
+        for name in ("PGHOSTADDR", "PGSERVICE"):
+            with mock.patch.dict(os.environ, {name: "192.0.2.10"}):
+                with self.assertRaisesRegex(pgconn.Refused, f"{name} in the environment"):
+                    pgconn.child_env(url)
+                with mock.patch.object(pgconn.libpq(), "PQconnectdbParams") as connect:
+                    with self.assertRaisesRegex(pgconn.Refused, f"{name} in the environment"):
+                        pgconn.Connection(url)
+                    connect.assert_not_called()
+        env = pgconn.child_env(url + " hostaddr=127.0.0.1", base={"PGHOSTADDR": "192.0.2.10"})   # the string wins
+        self.assertEqual(env["PGHOSTADDR"], "127.0.0.1")
 
     def test_a_field_without_an_environment_variable_is_refused(self):
         for url in ("postgresql://u@h/q?sslpassword=k3y", "postgresql://u@h/q?keepalives=0",

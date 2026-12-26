@@ -125,12 +125,26 @@ def fields(conninfo):
         lib.PQconninfoFree(options)
 
 
+def inherited_address(parsed, env):
+    """The variables of `env` that would send libpq to another server than the connection string (`fields`) names: it
+    connects to hostaddr whatever host says, and a service file can set hostaddr. The Services do not follow them."""
+    return [name for name, keyword in (("PGHOSTADDR", "hostaddr"), ("PGSERVICE", "service"))
+            if env.get(name) and keyword not in parsed]
+
+
+def _refuse_inherited_address(parsed, env):
+    if names := inherited_address(parsed, env):
+        raise Refused(f"{' and '.join(names)} in the environment would replace the server of the database URL; unset it")
+
+
 def child_env(conninfo, base=None, dbname=None):
     """The environment for a client program: `base` (default os.environ) with every field of the connection string in
     its libpq environment variable, so the client connects exactly as it would with the string in argv. `dbname`
-    replaces only the database. Refused for a field that has no environment variable."""
+    replaces only the database. Refused for a field that has no environment variable, and when `base` would redirect
+    the client to another server."""
     env = dict(os.environ if base is None else base)
     parsed = fields(conninfo)
+    _refuse_inherited_address(parsed, env)
     orphans = sorted(f.keyword for f in parsed.values() if f.envvar is None)
     if orphans:
         raise Refused(f"the database URL sets {', '.join(orphans)}, which libpq cannot take from the environment; "
@@ -199,6 +213,7 @@ class Connection:
 
     def __init__(self, conninfo, dbname=None, connect_timeout=5):
         self._lib, self._conninfo = libpq(), conninfo
+        _refuse_inherited_address(fields(conninfo), os.environ)
         # Later entries win: a connect_timeout in the URL overrides the default, the second dbname only the database.
         pairs = [("connect_timeout", str(connect_timeout)), ("dbname", conninfo)]
         if dbname is not None:

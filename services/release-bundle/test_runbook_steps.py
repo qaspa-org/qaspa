@@ -25,6 +25,7 @@ pg_dump/pg_restore of another major version than the server's before writing or 
 import hashlib
 import io
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -780,6 +781,37 @@ class NodesRunOutsideTheBundle(unittest.TestCase):
         self.assertIn('A and B must be different source revisions', rehearsal)
         # pilot.sh status prints the warning from the one services report (doctor plan 2.7)
         self.assertIn("from inside the Services bundle", (HERE / "services_report.py").read_text())
+
+    def test_the_rehearsal_prints_no_output_that_holds_the_password(self):
+        """The functions of pilot_rehearse.sh itself, with a step that prints a dummy password and fails."""
+        text = (HERE / "pilot_rehearse.sh").read_text()
+        functions = "".join(re.search(rf"^{name}\(\) \{{.*?^\}}\n", text, re.M | re.S)[0]
+                            for name in ("no_secret", "show_output", "upgrade_step"))
+        script = "set -euo pipefail\n" + functions + """
+            here=$ev cdir=$ev c_seal=x QASPA_EXPECT_COMMIT=x MAIN_URL='postgresql://q:du%40mmy@localhost/q'
+            extract_step() { printf '%s\\n' "$STEP" >"$3"; }
+            """
+        def run(body, step=""):
+            with tempfile.TemporaryDirectory() as ev:
+                r = subprocess.run(["bash", "-c", script + body], capture_output=True, text=True, timeout=60,
+                                   env={"PATH": os.environ["PATH"], "ev": ev, "STEP": step})
+                return r, r.stdout + r.stderr, [p.read_text() for p in Path(ev).glob("upgrade-*.txt")]
+
+        r, out, kept = run('test "$(upgrade_step apply)" = 7; echo went on', "echo fine; exit 7")
+        self.assertEqual(r.returncode, 0, out)
+        self.assertIn("   fine", out)
+        for leak in ("du@mmy", "du%40mmy"):
+            r, out, kept = run('test "$(upgrade_step apply)" = 7; echo went on', f"echo 'password {leak}'; exit 7")
+            self.assertEqual((r.returncode, kept), (1, []))
+            self.assertNotIn("mmy", out)
+            self.assertIn("holds the database URL or password", out)
+        for body in ('no_secret "$ev/missing"', 'echo x >"$ev/a"; chmod 000 "$ev/a"; no_secret "$ev"'):
+            if os.geteuid() == 0 and "chmod" in body:
+                continue
+            r, out, _ = run(body + "; echo clean")
+            self.assertEqual(r.returncode, 1, out)
+            self.assertIn("not scanned (", out)
+            self.assertNotIn("clean", out)
 
     def test_node_bin_places_verified_read_only_binaries_outside_the_bundle(self):
         files, seal = sealed({f"built-cli/{n}": n.encode() * 3 for n in ("kaspad", "miner-agent", "kaspa-cli")}

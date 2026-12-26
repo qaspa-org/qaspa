@@ -111,8 +111,9 @@ def readers_check(text, target):
                                   "upgrade, start them after DONE")
 
 
-def url_check(parsed):
-    """parsed: {keyword: Field} of DATABASE_URL (plan 6, 3.2, 2)."""
+def url_check(parsed, env=None):
+    """parsed: {keyword: Field} of DATABASE_URL (plan 6, 3.2, 2); env: the environment libpq fills unset fields from."""
+    env = os.environ if env is None else env
     problems = []
     orphans = sorted(k for k, f in parsed.items() if f.envvar is None)
     if orphans:
@@ -120,7 +121,7 @@ def url_check(parsed):
     refused = [k for k in URL_FIELDS_REFUSED if k in parsed]
     if refused:
         problems.append(f"sets {', '.join(refused)}, which would override the operation's timeouts or session names")
-    host = parsed["host"].value if "host" in parsed else ""
+    host = parsed["host"].value if "host" in parsed else env.get("PGHOST", "")
     hosts = host.split(",")
     if len(hosts) != 1 or not (hosts[0] in LOCAL_HOSTS or hosts[0].startswith("/")):
         problems.append(f"host {host!r} is not this host (127.0.0.1, localhost or a unix socket): the free space of "
@@ -128,6 +129,10 @@ def url_check(parsed):
     address = parsed["hostaddr"].value if "hostaddr" in parsed else ""   # libpq connects here, whatever host says
     if address and address not in LOCAL_HOSTS:
         problems.append(f"hostaddr {address!r} is not this host: the free space of the database cannot be checked")
+    if "service" in parsed:
+        problems.append("names a service, whose file can set another server")
+    if inherited := pgconn.inherited_address(parsed, env):
+        problems.append(f"is redirected by {' and '.join(inherited)} in the environment; unset it")
     if problems:
         return check("connection", "fail", "DATABASE_URL " + "; ".join(problems))
     return check("connection", "ok", "DATABASE_URL: local server, no field the operation cannot pass on")
@@ -206,15 +211,16 @@ def read_env_file(path):
 
 
 def read_pilot_env(home):
-    """The pilot.env values the upgrade needs, as pilot.sh gets them: the file is shell code that bash sources, so
-    $QASPA_HOME, quotes and comments mean what they mean there."""
+    """The pilot.env values the upgrade needs, as pilot.sh gets them: the file is shell code, sourced after ops.sh with
+    the same options and environment, so an expansion gives the same value and an unset variable or a failed command is
+    an error here too."""
     path = Path(home) / "pilot.env"
     if not path.exists():
         return {}
     names = ("PILOT_INSTANCE", "UPGRADE_PG_DATA_FS", "UPGRADE_PG_WAL_FS", "PILOT_CATCHUP_SECONDS")
-    r = subprocess.run(["bash", "-c", '. "$1" >/dev/null || exit; shift; for n; do printf "%s\\0" "${!n-}"; done', "pilot.env",
-                        str(path), *names], capture_output=True, text=True, timeout=30,
-                       env={"PATH": os.environ.get("PATH", os.defpath), "QASPA_HOME": str(home)})
+    script = 'set -euo pipefail; . "$1"; . "$2" >/dev/null; shift 2; for n; do printf "%s\\0" "${!n-}"; done'
+    r = subprocess.run(["bash", "-c", script, "pilot.env", str(Path(__file__).resolve().parent / "ops.sh"), str(path), *names],
+                       capture_output=True, text=True, timeout=30, env={**os.environ, "QASPA_HOME": str(home)})
     values = r.stdout.split("\0")[:-1]
     if r.returncode != 0 or len(values) != len(names):
         raise OSError(f"{path} cannot be read as shell code: {r.stderr.strip() or f'exit {r.returncode}'}")

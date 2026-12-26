@@ -43,6 +43,37 @@ step() { # name [document]: the exact block of RUNBOOK.md (or PILOT.md), in a fr
     echo "== $(basename "$doc" .md) step: $name"
     bash -euo pipefail "$file" 2>&1 | sed 's/^/   /'
 }
+no_secret() { # PATH...: fails if a file holds the database URL or its password, or cannot be read; prints names only
+    W_URL=${MAIN_URL:?} python3.11 -I - "$@" <<'PY'
+import os, sys, urllib.parse
+url = os.environ["W_URL"]
+raw = urllib.parse.urlsplit(url).netloc.rpartition("@")[0].partition(":")[2]
+needles = {n.encode() for n in (url, raw, urllib.parse.unquote(raw)) if n}
+def fail(error):
+    raise error
+def files(path):
+    if not os.path.isdir(path):
+        return [path]
+    return [os.path.join(d, name) for d, _, names in os.walk(path, onerror=fail) for name in names]
+bad = 0
+for root in sys.argv[1:]:
+    try:
+        for path in files(root):
+            with open(path, "rb") as f:
+                data = f.read()
+            if any(n in data for n in needles):
+                print(f"{path}: holds the database URL or password", file=sys.stderr)
+                bad = 1
+    except OSError as e:
+        print(f"{e.filename or root}: not scanned ({type(e).__name__})", file=sys.stderr)
+        bad = 1
+sys.exit(bad)
+PY
+}
+show_output() { # FILE [LINES]: the captured output of a step (its last LINES), only after no_secret has passed it
+    no_secret "$1" || { rm -f "$1"; echo "the output was withheld and removed from the evidence" >&2; return 1; }
+    tail -n "${2:-+1}" "$1" | sed 's/^/   /'
+}
 phase() { printf '%s\t%s\n' "$1" "$(($(date +%s) - t_start))" | tee -a "$ev/steps.tsv"; }
 env_of() { QASPA_HOME=$1; . "$1/bundle/services/release-bundle/ops.sh"; . "$1/pilot.env"; }  # call in a subshell
 P() { QASPA_HOME=${HOME_OF:-$QASPA_HOME} bash "$QASPA_HOME/bundle/services/release-bundle/pilot.sh" "$@" 2>&1 | sed 's/^/   /'; }
@@ -474,7 +505,7 @@ extract_step upgrade-check "$here/PILOT.md" "$ev/step-upgrade-check.sh"
 upgrade_rc=0
 NEW_BUNDLE_TAR=$QASPA_BUNDLE_TAR NEW_SEAL=$QASPA_EXPECT_SEAL NEW_COMMIT=$QASPA_EXPECT_COMMIT \
     bash -euo pipefail "$ev/step-upgrade-check.sh" >"$ev/upgrade-check.txt" 2>&1 || upgrade_rc=$?
-sed 's/^/   /' "$ev/upgrade-check.txt"
+show_output "$ev/upgrade-check.txt"
 test "$upgrade_rc" = 1
 for line in '^OK +installed ' '^OK +identity ' '^FAIL +schema .*compatible update' '^OK +connection ' '^OK +role ' \
             '^OK +db_properties ' '^OK +names ' '^OK +wal ' '^FAIL +space .*set UPGRADE_PG_DATA_FS' \
@@ -483,7 +514,6 @@ for line in '^OK +installed ' '^OK +identity ' '^FAIL +schema .*compatible updat
     grep -Eq "$line" "$ev/upgrade-check.txt" || { echo "upgrade check: no line matching $line" >&2; exit 1; }
 done
 test ! -e "$QASPA_HOME/bundle.next" && [ -z "$(find "$QASPA_HOME/upgrades" -mindepth 1 -maxdepth 1)" ]
-if grep -qF "$MAIN_URL" "$ev/upgrade-check.txt"; then echo "upgrade check printed the database URL" >&2; exit 1; fi
 phase upgrade-check-read-only
 
 echo "== services upgrade across a schema change, real services (PILOT.md upgrade-prepare/apply/recover/cleanup, literally)"
@@ -536,7 +566,7 @@ upgrade_step() { # name [VAR=value...]: a literal PILOT.md upgrade step; prints 
     env QASPA_REHEARSAL_UPGRADE=1 NEW_BUNDLE_TAR="$cdir/c.tar" NEW_SEAL="$c_seal" NEW_COMMIT="$QASPA_EXPECT_COMMIT" "$@" \
         bash -euo pipefail "$ev/step-upgrade-$name.sh" >"$log" 2>&1 || rc=$?
     echo "   upgrade-$name $* -> exit $rc" >&2
-    tail -8 "$log" | sed 's/^/     /' >&2
+    show_output "$log" 8 >&2 || rc=secret-check-failed   # no caller expects it, so the rehearsal stops
     echo "$rc"
 }
 op_state() { python3.11 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["state"])' "$QASPA_HOME/upgrades/$1/state.json"; }
@@ -563,7 +593,8 @@ marker_refuses() { # op pattern: a pilot.sh start of the instance while the oper
     if out=$(bash "$QASPA_HOME/bundle/services/release-bundle/pilot.sh" start 2>&1); then
         echo "pilot.sh start ran during an open upgrade operation" >&2; return 1
     fi
-    grep -Eq "$2" <<<"$out" || { echo "$out" >&2; return 1; }
+    printf '%s\n' "$out" >"$ev/upgrade-marker.txt"
+    grep -Eq "$2" "$ev/upgrade-marker.txt" || { show_output "$ev/upgrade-marker.txt" >&2; return 1; }
     echo "   REFUSED: pilot.sh start while $1 is $(op_state "$1")"
 }
 # no connection string or password in the argv of any process an upgrade step started, the Services it started
@@ -640,16 +671,7 @@ for program in holder.py upgrade.py pg_dump api qaspa-indexer; do
     grep -q "$program" "$secrets.seen" || { echo "the argv sampler never saw $program" >&2; sort "$secrets.seen" | uniq -c >&2; exit 1; }
 done
 echo "   argv sampled: $(wc -l <"$secrets.seen") processes ($(sort -u "$secrets.seen" | tr '\n' ' '))"
-if W_URL=$MAIN_URL python3.11 -I - "$QASPA_HOME/upgrades" "$QASPA_HOME/logs" "$ev"/upgrade-*.txt <<'PY'
-import os, sys, urllib.parse
-from pathlib import Path
-password = urllib.parse.unquote(urllib.parse.urlsplit(os.environ["W_URL"]).password or "")
-files = [p for a in map(Path, sys.argv[1:]) for p in (a.rglob("*") if a.is_dir() else [a]) if p.is_file()]
-hits = [str(p) for p in files if password and password.encode() in p.read_bytes()]
-print("\n".join(hits))
-sys.exit(0 if hits else 1)
-PY
-then echo "the database password appears in the files above" >&2; exit 1; fi
+no_secret "$QASPA_HOME/upgrades" "$QASPA_HOME/logs" "$ev"/upgrade-*.txt
 echo "   SECRETS: no URL or password in any argv sampled during the operations, none in upgrades/, the Services logs or the steps' output"
 rm -rf "$cdir"
 phase upgrade-recover-real-services

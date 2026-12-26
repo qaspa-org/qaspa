@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import pgconn
 import upgrade
@@ -125,6 +126,16 @@ class Rules(unittest.TestCase):
             self.assertIn("192.0.2.10", remote["message"])
             self.assertEqual(upgrade.url_check({**base, **host, "hostaddr": field("hostaddr", "127.0.0.1")})["status"], "ok")
 
+    def test_the_environment_does_not_move_the_connection(self):
+        base = {"host": field("host", "localhost"), "dbname": field("dbname", "qaspa")}
+        for env, named in (({"PGHOSTADDR": "192.0.2.10"}, "PGHOSTADDR"), ({"PGSERVICE": "other"}, "PGSERVICE")):
+            result = upgrade.url_check(base, env)
+            self.assertEqual(result["status"], "fail")
+            self.assertIn(named, result["message"])
+        self.assertEqual(upgrade.url_check(base, {"PGHOSTADDR": "", "PGHOST": "192.0.2.10"})["status"], "ok")
+        self.assertEqual(upgrade.url_check({"dbname": base["dbname"]}, {"PGHOST": "192.0.2.10"})["status"], "fail")
+        self.assertEqual(upgrade.url_check({**base, "service": field("service", "other")}, {})["status"], "fail")
+
     def test_pilot_env_is_read_as_bash_reads_it(self):
         with tempfile.TemporaryDirectory() as home:
             self.assertEqual(upgrade.read_pilot_env(home), {})
@@ -132,9 +143,15 @@ class Rules(unittest.TestCase):
             path.write_text("UPGRADE_PG_DATA_FS=$QASPA_HOME/pg   # the data volume\nUPGRADE_PG_WAL_FS='/srv/wal dir'\n"
                             "echo noise\n#PILOT_CATCHUP_SECONDS=1\n")
             self.assertEqual(upgrade.read_pilot_env(home), {"UPGRADE_PG_DATA_FS": f"{home}/pg", "UPGRADE_PG_WAL_FS": "/srv/wal dir"})
-            path.write_text("UPGRADE_PG_DATA_FS='open\n")
-            with self.assertRaisesRegex(OSError, "cannot be read as shell code"):
-                upgrade.read_pilot_env(home)
+            path.write_text("UPGRADE_PG_DATA_FS=$FS_ROOT/data\nUPGRADE_PG_WAL_FS=$BACKUPS\n")   # exported; from ops.sh
+            with mock.patch.dict(os.environ, {"FS_ROOT": "/srv/postgres"}):
+                self.assertEqual(upgrade.read_pilot_env(home), {"UPGRADE_PG_DATA_FS": "/srv/postgres/data",
+                                                                "UPGRADE_PG_WAL_FS": f"{home}/backups"})
+            for refused in ("UPGRADE_PG_DATA_FS='open\n", "UPGRADE_PG_DATA_FS=$NOT_SET_ANYWHERE/data\n",
+                            "false\nUPGRADE_PG_DATA_FS=/srv/pg\n"):
+                path.write_text(refused)
+                with self.assertRaisesRegex(OSError, "cannot be read as shell code", msg=refused):
+                    upgrade.read_pilot_env(home)
 
     def test_only_loopback_connections_to_the_server_are_own(self):
         line = "ESTAB 0 0 {} {} users:((\"api\",pid={},fd=7))".format
