@@ -21,13 +21,9 @@ export interface ShareSubmission {
   extranonce1?: string;
 }
 
-export interface ShareResult {
-  valid: boolean;
-  isBlock: boolean;
-  hash?: string;
-  hashValue?: bigint;
-  error?: string;
-}
+export type ShareResult =
+  | { valid: false; isBlock: false; error: string }
+  | { valid: true; isBlock: boolean; hash: string; hashValue?: bigint };
 
 export interface JobInfo {
   prePoWHash: string;

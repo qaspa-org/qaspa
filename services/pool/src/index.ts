@@ -12,6 +12,8 @@ import { disconnectPrisma, checkDatabaseConnection } from './core/infrastructure
 import { initRedis, closeRedis } from './redis';
 import { initInstanceId, getInstanceId } from './instance-identity';
 import { redisJobCache } from './stratum/redis-job-cache';
+import { claimAcceptedShare, checkAcceptedShareStore } from './stratum/accepted-shares';
+import type { ShareResult } from './stratum/shares';
 import { QaspaNetworkAdapter } from './network/qaspa-adapter';
 import { TemplateManager, BlockSubmitter } from './pool';
 import type { Block } from './network/types';
@@ -103,6 +105,7 @@ async function main(): Promise<void> {
   if (!dbConnected) {
     throw new Error('Failed to connect to database');
   }
+  await checkAcceptedShareStore();
   logger.info('Database connected (Prisma)');
   await initRedis(config);
 
@@ -476,11 +479,9 @@ async function main(): Promise<void> {
     }
   });
 
-  // Handle share submissions
-  // Use async handler for multi-instance (Redis job lookup + rate limiting), sync for single-instance
+  // Both validation paths must claim the same work before crediting it.
   const isMultiInstance = config.multiInstance.enabled;
-
-  stratumServer.on('submit', (connection: StratumConnection, params: StratumSubmitParams) => {
+  const handleShare = async (connection: StratumConnection, params: StratumSubmitParams) => {
     const submission = {
       jobId: params.jobId,
       nonce: params.nonce,
@@ -488,81 +489,51 @@ async function main(): Promise<void> {
       timestamp: params.timestamp,
       extranonce1: connection.extranonce1,
     };
+    const validator = jobManager.getShareValidator();
+    const result: ShareResult = isMultiInstance
+      ? await validator.validateShareAsync(submission, connection.difficulty)
+      : validator.validateShare(submission, connection.difficulty);
 
-    // Async handler for multi-instance (Redis job lookup + rate limiting)
-    const handleShareAsync = async (result: { valid: boolean; isBlock: boolean; error?: string }) => {
-      // Record share for rate limiting (async with Redis)
-      const rateLimitError = await stratumServer.recordShareAsync(
-        connection.id,
-        connection.remoteAddress,
-        result.valid
-      );
+    const rateLimitError = isMultiInstance
+      ? await stratumServer.recordShareAsync(connection.id, connection.remoteAddress, result.valid)
+      : stratumServer.recordShare(connection.id, connection.remoteAddress, result.valid);
 
-      if (rateLimitError) {
-        connection.rejectShare(params.messageId, rateLimitError);
-        connection.close();
-        return;
-      }
-
-      finalizeShare(result);
-    };
-
-    // Sync handler for single-instance
-    const handleShareSync = (result: { valid: boolean; isBlock: boolean; error?: string }) => {
-      // Record share for rate limiting (sync, local only)
-      const rateLimitError = stratumServer.recordShare(
-        connection.id,
-        connection.remoteAddress,
-        result.valid
-      );
-
-      if (rateLimitError) {
-        connection.rejectShare(params.messageId, rateLimitError);
-        connection.close();
-        return;
-      }
-
-      finalizeShare(result);
-    };
-
-    // Common finalization logic
-    const finalizeShare = (result: { valid: boolean; isBlock: boolean; error?: string }) => {
-      // Record share for pool stats (cumulative counters)
-      poolStatsRecordingJob.recordShare(result.valid);
-
-      if (result.valid) {
-        connection.acceptShare(params.messageId);
-        poolMetrics.sharesTotal.inc({ status: 'accepted' });
-
-        if (result.isBlock) {
-          // Submit block to network
-          const currentTemplate = templateManager.getCurrentTemplate();
-          if (currentTemplate && connection.workerName) {
-            // Fire async submission with proper error handling
-            void handleBlockSubmission(blockSubmitter, currentTemplate.block, connection.workerName);
-          }
-        }
-      } else {
-        connection.rejectShare(params.messageId, result.error ?? 'Invalid share');
-        poolMetrics.sharesTotal.inc({ status: 'rejected' });
-      }
-    };
-
-    if (isMultiInstance) {
-      // Async validation with Redis job lookup + rate limiting for cross-instance support
-      jobManager.getShareValidator().validateShareAsync(submission, connection.difficulty)
-        .then((result) => handleShareAsync(result))
-        .catch((error: unknown) => {
-          const errMsg = getErrorMessage(error);
-          logger.error(`Share validation error: ${errMsg}`);
-          connection.rejectShare(params.messageId, 'Internal error');
-          poolMetrics.sharesTotal.inc({ status: 'rejected' });
-        });
-    } else {
-      // Sync validation for single-instance (faster, no Redis overhead)
-      const result = jobManager.getShareValidator().validateShare(submission, connection.difficulty);
-      handleShareSync(result);
+    if (rateLimitError) {
+      connection.rejectShare(params.messageId, rateLimitError);
+      connection.close();
+      return;
     }
+
+    // Capture the same template that would be used before waiting for the claim.
+    const block = result.valid && result.isBlock ? templateManager.getCurrentTemplate()?.block : undefined;
+    let error: string | undefined;
+    if (!result.valid) {
+      error = result.error;
+    } else if (!(await claimAcceptedShare(result.hash))) {
+      error = 'Duplicate share';
+    }
+
+    poolStatsRecordingJob.recordShare(error === undefined);
+    if (error !== undefined) {
+      connection.rejectShare(params.messageId, error);
+      poolMetrics.sharesTotal.inc({ status: 'rejected' });
+      return;
+    }
+
+    connection.acceptShare(params.messageId);
+    poolMetrics.sharesTotal.inc({ status: 'accepted' });
+
+    if (block && connection.workerName) {
+      void handleBlockSubmission(blockSubmitter, block, connection.workerName);
+    }
+  };
+
+  stratumServer.on('submit', (connection: StratumConnection, params: StratumSubmitParams) => {
+    void handleShare(connection, params).catch((error: unknown) => {
+      logger.error(`Share processing error: ${getErrorMessage(error)}`);
+      connection.rejectShare(params.messageId, 'Internal error');
+      poolMetrics.sharesTotal.inc({ status: 'rejected' });
+    });
   });
 
   // Start Stratum server
