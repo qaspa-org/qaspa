@@ -54,6 +54,8 @@ const CONFIRMATION_CHECK_INTERVAL_MS = 2000;
 // Bound each scan so an unavailable or pruned anchor never blocks settlement of other payouts.
 const MAX_CHAIN_PAGES = 64;
 const TRANSIENT_TRACKING_MS = 600000;
+const MAX_CONFIRMATION_SCANS = 1024;
+const CONFIRMATION_SCAN_IDLE_MS = 3600000;
 
 export class KaspaWalletAdapter implements Wallet {
   readonly networkId: string;
@@ -67,6 +69,9 @@ export class KaspaWalletAdapter implements Wallet {
 
   // Convenience tracking for non-payout callers. Payouts supply their persisted anchor.
   private readonly transactionAnchors = new Map<string, { hash: string; expiresAt: number }>();
+
+  // Cache only continuation positions. The persisted anchor remains the restart authority.
+  private readonly confirmationScans = new Map<string, { cursor: string; expiresAt: number }>();
 
   constructor(
     rpc: RpcClient,
@@ -345,9 +350,9 @@ export class KaspaWalletAdapter implements Wallet {
     if (!/^[a-f0-9]{64}$/i.test(txId)) return null;
 
     const transient = this.transactionAnchors.get(txId);
-    let startHash = confirmationAnchor ??
+    const anchor = confirmationAnchor ??
       (transient && transient.expiresAt > Date.now() ? transient.hash : undefined);
-    if (!startHash) {
+    if (!anchor) {
       try {
         await this.rpc.getMempoolEntry({ transactionId: txId, includeOrphanPool: false, filterTransactionPool: false });
         return { txId, status: TransactionStatus.PENDING };
@@ -356,20 +361,40 @@ export class KaspaWalletAdapter implements Wallet {
       }
     }
 
+    const now = Date.now();
+    for (const [key, scan] of this.confirmationScans) {
+      if (scan.expiresAt <= now) this.confirmationScans.delete(key);
+    }
+    // A changed durable anchor must never reuse another scan's progress.
+    const scanKey = `${txId}:${anchor}`;
+    const existing = this.confirmationScans.get(scanKey);
+    // Do not evict in-progress scans when a large ordered batch is polled.
+    // Repeated LRU eviction would make every poll rescan the same prefixes.
+    if (!existing && this.confirmationScans.size >= MAX_CONFIRMATION_SCANS) {
+      return { txId, status: TransactionStatus.PENDING };
+    }
+    let startHash = existing?.cursor ?? anchor;
+
     try {
       for (let page = 0; page < MAX_CHAIN_PAGES; page++) {
         const view: IGetVirtualChainFromBlockResponse = await this.rpc.getVirtualChainFromBlock({
           startHash,
           includeAcceptedTransactionIds: true,
         });
-        // A later page must continue the same selected chain.
-        if (page > 0 && view.removedChainBlockHashes.length > 0) break;
+        // The RPC proves that a continuation is still on the selected chain.
+        // If it was removed, restart from the durable anchor on the next poll
+        // instead of skipping any acceptance on the replacement prefix.
+        if (startHash !== anchor && view.removedChainBlockHashes.length > 0) {
+          this.confirmationScans.delete(scanKey);
+          return { txId, status: TransactionStatus.PENDING };
+        }
         const accepted = view.acceptedTransactionIds.find(ids => ids.acceptedTransactionIds.includes(txId));
         if (accepted) {
           const { block } = await this.rpc.getBlock({
             hash: accepted.acceptingBlockHash,
             includeTransactions: false,
           });
+          this.confirmationScans.delete(scanKey);
           return {
             txId,
             status: TransactionStatus.CONFIRMED,
@@ -378,13 +403,32 @@ export class KaspaWalletAdapter implements Wallet {
           };
         }
         const next = view.addedChainBlockHashes.at(-1);
-        if (!next || next === startHash) break;
+        if (!next || next === startHash) {
+          // Caught up without acceptance. Release this slot so other batches
+          // can advance, rather than pinning capacity with unresolved payments.
+          this.confirmationScans.delete(scanKey);
+          return { txId, status: TransactionStatus.PENDING };
+        }
         startHash = next;
       }
     } catch (error) {
       logger.warn(`Cannot read acceptance for ${txId}: ${getErrorMessage(error)}`);
+      this.confirmationScans.delete(scanKey);
+      return { txId, status: TransactionStatus.PENDING };
     }
 
+    if (startHash !== anchor) {
+      // Only scans that exhausted the work budget retain a slot. Expiry or a
+      // process restart safely rescans the persisted anchor without releasing funds.
+      this.confirmationScans.delete(scanKey);
+      // Concurrent fresh callers may have filled the last slot during the RPCs.
+      if (this.confirmationScans.size < MAX_CONFIRMATION_SCANS) {
+        this.confirmationScans.set(scanKey, {
+          cursor: startHash,
+          expiresAt: Date.now() + CONFIRMATION_SCAN_IDLE_MS,
+        });
+      }
+    }
     // A missing or unreadable transaction is not evidence of failure.
     return { txId, status: TransactionStatus.PENDING };
   }

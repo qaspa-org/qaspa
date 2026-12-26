@@ -8,7 +8,7 @@ Submission attempts, including intermediate consolidation transactions, stop wal
 
 ## Remaining qualification
 
-- The inherited 64-page acceptance scan restarts from the saved anchor on every poll. A payout accepted beyond that budget cannot settle automatically until continuation is implemented or operators reconcile it. The review finding on PR 218 remains open.
+- Acceptance scans retain validated continuation across bounded 64-page polls. A removed continuation restarts from the durable anchor, and continuation retention is limited to 1,024 active scans with a one-hour idle expiry. Full capacity defers new scans without evicting active progress. Reaching the tip, confirmation, RPC failure or reorg releases a slot. Expiry or process restart safely rescans from the persisted anchor. Page-65 settlement, reorg restart and bounded admission have regression coverage. Real-node qualification remains outstanding.
 - Old unresolved payouts remain held until their exact chain outcome is reconciled. Follow the README procedure before starting upgraded payment workers.
-- No dependencies were installed. Full TypeScript checking, Vitest, PostgreSQL migrations and real-node acceptance/reorg tests still need execution in a prepared test environment.
+- Local verification passed for TypeScript checking, both service builds and all 91 unit tests, including concurrent reservation and settlement on a disposable PostgreSQL 17 database with all five migrations applied. Upgrades from populated installations and real-node acceptance and reorg tests remain outstanding.
 - These existing service changes do not approve a pool architecture, Stage A release, Mainnet participation policy or launch readiness.
