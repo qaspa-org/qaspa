@@ -333,17 +333,11 @@ fn try_read_static_file(url_path: &str) -> Option<(String, Vec<u8>)> {
         return None;
     }
 
-    // Prefer embedded assets for production/portable binaries.
-    // Fall back to reading from disk to keep local development simple.
+    // Serve only embedded assets; request paths must never reach the filesystem.
     static STATIC_DIR: include_dir::Dir = include_dir::include_dir!("$CARGO_MANIFEST_DIR/static");
 
-    if let Some(f) = STATIC_DIR.get_file(&rel) {
-        return Some((rel, f.contents().to_vec()));
-    }
-
-    let file_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("static").join(&rel);
-    let bytes = std::fs::read(&file_path).ok()?;
-    Some((rel, bytes))
+    let file = STATIC_DIR.get_file(&rel)?;
+    Some((rel, file.contents().to_vec()))
 }
 
 async fn write_response(
@@ -1689,6 +1683,20 @@ mod tests {
     fn temp_config_path() -> PathBuf {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         std::env::temp_dir().join(format!("rkstratum_config_test_{}_{}.yaml", std::process::id(), nanos))
+    }
+
+    #[test]
+    fn dashboard_static_routes_serve_embedded_assets() {
+        for (path, expected) in [
+            ("/", &include_bytes!("../static/index.html")[..]),
+            ("/index.html", &include_bytes!("../static/index.html")[..]),
+            ("/raw.html", &include_bytes!("../static/raw.html")[..]),
+            ("/static/css/site.css", &include_bytes!("../static/css/site.css")[..]),
+        ] {
+            let (_, bytes) = try_read_static_file(path).unwrap();
+            assert_eq!(bytes, expected, "{path}");
+        }
+        assert!(try_read_static_file("/static/missing.css").is_none());
     }
 
     #[tokio::test]
