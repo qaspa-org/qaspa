@@ -1,5 +1,5 @@
 use clap::{Parser, ValueEnum};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 /// Mining mode selection
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
@@ -25,7 +25,7 @@ pub struct Config {
     #[arg(long, env = "NODE_GRPC_URL", default_value = "grpc://localhost:16210")]
     pub node_url: String,
 
-    /// Stratum server URL (for pool and bridge modes), e.g. localhost:3333
+    /// Stratum server address. Bridge mode requires loopback; use an authenticated tunnel to a remote bridge.
     #[arg(long, env = "STRATUM_URL", default_value = "localhost:3333")]
     pub stratum_url: String,
 
@@ -74,12 +74,26 @@ impl Config {
         Config::parse()
     }
 
+    /// Resolve bridge endpoints without DNS so the session can only dial loopback.
+    pub(crate) fn bridge_endpoints(&self) -> anyhow::Result<Vec<SocketAddr>> {
+        if let Some(port) = self.stratum_url.strip_prefix("localhost:").and_then(|port| port.parse::<u16>().ok()) {
+            return Ok(vec![SocketAddr::from((Ipv6Addr::LOCALHOST, port)), SocketAddr::from((Ipv4Addr::LOCALHOST, port))]);
+        }
+        match self.stratum_url.parse::<SocketAddr>() {
+            Ok(addr) if addr.ip().is_loopback() => Ok(vec![addr]),
+            _ => anyhow::bail!(
+                "Bridge mode requires a loopback STRATUM_URL (e.g. 127.0.0.1:5555); use an authenticated tunnel to a remote bridge"
+            ),
+        }
+    }
+
     pub fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(self.threads > 0, "THREADS must be at least 1");
         if let Some(bps) = self.target_bps {
             anyhow::ensure!(bps.is_finite() && bps > 0.0, "TARGET_BPS must be finite and greater than zero");
         }
         if self.mining_mode == MiningMode::Bridge {
+            self.bridge_endpoints()?;
             // The Bridge session hashes on one task; a larger count would be accepted and silently ignored.
             anyhow::ensure!(self.threads == 1, "THREADS must be 1 in bridge mode (it mines on one thread)");
             // The Bridge splits `<payout>.<worker>[.<extra>]` on dots: neither part may contain one.
@@ -134,6 +148,26 @@ mod tests {
             config.target_bps = rate;
             config.validate().unwrap();
         }
+    }
+
+    #[test]
+    fn bridge_mode_requires_loopback_without_dns() {
+        let mut config = config();
+        config.mining_mode = MiningMode::Bridge;
+        for local in ["localhost:5555", "127.0.0.1:5555", "[::1]:5555"] {
+            config.stratum_url = local.into();
+            config.validate().unwrap();
+            let endpoints = config.bridge_endpoints().unwrap();
+            assert!(!endpoints.is_empty());
+            assert!(endpoints.iter().all(|addr| addr.ip().is_loopback() && addr.port() == 5555));
+        }
+        for remote in ["bridge.example:5555", "192.0.2.1:5555", "[2001:db8::1]:5555", "0.0.0.0:5555", "[::]:5555"] {
+            config.stratum_url = remote.into();
+            assert!(config.validate().is_err(), "accepted {remote} in bridge mode");
+        }
+        config.mining_mode = MiningMode::Pool;
+        config.stratum_url = "pool.example:3333".into();
+        config.validate().unwrap();
     }
 
     #[test]
