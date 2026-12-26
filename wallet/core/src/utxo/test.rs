@@ -127,6 +127,46 @@ async fn fee_rate_poller_does_not_panic_on_empty_buckets() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn outgoing_rollback_restores_only_reserved_account_entries() -> Result<()> {
+    let network_id = NetworkId::with_suffix(NetworkType::Testnet, 10);
+    let processor = UtxoProcessor::new(None, Some(network_id), None, None);
+    let _events = processor.multiplexer().channel();
+    processor.mock_set_connected(true);
+    processor.handle_daa_score_change(1).await?;
+    let context = UtxoContext::new(&processor, UtxoContextBinding::default());
+
+    let payment = PaymentOutput::new(output_address(network_id.into()), kaspa_to_sompi(15.0));
+    let generator = make_generator(network_id, &[10.0, 10.0], &[], None, Fees::SenderPays(0), change_address, payment.into())?;
+    let pending = generator.generate_transaction()?.expect("payment requires both inputs");
+    assert_eq!(pending.utxo_entries().len(), 2);
+
+    // The account has its own record for only one of the two inputs.
+    let input = pending.utxo_entries().values().next().unwrap();
+    let authoritative = UtxoEntryReference::from(RpcUtxosByAddressesEntry {
+        address: input.as_ref().address.clone(),
+        outpoint: RpcTransactionOutpoint { transaction_id: input.transaction_id(), index: input.outpoint().index() },
+        utxo_entry: RpcUtxoEntry::new(input.amount(), input.as_ref().script_public_key.clone(), 1, false),
+    });
+    assert_eq!(authoritative.id(), input.id());
+    let untouched = UtxoEntryReference::simulated(kaspa_to_sompi(20.0));
+    context.insert(authoritative.clone(), 1, true).await?;
+    context.insert(untouched.clone(), 1, true).await?;
+
+    let reserved = context.register_outgoing_transaction(&pending).await?;
+    assert_eq!(context.mature_utxo_size(), 1);
+    assert!(context.register_outgoing_transaction(&pending).await.is_err());
+    context.cancel_outgoing_transaction(&pending, reserved).await?;
+
+    let context = context.context();
+    assert_eq!(context.mature.len(), 2);
+    assert!(Arc::ptr_eq(&context.mature[0].utxo, &authoritative.utxo));
+    assert!(Arc::ptr_eq(&context.mature[1].utxo, &untouched.utxo));
+    assert!(context.outgoing.is_empty());
+    assert!(processor.outgoing().is_empty());
+    Ok(())
+}
+
 #[test]
 fn test_utxo_generator_empty_utxo_noop() -> Result<()> {
     let network_id = NetworkId::with_suffix(NetworkType::Testnet, 10);
