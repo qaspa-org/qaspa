@@ -1,24 +1,26 @@
-# Testnet PostgreSQL on a dedicated second disk
+# Testnet indexer storage with Hetzner Storage Box
 
 **Research task for Artem · 26 December 2026** · [Local tasks](TESTNET_SERVICES_TASKS.md) · [Deployment checklist](PQ_TESTNET_2_CUTOVER.md)
 
-**Deployment assumption.** The system disk is small. A second persistent disk with spare capacity will already be attached to the PostgreSQL host. Put the entire fresh Testnet PostgreSQL cluster on that disk before the first indexed block. The indexer continues writing through its usual database connection. Ordinary growth needs no restart, scheduled transfer, provider API or disk purchase.
+**Storage decision to verify before backfill.** The proposed extra storage is a Hetzner Storage Box. [Hetzner's storage comparison](https://docs.hetzner.com/storage/general/which-storage-is-right-for-me/) lists shared HDDs and file access over the network, including SMB, SFTP and rsync. It recommends local server storage for running databases because of latency and filesystem and caching guarantees. A successful mount or a fast file copy cannot establish suitability for PostgreSQL.
 
-**Scope for Artem.** Prepare the [mount and startup checks](#second-disk-setup) and [Explorer delay tests](#explorer-during-a-delay) now on fixtures. Allow 4–8 hours for inventory and layout, then 8–16 hours for local rehearsal and recovery. Record real disk performance and reboot evidence when hosts arrive. Preserve the running Devnet deployment. This brief adds no release gate or authorization for live changes.
+**Proposed layout.** Run the fresh Testnet PostgreSQL cluster on local SSD or NVMe. Storage Box is optional for completed backup files. Keep it outside startup, indexing, recovery from an ordinary service restart and all Explorer requests. Storage Box contributes **zero bytes** to live database capacity. No scheduled movement of database files, provider automation or new backup scheduler is proposed.
 
-## Second disk setup
+**Scope for Artem.** Prepare the [local storage checks](#local-storage-setup), [space study](#reducing-local-space-use) and [Explorer delay tests](#explorer-during-a-delay) on fixtures. Allow 4–8 hours for inventory and layout, then 8–16 hours for local rehearsal and recovery. Record hardware performance and reboot evidence when hosts arrive. Preserve Devnet. This brief grants no live access, external transfers, purchases or schema changes and adds no release gate.
+
+## Local storage setup
 
 | Location | What lives there | How to verify |
 |---|---|---|
-| System disk | OS, application binaries, configuration and bounded logs | Measure root usage before and after backfill. Check container logs, temporary downloads and dump paths for unexpected growth. |
-| Pre-attached second disk | Dedicated Testnet cluster, including tables, indexes, WAL and database temporary files under the default layout | Verify the actual filesystem behind the cluster, sample table and index paths and WAL. Check usage during sustained writes. |
-| Independent recovery storage | Recoverable backup and configuration per the existing runbook | Restore to an isolated instance. A copy on the data disk shares its failure risk. |
+| Local SSD or NVMe on the database host | Testnet cluster including all active tables, old partitions, indexes, WAL and temporary work | Identify the backing device and check sustained writes and catch-up under Explorer load. |
+| System filesystem | OS, applications, bounded logs and any local backup staging | If shared with PostgreSQL, count free space once and reserve for all simultaneous consumers. |
+| Optional Storage Box | Completed, encrypted recovery artifacts | Retrieve an isolated test copy, verify integrity and restore locally. Simulate an unavailable destination without disturbing indexing. |
 
-1. **Identify the target before writing.** On the database host record the expected disk ID, filesystem UUID, mount point, free bytes and inodes. Verify the backing device differs from the system disk. Configure a persistent mount by stable identity. Reject a missing, unexpected or read-only device. Never format a discovered disk automatically.
-2. **Set the startup order.** Require the verified mount before creating any directory, starting PostgreSQL or allowing a container to initialize a database. For example, mount at `/srv/qaspa-data`, create a PostgreSQL-owned `postgres` subdirectory and put the cluster under `/srv/qaspa-data/postgres/pq-testnet-2`. Follow [PostgreSQL's secondary filesystem guidance](https://www.postgresql.org/docs/15/creating-cluster.html). Allow initialization only during explicit first provisioning. On normal startup require the expected existing cluster. An empty directory after reboot must stop startup and alert the operator.
-3. **Match the actual installation.** The [release runbook](../../../services/release-bundle/RUNBOOK.md#L32-L40) takes a connection URL to an existing database. Create the fresh Testnet cluster on the second disk, then provision the service database and role there. Creating another database inside a cluster on the system disk alone leaves default placement unchanged. If PostgreSQL runs in a container, map the verified host directory to its actual data directory. [Local Compose](../../../services/docker-compose.yml#L7-L19) uses a named volume at `/var/lib/postgresql/data` for PostgreSQL 15. Its name alone proves nothing about the underlying device. Verify restart policies cannot bypass the mount check.
+1. **Identify the target before writing.** Record the database host, approved local device, filesystem, mount, usable bytes and inodes. Resolve container mounts to their host source. Exclude Storage Box, network shares and paths of unknown origin from all live database paths, including tablespaces. Do not rely on the mount directory name or a speed test.
+2. **Protect startup.** If a separate local drive is available, require its persistent mount by stable identity before creating directories or starting PostgreSQL. Use a PostgreSQL-owned subdirectory per [PostgreSQL's secondary filesystem guidance](https://www.postgresql.org/docs/15/creating-cluster.html). Reject missing, unexpected or read-only storage. Allow initialization only during explicit first provisioning. If the approved local SSD also hosts the OS, verify the intended path and shared reserve. An unexpectedly empty directory after reboot must stop startup and alert the operator.
+3. **Match the actual installation.** The [release runbook](../../../services/release-bundle/RUNBOOK.md#L32-L40) takes a connection URL to an existing database. Provision the service database and role on the verified local storage of the database server. A disk attached to the indexer process on another host cannot change PostgreSQL placement. If PostgreSQL runs in a container, map the verified host directory to its actual data directory. [Local Compose](../../../services/docker-compose.yml#L7-L19) uses a named volume at `/var/lib/postgresql/data` for PostgreSQL 15. Its name alone proves nothing about the underlying device. Verify restart policies cannot bypass the mount check.
 4. **Prove placement.** As the database operator, run the read-only query below after migrations. Resolve paths relative to the reported data directory, including symlinks and container-to-host mappings. Check the resulting mount identities for the table, index, `pg_wal` and temporary files. See [PostgreSQL file layout](https://www.postgresql.org/docs/15/storage-file-layout.html). Retain default placement unless a separate design is reviewed. Do not elevate the application role for this check.
-5. **Protect both disks.** Alert on low space, inodes, write errors and high latency on each filesystem. Reserve room for WAL, temporary work and upgrade copies. For the [bundle upgrade checks](../../../services/release-bundle/upgrade.py#L353-L368), map `UPGRADE_PG_DATA_FS` and `UPGRADE_PG_WAL_FS` to accessible paths on their actual filesystems. Normally both identify the second disk here. Check the separate backup path as well. An alert triggers operator review only. Never divert writes to root or delete history.
+5. **Protect local capacity.** Alert on low space, inodes, write errors and high latency on each filesystem. Reserve room for WAL, temporary work and upgrade copies. For the [bundle upgrade checks](../../../services/release-bundle/upgrade.py#L353-L368), map `UPGRADE_PG_DATA_FS` and `UPGRADE_PG_WAL_FS` to accessible paths on their actual filesystems. Check backup staging as well. Keep paths used by the upgrade checks available locally. An alert triggers operator review only. Never divert writes to root or delete history.
 
 ```sql
 SELECT current_database() AS database_name,
@@ -84,11 +86,18 @@ PostgreSQL 15.13, disposable local cluster, migrations 001–005 applied in orde
 
 A second run held the transaction open after `ALTER TABLE address_tx SET TABLESPACE scratch`. While `AccessExclusiveLock` was present, a separate SELECT and INSERT on address_tx each hit the test session's 250 ms lock timeout (55P03). A count on utxos succeeded. After COMMIT, retrying the insert succeeded and the count reached 1,001 with the same PostgreSQL start time. The wait was deliberately induced. It says nothing about real transfer duration, Rust writer uptime, separate devices or end-to-end availability.
 
-## Why periodic transfers are unnecessary
+## Reducing local space use
 
-The [default tablespace](https://www.postgresql.org/docs/15/manage-ag-tablespaces.html) already uses the second disk when the whole cluster lives there. PostgreSQL does not automatically combine free space across the two disks. Keep the system disk out of the database capacity budget.
+1. Rank actual bytes by table, index and retained WAL with the [baseline queries](#read-only-baseline). Separate live growth from dump accumulation, dead tuples and temporary peaks. Moving completed dumps off-host only helps if those dumps were consuming local space. It cannot shrink live PostgreSQL data.
+2. On a disposable clone, examine [input indexes](../../../services/api/db/migrations/001_init_schema.sql#L99-L117), [output indexes](../../../services/api/db/migrations/001_init_schema.sql#L133-L163) and [UTXO address indexes](../../../services/api/db/migrations/001_init_schema.sql#L212-L239). The single-column transaction ID indexes overlap the leading column of composite unique keys. Test their benefit with representative plans, write throughput, lookup latency and size. Preserve uniqueness and query behavior. Overlap alone does not justify dropping anything.
+3. If measured local capacity or sustained I/O falls short, compare a larger local SSD configuration, an extra physical SSD where supported, and a separate PostgreSQL host with sufficient local NVMe. Verify actual server model and usable capacity before relying on upgrades. [Hetzner's hardware guide](https://docs.hetzner.com/robot/dedicated-server/dedicated-server-hardware/dedicated-server-hardware-overview/) lists model restrictions, including fixed Server Auction configurations. For a separate database host, qualify network latency, connection security and deployment support before selecting it.
+4. Treat on-demand archival history as a separate future design. A [tablespace](https://www.postgresql.org/docs/15/manage-ag-tablespaces.html) or attached partition remains part of the live cluster. Never place one on Storage Box. Moving a [table](https://www.postgresql.org/docs/15/sql-altertable.html) can [block reads and writes](https://www.postgresql.org/docs/15/explicit-locking.html#LOCKING-TABLES). Even current [UTXO queries](../../../services/api/db/sqlc/queries/addresses.sql#L24-L40) read old outputs. Any future split must prove complete history, late spend handling, reorg correctness, local lookup coverage and recovery before considering removal of any local rows.
 
-Only revisit separate tablespaces or [partitions](https://www.postgresql.org/docs/15/ddl-partitioning.html) if measurements justify splitting the workload later. Moving an existing [table](https://www.postgresql.org/docs/15/sql-altertable.html) can [block reads and writes](https://www.postgresql.org/docs/15/explicit-locking.html#LOCKING-TABLES) and its [indexes](https://www.postgresql.org/docs/15/sql-alterindex.html) need separate handling. Even current [UTXO queries](../../../services/api/db/sqlc/queries/addresses.sql#L24-L40) can read old outputs. A slow or lost data disk can therefore affect current traffic too.
+## Optional backup destination
+
+Use the [existing backup and restore procedure](../../../services/release-bundle/RUNBOOK.md#L391-L435). Keep the working directory local and reserve room for a complete dump. The bundle copies a service environment file containing credentials. Never send that file or a database dump in plaintext. For an isolated rehearsal, use synthetic data and a local stand-in for the remote destination. Protect recovery keys independently. Verify the retrieved copy and checkpoint through an isolated restore. Never synchronize the live data directory.
+
+A failed or partial transfer must leave the previous verified copy usable, report backup age and avoid unlimited local retries or staging growth. Preserve the required recovery copies. Simulate the destination being offline during boot and normal traffic. PostgreSQL, the writer and Explorer should continue without waiting for it.
 
 ## Explorer during a delay
 
@@ -107,22 +116,22 @@ Use the existing [API readiness and coverage](../../../services/api/cmd/api/read
 
 ## Isolated rehearsal
 
-Use a disposable cluster with the real migrations, a local node and the Rust writer. Simulate mount metadata for unit tests. Two directories on one filesystem cannot prove physical isolation, sustained write speed or reboot behavior. Never detach active storage.
+Use a disposable cluster with the real migrations, a local node and the Rust writer. Simulate mount metadata for unit tests. Directories on a single development machine cannot establish target hardware performance or boot behavior. Never detach active storage.
 
-1. Before initialization, try a missing mount with an existing empty directory on root, a wrong UUID, the system device and a read-only disk. Each failure must prevent initialization and service startup. Check the fallback directory remains untouched.
-2. Start with the correct mount. Run migrations and the placement query. Sample both filesystems before backfill, under steady writes and during catch-up. Confirm commits advance, including while Explorer queries early history. Compare WAL flush latency, commit gaps, API p95 and index lag with the baseline. Investigate whether the second disk sustains the workload.
-3. Test low-space alerts on both mounts using synthetic readings. Record the affected path, reserve and response. A test alert alone must cause no service restart, file movement or capacity change.
+1. Simulate a network share configured as the database path, an unknown device and read-only storage. For a dedicated local mount, also try a missing mount with an empty directory on root and a wrong UUID. Each invalid configuration must prevent initialization and leave the fallback directory untouched. Check the approved shared local SSD case independently.
+2. Run the migrations and placement query. Sample local usage before backfill, under steady writes and during catch-up. Compare WAL flush latency, commit gaps, API p95 and index lag under concurrent recent and historical reads. Measure whether backlog drains under ongoing traffic. Report local bytes consumed and remaining reserve.
+3. Test low-space alerts using synthetic readings. Interrupt a simulated backup transfer. Check that commits, cursor progress and current and historical reads continue. Distinguish backup failure from index readiness.
 4. On an isolated instance, record early and recent transactions and the durable cursor. Test a clean reboot or container recreation. Verify the same mount and cluster, one writer and recovery without gaps or duplicate acceptances. Test delayed mounting and an unexpectedly empty data directory on a separate fixture. Require explicit recovery before using a replacement disk.
 5. Exercise [backup and isolated restore](../../../services/release-bundle/RUNBOOK.md#L391-L435) and verify upgrade space accounting. Reconcile balances, transactions and UTXOs with the node at a common checkpoint. Capture the Explorer delay and recovery cases above.
 
 ## Required result
 
-Return the proposed mount and service configuration, startup guard, redacted query output, test commands, incident evidence and Explorer screenshots. Mark real-host checks pending until verified. Report both normal indexing and planned restart separately.
+Return the proposed local layout, startup checks, redacted query output, space savings and query trade-offs, test commands, incident evidence and Explorer screenshots. State explicitly whether existing local storage suffices or a different host configuration is needed. Mark real-host checks pending until verified. Report both normal indexing and planned restart separately.
 
 | Evidence | Before backfill | Under writes | After reboot |
 |---|---|---|---|
 | Disk identity, cluster path, table, index and WAL placement | Pending | Pending | Pending |
-| Free bytes and inodes on root and data filesystems | Pending | Pending | Pending |
+| Free bytes and inodes per distinct local filesystem | Pending | Pending | Pending |
 | Writer and PostgreSQL start times, longest commit gap, lag and catch-up | Pending | Pending | Pending |
 | Recent and historical API latency, errors and Explorer behavior | Pending | Pending | Pending |
 

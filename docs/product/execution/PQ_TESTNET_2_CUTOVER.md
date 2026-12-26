@@ -10,7 +10,7 @@
 
 | When | What to check | When to hold |
 |---|---|---|
-| Before installing | A–C, G and J. Confirm the candidate, provider terms, archive mounts, host roles and access recovery. Verify the second disk and free space before PostgreSQL initialization. | Wrong identity, unavailable mount, missing mining permission or unprotected payout keys |
+| Before installing | A–C, G and J. Confirm the candidate, provider terms, archive mounts, host roles and access recovery. Verify local PostgreSQL storage and free space. Exclude Hetzner Storage Box from live capacity. | Wrong identity, unavailable mount, missing mining permission or unprotected payout keys |
 | Before first mining | K01–K05. Start **both** archives first. Verify their peer connection, then enable only B's miner. | Either archive is missing, identity differs or the payout address is wrong |
 | With final candidate images | E, F, H and K06–K08. Reuse the CLI and disposable keys for the final money-path test. Run fault injections on an isolated copy. | No evidence of a mature reward spend, recovery or agreement at a common checkpoint |
 | Before switching the existing Explorer | D and L. Validate API, Socket and the index against the same Testnet checkpoint through a restricted client. Retain the old targets and database. | Missing history, inconsistent balances, unrecoverable data or no tested route back |
@@ -99,7 +99,7 @@ Before hosts arrive
 
 - [ ] **D01 · Artem** Map existing deployment settings to a separate Testnet configuration against the running node. Exclude a second --pq-devnet daemon, fixture miner and pilot volume writes. Keep pilot startup functional.
 - [ ] **D02 · Artem** Trace gRPC from each process. Verify a shared loopback namespace or protected transport for Socket. A separate container's 127.0.0.1 points to itself.
-- [ ] **D03 · Artem** Place the fresh Testnet PostgreSQL cluster on the [pre-attached second disk](INDEXER_STORAGE_RESEARCH.md#second-disk-setup) with dedicated credentials. Check the mount before initialization and verify table, index and WAL placement after migrations. Record a [size baseline](INDEXER_STORAGE_RESEARCH.md#read-only-baseline) before and after backfill. Verify SQL_URI and DATABASE_URL point to the intended database and cannot inherit an unrelated URL.
+- [ ] **D03 · Artem** Use a dedicated Testnet database on [local SSD or NVMe](INDEXER_STORAGE_RESEARCH.md#local-storage-setup) with dedicated credentials. Keep Storage Box outside all live database paths. Check the mount before initialization and verify table, index and WAL placement after migrations. Record a [size baseline](INDEXER_STORAGE_RESEARCH.md#read-only-baseline) before and after backfill. Verify SQL_URI and DATABASE_URL point to the intended database and cannot inherit an unrelated URL.
 - [ ] **D04 · Artem** Exercise API migrations on empty storage, repeat startup and reject unsupported schemas. Start indexing after migrations. Prevent two concurrent writers.
 - [ ] **D05 · Artem** Set indexer ADDRESS_PROFILE=pq-testnet-2, EXPECTED_GENESIS_HASH and KASPAD_HOST_1. Verify live Chain ID and admission. Enable ENABLE_UTXO_TABLE and ENABLE_ADDRESS_TX, disable ENABLE_STEALTH_INDEXING.
 - [ ] **D06 · Artem** Set the same explicit API profile and genesis, KASPAD_ENABLED=true and KASPAD_RPC_ADDRESS. Prevent a missing ADDRESS_PROFILE from silently selecting generic behavior during deployment.
@@ -146,7 +146,7 @@ Before hosts arrive
 - [ ] **G01 · Core/Network** Choose sampling windows, tolerance and recipients from observations. Distinguish slow bootstrap, maintenance and unexpected stalls. Record thresholds with units.
 - [ ] **G02 · Core/Network** Show profile, version, uptime, sync, DAA, BPS, block age, peers and latest common point per node. Detect persistent divergence.
 - [ ] **G03 · Core/Network** Track hash rate, job age, accepted and rejected blocks and miner-agent state. Detect a running process receiving no fresh jobs.
-- [ ] **G04 · Core/Network** Measure CPU, RAM, swap/OOM, I/O, disk errors, space, inodes, traffic and growth of archives, WAL, PostgreSQL and logs. Test separate alerts for the system and PostgreSQL disks. With Artem, rehearse [missing and incorrect mounts](INDEXER_STORAGE_RESEARCH.md#isolated-rehearsal) on fixtures. Verify no database starts on the system disk.
+- [ ] **G04 · Core/Network** Measure CPU, RAM, swap/OOM, I/O, disk errors, space, inodes, traffic and growth of archives, WAL, PostgreSQL and logs. Test reserve alerts per local filesystem. With Artem, simulate [incorrect data paths and unavailable backup storage](INDEXER_STORAGE_RESEARCH.md#isolated-rehearsal). Check indexing continues during a backup transfer failure.
 - [ ] **G05 · Artem** Show cursor lag, history coverage, API /ready, latency and errors, DB connections, Socket subscription and age of the last verified event.
 - [ ] **G06 · Artem** Track last successful backup, verified coverage and last successful restore drill. Use only public wallet observations for monitoring.
 - [ ] **G07 · Owner** On the fixture stop miner, peer, indexer and telemetry individually. Verify test alert delivery, reason, owner, recovery instructions and resolution for each.
@@ -196,7 +196,7 @@ On assigned hosts
 
 On assigned hosts
 
-- [ ] **L01 · Artem** Verify the second disk persists across a pre-launch reboot and the same Testnet cluster reopens. Stage the verified D configuration against that database. Before routing traffic save previous application and route settings, an existing-data dump where applicable and a tested rollback path.
+- [ ] **L01 · Artem** Verify the same local Testnet cluster reopens after a pre-launch reboot without depending on Storage Box. Stage the verified D configuration against that database. Before routing traffic save previous application and route settings, an existing-data dump where applicable and a tested rollback path.
 - [ ] **L02 · Artem** Wait for genesis backfill, verify continuous coverage and live handover. Repeat F reconciliation at a shared checkpoint. Retain txids and redacted responses.
 - [ ] **L03 · Artem** Recheck existing DNS, certificates, HTTPS, proxied Socket.IO, CORS origins, rate limits and trusted proxies. Confirm an external browser never calls localhost or pilot APIs.
 - [ ] **L04 · Artem** Test target routes with a restricted client first. After switching check /ready, a new transfer and Explorer updates externally. On failure withdraw the Testnet route. Restore the previous route only with its correct network label, or show maintenance. Never present Devnet data as Testnet.
