@@ -117,11 +117,13 @@ export interface WalletWriter {
    *
    * @param outputs - Transaction outputs to send
    * @param priorityFee - Optional priority fee in sompi
+   * @param beforeSubmit - Persist the recipient transaction ID before it can be submitted
    * @returns Transaction result with txId(s)
    */
   sendTransaction(
     outputs: TransactionOutput[],
-    priorityFee?: bigint
+    priorityFee?: bigint,
+    beforeSubmit?: (transactionId: string) => Promise<void>
   ): Promise<TransactionResult>;
 
   /**

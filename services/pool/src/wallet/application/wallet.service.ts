@@ -74,10 +74,19 @@ export class WalletService {
    */
   async sendPayoutWithRetry(
     outputs: TransactionOutput[],
-    maxRetries?: number
+    maxRetries?: number,
+    beforeSubmit?: (transactionId: string) => Promise<void>
   ): Promise<TransactionResult> {
     const retries = maxRetries ?? this.config.maxRetries;
     let lastError: string | undefined;
+
+    // Once reservation is attempted, do not retry with a new transaction.
+    // Either the reservation commit or the RPC submission may be ambiguous.
+    const submission = { reservationAttempted: false };
+    const reserveOnce = beforeSubmit && (async (transactionId: string): Promise<void> => {
+      submission.reservationAttempted = true;
+      await beforeSubmit(transactionId);
+    });
 
     for (let attempt = 0; attempt <= retries; attempt++) {
       if (attempt > 0) {
@@ -85,9 +94,9 @@ export class WalletService {
         await this.delay(this.config.retryDelayMs * Math.pow(2, attempt - 1));
       }
 
-      const result = await this.wallet.sendTransaction(outputs);
+      const result = await this.wallet.sendTransaction(outputs, undefined, reserveOnce);
 
-      if (result.success) {
+      if (result.success || submission.reservationAttempted) {
         return result;
       }
 

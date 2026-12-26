@@ -181,17 +181,19 @@ export class KaspaWalletAdapter implements Wallet {
 
   async sendTransaction(
     outputs: TransactionOutput[],
-    priorityFee = 0n
+    priorityFee = 0n,
+    beforeSubmit?: (transactionId: string) => Promise<void>
   ): Promise<TransactionResult> {
     // Use mutex to prevent concurrent transactions
     return this.txMutex.runExclusive(async () => {
-      return this.sendTransactionInternal(outputs, priorityFee);
+      return this.sendTransactionInternal(outputs, priorityFee, beforeSubmit);
     });
   }
 
   private async sendTransactionInternal(
     outputs: TransactionOutput[],
-    priorityFee: bigint
+    priorityFee: bigint,
+    beforeSubmit?: (transactionId: string) => Promise<void>
   ): Promise<TransactionResult> {
     if (outputs.length === 0) {
       return { success: false, error: 'No outputs provided' };
@@ -200,6 +202,10 @@ export class KaspaWalletAdapter implements Wallet {
     // Filter dust outputs
     const validOutputs = outputs.filter((o) => o.amount >= DUST_THRESHOLD);
     const skippedCount = outputs.length - validOutputs.length;
+
+    if (beforeSubmit && skippedCount > 0) {
+      return { success: false, error: 'Reserved payouts cannot omit dust outputs' };
+    }
 
     if (skippedCount > 0) {
       logger.warn(`Skipping ${String(skippedCount)} dust outputs`);
@@ -280,6 +286,17 @@ export class KaspaWalletAdapter implements Wallet {
 
         // Extract input UTXOs before submit for confirmation tracking
         const inputOutpoints = this.extractInputOutpoints(pending);
+
+        // Intermediate transactions only consolidate wallet inputs. Persist the
+        // final transaction and its recipient outputs before it can be sent.
+        if (beforeSubmit) {
+          const kind = pending.type;
+          if (kind === 'final') {
+            await beforeSubmit(pending.id);
+          } else if (kind !== 'batch') {
+            throw new Error('Unknown transaction type for reserved payout');
+          }
+        }
 
         // Submit to network using PendingTransaction.submit()
         const txId = await pending.submit(this.rpc);
@@ -370,8 +387,7 @@ export class KaspaWalletAdapter implements Wallet {
 
         if (!inputsStillPresent) {
           // Input UTXOs are gone - transaction was confirmed
-          // Remove from pending tracking
-          this.pendingTransactions.delete(txId);
+          // Keep tracking until expiry so all payouts in the batch can settle.
           logger.debug(`Transaction confirmed via UTXO tracking: ${txId}`);
           return { txId, status: TransactionStatus.CONFIRMED };
         }

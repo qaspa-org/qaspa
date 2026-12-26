@@ -101,14 +101,12 @@ export {
   batchUpdateMinerBalances,
 
   // Payout operations
-  createStealthPayout,
-  markPayoutBroadcasting,
+  reserveStealthPayouts,
   confirmStealthPayout,
   failStealthPayout,
   getPendingStealthPayouts,
   getBroadcastingPayouts,
   getStealthPayout,
-  resetFailedPayouts,
   getPayoutStats,
 
   // Types
