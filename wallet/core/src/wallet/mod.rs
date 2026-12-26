@@ -357,7 +357,10 @@ impl Wallet {
             }
 
             let previous_nonce = delegation_store.latest_nonce(&anchor_bytes, &header.account_id).unwrap_or(0);
-            header.nonce = target.nonce_hint.unwrap_or(previous_nonce + 1);
+            header.nonce = match target.nonce_hint {
+                Some(nonce) => nonce,
+                None => next_delegation_nonce(header.account_id, previous_nonce)?,
+            };
             if header.nonce <= previous_nonce {
                 return Err(Error::MasterDelegationStaleNonce {
                     account_id: header.account_id,
@@ -366,6 +369,7 @@ impl Wallet {
                 });
             }
 
+            ensure_delegation_nonce_available(header.account_id, header.nonce, &header.status)?;
             delegations.push(header);
         }
         drop(guard);
@@ -410,7 +414,7 @@ impl Wallet {
         request: MasterDelegationRequestBodyV1,
         force_network_mismatch: bool,
     ) -> Result<MasterDelegationSignResponse> {
-        ensure_request_versions(&request)?;
+        validate_delegation_request_headers(&request)?;
         let checksum = calc_request_id(&request)?;
         if checksum != request.request_id {
             return Err(Error::MasterDelegationInvalidChecksum {
@@ -537,7 +541,7 @@ impl Wallet {
         response: MasterDelegationResponseBodyV1,
         force_network_mismatch: bool,
     ) -> Result<MasterDelegationApplyResponse> {
-        ensure_request_versions(&request)?;
+        validate_delegation_request_headers(&request)?;
         ensure_response_versions(&response)?;
 
         // Protection from replacing the request between offline signing and apply: recompute the checksum.
@@ -1948,15 +1952,9 @@ impl Wallet {
             (_, None) => None,
         };
 
-        let next_nonce = self
-            .delegation_store()
-            .by_anchor(anchor.as_bytes())
-            .into_iter()
-            .filter(|(_, rec)| rec.account_id == stealth_id)
-            .map(|(_, rec)| rec.nonce)
-            .max()
-            .unwrap_or(0)
-            .saturating_add(1);
+        let previous_nonce = self.delegation_store().latest_nonce(anchor.as_bytes(), &stealth_id).unwrap_or(0);
+        let next_nonce = next_delegation_nonce(stealth_id, previous_nonce)?;
+        ensure_delegation_nonce_available(stealth_id, next_nonce, &DelegationStatus::Active)?;
 
         let mut record = DelegationRecordV1::new(
             level,
@@ -2027,7 +2025,7 @@ impl Wallet {
 
         let current_daa = self.current_daa_score().unwrap_or(0);
         let mut new_record = record.clone();
-        new_record.nonce = record.nonce + 1;
+        new_record.nonce = next_delegation_nonce(record.account_id, record.nonce)?;
         new_record.status = DelegationStatus::Revoked { revoked_daa: current_daa };
         new_record.signature.clear();
 
@@ -3248,7 +3246,19 @@ impl Wallet {
     }
 }
 
-fn ensure_request_versions(request: &MasterDelegationRequestBodyV1) -> Result<()> {
+fn next_delegation_nonce(account_id: AccountId, previous_nonce: u64) -> Result<u64> {
+    previous_nonce.checked_add(1).ok_or(Error::MasterDelegationNonceExhausted { account_id })
+}
+
+fn ensure_delegation_nonce_available(account_id: AccountId, nonce: u64, status: &DelegationStatus) -> Result<()> {
+    // Only a revocation can consume the final nonce: other statuses can leave earlier grants in force.
+    if nonce == u64::MAX && !matches!(status, DelegationStatus::Revoked { .. }) {
+        return Err(Error::MasterDelegationFinalNonceReserved { account_id });
+    }
+    Ok(())
+}
+
+fn validate_delegation_request_headers(request: &MasterDelegationRequestBodyV1) -> Result<()> {
     if request.version != 1 && request.version != 2 {
         return Err(Error::MasterDelegationUnsupportedVersion { context: "request", expected: 1, found: request.version });
     }
@@ -3256,6 +3266,7 @@ fn ensure_request_versions(request: &MasterDelegationRequestBodyV1) -> Result<()
         if header.version != 1 && header.version != 2 {
             return Err(Error::MasterDelegationUnsupportedVersion { context: "header", expected: 1, found: header.version });
         }
+        ensure_delegation_nonce_available(header.account_id, header.nonce, &header.status)?;
     }
     Ok(())
 }
