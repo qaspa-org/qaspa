@@ -370,7 +370,7 @@ pub struct StealthAccount {
 
     /// Unlocked keys (populated after unlock())
     unlocked_keys: Arc<AsyncRwLock<Option<UnlockedStealthKeys>>>,
-    wallet_secret_cache: Arc<AsyncRwLock<Option<Secret>>>,
+    wallet_secret_cache: Arc<AsyncRwLock<Option<Arc<Mutex<Secret>>>>>,
 
     /// Ephemeral key store for spending received UTXOs
     ephemeral_keys: Arc<EphemeralKeyStore>,
@@ -641,7 +641,20 @@ impl StealthAccount {
     /// Unlocks the account by decrypting and caching the stealth keys.
     /// Must be called before scanning or claiming UTXOs.
     pub async fn unlock(&self, wallet_secret: &Secret, payment_secret: Option<&Secret>) -> Result<()> {
-        let prv_key_data = self.prv_key_data(wallet_secret.clone()).await?;
+        let mut keys = self.unlocked_keys.write().await;
+        let session = self.wallet().local_store_session()?;
+        let (_writer, descriptor) = if let Some(session) = &session {
+            let writer = session.writer().await?;
+            (Some(writer), session.location())
+        } else {
+            (None, self.wallet().store().location())
+        };
+        let prv_key_data = if let Some(session) = &session {
+            let id = self.prv_key_data_id()?;
+            session.load_key_data(wallet_secret, id).await?.ok_or(Error::PrivateKeyNotFound(*id))?
+        } else {
+            self.prv_key_data(wallet_secret.clone()).await?
+        };
         let payload = prv_key_data.payload.decrypt(payment_secret)?;
         let xprv = payload.get_xprv(payment_secret)?;
 
@@ -650,18 +663,20 @@ impl StealthAccount {
             return Err(Error::Custom("derived stealth keys do not match account public keys".to_string()));
         }
 
-        let mut keys = self.unlocked_keys.write().await;
         *keys = Some(derivation.into_unlocked_keys());
-        let mut cached = self.wallet_secret_cache.write().await;
-        *cached = Some(wallet_secret.clone());
+        *self.wallet_secret_cache.write().await = Some(match &session {
+            Some(session) => session.cache_sidecar_secret(wallet_secret),
+            None => Arc::new(Mutex::new(wallet_secret.clone())),
+        });
 
         // Load ephemeral keys from storage
-        if let Ok(descriptor) = self.wallet().store().location()
+        if let Ok(descriptor) = descriptor
             && let Some(wallet_folder) = descriptor.data_root()
             && let Ok(network_id) = self.wallet().network_id()
         {
             let _ = self.ephemeral_keys.load_from_storage(&wallet_folder, network_id, wallet_secret).await;
         }
+        drop(_writer);
         self.rebuild_orphan_overlay_from_store();
 
         self.register_cached_stealth_outpoints();
@@ -903,8 +918,18 @@ impl StealthAccount {
             return Ok(());
         }
 
-        let secret = { self.wallet_secret_cache.read().await.clone() };
-        let wallet_folder = self.wallet().store().location().ok().and_then(|d| d.data_root());
+        let session = self.wallet().local_store_session()?;
+        let (_writer, descriptor) = if let Some(session) = &session {
+            let writer = session.writer().await?;
+            (Some(writer), session.location())
+        } else {
+            (None, self.wallet().store().location())
+        };
+        let cached = self.wallet_secret_cache.read().await.clone();
+        let secret = cached
+            .filter(|secret| session.as_ref().is_none_or(|session| session.owns_sidecar_secret(secret)))
+            .map(|secret| secret.lock().unwrap().clone());
+        let wallet_folder = descriptor.ok().and_then(|d| d.data_root());
         let network_id = self.wallet().network_id().ok();
 
         if pending_dirty {
@@ -2220,7 +2245,7 @@ mod tests {
         // Provide wallet secret for persistence flush.
         {
             let mut cache = stealth.wallet_secret_cache.write().await;
-            *cache = Some(wallet_secret.clone());
+            *cache = Some(Arc::new(Mutex::new(wallet_secret.clone())));
         }
 
         let outpoint = TransactionOutpoint::new(Hash::from_bytes([9u8; 32]), 0);

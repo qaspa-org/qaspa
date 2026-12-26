@@ -193,6 +193,16 @@ impl Encrypted {
         self.encryption_kind
     }
 
+    /// Re-encrypts the original serialized bytes, including payloads written by older wallets.
+    pub(crate) fn reencrypt(&self, old: &Secret, new: &Secret) -> Result<Self> {
+        match self.encryption_kind {
+            EncryptionKind::XChaCha20Poly1305 => {
+                let plaintext = decrypt_xchacha20poly1305(&self.payload, old)?;
+                Ok(Self::new(self.encryption_kind, encrypt_xchacha20poly1305(plaintext.as_ref(), new)?))
+            }
+        }
+    }
+
     pub fn decrypt<T>(&self, secret: &Secret) -> Result<Decrypted<T>>
     where
         T: BorshSerialize + BorshDeserialize,
