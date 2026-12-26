@@ -21,12 +21,12 @@ impl TryFrom<Transaction> for Inner {
 impl TryFrom<TransactionInput> for Input {
     type Error = Error;
     fn try_from(input: TransactionInput) -> std::result::Result<Input, Self::Error> {
-        let TransactionInputInner { previous_outpoint, signature_script: _, sequence: _, sig_op_count, utxo } = &*input.inner();
+        let TransactionInputInner { previous_outpoint, signature_script: _, sequence, sig_op_count, utxo } = &*input.inner();
 
         let input = InputBuilder::default()
         .utxo_entry(utxo.as_ref().ok_or(Error::MissingUtxoEntry)?.into())
         .previous_outpoint(previous_outpoint.into())
-        // .sequence(*sequence)
+        .sequence(*sequence)
         // min_time
         // partial_sigs
         // sighash_type
@@ -72,6 +72,7 @@ impl TryFrom<(cctx::Transaction, Vec<(&cctx::TransactionInput, &cctx::UtxoEntry)
                 InputBuilder::default()
                     .utxo_entry(utxo.to_owned().clone())
                     .previous_outpoint(input.previous_outpoint)
+                    .sequence(input.sequence)
                     .sig_op_count(input.sig_op_count)
                     .build()
                     .map_err(Error::TxToInnerConversionInputBuildingError)
@@ -87,7 +88,8 @@ impl TryFrom<(cctx::Transaction, Vec<(&cctx::TransactionInput, &cctx::UtxoEntry)
             })
             .collect::<Result<_, _>>();
 
-        Ok(Inner { global: Global::default(), inputs: inputs?, outputs: outputs? })
+        let global = Global { fallback_lock_time: Some(transaction.lock_time), ..Global::default() };
+        Ok(Inner { global, inputs: inputs?, outputs: outputs? })
     }
 }
 
