@@ -264,7 +264,7 @@ impl AddressManager {
             return;
         }
 
-        if self.address_store.has(address) {
+        if self.address_store.has(address) || self.is_banned(address.ip) {
             return;
         }
 
@@ -532,6 +532,31 @@ mod address_store_with_cache {
         use kaspa_utils::networking::IpAddress;
         use rv::{dist::Uniform, misc::ks_test as one_way_ks_test, traits::Cdf};
         use std::net::{IpAddr, Ipv6Addr};
+
+        #[test]
+        fn banned_ip_is_not_relearned_until_unbanned() {
+            let (_db_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+            let mut config = Config::new(SIMNET_PARAMS);
+            config.disable_upnp = true;
+            let (am, _) = AddressManager::new(Arc::new(config), db, Arc::new(TickService::default()));
+            let mut am = am.lock();
+
+            let first = NetAddress::new("192.0.2.1".parse().unwrap(), 16111);
+            let another_port = NetAddress::new("::ffff:192.0.2.1".parse().unwrap(), 16112);
+            let other_ip = NetAddress::new("192.0.2.2".parse().unwrap(), 16111);
+            am.add_address(first);
+            am.ban(first.ip);
+            am.add_address(first);
+            am.add_address(another_port);
+            am.add_address(other_ip);
+
+            assert_eq!(am.get_all_addresses(), vec![other_ip]);
+            assert_eq!(am.iterate_prioritized_random_addresses(HashSet::new()).collect::<Vec<_>>(), vec![other_ip]);
+
+            am.unban(first.ip);
+            am.add_address(another_port);
+            assert!(am.get_all_addresses().contains(&another_port));
+        }
 
         #[test]
         fn test_weighted_iterator() {

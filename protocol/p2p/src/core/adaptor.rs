@@ -4,6 +4,7 @@ use crate::core::hub::Hub;
 use crate::{Router, core::connection_handler::ConnectionHandler};
 use kaspa_utils::networking::NetAddress;
 use kaspa_utils_tower::counters::TowerConnectionCounters;
+use std::net::SocketAddr;
 use std::ops::Deref;
 use std::sync::Arc;
 use std::time::Duration;
@@ -72,6 +73,11 @@ impl Adaptor {
     /// Connect to a new peer (no retries)
     pub async fn connect_peer(&self, peer_address: String) -> Result<PeerKey, ConnectionError> {
         self.connection_handler.connect_with_retry(peer_address, 1, Default::default()).await.map(|r| r.key())
+    }
+
+    /// Connect to a peer explicitly configured by the local operator as permanent.
+    pub async fn connect_permanent_peer(&self, address: SocketAddr) -> Result<PeerKey, ConnectionError> {
+        self.connection_handler.connect(address.to_string(), true).await.map(|router| router.key())
     }
 
     /// Connect to a new peer (with params controlling retry behavior)

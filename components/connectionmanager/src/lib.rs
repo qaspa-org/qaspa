@@ -132,8 +132,18 @@ impl ConnectionManager {
             }
 
             if !is_connected && request.next_attempt <= SystemTime::now() {
+                if !request.is_permanent && self.address_manager.lock().is_banned(address.ip().into()) {
+                    debug!("Skipping connection request for banned peer {}", address);
+                    continue;
+                }
                 debug!("Connecting to peer request {}", address);
-                match self.p2p_adaptor.connect_peer(address.to_string()).await {
+                // Pass permanence into admission: the request lock is held until the dial completes.
+                let result = if request.is_permanent {
+                    self.p2p_adaptor.connect_permanent_peer(address).await
+                } else {
+                    self.p2p_adaptor.connect_peer(address.to_string()).await
+                };
+                match result {
                     Err(err) => {
                         debug!("Failed connecting to peer request: {}, {}", address, err);
                         if request.is_permanent {
@@ -182,11 +192,15 @@ impl ConnectionManager {
             }
             let mut addrs_to_connect = Vec::with_capacity(missing_connections);
             let mut jobs = Vec::with_capacity(missing_connections);
-            for _ in 0..missing_connections {
+            while jobs.len() < missing_connections {
                 let Some(net_addr) = addr_iter.next() else {
                     connecting = false;
                     break;
                 };
+                // The address snapshot may predate a ban.
+                if self.address_manager.lock().is_banned(net_addr.ip) {
+                    continue;
+                }
                 let socket_addr = SocketAddr::new(net_addr.ip.into(), net_addr.port).to_string();
                 debug!("Connecting to {}", &socket_addr);
                 addrs_to_connect.push(net_addr);
@@ -319,12 +333,12 @@ impl ConnectionManager {
         if self.ip_has_permanent_connection(ip).await {
             return;
         }
+        self.address_manager.lock().ban(ip.into());
         for peer in self.p2p_adaptor.active_peers() {
-            if peer.net_address().ip() == ip {
+            if peer.net_address().ip().to_canonical() == ip.to_canonical() {
                 self.p2p_adaptor.terminate(peer.key()).await;
             }
         }
-        self.address_manager.lock().ban(ip.into());
     }
 
     /// Returns whether the given address is banned.
@@ -334,12 +348,16 @@ impl ConnectionManager {
 
     /// Returns whether the given address is a permanent request.
     pub async fn is_permanent(&self, address: &SocketAddr) -> bool {
-        self.connection_requests.lock().await.contains_key(address)
+        self.connection_requests.lock().await.get(address).is_some_and(|request| request.is_permanent)
     }
 
     /// Returns whether the given IP has some permanent request.
     pub async fn ip_has_permanent_connection(&self, ip: IpAddr) -> bool {
-        self.connection_requests.lock().await.iter().any(|(address, request)| request.is_permanent && address.ip() == ip)
+        self.connection_requests
+            .lock()
+            .await
+            .iter()
+            .any(|(address, request)| request.is_permanent && address.ip().to_canonical() == ip.to_canonical())
     }
 }
 
@@ -358,6 +376,31 @@ mod tests {
         async fn initialize_connection(&self, _router: Arc<Router>) -> Result<(), ProtocolError> {
             panic!("shutdown fixture must not open a peer connection")
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn only_permanent_request_has_ban_exception() {
+        let (_db_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let mut config = Config::new(SIMNET_PARAMS);
+        config.disable_upnp = true;
+        let (address_manager, _) = AddressManager::new(Arc::new(config), db, Arc::new(TickService::default()));
+        let adaptor = Adaptor::client_only(Hub::new(), Arc::new(NoConnections), Default::default());
+        let manager = ConnectionManager::new(adaptor, 0, 0, &[], 0, address_manager);
+        manager.stop().await;
+        tokio::time::timeout(Duration::from_secs(5), manager.force_next_iteration.closed()).await.unwrap();
+
+        let address = SocketAddr::from(([192, 0, 2, 1], 16111));
+        let another_port = SocketAddr::new(address.ip(), 16112);
+        manager.ban(address.ip()).await;
+        manager.add_connection_request(address, false).await;
+        assert!(manager.is_banned(&address).await);
+
+        manager.add_connection_request(address, true).await;
+        assert!(!manager.is_banned(&address).await);
+        assert!(manager.is_banned(&another_port).await);
+
+        manager.add_connection_request(address, false).await;
+        assert!(manager.is_banned(&address).await);
     }
 
     #[tokio::test(flavor = "current_thread")]

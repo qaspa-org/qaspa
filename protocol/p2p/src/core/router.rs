@@ -123,6 +123,9 @@ pub struct Router {
     /// Indicates whether this connection is an outbound connection
     is_outbound: bool,
 
+    // Set only for locally requested permanent outbound connections.
+    is_permanent: bool,
+
     /// Time of creation of this object and the connection it holds
     connection_started: Instant,
 
@@ -176,6 +179,7 @@ impl Router {
     pub(crate) async fn new(
         net_address: SocketAddr,
         is_outbound: bool,
+        is_permanent: bool,
         hub_sender: MpscSender<HubEvent>,
         mut incoming_stream: Streaming<KaspadMessage>,
         outgoing_route: MpscSender<KaspadMessage>,
@@ -187,6 +191,7 @@ impl Router {
             identity: Default::default(),
             net_address,
             is_outbound,
+            is_permanent,
             connection_started: Instant::now(),
             routing_map_by_type: RwLock::new(HashMap::new()),
             routing_map_by_id: RwLock::new(HashMap::new()),
@@ -267,6 +272,10 @@ impl Router {
     /// Indicates whether this connection is an outbound connection
     pub fn is_outbound(&self) -> bool {
         self.is_outbound
+    }
+
+    pub fn is_permanent(&self) -> bool {
+        self.is_permanent
     }
 
     pub fn connection_started(&self) -> Instant {
