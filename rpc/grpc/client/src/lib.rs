@@ -892,8 +892,10 @@ impl Inner {
     }
 
     async fn stop_response_receiver_task(&self) -> Result<()> {
+        // Signal before checking the running flag. If the receiver exits on its own
+        // after this check, it must already be able to see the shutdown request.
+        self.receiver_shutdown.request.trigger.trigger();
         if self.receiver_is_running.compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-            self.receiver_shutdown.request.trigger.trigger();
             self.receiver_shutdown.response.listener.clone().await;
         }
         Ok(())

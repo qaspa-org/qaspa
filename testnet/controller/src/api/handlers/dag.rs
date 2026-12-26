@@ -3,6 +3,7 @@ use axum::extract::{Path, Query, State};
 use kaspa_grpc_client::GrpcClient;
 use kaspa_rpc_core::api::rpc::RpcApi;
 use serde::Deserialize;
+use std::ops::Deref;
 use std::time::Duration;
 use tracing::debug;
 
@@ -27,8 +28,30 @@ const MAX_BLOCKS: usize = 200;
 /// Timeout for gRPC calls
 const GRPC_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Owns a client for the lifetime of one HTTP request.
+struct DagClient(Option<GrpcClient>);
+
+impl Deref for DagClient {
+    type Target = GrpcClient;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("client is present until drop")
+    }
+}
+
+impl Drop for DagClient {
+    fn drop(&mut self) {
+        if let Some(client) = self.0.take() {
+            // Shutdown must continue even if the HTTP request future is dropped.
+            tokio::spawn(async move {
+                let _ = client.disconnect().await;
+            });
+        }
+    }
+}
+
 /// Get gRPC client for a node
-async fn get_node_client(state: &AppState, node_id: &str) -> Result<GrpcClient> {
+async fn get_node_client(state: &AppState, node_id: &str) -> Result<DagClient> {
     let (container_name, grpc_port) = {
         let cluster_state = state.cluster_state.read();
         cluster_state
@@ -48,7 +71,7 @@ async fn get_node_client(state: &AppState, node_id: &str) -> Result<GrpcClient> 
         .map_err(|_| ControllerError::Grpc(format!("Connection timeout to {}", grpc_url)))?
         .map_err(|e| ControllerError::Grpc(e.to_string()))?;
 
-    Ok(client)
+    Ok(DagClient(Some(client)))
 }
 
 /// GET /api/v1/nodes/:id/dag
@@ -63,9 +86,6 @@ pub async fn get_dag_info(State(state): State<AppState>, Path(node_id): Path<Str
 
     let tip_hashes: Vec<String> = dag_info.tip_hashes.iter().map(|h| h.to_string()).collect();
     let sink_hash = dag_info.sink.to_string();
-
-    // Disconnect client
-    let _ = client.disconnect().await;
 
     Ok(Json(DagInfoResponse {
         tip_hashes,
@@ -203,9 +223,6 @@ pub async fn get_blocks(
         });
     }
 
-    // Disconnect client
-    let _ = client.disconnect().await;
-
     Ok(Json(DagBlocksResponse { blocks }))
 }
 
@@ -216,11 +233,11 @@ pub async fn get_block(
     State(state): State<AppState>,
     Path((node_id, hash)): Path<(String, String)>,
 ) -> Result<Json<DagBlockResponse>> {
-    let client = get_node_client(&state, &node_id).await?;
-
-    // Parse hash
+    // Parse hash before opening a connection
     let block_hash: kaspa_hashes::Hash =
         hash.parse().map_err(|_| ControllerError::InvalidConfig(format!("Invalid block hash: {}", hash)))?;
+
+    let client = get_node_client(&state, &node_id).await?;
 
     // Get DAG info for context
     let dag_info = tokio::time::timeout(GRPC_TIMEOUT, client.get_block_dag_info())
@@ -264,9 +281,6 @@ pub async fn get_block(
 
     // blue_score from verbose_data
     let blue_score = verbose_data.map(|v| v.blue_score).unwrap_or(header.blue_score);
-
-    // Disconnect client
-    let _ = client.disconnect().await;
 
     Ok(Json(DagBlockResponse {
         hash: block_hash.to_string(),
