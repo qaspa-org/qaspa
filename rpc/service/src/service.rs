@@ -265,8 +265,12 @@ impl RpcCoreService {
                 index_notify_channel.receiver(),
                 index_converter.clone(),
             ));
-            let index_subscriber =
-                Arc::new(Subscriber::new("rpc-core => index", index_events, index_notifier.clone(), index_notify_listener_id));
+            let index_subscriber = Arc::new(Subscriber::new_with_local_utxos(
+                "rpc-core => index",
+                index_events,
+                index_notifier.clone(),
+                index_notify_listener_id,
+            ));
 
             collectors.push(index_collector);
             subscribers.push(index_subscriber);

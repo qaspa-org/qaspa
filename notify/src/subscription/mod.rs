@@ -99,6 +99,11 @@ pub trait Subscription {
 
 pub trait Compounded: Subscription + AsAny + DynEq + CompoundedClone + Debug + Send + Sync {
     fn compound(&mut self, mutation: Mutation, context: &SubscriptionContext) -> Option<Mutation>;
+
+    /// For a local UTXO link that tracks wildcard and selected subscriptions independently.
+    fn compound_local_utxos(&mut self, mutation: Mutation, context: &SubscriptionContext) -> Option<Mutation> {
+        self.compound(mutation, context)
+    }
 }
 
 impl PartialEq for dyn Compounded {

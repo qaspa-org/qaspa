@@ -280,10 +280,8 @@ impl UtxosChangedSubscription {
     pub fn unregister(&mut self, addresses: Vec<Address>, context: &SubscriptionContext) -> Vec<Address> {
         context.address_tracker.unregister(&mut self.indexes, addresses)
     }
-}
 
-impl Compounded for UtxosChangedSubscription {
-    fn compound(&mut self, mutation: Mutation, context: &SubscriptionContext) -> Option<Mutation> {
+    fn compound_impl(&mut self, mutation: Mutation, context: &SubscriptionContext, independent: bool) -> Option<Mutation> {
         assert_eq!(self.event_type(), mutation.event_type());
         if let Scope::UtxosChanged(scope) = mutation.scope {
             match mutation.command {
@@ -297,7 +295,7 @@ impl Compounded for UtxosChangedSubscription {
                     } else {
                         // Add(A)
                         let added = self.register(scope.addresses, context).expect("compounded always registers");
-                        if !added.is_empty() && self.all == 0 {
+                        if !added.is_empty() && (independent || self.all == 0) {
                             return Some(Mutation::new(Command::Start, UtxosChangedScope::new(added).into()));
                         }
                     }
@@ -306,7 +304,7 @@ impl Compounded for UtxosChangedSubscription {
                     if !scope.addresses.is_empty() {
                         // Remove(R)
                         let removed = self.unregister(scope.addresses, context);
-                        if !removed.is_empty() && self.all == 0 {
+                        if !removed.is_empty() && (independent || self.all == 0) {
                             return Some(Mutation::new(Command::Stop, UtxosChangedScope::new(removed).into()));
                         }
                     } else {
@@ -314,7 +312,7 @@ impl Compounded for UtxosChangedSubscription {
                         assert!(self.all > 0);
                         self.all -= 1;
                         if self.all == 0 {
-                            let addresses = self.canonical_addresses(context);
+                            let addresses = if independent { vec![] } else { self.canonical_addresses(context) };
                             if !addresses.is_empty() {
                                 return Some(Mutation::new(Command::Start, UtxosChangedScope::new(addresses).into()));
                             } else {
@@ -326,6 +324,16 @@ impl Compounded for UtxosChangedSubscription {
             }
         }
         None
+    }
+}
+
+impl Compounded for UtxosChangedSubscription {
+    fn compound(&mut self, mutation: Mutation, context: &SubscriptionContext) -> Option<Mutation> {
+        self.compound_impl(mutation, context, false)
+    }
+
+    fn compound_local_utxos(&mut self, mutation: Mutation, context: &SubscriptionContext) -> Option<Mutation> {
+        self.compound_impl(mutation, context, true)
     }
 }
 
