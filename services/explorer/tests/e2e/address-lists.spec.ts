@@ -14,10 +14,15 @@ interface Index {
   /** an HTTP status, or "hang" to leave requests unanswered */
   lists: number | "hang";
   complete: boolean;
+  /** the first block of the indexed chain, its genesis */
+  start: string;
+  balance: string;
+  /** "down" fails every request, as during a switch of the API */
+  api: "up" | "down";
 }
 
 async function serve(page: Page, initial: Partial<Index> = {}) {
-  const index: Index = { txs: 0, utxos: 0, lists: 200, complete: true, ...initial };
+  const index: Index = { txs: 0, utxos: 0, lists: 200, complete: true, start: id(7), balance: "0", api: "up", ...initial };
   const offsets: { list: string; address: string; offset: number }[] = [];
   let block = 0;
   let dropFeed = () => {};
@@ -26,6 +31,7 @@ async function serve(page: Page, initial: Partial<Index> = {}) {
     const url = new URL(route.request().url());
     const answer = (json: unknown, status = 200) =>
       route.fulfill({ status, json, headers: { "access-control-allow-origin": "*" } });
+    if (index.api === "down") return route.abort();
     if (url.pathname === "/ready")
       return answer(
         {
@@ -35,6 +41,7 @@ async function serve(page: Page, initial: Partial<Index> = {}) {
             : { capabilities: "incomplete", chain: "ok", index_progress: "incomplete_history" },
           coverage: {
             cursor: id(1),
+            history_start_hash: index.start,
             history_capabilities: index.complete
               ? { address_history: "complete", current_funds: "indexed" }
               : { address_history: "incomplete", current_funds: "unavailable" },
@@ -47,7 +54,7 @@ async function serve(page: Page, initial: Partial<Index> = {}) {
         url.pathname.endsWith("/count/") ? { regular: 1, coinbase: 9 } : { regular: 3_600, coinbase: 32_400 },
       );
     const [, , address, list] = url.pathname.split("/");
-    if (list === "balance") return answer({ address, balance: "0" });
+    if (list === "balance") return answer({ address, balance: index.balance });
     if (list === "transactions-count") return answer({ total: index.txs });
     if (list !== "utxos" && list !== "full-transactions") return answer({}, 404);
     const limit = Number(url.searchParams.get("limit"));
@@ -258,4 +265,49 @@ test("the daily count is dated, and the block rate follows the live feed", async
   await page.routeWebSocket("**/ws/socket.io/**", (ws) => void ws.close()); // reconnects fail too
   dropFeed();
   await expect(card).toContainText("Unavailable", { timeout: 10_000 });
+});
+
+test("an open tab drops everything of the old chain when the API serves another one", async ({ page }, info) => {
+  const { index, dropFeed } = await serve(page, { txs: 3, balance: String(512n * COIN) });
+  await page.goto(`/addresses/${A}`);
+  const list = page.getByTestId("transactions-list");
+  await expect(page.getByText("512", { exact: false }).first()).toBeVisible();
+  await expect(list.locator("tbody tr")).toHaveCount(3);
+  await page.evaluate(() => Object.assign(window, { oldTab: true }));
+  const oldTab = () => page.evaluate(() => "oldTab" in window);
+
+  // The source goes away and the same chain comes back: the tab stays.
+  index.api = "down";
+  dropFeed();
+  await page.waitForTimeout(4_000);
+  index.api = "up";
+  dropFeed();
+  await expect(list).toHaveAttribute("data-state", "rows", { timeout: 20_000 });
+  expect(await oldTab()).toBe(true);
+
+  // Requests of the old chain are still waiting when the new one appears.
+  index.lists = "hang";
+  dropFeed();
+  await page.waitForTimeout(4_000);
+  Object.assign(index, { start: id(8), balance: "0", txs: 0, lists: 200 });
+  await expect.poll(oldTab, { timeout: 30_000 }).toBe(false);
+  await expect(list).toHaveAttribute("data-state", "verified_empty", { timeout: 20_000 });
+  await expect(page.getByText("512")).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath("after-switch.png"), fullPage: true });
+});
+
+test("the live list starts again after a lost connection", async ({ page }) => {
+  const { sendBlock, dropFeed } = await serve(page);
+  await page.goto("/transactions");
+  const rows = page.locator("tbody tr");
+  await expect(async () => {
+    sendBlock(1, String(777n * COIN));
+    await expect(rows.first()).toContainText("777 QASPA", { timeout: 1000 });
+  }).toPass();
+  dropFeed();
+  await expect(async () => {
+    sendBlock(1, String(5n * COIN));
+    await expect(rows.first()).toContainText("5 QASPA", { timeout: 1000 });
+  }).toPass({ timeout: 20_000 });
+  await expect(page.getByText("777 QASPA")).toHaveCount(0);
 });

@@ -1,3 +1,4 @@
+import { socket } from "../api/socket";
 import { createRateMeter, type BlockRate } from "../utils/blockRate";
 import { createBlockDeduper, mergeLiveBlock } from "../utils/liveBlocks";
 import { useSocketRoom } from "./useSocketRoom";
@@ -55,6 +56,17 @@ export const useIncomingBlocks = () => {
         return next;
       });
     }, 2500);
+  }, []);
+
+  // Blocks from before a lost connection say nothing about the network behind the new one: the list starts again. This
+  // runs on the socket's own event, before the first block of the new connection.
+  useEffect(() => {
+    const restart = () => {
+      seen.current = createBlockDeduper();
+      setBlocks([]);
+    };
+    socket.on("connect", restart);
+    return () => void socket.off("connect", restart);
   }, []);
 
   const { connected } = useSocketRoom<Block>({
