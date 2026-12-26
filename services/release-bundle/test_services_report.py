@@ -139,6 +139,20 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Collect(unittest.TestCase):
+    def test_node_identity_drops_oversized_hashes_without_matching_their_prefix(self):
+        server = {"pqChainId": "AB" * 32, "genesisHash": "CD" * 32, "pqPaymentVersion": 1}
+        profile = {"chain_id": "ab" * 32, "genesis_hash": "cd" * 32}
+        with patch.object(services_report, "rpc", side_effect=[{}, server]):
+            view = services_report.node_view(1, "node:1", profile)
+        self.assertEqual(view["identity"], {**profile, "payment_version": 1, "match": True})
+        for field, key in (("chain_id", "pqChainId"), ("genesis_hash", "genesisHash")):
+            with self.subTest(field=field), patch.object(services_report, "rpc", side_effect=[{}, {
+                **server, key: server[key] + "0",
+            }]):
+                view = services_report.node_view(1, "node:1", profile)
+                self.assertIsNone(view["identity"][field])
+                self.assertFalse(view["identity"]["match"])
+
     def serve(self, routes):
         handler = type("H", (Handler,), {"routes": routes})
         server = ThreadingHTTPServer(("127.0.0.1", 0), handler)

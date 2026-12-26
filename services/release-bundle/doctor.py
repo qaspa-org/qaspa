@@ -444,6 +444,38 @@ def text(doc):
     return pgconn.redact("\n".join(lines))
 
 
+class RenderTimeout(Exception):
+    pass
+
+
+def render(facts, layout, started, deadline, as_json):
+    def format_result(observations):
+        doc, code = result(observations, layout, started)
+        return (json.dumps(doc, sort_keys=True) if as_json else text(doc)), code
+
+    def expire(*_):
+        raise RenderTimeout
+
+    previous = signal.signal(signal.SIGALRM, expire)
+    try:
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            try:
+                signal.setitimer(signal.ITIMER_REAL, remaining)
+                rendered = format_result(facts)
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+            if time.monotonic() < deadline:
+                return rendered
+    except RenderTimeout:
+        pass
+    finally:
+        signal.signal(signal.SIGALRM, previous)
+    # Keep the normal schema, verdict and actions without touching any of the collected data.
+    expired = {"status": "unavailable", "cause": "deadline", "reason": "diagnostic rendering exceeded its time budget"}
+    return format_result(dict.fromkeys(("report", "disk", "clock", "miners"), expired))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="doctor.py", description=__doc__.split("\n\n")[0])
     parser.add_argument("--home", required=True)
@@ -472,12 +504,13 @@ def main(argv=None):
     probe("disk", disk_probe, args.home, args.logs)
     probe("clock", clock_probe)
     probe("miners", miners_probe, args.launcher, args.launcher_home)
+    # Reserve time to render the result, with a final margin for the small fallback.
+    render_deadline = deadline - 0.1
     for key, t in threads:
-        t.join(max(deadline - time.monotonic(), 0))
+        t.join(max(deadline - 0.25 - time.monotonic(), 0))
         if t.is_alive():
             facts[key] = {"status": "unavailable", "cause": "deadline", "reason": f"not observed within {DEADLINE_S} s"}
-    doc, code = result(dict(facts), args.layout, started)
-    out = json.dumps(doc, sort_keys=True) if args.json or not sys.stdout.isatty() else text(doc)
+    out, code = render(dict(facts), args.layout, started, render_deadline, args.json or not sys.stdout.isatty())
     sys.stdout.write(out + "\n")
     sys.stdout.flush()
     os._exit(code)  # a probe thread stuck past the deadline must not hold the process
