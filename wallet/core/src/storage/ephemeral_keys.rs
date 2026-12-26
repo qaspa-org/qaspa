@@ -6,7 +6,8 @@
 //!
 
 use crate::deterministic::AccountId;
-use crate::encryption::{Decrypted, Encrypted, EncryptionKind};
+use crate::encryption::{Decrypted, Encrypted, EncryptionKind, sha256_hash};
+use crate::error::Error;
 use crate::result::Result;
 use borsh::{BorshDeserialize, BorshSerialize};
 use dashmap::DashMap;
@@ -15,12 +16,12 @@ use kaspa_consensus_core::tx::TransactionOutpoint;
 use kaspa_utils::hex::ToHex;
 use kaspa_wallet_keys::secret::Secret;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use workflow_log::log_debug;
 use workflow_store::fs;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 // ============================================================================
 // DATA STRUCTURES
@@ -209,6 +210,25 @@ impl borsh::BorshDeserialize for EphemeralKeyEntry {
 // EPHEMERAL KEY STORE
 // ============================================================================
 
+// The existing Borsh Encrypted envelope starts with encryption kind 0.
+const PAYMENT_PROTECTED_V1: &[u8] = b"\x01stealth-keys";
+
+pub(crate) enum EphemeralKeyStorageSecret {
+    Wallet(Secret),
+    PaymentProtected(Secret),
+}
+
+impl EphemeralKeyStorageSecret {
+    pub(crate) fn protected(source_scan_key: &[u8; 32], payment: &Secret) -> Self {
+        let payment: &[u8] = payment.as_ref();
+        let mut input = Zeroizing::new(Vec::with_capacity(PAYMENT_PROTECTED_V1.len() + source_scan_key.len() + payment.len()));
+        input.extend_from_slice(PAYMENT_PROTECTED_V1);
+        input.extend_from_slice(source_scan_key);
+        input.extend_from_slice(payment);
+        Self::PaymentProtected(sha256_hash(&input))
+    }
+}
+
 /// In-memory store for ephemeral keys with disk persistence.
 const STALE_ENTRY_MAX_AGE_DAA: u64 = 200_000;
 pub struct EphemeralKeyStore {
@@ -261,7 +281,7 @@ impl EphemeralKeyStore {
     /// Revoke every handle to this store and wipe its plaintext. Preserve any
     /// unsaved entries as ciphertext before clearing the store. With no disk
     /// backing, preserve all entries.
-    pub(crate) async fn revoke(&self, secret: &Secret, has_disk_storage: bool) -> Result<Option<Encrypted>> {
+    pub(crate) async fn revoke(&self, secret: &EphemeralKeyStorageSecret, has_disk_storage: bool) -> Result<Option<Vec<u8>>> {
         let _persistence = self.persistence.lock().await;
         let mut revoked = self.revoked.lock().unwrap();
         if *revoked {
@@ -279,15 +299,25 @@ impl EphemeralKeyStore {
         Ok(snapshot)
     }
 
-    pub(crate) fn restore_snapshot(&self, snapshot: &Encrypted, secret: &Secret) -> Result<()> {
-        let entries: Decrypted<Vec<EphemeralKeyEntry>> = snapshot.decrypt(secret)?;
+    pub(crate) fn restore_snapshot(&self, snapshot: &[u8], secret: &EphemeralKeyStorageSecret) -> Result<()> {
+        let encoded = snapshot.strip_prefix(PAYMENT_PROTECTED_V1).unwrap_or(snapshot);
+        let key = match secret {
+            EphemeralKeyStorageSecret::Wallet(key) | EphemeralKeyStorageSecret::PaymentProtected(key) => key,
+        };
+        let entries: Decrypted<Vec<EphemeralKeyEntry>> = Encrypted::try_from_slice(encoded)?.decrypt(key)?;
         self.load_entries(entries.0);
         self.modified.store(true, Ordering::SeqCst);
         Ok(())
     }
 
-    fn encrypt_entries(entries: Vec<EphemeralKeyEntry>, secret: &Secret) -> Result<Encrypted> {
-        Decrypted::new(entries).encrypt(secret, EncryptionKind::XChaCha20Poly1305)
+    fn encrypt_entries(entries: Vec<EphemeralKeyEntry>, secret: &EphemeralKeyStorageSecret) -> Result<Vec<u8>> {
+        let (mut bytes, key) = match secret {
+            EphemeralKeyStorageSecret::Wallet(key) => (Vec::new(), key),
+            EphemeralKeyStorageSecret::PaymentProtected(key) => (PAYMENT_PROTECTED_V1.to_vec(), key),
+        };
+        let encrypted = Decrypted::new(entries).encrypt(key, EncryptionKind::XChaCha20Poly1305)?;
+        BorshSerialize::serialize(&encrypted, &mut bytes)?;
+        Ok(bytes)
     }
 
     /// Returns the account ID this store belongs to
@@ -566,82 +596,121 @@ impl EphemeralKeyStore {
         PathBuf::from(wallet_folder).join("stealth").join(network_id.to_string()).join(format!("{}.keys", account_id.to_hex()))
     }
 
-    /// Saves ephemeral keys to encrypted file.
-    ///
-    /// # Arguments
-    /// * `wallet_folder` - Base folder for wallet data
-    /// * `network_id` - Current network
-    /// * `wallet_secret` - Secret for encryption
+    /// Saves keys for an account without payment protection.
     pub async fn save_to_storage(&self, wallet_folder: &str, network_id: NetworkId, wallet_secret: &Secret) -> Result<()> {
+        self.save_with_storage_secret(wallet_folder, network_id, &EphemeralKeyStorageSecret::Wallet(wallet_secret.clone())).await
+    }
+
+    pub(crate) async fn save_with_storage_secret(
+        &self,
+        wallet_folder: &str,
+        network_id: NetworkId,
+        storage_secret: &EphemeralKeyStorageSecret,
+    ) -> Result<()> {
         let _persistence = self.persistence.lock().await;
         let encrypted = {
             let revoked = self.revoked.lock().unwrap();
             if *revoked || !self.is_modified() {
                 return Ok(());
             }
-            let encrypted = Self::encrypt_entries(self.snapshot_entries(), wallet_secret)?;
+            let encrypted = Self::encrypt_entries(self.snapshot_entries(), storage_secret)?;
             self.saving.store(true, Ordering::SeqCst);
             self.mark_saved();
             encrypted
         };
         self.write_snapshot(wallet_folder, network_id, &encrypted).await?;
         self.saving.store(false, Ordering::SeqCst);
-        log_debug!("Saved {} ephemeral keys for account {}", self.len(), self.account_id.to_hex());
         Ok(())
     }
 
-    pub(crate) async fn write_snapshot(&self, wallet_folder: &str, network_id: NetworkId, encrypted: &Encrypted) -> Result<()> {
+    pub(crate) async fn write_snapshot(&self, wallet_folder: &str, network_id: NetworkId, bytes: &[u8]) -> Result<()> {
         let path = Self::storage_path(wallet_folder, &self.account_id, network_id);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).await?;
         }
-        let bytes = borsh::to_vec(encrypted)?;
-        fs::write(&path, bytes.as_slice()).await?;
+        Self::write_encoded_snapshot(&path, bytes).await
+    }
+
+    async fn write_encoded_snapshot(path: &Path, bytes: &[u8]) -> Result<()> {
+        if bytes.starts_with(PAYMENT_PROTECTED_V1) {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                use std::io::Write;
+                return crate::storage::local::wallet::durable::replace(path, |file| Ok(file.write_all(bytes)?));
+            }
+            #[cfg(target_arch = "wasm32")]
+            if workflow_core::runtime::is_node() || workflow_core::runtime::is_nw() {
+                let temp = path.with_extension(format!("{}.tmp", rand::random::<u64>()));
+                fs::write(&temp, bytes).await?;
+                if let Err(err) = fs::rename(temp.as_path(), path).await {
+                    let _ = fs::remove(&temp).await;
+                    return Err(err.into());
+                }
+                return Ok(());
+            }
+        }
+        fs::write(path, bytes).await?;
         Ok(())
     }
 
-    /// Loads ephemeral keys from encrypted file.
-    ///
-    /// # Arguments
-    /// * `wallet_folder` - Base folder for wallet data  
-    /// * `network_id` - Current network
-    /// * `wallet_secret` - Secret for decryption
-    ///
-    /// # Returns
-    /// Number of keys loaded
+    /// Loads keys for an account without payment protection.
     pub async fn load_from_storage(&self, wallet_folder: &str, network_id: NetworkId, wallet_secret: &Secret) -> Result<usize> {
+        self.load_with_storage_secret(
+            wallet_folder,
+            network_id,
+            wallet_secret,
+            &EphemeralKeyStorageSecret::Wallet(wallet_secret.clone()),
+        )
+        .await
+    }
+
+    /// The caller must authenticate the source private key before allowing migration.
+    pub(crate) async fn load_with_storage_secret(
+        &self,
+        wallet_folder: &str,
+        network_id: NetworkId,
+        wallet_secret: &Secret,
+        storage_secret: &EphemeralKeyStorageSecret,
+    ) -> Result<usize> {
         let _persistence = self.persistence.lock().await;
         if *self.revoked.lock().unwrap() {
-            return Err(crate::error::Error::AccountLocked);
+            return Err(Error::AccountLocked);
         }
         let path = Self::storage_path(wallet_folder, &self.account_id, network_id);
+        let protected = matches!(storage_secret, EphemeralKeyStorageSecret::PaymentProtected(_));
 
-        // Load and authenticate the complete disk snapshot before mutating memory.
-        // A transient read/decrypt/deserialize failure must not discard keys already
-        // present in memory.
         if !fs::exists(&path).await? {
             let _guard = self.revoked.lock().unwrap();
             self.clear_entries();
             self.mark_saved();
             self.saving.store(false, Ordering::SeqCst);
-            log_debug!("No ephemeral keys file for account {}", self.account_id.to_hex());
             return Ok(0);
         }
 
-        // Read, deserialize and decrypt into a temporary value first.
         let bytes = fs::read(&path).await?;
-        let encrypted: crate::encryption::Encrypted = BorshDeserialize::try_from_slice(&bytes)?;
-        let decrypted: Decrypted<Vec<EphemeralKeyEntry>> = encrypted.decrypt(wallet_secret)?;
-        let entries = decrypted.0;
-        let count = entries.len();
+        let (encoded, secret, migrate) = match (bytes.strip_prefix(PAYMENT_PROTECTED_V1), storage_secret) {
+            (Some(encoded), EphemeralKeyStorageSecret::PaymentProtected(secret)) => (encoded, secret, false),
+            (None, _) => (bytes.as_slice(), wallet_secret, protected),
+            (Some(_), EphemeralKeyStorageSecret::Wallet(_)) => {
+                return Err(Error::Custom("stealth key cache requires payment protection".into()));
+            }
+        };
+        // Borsh envelope (kind and length), followed by an XChaCha20 nonce and authentication tag.
+        if encoded.len() < 1 + 4 + 24 + 16 {
+            return Err(Error::Custom("truncated stealth key cache".into()));
+        }
+        let encrypted = Encrypted::try_from_slice(encoded)?;
+        let decrypted: Decrypted<Vec<EphemeralKeyEntry>> = encrypted.decrypt(secret)?;
+        if migrate {
+            Self::write_encoded_snapshot(&path, &Self::encrypt_entries(decrypted.0.clone(), storage_secret)?).await?;
+        }
 
-        // Only replace the current in-memory snapshot after the disk snapshot is valid.
+        // A failed read, decryption or migration must leave the current cache intact.
         let _guard = self.revoked.lock().unwrap();
         self.clear_entries();
-        self.insert_entries(entries);
-
-        log_debug!("Loaded {} ephemeral keys for account {}", count, self.account_id.to_hex());
-        Ok(count)
+        self.insert_entries(decrypted.0);
+        log_debug!("Loaded {} ephemeral keys for account {}", self.len(), self.account_id.to_hex());
+        Ok(self.len())
     }
 
     /// Deletes the ephemeral keys storage file.
@@ -867,6 +936,21 @@ mod tests {
         // Use temp directory
         let temp_dir = env::temp_dir().join("kaspa-test-stealth-keys");
         let wallet_folder = temp_dir.to_str().unwrap();
+
+        // Migrate the same legacy snapshot, then check its actual ciphertext.
+        let protected = EphemeralKeyStorageSecret::protected(&[23; 32], &Secret::from("test payment passphrase"));
+        assert_eq!(store2.load_with_storage_secret(wallet_folder, network_id, &wallet_secret, &protected).await.unwrap(), 3);
+        let path = EphemeralKeyStore::storage_path(wallet_folder, &account_id, network_id);
+        let bytes = fs::read(&path).await.unwrap();
+        let envelope = Encrypted::try_from_slice(bytes.strip_prefix(PAYMENT_PROTECTED_V1).unwrap()).unwrap();
+        assert!(envelope.decrypt::<Vec<EphemeralKeyEntry>>(&wallet_secret).is_err());
+        let wrong_payment = EphemeralKeyStorageSecret::protected(&[23; 32], &Secret::from("wrong payment passphrase"));
+        assert!(store2.load_with_storage_secret(wallet_folder, network_id, &wallet_secret, &wrong_payment).await.is_err());
+        let restored = EphemeralKeyStore::new(account_id);
+        // The wallet password is only used by this method to read a legacy file.
+        let rotated_wallet_secret = Secret::from("rotated wallet password");
+        assert_eq!(restored.load_with_storage_secret(wallet_folder, network_id, &rotated_wallet_secret, &protected).await.unwrap(), 3);
+        assert_eq!(restored.status(&confirmed_outpoint), Some(EphemeralKeyStatus::Confirmed { confirmed_daa_score: 200 }));
 
         // Cleanup before test
         let _ = EphemeralKeyStore::delete_storage(wallet_folder, &account_id, network_id).await;

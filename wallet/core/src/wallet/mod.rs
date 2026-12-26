@@ -974,11 +974,11 @@ impl Wallet {
                     log_info!("create_private_context, open_impl: receive_address: {:?}", account.receive_address());
                     self.legacy_accounts().insert(account.clone());
                 }
-                // Auto-unlock stealth accounts on wallet open
+                // Auto-unlock only stealth accounts that do not require a payment secret.
                 if account.account_kind().as_ref() == stealth::STEALTH_ACCOUNT_KIND
                     && let Ok(stealth_account) = account.clone().as_stealth_account()
                 {
-                    stealth_account.unlock(wallet_secret, None).await?;
+                    stealth_account.auto_unlock(wallet_secret).await?;
                 }
             }
         }
