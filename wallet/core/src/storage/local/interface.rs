@@ -129,6 +129,7 @@ pub(crate) struct LocalStoreInner {
     /// serializes every write of the wallet file, and close
     writer: AsyncMutex<()>,
     sidecar_secret: Mutex<Weak<Mutex<Secret>>>,
+    sealed_sidecars: Mutex<Vec<Weak<AsyncMutex<Option<Vec<u8>>>>>>,
     lock: Mutex<Option<ProfileLock>>,
     closed: AtomicBool,
     /// set when a write may or may not have replaced the file; no further writes until the profile is reopened
@@ -258,6 +259,7 @@ impl LocalStoreInner {
             committed: AtomicU64::new(0),
             writer: AsyncMutex::new(()),
             sidecar_secret: Mutex::new(Weak::new()),
+            sealed_sidecars: Mutex::new(Vec::new()),
             lock: Mutex::new(lock),
             closed: AtomicBool::new(false),
             uncertain: AtomicBool::new(false),
@@ -286,6 +288,36 @@ impl LocalStoreInner {
         let secret = Arc::new(Mutex::new(secret.clone()));
         *cached = Arc::downgrade(&secret);
         secret
+    }
+
+    pub(crate) fn register_sealed_sidecar(&self, snapshot: &Arc<AsyncMutex<Option<Vec<u8>>>>) {
+        let mut snapshots = self.sealed_sidecars.lock().unwrap();
+        snapshots.retain(|entry| entry.strong_count() > 0);
+        let weak = Arc::downgrade(snapshot);
+        if !snapshots.iter().any(|entry| entry.ptr_eq(&weak)) {
+            snapshots.push(weak);
+        }
+    }
+
+    async fn prepare_sealed_sidecars(&self, old: &Secret, new: &Secret) -> Result<Vec<(Arc<AsyncMutex<Option<Vec<u8>>>>, Vec<u8>)>> {
+        let snapshots = self.sealed_sidecars.lock().unwrap().iter().filter_map(Weak::upgrade).collect::<Vec<_>>();
+        let mut rekeyed = Vec::new();
+        for snapshot in snapshots {
+            let current = snapshot.lock().await;
+            if let Some(bytes) = current.as_ref() {
+                if !bytes.starts_with(crate::storage::ephemeral_keys::PAYMENT_PROTECTED_V1) {
+                    let encrypted = Encrypted::try_from_slice(bytes)?.reencrypt(old, new)?;
+                    rekeyed.push((snapshot.clone(), borsh::to_vec(&encrypted)?));
+                }
+            }
+        }
+        Ok(rekeyed)
+    }
+
+    async fn commit_sealed_sidecars(snapshots: Vec<(Arc<AsyncMutex<Option<Vec<u8>>>>, Vec<u8>)>) {
+        for (snapshot, bytes) in snapshots {
+            *snapshot.lock().await = Some(bytes);
+        }
     }
 
     pub(crate) fn owns_sidecar_secret(&self, secret: &Arc<Mutex<Secret>>) -> bool {
@@ -497,10 +529,12 @@ impl LocalStoreInner {
 
     async fn change_secret(&self, old_secret: &Secret, new_secret: &Secret) -> Result<()> {
         let _writer = self.writer().await?;
+        let sealed = self.prepare_sealed_sidecars(old_secret, new_secret).await?;
         match &*self.storage() {
             Store::Resident => {
                 Self::rekey(&mut self.cache.write().unwrap(), old_secret, new_secret)?;
                 self.refresh_sidecar_secret(new_secret);
+                Self::commit_sealed_sidecars(sealed).await;
                 Ok(())
             }
             Store::Storage(storage) => {
@@ -549,7 +583,10 @@ impl LocalStoreInner {
                 .await;
 
                 match &result {
-                    Ok(()) => self.refresh_sidecar_secret(new_secret),
+                    Ok(()) => {
+                        self.refresh_sidecar_secret(new_secret);
+                        Self::commit_sealed_sidecars(sealed).await;
+                    }
                     Err(Error::WalletStorageUncertain(_)) => self.uncertain.store(true, Ordering::SeqCst),
                     Err(_) => {
                         // The files still use the old password. Restore the cache unless a concurrent
