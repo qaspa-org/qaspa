@@ -126,9 +126,13 @@ never a readiness claim).
 
 Documented topology: node P2P and the API/Socket/Explorer may listen publicly; node gRPC/wRPC and Stratum
 bind loopback or private addresses only; services reach the node over loopback/private addresses or a
-private service name. `--unsaferpc`, `--enable-unsynced-mining`, `RATE_LIMIT_ENABLED=false`, a `*` CORS origin
+private service name. `--unsaferpc`, `--enable-unsynced-mining`, disabling the API rate limiter, a `*` CORS origin
 and the example database password are development overrides: each must be acknowledged and is refused for a
 non-development bundle. UTXO preallocation is always refused.
+
+In `services.env`, set `RATE_LIMIT_ENABLED` with a literal assignment, without shell expansion.
+If the file omits it, the launcher inherits it from the environment. The API enables the limiter when the effective
+value is unset, empty, `true` (any case), or `1`. Every other value requires the `rate-limit-disabled` override.
 
 ## Tests
 
