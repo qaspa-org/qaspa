@@ -16,20 +16,20 @@
  * IMPLEMENTATION STATUS
  * =============================================================================
  *
- * Implementation: TypeScript with @noble/curves (secp256k1)
- * Status: ✅ PRODUCTION READY
+ * Реализация: TypeScript через @noble/curves (secp256k1)
+ * Статус: ✅ PRODUCTION READY
  *
- * Modules:
- * - address.ts: parsing and validation of stealth addresses (qs1/qstest1)
- * - output.ts:  creation of ephemeral outputs (ECDH, view tag, destination)
- * - derive.ts:  key derivation (receiver side)
- * - repository.ts: Prisma database operations
+ * Модули:
+ * - address.ts: Парсинг и валидация stealth адресов (qs1/qstest1)
+ * - output.ts:  Создание ephemeral outputs (ECDH, view tag, destination)
+ * - derive.ts:  Деривация ключей (receiver side)
+ * - repository.ts: Prisma операции с БД
  *
- * WASM optimisation:
- * - The Rust crate is ready: crypto/stealth/ (100% implemented)
- * - BUT it is not exported to kaspa-wasm yet
- * - Decision: TypeScript is enough for the current load
- * - See src/wasm/index.ts for the integration plan when it is needed
+ * WASM оптимизация:
+ * - Rust крейт готов: crypto/stealth/ (100% реализован)
+ * - НО пока не экспортируется в kaspa-wasm
+ * - Решение: TypeScript достаточен для текущих нагрузок
+ * - См. src/wasm/index.ts для плана интеграции когда понадобится
  * =============================================================================
  */
 
@@ -101,12 +101,14 @@ export {
   batchUpdateMinerBalances,
 
   // Payout operations
-  reserveStealthPayouts,
+  createStealthPayout,
+  markPayoutsBroadcasting,
   confirmStealthPayout,
   failStealthPayout,
   getPendingStealthPayouts,
   getBroadcastingPayouts,
   getStealthPayout,
+  resetFailedPayouts,
   getPayoutStats,
 
   // Types

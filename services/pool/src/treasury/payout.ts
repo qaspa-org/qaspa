@@ -10,16 +10,20 @@ import type { NetworkAdapter, TransactionOutput } from '../network/types';
 import { getErrorMessage } from '../utils/errors';
 import type { Config } from '../config/schema';
 import type { WalletService } from '../wallet';
-import { DUST_THRESHOLD } from '../wallet/application/utxo-selector';
-import { TransactionStatus, type TransactionOutput as WalletTxOutput } from '../wallet/domain/wallet.interface';
-import { createStealthOutput, type EphemeralOutput } from '../stealth/output';
+import { TransactionStatus } from '../wallet';
+import type { BeforePaymentSubmission, TransactionOutput as WalletTxOutput } from '../wallet/domain/wallet.interface';
+import { createStealthOutput } from '../stealth/output';
 import {
   getStealthMinersWithBalance,
-  reserveStealthPayouts,
+  createStealthPayout,
   confirmStealthPayout,
+  markPayoutsBroadcasting,
   failStealthPayout,
   getPendingStealthPayouts,
   getBroadcastingPayouts,
+  lockMinersForPayout,
+  unlockMiners,
+  cleanupStaleLocks,
   type StealthMiner,
   type StealthPayoutRecord,
 } from '../stealth/repository';
@@ -43,7 +47,7 @@ export interface PayoutConfig {
   confirmationIntervalMs: number;
   /** Maximum retries for failed payouts */
   maxRetries: number;
-  /** Age at which an unknown transaction is flagged for reconciliation (ms) */
+  /** Legacy setting retained for compatibility. Unresolved submissions do not expire. */
   payoutTimeoutMs: number;
 }
 
@@ -73,7 +77,6 @@ export interface PayoutResult {
 export class PayoutProcessor {
   private readonly payoutMutex = new Mutex();
   private payoutTimer: ReturnType<typeof setInterval> | null = null;
-  private confirmationCursor = 0;
   private confirmationTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
@@ -130,27 +133,49 @@ export class PayoutProcessor {
     // Mutex guarantees only one execution at a time
     await this.payoutMutex.runExclusive(async () => {
       try {
+        // Cleanup stale locks from previous crashes
+        await cleanupStaleLocks();
+
         // Get miners with sufficient balance
-        const minAmount = this.payoutConfig.minPayoutAmount;
-        const miners = await getStealthMinersWithBalance(minAmount < DUST_THRESHOLD ? DUST_THRESHOLD : minAmount);
+        const miners = await getStealthMinersWithBalance(this.payoutConfig.minPayoutAmount);
 
         if (miners.length === 0) {
           logger.debug('No miners with sufficient balance for payout');
           return;
         }
 
-        const batches = groupPayouts(
-          miners.map((m) => ({ minerId: m.minerId, amount: m.balance })),
-          {
-            maxOutputsPerTx: this.payoutConfig.maxOutputsPerTx,
-            maxAmountPerTx: this.payoutConfig.maxAmountPerTx,
-            baseFee: 10000n, // 0.0001 QAS
-            feePerOutput: 1000n, // 0.00001 QAS per output
-          }
-        );
+        const minerIds = miners.map(m => m.minerId);
 
-        for (const batch of batches) {
-          await this.processBatch(batch, miners);
+        // Lock miners atomically to prevent double payouts
+        const lockedIds = await lockMinersForPayout(minerIds);
+        if (lockedIds.length === 0) {
+          logger.warn('No miners could be locked, skipping payout');
+          return;
+        }
+
+        // Filter to only locked miners
+        const lockedMiners = miners.filter(m => lockedIds.includes(m.minerId));
+
+        logger.info(`Processing stealth payouts for ${String(lockedMiners.length)} locked miners`);
+
+        try {
+          // Process in batches
+          const batches = groupPayouts(
+            lockedMiners.map((m) => ({ minerId: m.minerId, amount: m.balance })),
+            {
+              maxOutputsPerTx: this.payoutConfig.maxOutputsPerTx,
+              maxAmountPerTx: this.payoutConfig.maxAmountPerTx,
+              baseFee: 10000n, // 0.0001 QAS
+              feePerOutput: 1000n, // 0.00001 QAS per output
+            }
+          );
+
+          for (const batch of batches) {
+            await this.processBatch(batch, lockedMiners);
+          }
+        } finally {
+          // Always unlock miners (even on error)
+          await unlockMiners(lockedIds);
         }
       } catch (error) {
         const errorMsg = getErrorMessage(error);
@@ -166,7 +191,7 @@ export class PayoutProcessor {
     batch: PayoutBatch,
     allMiners: StealthMiner[]
   ): Promise<void> {
-    // Avoid building outputs when the wallet cannot fund the batch.
+    // Check balance BEFORE creating payout records to avoid race condition
     if (this.walletService) {
       const hasFunds = await this.walletService.hasSufficientBalance(batch.totalAmount);
       if (!hasFunds) {
@@ -179,12 +204,7 @@ export class PayoutProcessor {
     }
 
     const outputs: TransactionOutput[] = [];
-    const reservations: Array<{
-      minerId: string;
-      workerName: string;
-      amount: bigint;
-      ephemeral: EphemeralOutput;
-    }> = [];
+    const payoutRecords: Array<{ payoutId: number; outputIndex: number; minerId: string; amount: bigint }> = [];
 
     // Create stealth outputs for each miner in batch
     for (const payout of batch.payouts) {
@@ -197,16 +217,24 @@ export class PayoutProcessor {
       try {
         const stealthOutput = createStealthOutput(miner.stealthAddress, payout.amount);
 
+        // Create payout record in database
+        const payoutId = await createStealthPayout(
+          miner.minerId,
+          miner.workerName,
+          payout.amount,
+          stealthOutput.ephemeral
+        );
+
         outputs.push({
           amount: stealthOutput.amount,
           scriptPublicKey: stealthOutput.scriptPublicKey,
         });
 
-        reservations.push({
+        payoutRecords.push({
+          payoutId,
+          outputIndex: outputs.length - 1,
           minerId: miner.minerId,
-          workerName: miner.workerName,
           amount: payout.amount,
-          ephemeral: stealthOutput.ephemeral,
         });
       } catch (error) {
         const errorMsg = getErrorMessage(error);
@@ -219,18 +247,24 @@ export class PayoutProcessor {
       return;
     }
 
+    let reservedTxId: string | undefined;
     const result = await this.createAndBroadcastTransaction(outputs, async (txId) => {
-      await reserveStealthPayouts(txId, reservations);
+      reservedTxId = txId;
+      await markPayoutsBroadcasting(payoutRecords, txId);
     });
 
     if (result.success && result.transactionId) {
-      logger.info(
-        `Payout batch broadcast successfully (txId: ${result.transactionId}, outputs: ${String(outputs.length)}, total: ${batch.totalAmount.toString()})`
-      );
+      logger.info(`Payout batch broadcast successfully (txId: ${result.transactionId})`);
+    } else if (reservedTxId) {
+      // The reservation may have committed and the node may have accepted the payment.
+      logger.error(`Payout requires reconciliation (txId: ${reservedTxId}): ${result.error ?? 'Unknown error'}`);
     } else {
-      // A submission error can mean the node accepted the transaction but the
-      // acknowledgement was lost. Any committed reservation stays in place.
-      logger.error(`Payout batch broadcast unsuccessful or unacknowledged: ${result.error ?? 'Unknown error'}`);
+      logger.error(`Payout batch broadcast failed: ${result.error ?? 'Unknown error'}`);
+
+      // Mark payouts as failed
+      for (const record of payoutRecords) {
+        await failStealthPayout(record.payoutId, result.error ?? 'Broadcast failed');
+      }
     }
   }
 
@@ -244,46 +278,31 @@ export class PayoutProcessor {
     }
 
     try {
-      const broadcasting = await getBroadcastingPayouts(50, this.confirmationCursor);
-      this.confirmationCursor = broadcasting.length === 50 ? broadcasting[49].id : 0;
+      let afterId = 0;
+      for (;;) {
+        const broadcasting = await getBroadcastingPayouts(50, afterId);
+        if (broadcasting.length === 0) break;
 
-      if (broadcasting.length === 0) {
-        return;
-      }
+        for (const payout of broadcasting) {
+          afterId = payout.id;
+          if (!payout.transactionId) continue;
 
-      logger.debug(`Checking payout confirmations (count: ${String(broadcasting.length)})`);
-
-      for (const payout of broadcasting) {
-        if (!payout.transactionId) {
-          continue;
-        }
-
-        try {
-          // Check transaction status via wallet service
-          const txInfo = await this.walletService.getTransactionInfo(payout.transactionId);
-          const status = txInfo?.status ?? TransactionStatus.NOT_FOUND;
-
-          if (status === TransactionStatus.CONFIRMED) {
-            await confirmStealthPayout(
-              payout.id,
-              payout.transactionId,
-              payout.outputIndex ?? 0,
-              txInfo?.blockHash ?? '',
-              txInfo?.blockDaaScore ?? 0n
-            );
-          } else if (status === TransactionStatus.FAILED) {
-            await failStealthPayout(payout.id, 'Transaction failed');
-          } else if (status === TransactionStatus.NOT_FOUND) {
-            // Absence is inconclusive (for example, after a wallet restart).
-            const ageMs = Date.now() - payout.createdAt.getTime();
-            if (ageMs > this.payoutConfig.payoutTimeoutMs) {
-              logger.warn(`Payout needs reconciliation; reservation retained (id: ${String(payout.id)}, txId: ${payout.transactionId}, age: ${String(Math.round(ageMs / 1000))}s)`);
+          try {
+            const info = await this.walletService.getTransactionInfo(payout.transactionId);
+            if (info?.status === TransactionStatus.CONFIRMED) {
+              await confirmStealthPayout(
+                payout.id,
+                payout.transactionId,
+                payout.outputIndex ?? 0,
+                info.blockHash ?? '',
+                info.blockDaaScore ?? 0n
+              );
             }
+            // Absence from the mempool is not proof that this payment failed.
+          } catch (error) {
+            const errMsg = getErrorMessage(error);
+            logger.error(`Failed to check payout confirmation (id: ${String(payout.id)}): ${errMsg}`);
           }
-          // TransactionStatus.PENDING - still waiting, do nothing
-        } catch (error) {
-          const errMsg = getErrorMessage(error);
-          logger.error(`Failed to check payout confirmation (id: ${String(payout.id)}): ${errMsg}`);
         }
       }
     } catch (error) {
@@ -297,7 +316,7 @@ export class PayoutProcessor {
    */
   private async createAndBroadcastTransaction(
     outputs: TransactionOutput[],
-    beforeSubmit: (transactionId: string) => Promise<void>
+    beforePaymentSubmission: BeforePaymentSubmission
   ): Promise<PayoutResult> {
     // Check if wallet service is available
     if (!this.walletService) {
@@ -345,7 +364,7 @@ export class PayoutProcessor {
       const result = await this.walletService.sendPayoutWithRetry(
         walletOutputs,
         this.payoutConfig.maxRetries,
-        beforeSubmit
+        beforePaymentSubmission
       );
 
       if (result.success && result.txId) {
