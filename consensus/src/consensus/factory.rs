@@ -651,12 +651,12 @@ mod tests {
         }
     }
 
-    fn factory(root: &Path, config: &Config) -> LiveFactory {
+    fn try_factory(root: &Path, config: &Config) -> Result<LiveFactory, String> {
         let management = ConnBuilder::default().with_db_path(root.join("meta")).with_files_limit(10).build().unwrap();
         let (tx, _rx) = async_channel::unbounded();
         let consensus = root.join("consensus");
         std::fs::create_dir_all(&consensus).unwrap();
-        let inner = Factory::new(
+        let inner = Factory::try_new(
             management,
             config,
             consensus,
@@ -669,8 +669,12 @@ mod tests {
             RocksDbPreset::Default,
             None,
             None,
-        );
-        LiveFactory { inner, _rx }
+        )?;
+        Ok(LiveFactory { inner, _rx })
+    }
+
+    fn factory(root: &Path, config: &Config) -> LiveFactory {
+        try_factory(root, config).unwrap()
     }
 
     #[test]
@@ -696,6 +700,66 @@ mod tests {
             assert!(matches!(open(&name, false), Err(DbOpenError::Open(_))));
             assert_eq!(builder(&name).build().unwrap().get(b"k").unwrap().unwrap(), b"v");
         }
+    }
+
+    #[test]
+    fn mismatched_candidate_factory_refuses_before_allocating_or_cleaning_up() {
+        let dir = get_kaspa_tempdir();
+        let root = dir.path();
+        let mut config = Config::new(PqProfile::Testnet3.params());
+        config.params.pq_chain_id = Some(PqProfile::Testnet2.chain_id());
+        let sentinel = root.join("consensus/consensus-002");
+        std::fs::create_dir_all(&sentinel).unwrap();
+        std::fs::write(sentinel.join("private"), b"keep").unwrap();
+        let err = try_factory(root, &config).err().unwrap();
+        assert_eq!(err, config.params.validate_pq_profile().unwrap_err());
+        let db = ConnBuilder::default().with_db_path(root.join("meta")).with_files_limit(10).build_readonly().unwrap();
+        assert!(db.get(Key::MultiConsensusMetadata.as_ref()).unwrap().is_none());
+        assert!(!root.join("consensus/consensus-001").exists());
+        assert_eq!(std::fs::read(sentinel.join("private")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn candidate_binding_refuses_foreign_slots_and_mixed_virtual_formats() {
+        let dir = get_kaspa_tempdir();
+        let params = PqProfile::Testnet3.params();
+        let builder = |fresh| {
+            configure_consensus_db(
+                ConnBuilder::default().with_db_path(dir.path().join("consensus-001")).with_files_limit(10),
+                &params,
+                fresh,
+            )
+        };
+        let entry = super::ConsensusEntry::new(1, "consensus-001".into(), 11);
+        let db = builder(true).try_build().unwrap();
+        let bind = super::quhash::bind_instance;
+        bind(&db, &entry, &params, true).unwrap();
+        let marker = db.get(Key::QuHashInstanceMarker.as_ref()).unwrap().unwrap();
+        assert_eq!(
+            marker,
+            [
+                &b"QDB\x01"[..],
+                &1u64.to_le_bytes(),
+                &11u64.to_le_bytes(),
+                &params.pq_chain_id.unwrap(),
+                &params.genesis.hash.as_bytes(),
+            ]
+            .concat()
+        );
+        drop(db);
+        let db = builder(false).build_readonly().unwrap();
+        bind(&db, &entry, &params, false).unwrap();
+        for (key, created) in [(2, 11), (1, 12)] {
+            let foreign = super::ConsensusEntry::new(key, "consensus-001".into(), created);
+            assert!(bind(&db, &foreign, &params, false).is_err());
+        }
+        drop(db);
+        let db = builder(false).try_build().unwrap();
+        assert!(bind(&db, &entry, &params, true).is_err());
+        db.put(Key::VirtualState.as_ref(), b"legacy").unwrap();
+        assert!(bind(&db, &entry, &params, false).is_err());
+        assert_eq!(db.get(Key::QuHashInstanceMarker.as_ref()).unwrap().unwrap(), marker);
+        assert_eq!(db.get(Key::VirtualState.as_ref()).unwrap().unwrap(), b"legacy");
     }
 
     #[test]

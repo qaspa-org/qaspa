@@ -81,7 +81,10 @@ pub struct ConsensusStorage {
 
 impl ConsensusStorage {
     pub fn new(db: Arc<DB>, config: Arc<Config>) -> Arc<Self> {
-        let quhash = config.params.uses_quhash();
+        // Direct callers can bypass Factory. Check the tuple before opening
+        // either virtual format or initializing reachability and relations.
+        let quhash =
+            config.params.validate_pq_profile().expect("incompatible consensus state profile").is_some_and(|p| p.uses_quhash());
         let scale_factor = config.ram_scale;
         let scaled = |s| (s as f64 * scale_factor) as usize;
 
@@ -270,5 +273,24 @@ impl ConsensusStorage {
             block_window_cache_for_past_median_time,
             lkg_virtual_state,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::config::params::PqProfile;
+    use kaspa_database::{create_temp_db, prelude::ConnBuilder};
+
+    #[test]
+    fn missing_candidate_chain_id_refuses_before_initializing_stores() {
+        let (_dir, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let mut config = Config::new(PqProfile::Testnet3.params());
+        config.params.pq_chain_id = None;
+        let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ConsensusStorage::new(db.clone(), Arc::new(config))))
+            .err()
+            .expect("missing candidate identity was accepted");
+        assert!(error.downcast_ref::<String>().is_some_and(|message| message.contains("missing PQ Chain ID")));
+        assert!(db.iterator(rocksdb::IteratorMode::Start).next().is_none());
     }
 }

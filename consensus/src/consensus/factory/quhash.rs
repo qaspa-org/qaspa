@@ -49,6 +49,9 @@ fn error(e: impl std::fmt::Display) -> String {
 }
 
 pub(super) fn bind_instance(db: &DB, entry: &ConsensusEntry, params: &Params, fresh: bool) -> Result<(), String> {
+    if !params.validate_pq_profile()?.is_some_and(|p| p.uses_quhash()) {
+        return Err("QuHash instance requires a validated QuHash profile".into());
+    }
     if db.cf_handle(SpendSetStore::CF_NAME).is_none() {
         return Err("missing QuHash spend family".into());
     }
@@ -219,4 +222,33 @@ pub(super) fn check_state(db: &Arc<DB>, config: &Config, staging: bool) -> Resul
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ConsensusEntry, Key, bind_instance, configure_consensus_db};
+    use kaspa_consensus_core::config::params::PqProfile;
+    use kaspa_database::prelude::ConnBuilder;
+
+    #[test]
+    fn rejects_mismatched_profile_before_writing_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let params = PqProfile::Testnet3.params();
+        let builder = ConnBuilder::default().with_db_path(dir.path().join("consensus-001")).with_files_limit(10);
+        let db = configure_consensus_db(builder, &params, true).try_build().unwrap();
+        let entry = ConsensusEntry::new(1, "consensus-001".into(), 11);
+        let pilot = PqProfile::Testnet2.params();
+        let mut wrong_network = params.clone();
+        wrong_network.net = pilot.net;
+        let mut wrong_genesis = params.clone();
+        wrong_genesis.genesis = pilot.genesis.clone();
+        let mut missing_chain = params.clone();
+        missing_chain.pq_chain_id = None;
+        for invalid in [pilot, wrong_network, wrong_genesis, missing_chain] {
+            assert!(bind_instance(&db, &entry, &invalid, true).is_err());
+            assert!(db.get(Key::QuHashInstanceMarker.as_ref()).unwrap().is_none());
+        }
+        bind_instance(&db, &entry, &params, true).unwrap();
+        bind_instance(&db, &entry, &params, false).unwrap();
+    }
 }
