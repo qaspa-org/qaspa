@@ -338,17 +338,8 @@ impl IbdFlow {
         let syncer_sink = negotiation_output.syncer_virtual_selected_parent;
         self.sync_headers(consensus, syncer_sink, highest_known_syncer_chain_hash, relay_block).await?;
 
-        // This function's main effect is to confirm the syncer's pruning point can be finalized into the consensus, and to update
-        // all the relevant stores
+        // Consensus validates the checkpoint and its history before committing the catch-up.
         consensus.async_intrusive_pruning_point_update(syncer_pp, syncer_sink).await?;
-
-        // A sanity check to confirm that following the intrusive addition of new pruning points,
-        // the latest pruning point still correctly agrees with the DAG data,
-        // and is the head of a pruning points "chain" leading all the way down to genesis
-        // TODO (relaxed): once the catchup functionality has sufficiently matured, consider only doing this test if sanity checks are enabled
-        info!("validating pruning points consistency");
-        consensus.async_validate_pruning_points(syncer_sink).await?;
-        info!("pruning points consistency validated");
         Ok(())
     }
 

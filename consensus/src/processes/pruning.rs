@@ -263,6 +263,17 @@ impl<
         synced_pp_index: u64,
         syncer_sink: Hash,
     ) -> PruningImportResult<()> {
+        self.validate_pruning_point_history(synced_pruning_point, synced_pp_index, syncer_sink, |_| None)
+    }
+
+    /// Check the proposed history, using stored values for indexes without a proposed point.
+    pub(crate) fn validate_pruning_point_history(
+        &self,
+        synced_pruning_point: Hash,
+        synced_pp_index: u64,
+        syncer_sink: Hash,
+        proposed_point_at: impl Fn(u64) -> Option<Hash>,
+    ) -> PruningImportResult<()> {
         // We want to validate that the past pruning points form a chain to genesis. Since
         // each pruning point's header doesn't point to the previous pruning point, but to
         // the pruning point from its POV, we can't just traverse from one pruning point to
@@ -291,7 +302,7 @@ impl<
         }
 
         for idx in (0..=synced_pp_index).rev() {
-            let pp = self.past_pruning_points_store.get(idx).unwrap();
+            let pp = proposed_point_at(idx).unwrap_or_else(|| self.past_pruning_points_store.get(idx).unwrap());
             let pp_header = self.headers_store.get_header(pp).unwrap();
             let Some(expected_pp) = expected_pps_queue.pop_front() else {
                 // If we have less than expected pruning points.
