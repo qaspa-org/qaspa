@@ -102,8 +102,6 @@ export {
 
   // Payout operations
   createStealthPayout,
-  markPayoutBroadcasting,
-  confirmStealthPayout,
   failStealthPayout,
   getPendingStealthPayouts,
   getBroadcastingPayouts,

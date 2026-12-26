@@ -67,7 +67,7 @@ export class PayoutsApiService {
     const [stealthPayouts, regularPayouts, stats] = await Promise.all([
       includeStealth
         ? this.prisma.stealthPayout.findMany({
-            where,
+            where: status === 'FAILED' ? { ...where, status: { in: ['FAILED', 'CANCELLED'] } } : where,
             orderBy: { createdAt: 'desc' },
           })
         : Promise.resolve([]),
@@ -139,6 +139,7 @@ export class PayoutsApiService {
             confirmedAmount += amount;
             break;
           case 'FAILED':
+          case 'CANCELLED':
             failed += count;
             break;
         }
@@ -167,7 +168,7 @@ export class PayoutsApiService {
       address: null,
       transactionId: payout.transactionId,
       blockHash: payout.blockHash,
-      status: payout.status as PayoutStatus,
+      status: payout.status === 'CANCELLED' ? 'FAILED' : payout.status as PayoutStatus,
       createdAt: payout.createdAt.toISOString(),
       confirmedAt: payout.confirmedAt?.toISOString() ?? null,
     };

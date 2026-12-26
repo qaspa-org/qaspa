@@ -53,7 +53,21 @@ make logs
 make stop
 ```
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:015e2ef97fc6c68b39651b9d603361c98a3ea98769c610120ee744a54431be94 -->
+
+## Payout reconciliation
+
+Before upgrading a payment worker, stop all workers that use the pool database and apply the payout confirmation migration through the deployment's existing Prisma or SQL migration path. Restart workers only after the schema has the `confirmation_anchor` column. Do not run old payment workers against this database after the upgrade.
+
+The worker records each output and its transaction before broadcasting the payout. It debits all associated balances together when the node reports that the transaction was accepted. An RPC error, a missing transaction, or the payout timeout leaves the affected miners reserved; the timeout only triggers a log message.
+
+Review outstanding rows from before the upgrade and transactions the node can no longer verify, for example if it has pruned the anchor. For older rows, verify each intended output on chain: the old worker could lose the transaction ID or store a batch ID without proving the output was paid. For a verified payment, record confirmation and debit the balance once in the same database transaction. Use `CANCELLED` only after establishing that the payout did not and cannot settle. Leave uncertain rows reserved. Use a trusted historical node or equivalent chain data when the configured node no longer has the evidence.
+
 ## Configuration
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 See `.env.example` for all configuration options.
 

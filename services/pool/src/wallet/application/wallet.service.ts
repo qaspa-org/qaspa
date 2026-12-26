@@ -10,6 +10,7 @@ import type {
   TransactionResult,
   WalletConfig,
   TransactionInfo,
+  ReservePayout,
 } from '../domain/wallet.interface';
 import { TransactionStatus } from '../domain/wallet.interface';
 import { poolMetrics } from '../../monitoring/metrics';
@@ -74,10 +75,17 @@ export class WalletService {
    */
   async sendPayoutWithRetry(
     outputs: TransactionOutput[],
-    maxRetries?: number
+    maxRetries?: number,
+    reservePayout?: ReservePayout
   ): Promise<TransactionResult> {
     const retries = maxRetries ?? this.config.maxRetries;
     let lastError: string | undefined;
+    let reservationAttempted = false;
+    const reserve: ReservePayout | undefined = reservePayout && (async (txId, anchor) => {
+      // Even a database or RPC error can occur after the operation committed.
+      reservationAttempted = true;
+      await reservePayout(txId, anchor);
+    });
 
     for (let attempt = 0; attempt <= retries; attempt++) {
       if (attempt > 0) {
@@ -85,9 +93,9 @@ export class WalletService {
         await this.delay(this.config.retryDelayMs * Math.pow(2, attempt - 1));
       }
 
-      const result = await this.wallet.sendTransaction(outputs);
+      const result = await this.wallet.sendTransaction(outputs, 0n, reserve);
 
-      if (result.success) {
+      if (result.success || reservationAttempted) {
         return result;
       }
 
@@ -204,8 +212,8 @@ export class WalletService {
   /**
    * Get detailed transaction info
    */
-  async getTransactionInfo(txId: string): Promise<TransactionInfo | null> {
-    return this.wallet.getTransactionInfo(txId);
+  async getTransactionInfo(txId: string, confirmationAnchor?: string): Promise<TransactionInfo | null> {
+    return this.wallet.getTransactionInfo(txId, confirmationAnchor);
   }
 
   // ===========================================================================
