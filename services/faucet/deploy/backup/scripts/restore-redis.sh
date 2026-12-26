@@ -112,16 +112,34 @@ if [[ "${DRY_RUN}" == "true" ]]; then
     exit 0
 fi
 
-# Parse JSON and restore keys
+# Validate all TTLs before writing anything. Stage the checked records so the
+# restore reads exactly what was validated, and pipefail catches gzip errors.
+RECORDS_FILE=$(mktemp)
+trap 'rm -f "${RECORDS_FILE}"' EXIT
+if ! gunzip -c -- "${BACKUP_FILE}" | jq -cs '
+    # Accept Redis TTL sentinels and decimal integers within the exact integer range of jq.
+    # The upper bound also leaves room for Redis to convert to milliseconds
+    # and add the current timestamp without overflowing a signed 64-bit value.
+    def valid_ttl:
+        type == "number"
+        and (tostring | test("^(0|-[12]|[1-9][0-9]*)\\z"))
+        and . <= 9007199254740991;
+
+    if length != 1 or (.[0] | type) != "array" then
+        error("expected one JSON array")
+    elif any(.[0][]; type != "object" or (.ttl | valid_ttl | not)) then
+        error("invalid Redis TTL")
+    else
+        .[0][]
+    end
+' > "${RECORDS_FILE}"; then
+    error "Invalid Redis backup: ${BACKUP_FILE}"
+    exit 1
+fi
+
 log "Restoring Redis keys..."
-
-# Create temp file to store count (avoids subshell variable issue)
-COUNT_FILE=$(mktemp)
-echo "0" > "${COUNT_FILE}"
-
-# Use jq to parse JSON and restore each key
-# NOTE: Using process substitution to avoid subshell which would lose the counter
-while read -r item; do
+RESTORED=0
+while IFS= read -r item; do
     KEY=$(echo "${item}" | jq -r '.key')
     TYPE=$(echo "${item}" | jq -r '.type')
     TTL=$(echo "${item}" | jq -r '.ttl')
@@ -202,18 +220,13 @@ while read -r item; do
     esac
 
     # Restore TTL if set
-    if [[ "${TTL}" -gt 0 ]]; then
+    if [[ "${TTL}" != -* && "${TTL}" != 0 ]]; then
         ${REDIS_CLI} -n ${REDIS_DB} EXPIRE "${KEY}" "${TTL}" 2>/dev/null
     fi
 
     # Increment counter
-    COUNT=$(cat "${COUNT_FILE}")
-    echo "$((COUNT + 1))" > "${COUNT_FILE}"
-
-done < <(gunzip -c "${BACKUP_FILE}" | jq -c '.[]')
-
-RESTORED=$(cat "${COUNT_FILE}")
-rm -f "${COUNT_FILE}"
+    RESTORED=$((RESTORED + 1))
+done < "${RECORDS_FILE}"
 
 log "Restored ${RESTORED} keys"
 log "Redis restore complete"
