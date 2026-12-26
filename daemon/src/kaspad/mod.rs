@@ -120,10 +120,10 @@ impl TryFrom<KaspadConfig> for Vec<String> {
         // ---
 
         if args.enable_json_rpc {
-            if args.is_borsh_rpc_public {
-                argv.push("--rpclisten-borsh=public");
+            if args.is_json_rpc_public {
+                argv.push("--rpclisten-json=public");
             } else {
-                argv.push("--rpclisten-borsh=default");
+                argv.push("--rpclisten-json=default");
             }
         }
 
@@ -180,6 +180,37 @@ mod tests {
 
             assert!(argv.contains(&format!("--rpclisten={host}:{}", network.default_rpc_port())));
             assert!(!argv.iter().any(|arg| arg == "--nogrpc"));
+        }
+    }
+
+    #[test]
+    fn wrpc_listener_arguments_preserve_independent_settings() {
+        let borsh_cases = [
+            (false, false, None),
+            (false, true, None),
+            (true, false, Some("--rpclisten-borsh=default")),
+            (true, true, Some("--rpclisten-borsh=public")),
+        ];
+        let json_cases = [
+            (false, false, None),
+            (false, true, None),
+            (true, false, Some("--rpclisten-json=default")),
+            (true, true, Some("--rpclisten-json=public")),
+        ];
+
+        for (enable_borsh_rpc, is_borsh_rpc_public, borsh_flag) in borsh_cases {
+            for (enable_json_rpc, is_json_rpc_public, json_flag) in json_cases {
+                let config = KaspadConfig {
+                    enable_borsh_rpc,
+                    is_borsh_rpc_public,
+                    enable_json_rpc,
+                    is_json_rpc_public,
+                    ..KaspadConfig::new("kaspad", NetworkId::new(NetworkType::Mainnet), false)
+                };
+                let argv = Vec::<String>::try_from(config).unwrap();
+                let wrpc_flags: Vec<_> = argv.iter().map(String::as_str).filter(|arg| arg.starts_with("--rpclisten-")).collect();
+                assert_eq!(wrpc_flags, [borsh_flag, json_flag].into_iter().flatten().collect::<Vec<_>>());
+            }
         }
     }
 }
