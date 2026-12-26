@@ -22,14 +22,16 @@ export async function handleValidatedShare(result: ShareResult, handling: ShareH
   const admissionError = await handling.record(true, 'rate');
   if (admissionError) return { error: admissionError, disconnect: true };
 
-  let error: string | undefined;
-  if (!result.valid) {
-    error = result.error;
-  } else if (!(await handling.claim(result.hash))) {
-    error = 'Duplicate share';
+  let error = result.valid ? undefined : result.error;
+  // A block solution below the share difficulty earns no share credit, but it is honest work:
+  // counting it as invalid would ban miners that find blocks while the network difficulty is low.
+  let honest = false;
+  if (result.valid || result.isBlock) {
+    honest = await handling.claim(result.hash);
+    if (!honest) error = 'Duplicate share';
   }
 
-  const protectionError = await handling.record(error === undefined, 'verdict');
+  const protectionError = await handling.record(honest, 'verdict');
   if (protectionError) return { error: protectionError, disconnect: true };
   return { error, disconnect: false };
 }

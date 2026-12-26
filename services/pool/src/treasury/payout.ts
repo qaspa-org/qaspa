@@ -12,6 +12,7 @@ import type { Config } from '../config/schema';
 import type { WalletService } from '../wallet';
 import { TransactionStatus } from '../wallet';
 import type { TransactionOutput as WalletTxOutput } from '../wallet/domain/wallet.interface';
+import { DUST_THRESHOLD } from '../wallet/application/utxo-selector';
 import { createStealthOutput } from '../stealth/output';
 import {
   getStealthMinersWithBalance,
@@ -130,7 +131,11 @@ export class PayoutProcessor {
     // Mutex guarantees only one execution at a time
     await this.payoutMutex.runExclusive(async () => {
       try {
-        const miners = await getStealthMinersWithBalance(this.payoutConfig.minPayoutAmount);
+        // The wallet refuses a batch with a dust output, so one tiny balance would hold up the others.
+        const { minPayoutAmount } = this.payoutConfig;
+        const miners = await getStealthMinersWithBalance(
+          minPayoutAmount > DUST_THRESHOLD ? minPayoutAmount : DUST_THRESHOLD
+        );
         const batches = groupPayouts(
           miners.map(m => ({ minerId: m.minerId, amount: m.balance })),
           {

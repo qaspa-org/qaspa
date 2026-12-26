@@ -36,7 +36,9 @@ export interface JobInfo {
 
 const JOB_PREFIX = 'job:';
 const JOB_TTL_SECONDS = 300; // 5 minutes
-const GENERATION_KEY = 'pool:jobs:generation';
+// Each instance invalidates only its own jobs. One shared generation would let every
+// new template on one instance reject the current jobs of all others.
+const GENERATION_PREFIX = 'pool:jobs:generation:';
 const STALE_CHANNEL = 'pool:jobs:stale';
 const MAX_LOCAL_CACHE = 100;
 
@@ -46,12 +48,13 @@ const STORE_JOB = `
   local generation = redis.call('GET', KEYS[2])
   if not generation then
     generation = ARGV[1]
-    redis.call('SET', KEYS[2], generation)
+    redis.call('SET', KEYS[2], generation, 'EX', ARGV[7])
   end
   redis.call('HSET', KEYS[1], 'generation', generation,
     'prePoWHash', ARGV[2], 'bits', ARGV[3], 'timestamp', ARGV[4],
-    'isStale', ARGV[5], 'instanceId', ARGV[6], 'ownerKey', KEYS[1])
+    'isStale', ARGV[5], 'instanceId', ARGV[6])
   redis.call('EXPIRE', KEYS[1], ARGV[7])
+  redis.call('EXPIRE', KEYS[2], ARGV[7])
   redis.call('COPY', KEYS[1], KEYS[3], 'REPLACE')
 `;
 
@@ -61,6 +64,23 @@ function jobKey(jobId: string, instanceId?: string): string {
   return instanceId === undefined
     ? JOB_PREFIX + jobId
     : 'pool:jobs:owned:' + JSON.stringify([instanceId, jobId]);
+}
+
+/** Published when an instance invalidates one of its jobs, or all of them (jobId null). */
+interface StaleNotice {
+  instanceId: string;
+  jobId: string | null;
+}
+
+function parseStaleNotice(message: string): StaleNotice | null {
+  try {
+    const notice = JSON.parse(message) as Partial<StaleNotice> | null;
+    if (typeof notice?.instanceId !== 'string') return null;
+    if (notice.jobId !== null && typeof notice.jobId !== 'string') return null;
+    return { instanceId: notice.instanceId, jobId: notice.jobId };
+  } catch {
+    return null;
+  }
 }
 
 // =============================================================================
@@ -84,13 +104,12 @@ function cleanupLocalCache(): void {
 
 export class RedisJobCache {
   private subscriber: RedisClientType | null = null;
-  private onStaleCallback: ((jobId: string | null) => void) | null = null;
   private isSubscribed = false;
 
   /**
-   * Initialize Pub/Sub subscriber for stale notifications
+   * Initialize Pub/Sub subscriber for stale notifications from other instances
    */
-  async initSubscriber(onStale: (jobId: string | null) => void): Promise<void> {
+  async initSubscriber(): Promise<void> {
     if (!isRedisInitialized()) {
       logger.warn('Redis not initialized, Pub/Sub disabled');
       return;
@@ -101,20 +120,21 @@ export class RedisJobCache {
       return;
     }
 
-    this.onStaleCallback = onStale;
-
     try {
       // Create separate connection for subscriber (Redis requirement)
       const redis = getRedis();
       this.subscriber = redis.duplicate() as RedisClientType;
+      // duplicate() copies no listeners, and an unhandled client error stops the process.
+      this.subscriber.on('error', (error: Error) => {
+        logger.error(`Redis Pub/Sub error: ${error.message}`);
+      });
       await this.subscriber.connect();
 
       await this.subscriber.subscribe(STALE_CHANNEL, (message: string) => {
-        if (this.onStaleCallback) {
-          // message = 'all' for all jobs, or specific jobId
-          const jobId = message === 'all' ? null : message;
-          this.handleStaleNotification(jobId);
-          this.onStaleCallback(jobId);
+        const notice = parseStaleNotice(message);
+        // Redis also returns our own notices, after the replacement job is registered.
+        if (notice && notice.instanceId !== getInstanceId()) {
+          this.handleStaleNotification(notice);
         }
       });
 
@@ -138,7 +158,11 @@ export class RedisJobCache {
     }
 
     await getRedis().eval(STORE_JOB, {
-      keys: [jobKey(jobId, info.instanceId), GENERATION_KEY, jobKey(jobId)],
+      keys: [
+        jobKey(jobId, info.instanceId),
+        GENERATION_PREFIX + info.instanceId,
+        jobKey(jobId),
+      ],
       arguments: [
         randomUUID(),
         info.prePoWHash,
@@ -160,13 +184,11 @@ export class RedisJobCache {
     if (isRedisInitialized()) {
       try {
         const redis = getRedis();
-        const [data, generation] = (await redis
-          .multi()
-          .hGetAll(key)
-          .get(GENERATION_KEY)
-          .exec()) as [Record<string, string>, string | null];
+        const data = await redis.hGetAll(key);
 
         if (data.prePoWHash) {
+          // Read second: an invalidation between the two reads makes the job stale.
+          const generation = await redis.get(GENERATION_PREFIX + data.instanceId);
           const job: JobInfo = {
             prePoWHash: data.prePoWHash,
             bits: parseInt(data.bits, 10),
@@ -204,48 +226,41 @@ export class RedisJobCache {
   /**
    * Mark single job as stale
    */
-  async markStale(jobId: string, instanceId?: string): Promise<void> {
-    this.handleStaleNotification(jobId);
+  async markStale(jobId: string, instanceId = getInstanceId()): Promise<void> {
+    this.handleStaleNotification({ instanceId, jobId });
     if (!isRedisInitialized()) return;
 
     try {
       const redis = getRedis();
-      const keys =
-        instanceId === undefined ? [jobKey(jobId)] : [jobKey(jobId), jobKey(jobId, instanceId)];
+      // Another instance may have reused the shared ID, so check who wrote each copy.
       await redis.eval(
         `
-        local owner = redis.call('HGET', KEYS[1], 'ownerKey')
-        if owner and redis.call('EXISTS', owner) == 1 then
-          redis.call('HSET', owner, 'isStale', '1')
-        end
         for _, key in ipairs(KEYS) do
-          if redis.call('EXISTS', key) == 1 then
+          if redis.call('HGET', key, 'instanceId') == ARGV[1] then
             redis.call('HSET', key, 'isStale', '1')
           end
         end
       `,
-        { keys }
+        { keys: [jobKey(jobId), jobKey(jobId, instanceId)], arguments: [instanceId] }
       );
-      await redis.publish(STALE_CHANNEL, jobId);
+      await redis.publish(STALE_CHANNEL, JSON.stringify({ instanceId, jobId }));
     } catch (error) {
       logger.warn(`Redis markStale failed: ${String(error)}`);
     }
   }
 
   /**
-   * Mark ALL jobs as stale (new block found)
-   * Rotate the shared generation before notifying local caches.
+   * Mark ALL jobs of this instance as stale (new block found)
+   * Rotate its generation before notifying the other instances.
    */
   async markAllStale(): Promise<void> {
-    // Mark all local jobs stale immediately
-    for (const job of localCache.values()) {
-      job.isStale = true;
-    }
+    const instanceId = getInstanceId();
+    this.handleStaleNotification({ instanceId, jobId: null });
 
     // Queue the write immediately, before a replacement job can be registered.
     // The Redis client queues commands during reconnects.
     const redis = getRedis();
-    await redis.set(GENERATION_KEY, randomUUID());
+    await redis.set(GENERATION_PREFIX + instanceId, randomUUID(), { EX: JOB_TTL_SECONDS });
 
     // Retry only the notification; rotating again could stale replacement jobs.
     const maxRetries = 3;
@@ -253,7 +268,7 @@ export class RedisJobCache {
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {
-        await redis.publish(STALE_CHANNEL, 'all');
+        await redis.publish(STALE_CHANNEL, JSON.stringify({ instanceId, jobId: null }));
         poolMetrics.redisPubSubMessages.inc({ channel: 'stale' });
         logger.debug('Published stale notification to all instances');
         return;
@@ -275,20 +290,13 @@ export class RedisJobCache {
   }
 
   /**
-   * Handle stale notification from Pub/Sub
+   * Mark the local copies of one instance's jobs as stale
    */
-  handleStaleNotification(jobId: string | null): void {
-    if (jobId === null) {
-      // Mark all local jobs stale
-      for (const job of localCache.values()) {
+  private handleStaleNotification({ instanceId, jobId }: StaleNotice): void {
+    for (const [key, job] of localCache) {
+      if (job.instanceId !== instanceId) continue;
+      if (jobId === null || key === jobKey(jobId) || key === jobKey(jobId, instanceId)) {
         job.isStale = true;
-      }
-      logger.debug('Marked all local jobs as stale (Pub/Sub notification)');
-    } else {
-      for (const [key, job] of localCache) {
-        if (key === jobKey(jobId) || key === jobKey(jobId, job.instanceId)) {
-          job.isStale = true;
-        }
       }
     }
   }
