@@ -30,7 +30,8 @@ use crate::error::Error::{self, Custom};
 use crate::factory::try_load_account;
 use crate::imports::*;
 use crate::message::{
-    DelegationRecordHeaderV1, MasterDelegationRequestBodyV1, MasterDelegationResponseBodyV1, calc_request_id, hash_delegation_header,
+    DELEGATION_AUTHORIZED_RESPONSE_VERSION, DelegationRecordHeaderV1, MasterDelegationRequestBodyV1, MasterDelegationResponseBodyV1,
+    calc_request_id, delegation_authorization_hash, hash_delegation_header,
 };
 use crate::settings::{SettingsStore, WalletSettings};
 use crate::storage::interface::{OpenArgs, StorageDescriptor};
@@ -42,7 +43,7 @@ use crate::wallet::keydata::PrvKeyDataVariantKind;
 use crate::wallet::maps::ActiveAccountMap;
 use futures::TryStreamExt;
 use kaspa_bip32::{ExtendedKey, Language, Mnemonic, Prefix as KeyPrefix, WordCount};
-use kaspa_mldsa::{MasterSeed, MlDsaLevel};
+use kaspa_mldsa::{MasterSeed, MlDsaLevel, PublicKey as MlDsaPublicKey, Signature as MlDsaSignature};
 use kaspa_notify::{
     listener::ListenerId,
     scope::{Scope, VirtualDaaScoreChangedScope},
@@ -469,18 +470,22 @@ impl Wallet {
                 record.signature = sig.as_bytes().to_vec();
                 signed.push(record);
             }
-            signed
+            let authorization =
+                MldsaMasterAccount::sign_delegation_hash_with_keypair(&keypair, &delegation_authorization_hash(&checksum))?;
+            (signed, authorization.as_bytes().to_vec())
         };
 
         // Preserve the lock on success if the master was already unlocked.
         master.lock().await;
+        let (delegations, authorization_signature) = signed;
 
         let response_body = MasterDelegationResponseBodyV1 {
-            version: 1,
+            version: DELEGATION_AUTHORIZED_RESPONSE_VERSION,
             master_anchor: request.master_anchor,
             master_level: request.master_level,
             request_id: request.request_id,
-            delegations: signed,
+            delegations,
+            authorization_signature,
         };
 
         let response_json =
@@ -603,6 +608,14 @@ impl Wallet {
         let master_payload = MldsaMasterAccountPayloadV1::try_from_slice(master_storage.serialized())?;
         let master_pubkey = master_payload.master_pubkey;
 
+        let authorization_key = MlDsaPublicKey::from_bytes(&master_pubkey, master.level())
+            .map_err(|e| Error::Custom(format!("invalid master pubkey: {e}")))?;
+        let authorization = MlDsaSignature::from_bytes(&response.authorization_signature, master.level())
+            .map_err(|e| Error::Custom(format!("invalid delegation authorization signature: {e}")))?;
+        if !kaspa_mldsa::verify(&delegation_authorization_hash(&checksum), &authorization, &authorization_key) {
+            return Err(Error::Custom("invalid delegation authorization signature".to_string()));
+        }
+
         let store = self.delegation_store().clone();
 
         let mut header_map = HashMap::new();
@@ -638,15 +651,7 @@ impl Wallet {
                 continue;
             };
 
-            let expected = DelegationRecordV1::from(*header);
-            if expected.anchor != record.anchor
-                || expected.account_id != record.account_id
-                || expected.valid_from_daa != record.valid_from_daa
-                || expected.valid_until_daa != record.valid_until_daa
-                || expected.spend_pubkey != record.spend_pubkey
-                || expected.scan_pubkey != record.scan_pubkey
-                || expected.status != record.status
-            {
+            if **header != DelegationRecordHeaderV1::from(record) {
                 return Err(Error::Custom(format!(
                     "delegation response record mismatch (account_id={}, nonce={})",
                     record.account_id, record.nonce
@@ -3315,8 +3320,15 @@ fn validate_delegation_request_headers(request: &MasterDelegationRequestBodyV1) 
 }
 
 fn ensure_response_versions(response: &MasterDelegationResponseBodyV1) -> Result<()> {
-    if response.version != 1 && response.version != 2 {
-        return Err(Error::MasterDelegationUnsupportedVersion { context: "response", expected: 1, found: response.version });
+    if matches!(response.version, 1 | 2) {
+        return Err(Error::Custom("legacy delegation response is missing request authorization; sign the request again".into()));
+    }
+    if response.version != DELEGATION_AUTHORIZED_RESPONSE_VERSION {
+        return Err(Error::MasterDelegationUnsupportedVersion {
+            context: "response",
+            expected: DELEGATION_AUTHORIZED_RESPONSE_VERSION,
+            found: response.version,
+        });
     }
     for record in &response.delegations {
         if record.version != 1 && record.version != 2 {
