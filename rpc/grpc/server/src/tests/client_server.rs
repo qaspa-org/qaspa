@@ -1,9 +1,10 @@
 use super::rpc_core_mock::RpcCoreMock;
 use crate::{adaptor::Adaptor, manager::Manager};
+use kaspa_consensus_core::config::{Config, params::MAINNET_PARAMS};
 use kaspa_core::info;
 use kaspa_grpc_client::GrpcClient;
-use kaspa_notify::scope::{NewBlockTemplateScope, Scope};
-use kaspa_rpc_core::api::rpc::RpcApi;
+use kaspa_notify::scope::{NewBlockTemplateScope, Scope, StealthUtxosChangedScope, UtxosChangedScope};
+use kaspa_rpc_core::{RpcError, api::rpc::RpcApi};
 use kaspa_utils::networking::{ContextualNetAddress, NetAddress};
 use std::sync::Arc;
 
@@ -188,11 +189,48 @@ async fn test_client_server_notifications() {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 }
 
+#[tokio::test]
+async fn test_utxo_subscription_policy() {
+    for unsafe_rpc in [false, true] {
+        let core_service = Arc::new(RpcCoreMock::new());
+        core_service.start();
+        let config = Config { unsafe_rpc, ..Config::new(MAINNET_PARAMS) };
+        let server = create_server_with_config(core_service.clone(), &config);
+        let client = create_client(server.serve_address()).await;
+        let all = Scope::from(UtxosChangedScope::default());
+
+        // An ordinary address remains subscribable in either mode.
+        let address = "kaspa:qp0l70zd5x85ttwd6jv7g3s3a8llzj96d8dncn4zmhv4tlzx5k2jyqh70xmfj".try_into().unwrap();
+        client.start_notify(0, UtxosChangedScope::new(vec![address]).into()).await.unwrap();
+
+        // The gRPC client's stealth fallback (also used by the wRPC proxy) is subject to the same policy.
+        let stealth_fallback = StealthUtxosChangedScope::new(vec![16]).into();
+        for scope in [all.clone(), stealth_fallback] {
+            let result = client.start_notify(0, scope).await;
+            if unsafe_rpc {
+                result.unwrap();
+            } else {
+                assert_eq!(result.unwrap_err().to_string(), RpcError::UnavailableInSafeMode.to_string());
+            }
+        }
+        // An empty address list is also the existing way to clear a targeted subscription.
+        client.stop_notify(0, all).await.unwrap();
+
+        core_service.join().await;
+        server.stop().await.unwrap();
+        client.disconnect().await.unwrap();
+    }
+}
+
 fn create_server(core_service: Arc<RpcCoreMock>) -> Arc<Adaptor> {
+    create_server_with_config(core_service, &Config::new(MAINNET_PARAMS))
+}
+
+fn create_server_with_config(core_service: Arc<RpcCoreMock>, config: &Config) -> Arc<Adaptor> {
     let manager = Manager::new(128);
     Adaptor::server(
         get_free_net_address(),
-        1,
+        config,
         manager,
         core_service.clone(),
         core_service.core_notifier(),

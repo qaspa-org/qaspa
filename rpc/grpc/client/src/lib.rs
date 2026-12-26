@@ -918,7 +918,11 @@ impl Inner {
     /// Start sending notifications of some type to the client.
     async fn start_notify_to_client(&self, scope: Scope) -> RpcResult<()> {
         let request = kaspad_request::Payload::try_from_notification_type(&scope, Command::Start)?;
-        self.call((&request).into(), request).await?;
+        let op = (&request).into();
+        let response = self.call(op, request).await?;
+        if op == KaspadPayloadOps::NotifyUtxosChanged {
+            NotifyUtxosChangedResponse::try_from(&response)?;
+        }
         Ok(())
     }
 
@@ -926,7 +930,11 @@ impl Inner {
     async fn stop_notify_to_client(&self, scope: Scope) -> RpcResult<()> {
         if self.handle_stop_notify() {
             let request = kaspad_request::Payload::try_from_notification_type(&scope, Command::Stop)?;
-            self.call((&request).into(), request).await?;
+            let op = (&request).into();
+            let response = self.call(op, request).await?;
+            if op == KaspadPayloadOps::NotifyUtxosChanged {
+                NotifyUtxosChangedResponse::try_from(&response)?;
+            }
         }
         Ok(())
     }

@@ -339,6 +339,10 @@ impl RpcCoreService {
         self.notifier.subscription_context().clone()
     }
 
+    pub fn validate_subscription_start(&self, scope: &Scope) -> RpcResult<()> {
+        validate_subscription_start(scope, self.config.unsafe_rpc)
+    }
+
     pub fn core_shutdown_request_listener(&self) -> triggered::Listener {
         self.core_shutdown_request.listener.clone()
     }
@@ -1705,41 +1709,69 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
 
     /// Start sending notifications of some type to a listener.
     async fn start_notify(&self, id: ListenerId, scope: Scope) -> RpcResult<()> {
-        match scope {
-            Scope::UtxosChanged(ref utxos_changed_scope)
-                if utxos_changed_scope.addresses.iter().any(|a| a.version == kaspa_addresses::Version::Stealth) =>
-            {
-                Err(RpcError::General(
-                    "Stealth addresses are not supported in UtxosChanged subscriptions; use StealthUtxosChanged instead".to_string(),
-                ))
-            }
-            Scope::UtxosChanged(ref utxos_changed_scope) if !self.config.unsafe_rpc && utxos_changed_scope.addresses.is_empty() => {
-                // The subscription to blanket UtxosChanged notifications is restricted to unsafe mode only
-                // since the notifications yielded are highly resource intensive.
-                //
-                // Please note that unsubscribing to blanket UtxosChanged is always allowed and cancels
-                // the whole subscription no matter if blanket or targeting specified addresses.
-
-                warn!("RPC subscription to blanket UtxosChanged called while node in safe RPC mode -- ignoring.");
-                Err(RpcError::UnavailableInSafeMode)
-            }
-            Scope::StealthUtxosChanged(ref _stealth_scope) if !self.config.unsafe_rpc => {
-                // Stealth subscriptions leak view tags/anchors for every stealth UTXO.
-                // В safe-режиме запрещаем их целиком.
-                warn!("RPC subscription to StealthUtxosChanged called while node in safe RPC mode -- ignoring.");
-                Err(RpcError::UnavailableInSafeMode)
-            }
-            _ => {
-                self.notifier.clone().start_notify(id, scope).await?;
-                Ok(())
-            }
-        }
+        self.validate_subscription_start(&scope)?;
+        self.notifier.clone().start_notify(id, scope).await?;
+        Ok(())
     }
 
     /// Stop sending notifications of some type to a listener.
     async fn stop_notify(&self, id: ListenerId, scope: Scope) -> RpcResult<()> {
         self.notifier.clone().stop_notify(id, scope).await?;
         Ok(())
+    }
+}
+
+/// Apply the node policy to an original client scope, before notifier aggregation.
+pub fn validate_subscription_start(scope: &Scope, unsafe_rpc: bool) -> RpcResult<()> {
+    match scope {
+        Scope::UtxosChanged(utxos_changed_scope)
+            if utxos_changed_scope.addresses.iter().any(|a| a.version == kaspa_addresses::Version::Stealth) =>
+        {
+            Err(RpcError::General(
+                "Stealth addresses are not supported in UtxosChanged subscriptions; use StealthUtxosChanged instead".to_string(),
+            ))
+        }
+        Scope::UtxosChanged(utxos_changed_scope) if !unsafe_rpc && utxos_changed_scope.addresses.is_empty() => {
+            // The subscription to blanket UtxosChanged notifications is restricted to unsafe mode only
+            // since the notifications yielded are highly resource intensive.
+            //
+            // Please note that unsubscribing to blanket UtxosChanged is always allowed and cancels
+            // the whole subscription no matter if blanket or targeting specified addresses.
+
+            warn!("RPC subscription to blanket UtxosChanged called while node in safe RPC mode -- ignoring.");
+            Err(RpcError::UnavailableInSafeMode)
+        }
+        Scope::StealthUtxosChanged(_) if !unsafe_rpc => {
+            // Stealth subscriptions leak view tags/anchors for every stealth UTXO.
+            warn!("RPC subscription to StealthUtxosChanged called while node in safe RPC mode -- ignoring.");
+            Err(RpcError::UnavailableInSafeMode)
+        }
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod subscription_policy_tests {
+    use super::*;
+    use kaspa_addresses::{Address, Prefix, Version};
+    use kaspa_notify::scope::{StealthUtxosChangedScope, UtxosChangedScope};
+
+    #[test]
+    fn subscription_start_respects_rpc_mode() {
+        let blanket = UtxosChangedScope::default().into();
+        let dedicated_stealth = StealthUtxosChangedScope::new(vec![16]).into();
+        let addressed = UtxosChangedScope::new(vec![Address::new(Prefix::Mainnet, Version::PubKey, &[0; 32])]).into();
+        let stealth_address = UtxosChangedScope::new(vec![Address::new(Prefix::StealthMainnet, Version::Stealth, &[0; 64])]).into();
+
+        for scope in [&blanket, &dedicated_stealth] {
+            assert!(matches!(validate_subscription_start(scope, false), Err(RpcError::UnavailableInSafeMode)));
+            assert!(validate_subscription_start(scope, true).is_ok());
+        }
+
+        for unsafe_rpc in [false, true] {
+            assert!(validate_subscription_start(&addressed, unsafe_rpc).is_ok());
+            assert!(matches!(validate_subscription_start(&stealth_address, unsafe_rpc), Err(RpcError::General(_))));
+        }
     }
 }
 
