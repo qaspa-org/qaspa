@@ -11,7 +11,7 @@ export type PayoutType = 'stealth' | 'regular';
 
 export interface PayoutApiResponse {
   id: number;
-  type: PayoutType;
+  type: 'regular';
   minerId: string;
   workerName: string | null;
   amount: string;
@@ -68,17 +68,11 @@ export class PayoutsApiService {
     if (minerId) filters.push(Prisma.sql`miner_id = ${minerId}`);
     const where = Prisma.join(filters, ' AND ');
 
-    // Count and page the same snapshot. Let PostgreSQL plan the scans separately
-    // instead of materializing the full combined history for both consumers.
+    // Public history contains regular payouts only. Count and page the same
+    // database snapshot while global stats still include both payout kinds.
     const [rows, stats] = await Promise.all([
       this.prisma.$queryRaw<PayoutPageRow[]>`
         WITH matching AS NOT MATERIALIZED (
-          SELECT id, 'stealth' AS type, miner_id, worker_name, amount,
-                 NULL::varchar AS address, transaction_id, block_hash, status,
-                 created_at, confirmed_at
-          FROM stealth_payouts
-          WHERE ${type !== 'regular'} AND ${where}
-          UNION ALL
           SELECT id, 'regular' AS type, miner_id, worker_name, amount,
                  address, transaction_id, block_hash, status, created_at, confirmed_at
           FROM regular_payouts
