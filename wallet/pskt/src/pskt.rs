@@ -171,7 +171,7 @@ impl<R> PSKT<R> {
     }
 
     fn determine_lock_time(&self) -> u64 {
-        self.inputs.iter().map(|input: &Input| input.min_time).max().unwrap_or(self.global.fallback_lock_time).unwrap_or(0)
+        self.inputs.iter().filter_map(|input| input.min_time).max().or(self.global.fallback_lock_time).unwrap_or(0)
     }
 
     pub fn to_hex(&self) -> Result<String, Error> {
@@ -575,6 +575,7 @@ mod tests {
     use super::*;
     use kaspa_consensus_core::{
         config::params::{MAINNET_PARAMS, TESTNET_PARAMS},
+        constants::{LOCK_TIME_THRESHOLD, TX_VERSION},
         tx::{ScriptPublicKey, TransactionOutpoint, UtxoEntry},
     };
 
@@ -718,5 +719,78 @@ mod tests {
         let combined = (longer + PSKT::<Combiner>::from(with_metadata)).unwrap();
         assert_eq!(combined.outputs[0].redeem_script.as_deref(), Some([1].as_slice()));
         assert!(!combined.global.outputs_modifiable);
+    }
+
+    #[test]
+    fn uses_fallback_only_when_no_input_requires_a_lock_time() {
+        let fallback = LOCK_TIME_THRESHOLD + 100;
+        for (min_times, configured_fallback, expected) in [
+            (vec![], Some(fallback), fallback),
+            (vec![None, None], Some(fallback), fallback),
+            (vec![None, Some(fallback - 10), Some(fallback - 20)], Some(fallback), fallback - 10),
+            (vec![None], None, 0),
+        ] {
+            let mut creator = PSKT::<Creator>::default().inputs_modifiable();
+            if let Some(lock_time) = configured_fallback {
+                creator = creator.fallback_lock_time(lock_time);
+            }
+            let pskt = min_times.into_iter().fold(creator.constructor(), |pskt, min_time| {
+                pskt.input(InputBuilder::default().min_time(min_time).build().unwrap()).unwrap()
+            });
+            assert_eq!(pskt.determine_lock_time(), expected);
+        }
+    }
+
+    #[test]
+    fn client_input_keeps_fallback_lock_time_effective() {
+        let outpoint: kaspa_consensus_client::TransactionOutpoint = TransactionOutpoint::default().into();
+        let utxo = kaspa_consensus_client::UtxoEntry {
+            address: None,
+            outpoint: outpoint.clone(),
+            amount: 1000,
+            script_public_key: ScriptPublicKey::new(0, vec![0x51].into()),
+            block_daa_score: 10,
+            is_coinbase: false,
+        };
+        let input = kaspa_consensus_client::TransactionInput::new(outpoint, None, 42, 0, Some(utxo.into()));
+        let fallback = LOCK_TIME_THRESHOLD + 100;
+        let tx = PSKT::<Creator>::default()
+            .inputs_modifiable()
+            .fallback_lock_time(fallback)
+            .constructor()
+            .input(input.try_into().unwrap())
+            .unwrap()
+            .unsigned_tx();
+
+        assert_eq!(tx.lock_time, fallback);
+        assert_eq!(tx.inputs[0].sequence, 42);
+    }
+
+    #[test]
+    fn reconstructs_populated_transaction_with_its_original_timing() {
+        let inputs: Vec<_> = [u64::MAX, 42]
+            .into_iter()
+            .enumerate()
+            .map(|(index, sequence)| {
+                TransactionInput::new(TransactionOutpoint::new(Hash::from_bytes([1; 32]), index as u32), vec![], sequence, 0)
+            })
+            .collect();
+        let script = ScriptPublicKey::new(0, vec![0x51].into());
+        let entry = UtxoEntry::new(1000, script.clone(), 10, false);
+        let original = Transaction::new(
+            TX_VERSION,
+            inputs.clone(),
+            vec![TransactionOutput::new(1500, script)],
+            LOCK_TIME_THRESHOLD + 100,
+            SUBNETWORK_ID_NATIVE,
+            0,
+            vec![],
+        );
+        let inner = Inner::try_from((original.clone(), inputs.iter().map(|input| (input, &entry)).collect::<Vec<_>>())).unwrap();
+        let reconstructed = PSKT::<Signer>::from(inner).unsigned_tx();
+
+        assert_eq!(reconstructed.lock_time, original.lock_time);
+        assert_eq!(reconstructed.inputs.iter().map(|input| input.sequence).collect::<Vec<_>>(), [u64::MAX, 42]);
+        assert_eq!(reconstructed.id(), original.id());
     }
 }

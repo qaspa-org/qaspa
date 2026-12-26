@@ -23,6 +23,7 @@ pub struct Input {
     /// The sequence number of this input.
     ///
     /// If omitted, assumed to be the final sequence number
+    #[builder(setter(strip_option))]
     pub sequence: Option<u64>,
     #[builder(setter)]
     /// The minimum Unix timestamp that this input requires to be set as the transaction's lock time.
