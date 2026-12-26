@@ -104,6 +104,8 @@ The [#90 merge receipt](STATUS.md#testnet-evidence-from-pr-90) covers the histor
 - [ ] Public testnet documentation states that coins have no production value, how to obtain test funds by mining and ordinary transfers of matured rewards, what is monitored and where to report failures. A public faucet is deferred and is not a launch prerequisite for the initial Testnet.
 - [ ] The exact integrated candidate qualifies H3 → H4 (+ supplement) → H5 on one source SHA/profile; required recovery assertions and a non-author runbook execution have actual receipts. Prepare service deployment configuration without inventing another public identity or declaring launch authorization.
 
+Use the [identity and history comparison](execution/testnet-87/Q6-qualification.md#evidence-for-a-fresh-public-genesis) to distinguish private rehearsal from exact release results. A proposal to defer a mandatory final-chain check requires an explicit owner decision before opening. Until then leave the affected item open.
+
 ### Final Testnet decision
 
 - [ ] Record operators and contacts, host permissions, seed and archive placement, storage and traffic cost, domain and public endpoints. Agree who responds to loss of peers, stalled blocks, disk pressure, lagging services or an archive failure.

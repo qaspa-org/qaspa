@@ -1,6 +1,6 @@
 # Qaspa Product Plan — Execution Map
 
-**26 December 2026 · First public Testnet.** Start with the [ML-DSA-87 and QuHash plan](execution/TESTNET_87_QUHASH.md) for the updated engineering sequence, measured source comparison, estimates and qualification. Use the [step-by-step instructions](execution/testnet-87/README.md) to assign and review work. Keep the 44/MuHash profiles separate.
+**26 December 2026 · First public Testnet.** Start with the [ML-DSA-87 and QuHash plan](execution/TESTNET_87_QUHASH.md) for the updated engineering sequence, measured source comparison, estimates and qualification. See the [owner choices](execution/testnet-87/OWNER.ru.md), [parallel schedule](execution/testnet-87/PARALLEL.md) and [implementation guides](execution/testnet-87/README.md). Keep the 44/MuHash profiles separate.
 
 **Planning snapshot:** 8 December 2026. Live implementation state is in [STATUS.md](STATUS.md); release gates are rolled up in [LAUNCH_READINESS_CHECKLIST.md](LAUNCH_READINESS_CHECKLIST.md); the residual LOC and acceptance ledger is [REMAINING_WORK_LEDGER.md](REMAINING_WORK_LEDGER.md).
 

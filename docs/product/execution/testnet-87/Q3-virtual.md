@@ -22,6 +22,8 @@ No network activation, public deployment, premine, live conversion or Mainnet de
 - Donor Q3 inventory is six paths, 1,457 changed lines; Qaspa base budget is about 750 production plus 1,250 test lines.
   Re-estimate the actual diff. Do not split atomic invariants solely to meet that estimate.
 
+Deliver the [producer-side frame bound](ENGINEERING.md#frame-memory-and-transport) to Q4/Q5 with the replay result. Identify exactly which paths enforce the accepted witness length and which reuse a prior check. A mempool limit cannot bound a consensus mergeset.
+
 ## Exact junction map
 
 All paths in this table are repository-relative. `virtual_processor/` abbreviates `consensus/src/pipeline/virtual_processor/` only here.

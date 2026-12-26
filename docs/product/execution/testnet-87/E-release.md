@@ -4,6 +4,8 @@
 
 Integration coordinates these steps under the existing release responsibilities. This plan does not authorize live deployment, publication, tagging, changes to branch protections, spending real funds or contacting projects or operators. Use approved isolated test environments. Any exercise requiring public infrastructure remains outstanding until authorized and actually observed.
 
+[Resolve the evidence boundary](Q6-qualification.md#evidence-for-a-fresh-public-genesis) before scheduling public operations. The current default is hold for any missing mandatory result. The proposed qualification/public split needs a separate explicit owner decision if it changes the release checklist. Never let an automated job infer that decision from green private tests.
+
 ## E0 · Trace the inputs before editing automation
 
 Run these read-only checks on the chosen implementation tree. Read each hit in context. Preserve historical selectors, documentation and failure fixtures. Change the actual candidate selection and expected assertions together.

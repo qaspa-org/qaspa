@@ -8,7 +8,7 @@ The inspected destination is `622d3c1548cd2621ffe3a916c630d7afc36c1943`. Donor p
 
 ## Q5.0: freeze the narrow wire contract before editing Rust
 
-**Input:** Q1 byte vectors, Q4 local import/export tests, approved compiled profile tuple, current destination SHA and current overlapping integration changes. **Output:** a reviewed table in the existing protocol contract/successor with every value below filled in. This is an existing contract review, not a new decision register item or release gate.
+**Inputs for isolated design** are Q1 byte vectors, the reviewed qualification tuple, current destination SHA and current overlapping integration changes. Q4a export is required for the real responder. Q4b install is required for the receiver and the complete join. See the [dependency table](PARALLEL.md#dependency-graph). **Output:** a reviewed table in the existing protocol contract/successor with every value below filled in. This is an existing contract review, not a new decision register item or release gate.
 
 1. Recheck `protocol/p2p/proto/{messages,p2p}.proto`, `protocol/flows/src/{lib,flow_context}.rs`, `consensus/core/src/config/params.rs` and `protocol/p2p/src/convert/header.rs` at the implementation base. Reconcile landed fixes before applying a donor hunk.
 2. Record separately the profile identity, ordinary block version, P2P negotiation rule, protobuf oneof fields, state format, header encoding, chunk limits and timeouts. Do not use any one version number as an alias for the others.
@@ -74,6 +74,8 @@ Start from donor `RequestPruningPointQuHashFlow::{start,serve,send_quhash,send_u
 9. On timeout, send error or connection close, drop the reply receiver **before** awaiting the blocking worker. Its blocked send must wake with cancellation. Join the worker and propagate both transport and worker failures. Never detach a producer retaining a session/import lease indefinitely. Add a cancellation test with a producer blocked on the third buffered reply.
 
 The capacity-2 producer channel alone does not bound queued network memory. Local incoming routes default to 256 messages and the outgoing network channel holds `(1 << 17) + 256` messages. At 1 MiB per queue chunk, message counts are a material byte budget. Set/review the candidate route capacity against the accepted credit window, account for metadata and terminal replies, and measure all queues together under a slow reader. Preserve router queue-full errors and shutdown behavior. Do not increase global capacities or silently change unrelated flow policy to make a test pass.
+
+**Enforce the [frame and transport budgets](ENGINEERING.md#frame-memory-and-transport).** Acquire candidate-specific byte capacity before building or admitting the response and retain it through transport dequeue or cancellation. An arriving credit authorizes progress only within the stream protocol. It does not release bytes still queued locally. Test separately a no-credit pause and a downstream consumer that stops reading while credit is available. With the #304 wrappers use `IncomingRoute::recv` and integrate with `OutgoingRoute`. Its block-response slot alone does not cover queue transfers. Require bounded aggregate occupancy and a working next transfer after cancellation.
 
 **Exit proof:** transport trace matches Q5.5, memory remains bounded while the peer withholds credit, pruning can advance during a paused transfer, and every failure removes the session's producer/channel resources without reporting installation success.
 

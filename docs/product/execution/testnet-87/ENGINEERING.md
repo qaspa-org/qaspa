@@ -1,0 +1,125 @@
+# Engineering decisions and unresolved evidence
+
+[Execution index](README.md) · [Parallel work](PARALLEL.md) · [Owner brief](OWNER.ru.md) · [Source inventory](../TESTNET_QUHASH_PORT.md)
+
+**How to read “approved” in the guides.** For implementation details it means the technical owner has checked the current integrated source, recorded the exact definition and expected behavior in the project's existing contract or appropriate local schema, and completed the applicable technical review. It does not require the product owner to choose byte values, Rust symbols, buffer implementations or test names. The [decision register](../../DECISION_REGISTER.md#2-what-closes-a-decision) distinguishes definition, implementation and qualification. A definition unlocks the affected work. Release qualification still requires actual evidence.
+
+Do not introduce a second normative specification here. The single payment contract remains `docs/protocol/PQ_PAYMENT_V1.md` and its explicitly linked candidate amendment, with the existing fixture family. D02 and [P0-03](../../phases/PHASE_0_PROTOCOL_FREEZE.md#p0-03--freeze-chain-id-construction-and-genesisnetwork-binding) govern network identity. Record DB choices in the local schema definition and transport allocations in the reviewed wire contract. If these working choices conflict with a later authoritative decision, update the dependent tests and record the difference.
+
+## Authority by subject
+
+| Existing responsibility | Proceed without a product decision | Return only this exception |
+|---|---|---|
+| D01 · Integration | Select actual reviewed source and reconcile shared work. Transfer behavior from the pinned donor selectively | A different baseline changes an accepted product or protocol property |
+| D02 · I/N | Derive and pin a distinct qualification identity, genesis, isolated selectors, ports and endpoint fixtures using the existing construction | Final public parameters, equipment or launch conditions, or a requirement to preserve existing live history |
+| D03–D05 · C | Preserve compact addresses and outputs, exact profile-selected 87, pure message mode, hedged signing and closed version mapping. Review dependencies and actual randomness | A required property cannot be supported, a change in security target or a different user-visible monetary format |
+| D06/D18 · C/W/N | Preserve shape and resource formulas as the first tested configuration. Measure real witness cost, refusal boundaries, required workload and independent wallet lifetime | A change to the workload, participation target, fee policy, automatic consolidation or consensus rules |
+| D07/D17 · N | Keep current Testnet emission and work, calculate startup scenarios and propose guidance from measured operation | Freeze actual startup and launch assumptions, change economics or mining policy, authorize physical or paid resources |
+| D08–D10 · W | Covered random batches for this first public profile. Refuse unqualified root operations on this profile and preserve old recovery | Reduced custody protections, mandatory migration, changed recovery guarantees or new root reuse policy |
+| D11–D12 · I/S | Use existing identity fields if complete. Preserve byte accuracy, writer generation, accepted-history and incomplete-data behavior | A materially different trust model, publication of sensitive data or reduced historical coverage |
+| D13 · Integration | Build, exercise permitted private fixtures, prepare a single deployment proposal and difference table | Public operators, endpoints, final manifest, date, expenses, external actions or altered acceptance requirements |
+| D14–D16 · future A | Preserve B compatibility and record any pressure on it | No A implementation or activation work in this series |
+| D19/R21 · Q/C | Fresh-only QuHash, exact record rule, ordered snapshots, no live conversion. Preserve historical verification and dormant control | New algorithm, compulsory conversion, reset, broader assurance claim or Mainnet state selection |
+
+## Moving source
+
+On 26 December 2026, the base was `4f119ef7656389c36c768b7f0d12c69f07b0d431`. Qaspa #304 was open at `43ecf4455763b923ee7a6400f368868bc253fe37`. Its merge base `969cb6937cdca970520c070c0d8dce346d77cdbc` and this master had the same tree `4cf8d283594a98fd379c5d88375a4718b35a2daa`. The following comparisons use those trees. Recheck before editing. Do not adopt an unmerged branch as an implied release dependency.
+
+| Per-file dry run of the same four donor changes | New | Clean | Adapt | Absent |
+|---|---:|---:|---:|---:|
+| Inspected master | 33 | 9 | 45 | 3 |
+| Conditional comparison at the #304 review head | 33 | 7 | 47 | 3 |
+
+The review diff has 135 paths, +5,054/−1,789. Eighteen overlap the 90 donor paths. Two changed from clean to requiring adaptation, `consensus/core/src/errors/pruning.rs` and `database/src/db.rs`. The count is a text comparison. The following behaviors matter even where the applicability classification did not change.
+
+| Area | If the reviewed change is present on your target | If absent |
+|---|---|---|
+| Q2 · `database/src/db/conn_builder.rs`, factory, daemon | Extend `DbOpenError::{FdBudget,Directory,Open}` for family and read-only paths. Preserve WAL setup errors, retry the descriptor budget alone and retain the underlying opening failure | Preserve those three meanings in the minimal local API. Avoid a simultaneous second error taxonomy or an error-to-panic adapter |
+| Q4 · pruning proof, processor, session and API | Keep fallible proof construction, `TemporaryProofStorage`, retained checkpoint on failure, deferred deletion and trusted selected-parent checks in `pruning_proof/apply.rs`. Reuse the fallible temporary-store helper in `database/src/utils.rs` | Keep the target's verified proof semantics. Make any new temporary verifier fallible, observable and safe to retry |
+| Q4 · virtual state | The overlapping `virtual_state.rs` and virtual processor changes relate to temporary directories in tests. They do not implement Q2's atomic caches, Q4's staging retention or final index reset | The same Q2–Q4 checks apply |
+| I/Q5 · routing | Use `IncomingRoute::recv`, `OutgoingRoute` and the existing final peer registration and ban checks. The block-response permit and relay-transaction budgets have other scopes. Leave them intact | Integrate the bounded QuHash sender at the actual local enqueue boundary. Keep both the profile check and normal admission |
+| W/S · RPC and subscriptions | Retain policy before aggregation, explicit subscription failure, ownership serialization and rollback of new reservations on failure or cancellation | Validate actual errors through gRPC/wRPC clients. Do not count a refused watch as a successful empty scan |
+| S/E · packaging | Preserve destination and environment validation, process identity checks and checked log capture in `services/release-bundle` | Test the actual installed package and input sources. Do not copy old scripts over a new implementation |
+
+No need to wait for that entire PR to build HASH, derive initial commitments, inspect the old payment corpus or prepare unfunded fixtures. If it lands, repeat the path comparison on **the resulting target**, preserve changes by behavior and revisit affected integrations. Do not import unrelated pool work. The current owner choice is still software solo first.
+
+### Donor check after the pin
+
+The selected release `v2.3.0-tn14.1` at `e14645cb9ff99d0d01ad10f3ac5833a7791ee2ff` was marked pre-release on 25 December. The 26 December read of `tn14` at `650f712c34a234b96e84b979562aae87f9924298` found two subsequent commits. They changed the Testnet guide and seeding configuration. The three touched paths were `docs/testnet12.md`, `docs/testnet14.md` and `consensus/core/src/config/params.rs`. No newer primitive or import change was present in that comparison. The inspected default branch `2607c4629fe3eddad4e957247c6955358fc96e04` did not contain the selected QuHash tip. Do not fetch a default branch and assume it contains the intended implementation.
+
+Use the [four-change endpoint](../TESTNET_QUHASH_PORT.md#1-source-and-scope) at `08c686251478ae7523ed8b6d5c994fa3eecf3c54`. The successful donor test runs and two-daemon cases supply useful regression examples. They do not establish public retention over time, Qaspa compatibility, performance under our workload or a Mainnet decision. Recheck intervening changes at implementation intake, especially fixes to the queue, ordering, storage, checkpoint and peer modules. Keep provenance as plain SHAs and paths.
+
+## Technical choices to take into the candidate contract
+
+### Identity and version allocation
+
+1. Use one closed compile-time mapping from a locally selected profile to the complete permitted tuple. Resolve the target from the trusted entry point, then compare network, Chain ID and genesis. Treat observed RPC identity as a claim. For payment the **validated profile plus the exact output identifier** selects one suite. A 32-byte compact output alone cannot tell an old profile from the new one. Do not add suite choice to an input parser.
+2. Keep a distinct **qualification** identity using the established P0-03 construction. The profile and input date are explicit immutable inputs, not runtime time or a downloaded setting. Record the actual values and the resulting vectors in the reviewed amendment. Use the final profile only after its own freeze. No public registry, free-form genesis builder, live migration or runtime switch. Keep one public history.
+3. Inventory existing and retired discriminants across Rust, language bindings, persisted wallets, CLI, fixture readers, operator flags and branch-specific changes. Check semantic collisions within each namespace. Test the retired and unknown neighbors. A value unused by one parser may have a historical meaning elsewhere.
+4. For each row below, the named writer picks **one** unambiguous encoding after the audit, records its exact value and rationale in the owning contract, and checks both forward and inverse behavior on the actual source. A reviewer verifies old vectors, conflicting selector rejection and an independent candidate example. Return a technical collision to that writer, without escalating a routine choice to the owner.
+5. Freeze the input row, then derive all downstream values. A change in inputs invalidates the old derived fixture. Store the full profile, digest and source of each distributed example. Do not assign a production number from this planning table.
+
+| Namespace and writer | Start from | Specific collision or trap to test |
+|---|---|---|
+| Network name, suffix, argv, HRP, prefix · I | Distinct name, suffix, selector and data path for each real profile. Use lowercase canonical ASCII and a short unique HRP compatible with the existing compact bound where possible | Prefixes 0–5 already have meanings, 6 and 9 are existing PQ profiles, 7 and 8 are retired. Keep `qaspa-dev2`, `qaspa-t32d1` and `qaspa-test1` invalid. Check CLI, config and direct Params construction |
+| Address length · I/W/S | Keep the existing compact 32-byte destination. Derive the permitted lengths from known profiles | `crypto/addresses/src/payment.rs` checks 70/71 before decoding. Current encoding costs HRP length + 60 characters. A new length needs bounded parser and consumer fixture changes. A 2,592-byte public key does not belong in this address |
+| Endpoints · N | Isolated explicit test ports. Supply real P2P and private RPC bindings in the approved deployment manifest | `NetworkId::default_p2p_port` maps Testnet suffixes other than 10/11 to 16411. Network-type defaults 16210, 17210 and 18210 also overlap. A distinct suffix alone cannot provide process coexistence |
+| Mapping · I | Extend known-profile inverses and the exact conversion path for the new profile | Generic `Params::from(NetworkId)` can fall through to legacy Testnet parameters. Validate before lossy conversion. Do not break unrelated supported networks |
+| Suite and key · C | Retain suite 1 for 44. Assign a distinct reviewed 87 byte at the contract seam. Keep material kind and version if compatible | Backend `Level5` has no authority over the wire byte. Suite 2 occurs in old negative wallet tests. If that value is ever selected, the same record must still fail under an old profile |
+| Signing, transaction and destination · C | Retain pure full-message signing, v1 domain and context, ALL, transaction 0, script 1, address 3 and current commitment domain with the reviewed suite byte | Require explicit profile selection. No new generic opcode or global VM allowance. Wrong-profile acceptance or a need for a user-visible format change returns to D03–D05 |
+| Admission, ordinary header and report · I/C | Separate admission revision for incompatible authorization and state. Keep ordinary header 1 and genesis 0 if verified on the reviewed rules | Do not globally bump admission 2 for existing profiles. Check network name, marker, decoder, miner, address service and server info separately. RPC serialization version does not select consensus |
+| Database · Q2 | Use a separate unambiguous local format for the new profile and explicit marker binding. Preserve historical read/write behavior | Current local write revision 6 and donor 8 are independent. Check actual prefix/CF allocation, old and new unopened, empty and partially initialized directories. No silent legacy migration |
+| P2P · Q5 | Combined queue stream and ordered UTXO ranges only. Maintain local proof transport. Pin one exact compatible mapping for candidate peers, fail closed otherwise | Local payload fields reach 58 on the inspected base. Compare donor 68 and 71–74 against reservations, retired fields, generated code and other branches. Leave split 69/70 unsupported. Preserve existing 7/8/9 semantics. Never assume a higher version is compatible |
+
+Use the [Protobuf field-number rules](https://protobuf.dev/programming-guides/proto3/#assigning) during the allocation check. Reserved and historical field numbers cannot be treated as unused. If the approved local tuple already disambiguates the supported behavior, retain the existing identity exchange with the reviewed exact negotiation rule. Do not extend every transport just to report redundant data.
+
+### Payment, custody and resources
+
+- Preserve the existing pinned `ml-dsa =0.1.3` feature set for the first comparison. The [crate documentation](https://docs.rs/ml-dsa/0.1.3/ml_dsa/) supports the parameter set and explicitly warns about audit status. Do the required source, errata, target, key lifecycle and dependency review on the actual chosen build. Do not present the dependency as certified. Treat a necessary update as a separately measured integration change.
+- [FIPS 204](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf) section 3.6.1 and Table 2 distinguish the key-generation RBG requirement from hedged signing randomness. For 87 the specified approved key-generation RBG strength is at least 256 bits. A 32-byte buffer or successful OS call does not demonstrate it. Record the actual platform/provider chain separately. Preserve a fail-closed fresh-randomness policy for both operations. Check signature length 4,627 and public key length 2,592 independently of the backend.
+- The [NIST publication record](https://csrc.nist.gov/pubs/fips/204/final) links the 31 July 2026 potential updates. For this integration recheck the message/context distinction, RNG failure return, verification rejection, and signing-loop assumptions against the actual library and corpus. The worksheet lists proposed corrections. It does not issue a new payment format. The inspected publication and worksheet SHA-256 values were `57239b9f84c03227eda3ca0991204dc7764c79af9ce2e6824eda774918d46b6b` and `5bc93ce63bc647e6d1d456cb2d3a171426c15aca4a7a0e0edd40d08b7a34c793`. Recheck changes before any compliance statement.
+- Use the [C1–C3 trace](C1-C3-signing.md) and [C4–C6 resource examples](C4-C6-admission.md). Keep the initial consensus shape of 1–6 ordinary inputs and 1–2 outputs. Keep standard relay limits unchanged for measurement. Under this model three inputs with two outputs reach 88,112 transient mass before payload. Four inputs with **one** output already reach 117,024 against 100,000. Test exact boundaries with valid amounts. Reject unsupported wallet requests before signing where knowable. Never infer a new consensus maximum of three from a relay refusal.
+- `crypto/mldsa/examples/pq_payment_fixture.rs` currently bounds messages at 754 bytes, requests at 20 and request input at 131,072 bytes. Split requests and derive **fixture-only** limits from the exact largest case before exercising payload boundaries. A fixture refusal before signature creation proves nothing about the node's policy. Preserve closed disposable keys and negative controls.
+- Select covered random key batches for first public use. In [W2](W-wallet.md), choose explicit refusal for candidate root operations and preserve old-profile root recovery. Keep coverage and inventory checks for every new address. Reusing a historical seed representation or the recovery-slot acknowledgement added in Qaspa #162 does not prove a new descriptor. A separately qualified 87 root offering can be considered later. Do not add automatic consolidation or a second key registry.
+
+### Compiler and storage
+
+The donor requires Rust 1.95, the destination declares 1.88. The added lines of the four-commit delta contain **50** calls to strict integer arithmetic, 21 additions, 27 subtractions and two multiplications. [Rust documents strict addition](https://doc.rust-lang.org/std/primitive.u64.html#method.strict_add) as stable from 1.91. Merely copying these lines cannot demonstrate 1.88 compatibility.
+
+1. Record the existing lock and actual supported targets. Run a baseline check on the claimed floor before attributing a failure to the port. Keep the nested Services toolchain separate. Inspect manifest inheritance, features and resolved dependency floors, including `serde_with` and derives.
+2. Prefer small checked arithmetic adapters compatible with the declared floor. Preserve overflow semantics for proven internal invariants. Convert invalid wire lengths, ordinals or bounds into typed errors **before** indexing or allocating. Never use wrapping arithmetic, saturation or release-only unchecked operations to imitate a strict operation.
+3. Compare maximum valid, boundary plus one, underflow and offset continuation cases. Exercise a release build as well as tests. Re-run Q1 vectors, Q2 persistence and Q4 import tests affected by the substitutions. If unmodified dependencies already exclude the floor, record the actual resolver evidence and use the repository's reviewed toolchain process. Do not silently raise every unrelated package.
+4. Q2 should prefer the local fallible open contract over donor error names. A missing family, bad WAL path, permission error or incompatible format must never enter a descriptor-budget retry loop. Refuse before destructive changes. Keep the existing legacy behavior and migration tests intact.
+
+### Frame memory and transport
+
+**Decision for implementation.** Protect the frame decoder with a bound derived from legal producer output and independent queue and byte budgets. A one-MiB transfer chunk does not bound a whole frame. Do not adopt the donor's loose one-GiB example or turn the measurements below into unreviewed consensus limits.
+
+**Source trace** on the inspected base and four-change donor tip.
+
+| Fact | Where to verify it |
+|---|---|
+| 10 BPS gives K=124 and mergeset limit 248, including the selected parent | `consensus/core/src/config/bps.rs`, `consensus/src/model/stores/ghostdag.rs::mergeset_size` and `pipeline/header_processor/post_pow_validation.rs` |
+| Only the selected-parent coinbase enters this update. It has no inputs and at most K+2 outputs | `pipeline/virtual_processor/utxo_validation.rs`, `processes/transaction_validator/tx_validation_in_isolation.rs` under `consensus/src` |
+| Ordinary PQ inputs require one sigop. An ordinary transaction has at least one input and at most two outputs | Same isolation check and `consensus/core/src/constants.rs` |
+| Compute and transient block limits are checked separately. One ordinary input costs at least 52 size units plus witness bytes | `consensus/core/src/mass/mod.rs`, `config/params.rs`, `consensus/src/pipeline/body_processor/body_validation_in_isolation.rs` |
+| One update appends at most one new frame. Six inherited events are inspected per net spend at most. Each inspection can append at most one rotated creation | Donor `crypto/quhash/src/queue.rs::{apply,push}` and Q3 per-acceptance application |
+| The decoder buffers the complete event payload. `Frame::from_storage` copies events | Donor `crypto/quhash/src/wire/decoder.rs` and `crypto/quhash/src/lib.rs`. The loose upper limit is in `consensus/src/consensus/quhash_import.rs` |
+
+Let `I` count ordinary input occurrences across the contributing blocks. Net spends cannot exceed `I`. Treat every input as a possible distinct accepted transaction for the output bound. Creations are at most `2I + 126`. Each net spend contributes its own event plus up to six rotations. Thus one frame has at most `9I + 126` events under these assumptions. Cancellations can only reduce this estimate. This is a loose producer bound, not a performance prediction.
+
+| Assumptions checked for every contributing path | Ordinary inputs per block, upper bound | Event count per frame, upper bound | Raw event bytes at 49 each |
+|---|---:|---:|---:|
+| Only 52 input bytes and factor 4, ignoring actual witness | floor(2,000,000 / 208) = 9,615 | 21,460,806 | 1,051,579,494 |
+| Also one sigop at 800 and 52 input bytes at compute rate 1 | floor(2,000,000 / 852) = 2,347 | 5,238,630 | 256,692,870 |
+| Every accepted ordinary input demonstrably has the full 7,226-byte witness | floor(2,000,000 / (4 × 7,278)) = 68 | 151,902 | 7,443,198 |
+
+1. Q3 verifies that each relevant frame is formed by exactly one bounded mergeset and that the coinbase count and input rules hold. Check genesis, trusted headers and blocks, historical imports, omitted or disqualified transactions, reorg replay, cached paths and synthetic fixtures separately. The public profile excludes preallocation. Prove that `SkipScriptChecks` can only reuse the relevant previously verified input before relying on actual signature length. A short unauthorized input must never be treated as a valid producer.
+2. Select the narrowest **proved** bound for that exact version. For a local rehearsal with the demonstrated full-witness invariant the last row gives a combined link and event bound of 7,443,302 bytes before metadata and envelope. It is a conditional result. If that premise is incomplete, use only a justified broader bound and a bounded streaming or temporary verification strategy. Do not reject legal history to fit an arbitrary memory cap. Keep unauthenticated data private until full frame verification.
+3. Use checked arithmetic for count times event size, offsets and total lengths. Verify exact maximum and plus one with independent test data, including a partly consumed oldest frame. The upper estimate need not be constructible in a real block. Test codec limits separately from valid maximal producer fixtures. Check complete-frame resume on interruption. Record peak resident bytes of decoder buffers, copied frames, readback, indexes, transport and concurrent sessions.
+4. Q5 budgets bytes from producer through actual transport dequeue. At the original base `Router::enqueue` uses a shared message-count channel. The review-head block permit covers block responses only. Put the reviewed byte guard at the candidate transfer boundary and hold it until dequeue or cancellation. Bound builder work, serialized and pending responses, peer totals and aggregate node capacity. No change to unrelated global capacities. Do not hold a DB or pruning guard across a wait.
+5. Prove that no-credit pause, a stalled downstream consumer, independent slow peers, a completed stream, timeout, worker failure and disconnect all release permits. Verify the subsequent legitimate request, absence of stale replies and progress of unrelated traffic and pruning. Keep combined-frame credits and UTXO credits separate. Record actual occupancy and high-water bytes. Use the [Q5 matrix](Q5-wire.md) for terminal ordering.
+
+## Definition handoff
+
+For FORMAT and each dependent unit record the responsible editor, target tree, exact input and chosen representation, historical compatibility cases, expected positive bytes, expected rejection and dependent consumers. For local changes use the existing schema or test source. For shared behaviors use the existing contract and corpus. Reuse the [common handoff](README.md#handoff-and-review). A rejected allocation, missing platform evidence or unproved bound blocks only work that depends on that property. No external reviewer appointment or additional permanent gate is implied.

@@ -15,6 +15,8 @@ Source checked: local plan tree `622d3c1548cd2621ffe3a916c630d7afc36c1943`; read
 
 Before Q4a starts, record actual destination SHA, Q1-Q3 dependency heads, trusted candidate profile/format manifest hash and fixture hashes. Before Q4b starts, Q4a must export a verified fixture and Q2 must demonstrate a real reopen. If a dependency is missing, prepare tests/documentation without enabling an incomplete production path.
 
+Use the [source-difference table](ENGINEERING.md#moving-source) before editing proof or manager paths. Preserve existing fallible proof creation, trusted selected-parent checks and retention-point behavior on temporary storage failure where present. Q4b includes any mechanical flow caller changes needed for its shared signatures. Hand `ibd/flow.rs` to Q5 after those compile.
+
 ## Source map: read and edit in this order
 
 | Step | Donor source/symbol | Local destination and required adaptation |

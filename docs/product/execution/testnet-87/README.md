@@ -2,15 +2,22 @@
 
 [Owner direction](../../OPEN_DECISIONS.md#public-testnet-amendment-of-26-december-2026) · [Overall plan and budget](../TESTNET_87_QUHASH.md) · [90-file transfer inventory](../TESTNET_QUHASH_PORT.md#8-reproducible-donor-inventory) · [Launch checklist](../../LAUNCH_READINESS_CHECKLIST.md#2-before-a-public-testnet)
 
-**Use this page to assign one piece of work, check its dependencies and review its result.** The 13 linked instructions describe future changes. Nothing in this directory implements a protocol, creates a network, freezes a number, closes a gate or authorizes deployment. Paths inside code spans are repository-relative unless introduced as donor paths. Shell examples run from the Qaspa root unless the card says otherwise. They are inspection commands or future tests, never past results.
+| Start here | Read only what you need |
+|---|---|
+| [Решения владельца и рекомендации](OWNER.ru.md) | Что команда решает сама, где остаётся реальный выбор, варианты и стоимость |
+| [Assign parallel work](PARALLEL.md) | First assignments, dependencies, shared edits, review budgets and minimum retests |
+| [Resolve an engineering choice](ENGINEERING.md) | Who owns each definition, reviewed defaults, current source differences and worked resource bounds |
+| [Choose an implementation guide](#execution-order) | Thirteen code-level guides, shared evidence and exclusions |
+
+**This is a plan.** No network or protocol number is assigned here. Shell examples run from the Qaspa root unless the guide names a different working directory. An example command does not establish a test result. No product decision is required to start the engineering work once implementation is authorized.
 
 The first public Testnet has **one** trusted profile with **one ML-DSA-87 signature per input** and **one QuHash state commitment from fresh genesis**. Existing Devnet1 and Testnet2 keep 44 and MuHash. Keep their keys, receipts, fixtures, ABI and directory meanings. Preserve the historical signed payload contract wherever it already applies. No live migration, simultaneous competing public histories, operator algorithm switch, Mainnet state choice or monetary carry-over. A future faster signer needs its own reviewed upgrade path under D19. A new signing default cannot change the authorization of an existing unspent output.
 
-## First 30 minutes of an implementation assignment
+## Starting an assignment
 
 1. Read the repository instructions and current [status](../../STATUS.md), [MVP](../../QASPA_MVP.md), [launch requirements](../../LAUNCH_READINESS_CHECKLIST.md), [decisions](../../DECISION_REGISTER.md), [owner choices](../../OPEN_DECISIONS.md), [risks](../../RISK_REGISTER.md) and [research index](../../research/README.md). Read the relevant phase for [protocol](../../phases/PHASE_0_PROTOCOL_FREEZE.md), [wallet](../../phases/PHASE_1_PQ_WALLET.md), [mining/network](../../phases/PHASE_2_MINING_NETWORK.md) or [Services](../../phases/PHASE_3_SERVICES_RELEASE.md). A historical research recommendation does not change the selected contract.
-2. Perform [source intake](#source-intake) even if an earlier task recorded a green build. Identify which changes have actually landed. Work in a clean task-owned checkout. If another task owns a shared file, agree on one writer and document the handoff before editing.
-3. Select **one row** in [execution order](#execution-order). Read the linked card and the exit criteria of its prerequisites. Write down the input revisions and exact allowed paths. If only part of a prerequisite exists, do only the independent work identified there.
+2. Use the shared [source intake](#source-intake). Check the actual revisions before reusing it and repeat only changed comparisons. Identify which changes have actually landed. Work in a clean task-owned checkout. If another task owns a shared file, agree on one writer and document the handoff before editing.
+3. Select **one ready task** in the [dependency table](PARALLEL.md#dependency-graph). Read the linked card and the exit criteria of its prerequisites. Write down the input revisions and exact allowed paths. If only part of a prerequisite exists, do only the independent work identified there.
 4. Run an existing relevant positive control. List its tests and count matches. Save baseline fixture digests. Reproduce the missing behavior with a small new case. Distinguish an expected missing assertion from a broken checkout, dependency or runner. Where a new type does not yet exist, first make a minimal compilable contract and test that boundary.
 5. Keep the candidate unavailable to ordinary startup while prerequisites are incomplete. Implement a single vertical change. Run its positive, negative, legacy and reopen/retry cases as applicable. Inspect the actual diff, not only green checks. Hand off the [receipt](#handoff-and-review) with all unsupported claims named.
 
@@ -41,45 +48,30 @@ git ls-files -- testing/fixtures | grep -E 'pq_(address|payment|genesis|root|sta
 - Require the resolved release SHA above and the four exact commits in the [transfer guide](../TESTNET_QUHASH_PORT.md#1-source-and-scope). Inspect later fixes separately. Use `git -C "$DONOR" show "$QTIP:path/from/inventory"` with an actual inventory path. The final tree contains the bucket fix. The full release contains unrelated changes. Never transplant its lockfile, network, genesis, seeds, signing rules, fork activation or skipped-work fixtures.
 - On `4f119ef7656389c36c768b7f0d12c69f07b0d431` the series has 90 paths and +8,207/−539 lines. Run the inventory's per-file dry run. Expect 33 new, 9 clean, 45 needing adaptation and 3 missing existing paths. These classes describe text applicability only. The planning revision `622d3c1548cd2621ffe3a916c630d7afc36c1943` changed documentation only, so both source references in the cards describe the same code.
 - On a later target compare the changed files against the 90 paths and the caller lists in each card. Keep a per-file disposition with source, local path, kept behavior, omitted dependencies and test. A changed result requires reconciliation. A local file appearing where the donor added one requires a manual comparison.
-- At the last planning check Qaspa #304 was open at `43ecf4455763b923ee7a6400f368868bc253fe37`. Check its actual state, final tree and any replacement work. Pay particular attention to factory/staging, API, virtual state, pruning, IBD and index reset. Never overlay a stale patch over a newer integrity fix.
+- At the last planning check Qaspa #304 was open at `43ecf4455763b923ee7a6400f368868bc253fe37`. Check its actual state, final tree and any replacement work. Pay particular attention to factory/staging, API, virtual state, pruning, IBD and index reset. Never overlay a stale patch over a newer integrity fix. See the [18 overlapping paths and changed behavior](ENGINEERING.md#moving-source).
 - Record OS, Rust/Cargo, supported compiler floor, CLI target, lockfile, build features and actual dependency versions. The donor declares Rust 1.95 and this Qaspa baseline 1.88. A successful build on a newer compiler alone does not resolve that difference. Test the declared floor or obtain a reviewed floor change. Apply the same discipline to non-Rust toolchains where used.
 
 ## Execution order
 
-**If one engineer does everything**, follow this order from top to bottom. For separate engineers only the independent branches below may overlap. A card title names its responsibility, not a PR or new gate. Where a project decision blocks production wiring, continue on historical fixtures, independent references or isolated tests. Never create a placeholder-enabled runtime to demonstrate progress.
+[Use one dependency table for the whole team](PARALLEL.md#dependency-graph). An individual can follow its topological order. Several editors can take any ready tasks with non-overlapping files. The table below is a guide directory, not a sequence of barriers.
 
-| Step | Read and perform | What must already exist | Exit artifact before the next dependent edit |
-|---|---|---|---|
-| 0 | Source intake above and [I0](I-identity.md) | Authorized task, exact trees | Baseline receipts, owner decisions, unresolved values and file ownership recorded |
-| 1 | [Q1 primitives](Q1-primitives.md) | Final donor tree and local record review | Byte-by-byte record, cursor, frame and empty hash vectors, compiler/dependency disposition |
-| 2 | [I1–I2 identity](I-identity.md) and [C1 declarations](C1-C3-signing.md) | I0 approval for affected fields and Q1 initial root | Independent genesis and address bytes, closed profile mapping and explicit payment context. Test-only access until integration |
-| 3 | [C2–C3 signing and validation](C1-C3-signing.md) | Reviewed C1 contract | Actual 87 key, witness, message, both VM routes and unchanged 44 cases |
-| 4 | [C4–C5 admission](C4-C6-admission.md) | Real witness/verifier | Exact resource and refusal examples, signed fixture, corpus and calibration. C6 waits for a node |
-| 5 | [Q2a storage primitives](Q2-storage.md) | Q1, approved local encoding choices for persisted fixtures | Codec, minimal family support, ordered iteration and failure-atomic store tests |
-| 6 | [I3 startup guards](I-identity.md) and [Q2b node storage](Q2-storage.md) | I2 and Q2a | Marker before any mutation, isolated fresh stores, legacy reopen, failure and interrupted-open evidence |
-| 7 | [Q3 virtual and DAG](Q3-virtual.md) | Q1–Q2 and approved profile-selected header rules | Independent replay agrees after acceptance, template, detach, replacement, failed write and restart |
-| 8 | [Q4a local export](Q4-recovery.md) | Q3 stable state | Validated retained point, independent ordered snapshot, bounded export, malformed fixture refusal |
-| 9 | [Q4b local import](Q4-recovery.md) | Verified export, Q2 reopen, agreed index result plumbing | Interrupted/resumed import, durable verification, published generation and reset on installed instance |
-| 10 | [Q5 transport](Q5-wire.md) | Q4 API and approved peer contract | Positive and negative message vectors and two actual IBD routes. No missing-support fallback |
-| 11 | [I4–I5 reports and identity](I-identity.md), then [C6 payment](C4-C6-admission.md) | Full private node path C1–C5 and Q1–Q5 | Verified tuple, executable reports, actual admission, peer relay, rejection and recovered spend |
-| 12 | [Q6 short daemon tests](Q6-qualification.md) | Q5, I, C6 | Two observed sync modes, peer failure/retry, index, next template and real alternate tip |
-| 13 | [W0–W6 wallet](W-wallet.md), [N0–N8 mining](N-mining.md), [S0–S5 consumers](S-services.md) | Signed fixtures and reports for isolated tests, working private node for real use | Tested producers, consumers and covered H2 payout. Keep H3 funding out of W's preparatory work |
-| 14 | [E0–E2 build](E-release.md), [N9 H3](N-mining.md), [W7–W8 H4](W-wallet.md), [S6 H5](S-services.md) | Combined source and same-source H2 | Provenance-checked package, reward, restored payment, supplement and matching projections |
-| 15 | [Q6 full-depth and capacity](Q6-qualification.md), [E3–E5 operations](E-release.md) | Verified source, sufficient real history, authorized rehearsal | Measured workload, two protected archives, operator and non-author reports, scope gaps and owner decision packet |
+| Guide | Scope | First useful result |
+|---|---|---|
+| [I · Identity](I-identity.md) | I0–I5, shared definitions, genesis, startup and reports | Independent input sheet and known-profile checks |
+| [C1–C3 · Signing](C1-C3-signing.md) | Suite, key owner, message, witness and VM | Falsifiable byte trace, then both actual signature routes |
+| [C4–C6 · Admission](C4-C6-admission.md) | Mass, fees, corpus, relay and persistence | Adjacent passing/refused shapes with valid signatures |
+| [Q1 · Primitives](Q1-primitives.md) | Pinned donor, record bytes and ordered queue | Initial root and reference events |
+| [Q2 · Storage](Q2-storage.md) | Codecs, atomic caches, DB families, guarded reopen | A failed write cannot become visible |
+| [Q3 · Virtual state](Q3-virtual.md) | DAG acceptance, reorg, templates | Next root agrees with independent ordered replay |
+| [Q4 · Recovery](Q4-recovery.md) | Verified export, checkpoint, installation, reset | Crash recovery and matching index generation |
+| [Q5 · Transport](Q5-wire.md) | Negotiation, bounded streams, two IBD modes | No incomplete or incompatible import becomes ready |
+| [Q6 · Qualification](Q6-qualification.md) | Short daemon cases, two-point history, capacity and exact-profile evidence | Separate receipts for each demonstrated claim |
+| [W · Wallet](W-wallet.md) | Covered keys, protected recovery, H2 and H4 | No unbacked issuance or replacement spend |
+| [N · Mining](N-mining.md) | Payout, template, bridge, rewards and H3 | Verified mature outpoint in the retained node |
+| [S · Services](S-services.md) | Indexing, API, Socket, Explorer, bundle and H5 | Exact accepted history across projections |
+| [E · Release](E-release.md) | Reproducibility, operators, archives, failure and go/no-go | Evidence bound to actual source and stated limitations |
 
-**Independent work.** Start C1 framing review and Q1 source comparison together. Q2a can follow Q1 during C2–C5. Prepare identity negatives, W/S parsers and N payout cases on agreed public fixtures while transport is unfinished. Keep final tests on a single reviewed source. Start real-history planning at step 0. Once the profile works, arrange the permitted long-running rehearsal early. A genuine history cannot be manufactured in a short CI slot.
-
-**Resolve the startup dependency explicitly.** Split I into the reviewed local row and test-only builders, guard logic, and final private executable wiring. I3 may validate a supplied row before a public CLI exists. I4 producers can be tested in memory early. C6/Q6 use the complete integrated node. Public rollout is a separate owner decision. If steps 2 or 6 need one atomic compile unit, move the shared declarations into that unit and record the actual order. Do not merge a broken intermediate commit or duplicate a registry.
-
-### First assignments ready for use
-
-The following are examples for task descriptions after implementation is authorized. Replace each source reference with the actual checked revision. Use existing owners and their current branches. Do not create thirteen branches simply because there are thirteen documents.
-
-**First assignment for Core on state.** Take Q1.1 and the donor portion of Q1.2. Own `crypto/quhash/**` and the agreed additions to `crypto/hashes/src/hashers.rs`. Coordinate manifest and lock edits with Integration. Read the four source deltas and import the seven named crate files from the final tree with notices. Verify the compiler floor, baseline hashes and independent known answers. Return the recorded results for default and serial builds, the earliest differing byte on failure, and a list of dependencies changed. Stop before DB, header or peer wiring. If the local record choice is open, keep the draft worksheet isolated. Report the donor case independently.
-
-**First assignment for Core on payments.** Prepare the candidate contract table in [C1–C3](C1-C3-signing.md). Compare the current encoder, key reconstruction, flags and witness prefixes against the 44 corpus. Rebuild the framing trace using the illustrative bytes. Supply the suite and input-selector offsets (59 and 62 in the worked trace), the exclusive payload end (257), and one refusal each for changed chain, suite and malformed key length. Do not allocate the 87 byte. When framing is approved, implement C1 declarations with I before swapping any production call site.
-
-**First assignment for Integration.** Collect I0 inputs. Reproduce the two historical genesis examples and address corpus. Ask C for approved payment and state encodings and N for the measured startup inputs. Mark each unresolved row and identify which tests can still proceed. Confirm the recovery history budget in [Q6](Q6-qualification.md) and which existing automation can retain the required source and evidence. Do not create a live identity from a deadline.
+The peer responder and local installer can progress independently after verified export. Their live join requires both results. The wallet, miner and Services teams can use verified public fixtures before the actual funded run. Keep H2 → H3 → H4 plus supplement → H5 in order. [Long experiments](PARALLEL.md#running-the-long-work-once) need separate inputs and resources.
 
 ### What to do when a prerequisite fails
 

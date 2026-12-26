@@ -8,7 +8,7 @@ Keep kHeavyHash, GHOSTDAG, the accepted Testnet emission and maturity rules, rea
 
 ## N0. Freeze inputs before editing money or work paths
 
-**Inputs:** index intake receipt; reviewed profile/payment/header contract; Q template/root fixtures; W public H2 coverage receipt. Do not substitute the current pilot fixture while these are pending.
+**Inputs for implementation** are the intake receipt, technical profile/payment/header contract and Q template/root fixtures. Develop checks with the canonical public example first. The verified public H2 coverage receipt is mandatory before actual funded work and H3, not a prerequisite for compiling the producer. This prevents an H2 → miner build → H2 cycle. No pilot fixture can stand in for a candidate receipt.
 
 1. Read current `STATUS.md`, `QASPA_MVP.md`, `DECISION_REGISTER.md`, `OPEN_DECISIONS.md`, `RISK_REGISTER.md`, the launch checklist and research index under `docs/product/`; then Phase 2 P2-02/P2-03/P2-07/P2-08 and `details/CHAIN_ACCOUNTING.md`. Resolve any discrepancy through the existing owner before freezing expectations.
 2. Record `git rev-parse HEAD`, `git rev-parse 'HEAD^{tree}'`, `git status --short`, Cargo.lock hash and exact producer fixture/report hashes. Reconcile active shared-file edits before changing them; never overwrite another lane's fix.

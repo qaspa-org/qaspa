@@ -1,6 +1,6 @@
 # First public Testnet with ML-DSA-87 and QuHash
 
-**[Start an implementation assignment](testnet-87/README.md)** with the ordered work list, single-writer boundaries, shared fixtures, verification commands and handoff form. The 13 detailed instructions refine the scope below.
+**[Кратко для владельца](testnet-87/OWNER.ru.md)** · [Dispatch parallel work](testnet-87/PARALLEL.md) · [Engineering decisions](testnet-87/ENGINEERING.md) · [13 implementation guides](testnet-87/README.md)
 
 26 December 2026 · **Owner-selected target, implementation and release qualification pending** · Source inspected at `4f119ef7656389c36c768b7f0d12c69f07b0d431`
 
@@ -32,39 +32,19 @@ The first public Qaspa Testnet will require **one ML-DSA-87 signature per spent 
 
 These are review slices under existing P0–P3 and H0–H7 responsibilities. They allocate neither new protocol numbers nor additional release gates. C owns consensus and signing, N owns network and mining, W and S retain their wallet and Services ownership. Integration owns the common fixtures, combined receipt and handoff. The numbers in the final section count each responsibility once.
 
-| Order | Starting condition | Deliverable | Review before proceeding |
-|---|---|---|---|
-| 0. Source intake | Current master, any active integration heads and the pinned donor available | Freeze base, actual package versions, preserved pilot fixture hashes and release boundaries. Reproduce the donor comparison. | Reconcile concurrent edits, especially consensus import, virtual state, database open, peer flow and wallet recovery. |
-| 1. Contract and reference | Reviewed current D01–D06, D18/D19, R21 and [Phase 0](../phases/PHASE_0_PROTOCOL_FREEZE.md) | Extend `docs/protocol/PQ_PAYMENT_V1.md` with a clearly separate candidate contract or linked successor. Agree the exact byte table, profile isolation, state vectors and producer manifest below. | An independent implementation can construct a destination, signed input, empty commitment and genesis without asking a running node for its identity. |
-| 2a. Payment C1–C3 | Reviewed format and known-profile mapping | Implement explicit 87 payment key, message, signature parsing and verifier, then both consensus script paths. Keep existing 44 fixtures unchanged. | Cross-implementation vectors, RNG failures, context isolation and strict creation, spend and reward rules pass. |
-| 2b. State Q1–Q2 | Pinned source and agreed record encoding | Port primitives and reference tests, then codecs/stores and reopen behavior. Work alongside 2a in isolated tests. | Golden records and frames agree. No pilot writes or changed MuHash roots. Failed persistence is invisible. |
-| 3a. Payment C4–C5 | Real witness parser and verifier | Adapt standardness, fee estimation, dust, input selection limits, calibration and reference corpus. | Receipt states actual resource limits, supported shapes and failure before signature or broadcast where possible. |
-| 3b. State Q3 | Q1 and Q2 | Integrate deterministic events, selected-parent processing, templates, validation and rollback. | Force reorgs under different worker counts and compare the next commitment to independent replay. |
-| 4. Identity and node | Empty state vector, 87 contract, profile and header rules settled | Assemble isolated candidate, independent genesis, marker, report, RPC identity and negative fixtures. Expose no public service. | Fresh directories only. Node, signer and miner agree on one local tuple. Wrong peers, endpoints, wallets and data are refused. |
-| 5a. State Q4–Q6 | Local header/template agreement | Complete pruning and export/import before transport. Add peer negotiation, both IBD modes and donor daemon regressions. | A node can join from a pruned peer, reopen and extend the same history. Reconnect or retry cannot publish partial state. |
-| 5b. Consumer adaptation | 3a and producer fixtures | W/S can start with fixed vectors. Wire wallet, CLI, reward, miner, RPC, indexer, Services and package consumers. Finish payment C6 against the actual node. | Encrypted restore and real mature spend, accepted change, accurate fee, matching API/browser view. |
-| 6. Integrated rehearsal | 5a and 5b on one source | Re-run full-depth recovery, sustained workload, release build, archive replay, independent operator rehearsals and profile-specific crypto review. | Record exact source, binaries, limits and every unresolved claim. Apply existing launch checklist. |
-| 7. Public decision | Approved evidence and final deployment inputs | Regenerate final manifest and any changed fixtures. Verify distributed artifacts against it. | Explicit owner go/no-go. This plan performs no network or release action. |
+Use the [dependency table](testnet-87/PARALLEL.md#dependency-graph) for the exact start conditions, code ownership and checks. It replaces the old numbered run order. The critical joins are as follows.
+
+1. Start donor primitives, format decisions, identity preparation, legacy storage controls and consumer fixtures concurrently on one audited base. Engineers can resolve ordinary definition choices under [D01–D19](testnet-87/ENGINEERING.md#authority-by-subject).
+2. After the empty root exists, build the isolated profile and payment context alongside the local record adapter. Develop signing and policy alongside storage. Prepare peer encodings before the full importer exists.
+3. Prove state publication and export before installing a snapshot. Build the responder while local import and index reset are being verified. Join both sides before activation.
+4. Consumers can adapt against frozen expected bytes and reports. Combine a working private node, real admitted payment, two daemon modes and all consumer builds on one actual tree.
+5. Reuse the sealed artifacts in the ordered H-series and independent long scenarios. Apply the [fresh-genesis evidence matrix](testnet-87/Q6-qualification.md#evidence-for-a-fresh-public-genesis). Any requirement to move an exact-chain check after opening goes to the owner. Publication remains on hold until all applicable requirements and explicit authorization are met.
 
 Keep dependent changes small enough for meaningful review. Split Q2 into storage primitives and DB integration, Q4 into local verification and recoverable installation, and the consumer work by existing owner. During integration keep unfinished candidate selection unavailable to normal operators. An incomplete QuHash build must fail closed, never compute MuHash for the new profile. Do not merge the whole donor branch or introduce a production algorithm switch to make intermediate changes runnable.
 
-**Suggested review boundaries at base size.** The following is a grouping of the same budget in section 5. Re-cut a group after measuring actual changes. No part represents permission to activate an incomplete network.
+The [review groups and base sizes](testnet-87/PARALLEL.md#review-budget) partition the same budget as section 5. No new work estimate is added for the planning guides.
 
-| Review group | Approximate changed lines | What can be demonstrated in isolation |
-|---|---:|---|
-| Q1 | 1,900 | Primitive and reference vectors without node activation |
-| Q2a / Q2b | 1,750 / 1,750 | Codec, frame/queue/index tests, then DB creation and restart |
-| Q3 | 2,000 | Order, template, reorg and rollback under the test harness |
-| Q4a / Q4b | 1,150 / 1,150 | Pruning and verified export, then resumable local install with generation checks |
-| Q5 / Q6 | 1,800 / 450 | Wire integration, then full daemon regression examples |
-| C1–C3 / C4–C6 | 1,915 / 1,315 | Review the contract, key owner and verifier together, then policy, corpus and actual payment |
-| Identity and producer reporting | 1,180 | Fresh manifest, boundaries and compiled reports |
-| Wallet and CLI / remaining consumers | 1,470 / 1,630 | Durable keys and actual payment, then payout, RPC, indexing, projections and bundle |
-| Integrated release checks | 1,210 | Exact binaries, workload, full-depth restore and evidence |
-
-Keep the whole series behind the reviewed integration boundary until the profile works end to end. If a split cannot compile or test by itself, keep the dependent edits together or test them on the integration branch. Preserve meaningful ancestry between dependent branches.
-
-**Concurrency at intake.** Qaspa PR #304 was open at `43ecf4455763b923ee7a6400f368868bc253fe37` on inspection. It overlaps `consensus/core/src/api/mod.rs`, `consensus/src/consensus/{factory,mod}.rs`, virtual state, pruning and IBD. Check its actual disposition and current master before implementation. Preserve landed fixes and re-run the per-file comparison for the affected paths. Never assume a review head is integrated. Keep [source history](UPSTREAM_SYNC_HISTORY.md) and any actual transfer receipts separate from planned work.
+**Concurrency at intake.** Qaspa PR #304 was open at `43ecf4455763b923ee7a6400f368868bc253fe37` on inspection. It overlaps `consensus/core/src/api/mod.rs`, `consensus/src/consensus/{factory,mod}.rs`, virtual state, pruning and IBD. Check its actual disposition and current master before implementation. Preserve landed fixes and re-run the per-file comparison for the affected paths. Never assume a review head is integrated. [Two dry runs and the interface differences](testnet-87/ENGINEERING.md#moving-source) show what changes on that head. Keep [source history](UPSTREAM_SYNC_HISTORY.md) and any actual transfer receipts separate from planned work.
 
 ## 3. Identity and compatibility contract
 
@@ -92,7 +72,7 @@ Use the existing [P0-03 procedure](../phases/PHASE_0_PROTOCOL_FREEZE.md#p0-03--f
 | Capacity and continuity | Use the existing [D18 experiment](../PRELAUNCH_IMPLEMENTATION_PLAN.md#72-owner-selected-operating-target-and-engineering-experiment-for-d18). Separate funding from timed arrivals. | Report latency, rejection reasons, queue drain, CPU/RSS, disk, network, QuHash state growth and a post-reopen payment. Distinguish direct signer throughput from durable wallet continuation. |
 | Release rehearsal | Exercise clean installation and peer discovery, loss of a seed, restart, archive failover, rollback to an isolated known installation and a non-author runbook rehearsal. | Independent operators and routes identified, checksums verified, pilot untouched, raw evidence bound to one candidate and final manifest. |
 
-**Plan the long run early.** The [full-depth and workload instructions](testnet-87/Q6-qualification.md) separate controlled history from real elapsed history. At 10 blocks/s the current 1,512,200-block example takes about 42 hours before join and restore. Recalculate for the frozen profile. The [release instructions](testnet-87/E-release.md) cover build provenance, operator tests, archive recovery and evidence invalidation.
+**Plan the long run early.** The [full-depth and workload instructions](testnet-87/Q6-qualification.md) separate controlled history from real elapsed history. At 10 blocks/s the current 1,512,200-block example takes about 42 hours before join and restore. Recalculate for the frozen profile. The second example reaches 1,944,005 blocks, roughly 54 hours **total** at the same pace. A disclosed historical epoch can demonstrate depth on the isolated network without proving real elapsed operation. The [release instructions](testnet-87/E-release.md) cover build provenance, operator tests, archive recovery and evidence invalidation.
 
 **Workload sizing.** At 10 ordinary payments/s for 60 minutes, 28,800 one-input and 7,200 two-input payments require 43,200 signatures. With unchanged framing, 87 increases the witness by 3,487 bytes per input. That is 150,638,400 additional witness bytes in this arrival set before framing, fan-out or retries. These are bytes of authorization data, not measured wire rate or disk growth. Fund and mature the cohort first. On the declared four logical CPUs, 16 GiB RAM, SSD and 100 Mbit/s target, record process placement and independent versus co-located peers. Apply the existing distinction between selected workload and proposed performance thresholds.
 

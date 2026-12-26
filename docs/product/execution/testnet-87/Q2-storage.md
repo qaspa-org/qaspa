@@ -71,10 +71,12 @@ integration belongs to Q2b. Do not edit processors or open a network profile.
 3. Port minimal named-CF and read-only opening support into local `ConnBuilder`
    before compiling spend persistence tests; preserve all type-state/statistics
    paths. Keep local `enable_stats`/`disable_stats` names and path-hashed WAL
-   subdirectories. Return donor-style `DbOpenError::{FileLimit,RocksDb}`; update
-   active/staging factory and daemon UTXO-index retry closures mechanically so
-   only `FileLimit` uses `limit/acquired` and retries. Other errors propagate or
-   refuse without the FD fallback. Ordinary writable opens require named
+   subdirectories. Check [the current Qaspa open contract](ENGINEERING.md#moving-source).
+   If present, extend `DbOpenError::{FdBudget,Directory,Open}` directly. Otherwise
+   preserve the same distinctions in the minimal local adaptation. Only a
+   descriptor-budget error may use `limit/acquired` to retry. Apply this to
+   active/staging factory and daemon UTXO-index callers. Directory setup and
+   RocksDB failures propagate without this retry. Ordinary writable opens require named
    families; discovery cannot create a missing DB. Read-only probes never create
    missing DBs/families. Share one block cache across family table options;
    adapt donor `RocksDbPreset::{apply_base_options,block_cache,block_options}`
@@ -178,8 +180,8 @@ cargo test --locked -p kaspa-quhash-store --lib
 - Port `conn_builder` tests for family registration/reopen, existing-only
   discovery, explicit creation, shared/configured cache budgets and stats builds.
   Preserve distinct local WAL directories. Verify read-only missing-path probes
-  leave the path absent and that actual missing-family opens return `RocksDb`,
-  not an FD-budget failure.
+  leave the path absent and that a missing family produces a database-open
+  refusal (`Open` on the reviewed #304 path). No descriptor retry is permitted.
 
 **Exit / handoff:** Q1 byte vectors remain identical; pilot Serde records remain
 identical; persistent store APIs, prefix table, batch/cache ownership rules and

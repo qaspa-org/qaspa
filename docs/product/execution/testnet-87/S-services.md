@@ -6,7 +6,7 @@ Source inventory: `622d3c154`; recheck the actual implementation base before edi
 This is an implementation roadmap, not a successful run or launch authorization.
 S owns consumer compatibility and local harness changes. Core owns profile/genesis,
 RPC producers, signatures and QuHash; W owns custody/H4; integration owns final H5
-execution, archive/operator qualification and the release decision.
+execution, archive/operator qualification and preparation of the decision. The product owner authorizes release.
 
 ## S0 — Bind the assignment and freeze inputs
 

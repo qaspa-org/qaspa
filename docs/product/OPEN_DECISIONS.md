@@ -44,6 +44,8 @@ This owner update takes precedence over the 13 December alternatives below and t
 
 ### Decisions still requiring the owner
 
+**26 December execution clarification.** No additional product choice is required for private implementation. Engineers own exact technical definitions and isolated qualification values under [the decision register](DECISION_REGISTER.md#2-what-closes-a-decision). Use the [owner options](execution/testnet-87/OWNER.ru.md) for operational decisions. A private chain cannot certify an unstarted public history. The [proposed split of evidence](execution/testnet-87/Q6-qualification.md#evidence-for-a-fresh-public-genesis) does not change the checklist without explicit approval.
+
 - **Before public testing** — confirm operators, Qaspa bootstrap endpoints, independent archive locations, deployment target and budget. Approve the final manifest and date for the permitted first software-only Public Testnet. Pending physical-miner evidence does not block that limited milestone and grants no ASIC-support claim or Mainnet exemption.
 - **Before monetary genesis** — settle the commitment and its assurance claim, review and freeze the working monetary baseline under D07, rate, startup/slow-start policy and starting difficulty, maturity, fee and reward policy, hardware and throughput targets, confirmation guidance and launch mining participation including pools. Use the [existing decision register](DECISION_REGISTER.md) and [remaining work ledger](REMAINING_WORK_LEDGER.md). Recovery from 24 words is already required before Mainnet.
 

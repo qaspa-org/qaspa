@@ -4,6 +4,8 @@
 
 **Owner of the edit** — Core coordinates with Network on the mapping and owns its Rust implementation. Integration owns the independent input sheet and records the approved source of each value. The term *candidate* has no literal spelling on disk or on the wire in this plan. Do not assign it a public selector until the underlying contract exists.
 
+Use the [allocation and compatibility instructions](ENGINEERING.md#identity-and-version-allocation). The technical team can define and pin an isolated qualification profile through D02/P0-03 before the public values exist. Keep both records separate. Do not wait for a launch date to test the private implementation. Only the final public values and material departures require the owner's decision.
+
 ## I0 · Separate choices, inputs and derived values
 
 Start with [P0-03](../../phases/PHASE_0_PROTOCOL_FREEZE.md#p0-03--freeze-chain-id-construction-and-genesisnetwork-binding), [D02 and D19](../../DECISION_REGISTER.md), the existing `docs/protocol/PQ_PAYMENT_V1.md` and a copy of both historical profile reports. Make an input sheet for review. Each row needs a type, canonical bytes or exact value and units, decision/reference, responsible owner, derivation if any and one negative example. An unresolved row stays **unresolved in the working document**. Never parse that document as a runtime configuration.
