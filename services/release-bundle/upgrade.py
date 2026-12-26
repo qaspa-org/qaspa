@@ -44,7 +44,7 @@ IDENTIFIER_BYTES = 63        # PostgreSQL truncates longer identifiers silently
 GB = 1024 ** 3
 DUMP_RATIO = 0.075           # dump/database size when no dump exists yet (plan 2; 0.9 / 12, not measured)
 LOCAL_HOSTS = {"", "localhost", "127.0.0.1", "::1"}
-URL_FIELDS_REFUSED = ("options", "application_name")   # would override PGOPTIONS / PGAPPNAME (plan 3.2)
+URL_FIELDS_REFUSED = ("options", "application_name", "service")   # hidden destinations or overrides of PGOPTIONS / PGAPPNAME (plan 3.2)
 
 
 def check(name, status, message):
@@ -114,12 +114,16 @@ def readers_check(text, target):
 def url_check(parsed):
     """parsed: {keyword: Field} of DATABASE_URL (plan 6, 3.2, 2)."""
     problems = []
+    try:
+        pgconn.validate_destination_environment(parsed)
+    except pgconn.Refused as e:
+        problems.append(str(e))
     orphans = sorted(k for k, f in parsed.items() if f.envvar is None)
     if orphans:
         problems.append(f"sets {', '.join(orphans)}, which a client program cannot take from the environment")
     refused = [k for k in URL_FIELDS_REFUSED if k in parsed]
     if refused:
-        problems.append(f"sets {', '.join(refused)}, which would override the operation's timeouts or session names")
+        problems.append(f"sets {', '.join(refused)}, which would override the operation's destination, timeouts or session names")
     host = parsed["host"].value if "host" in parsed else ""
     hosts = host.split(",")
     if len(hosts) != 1 or not (hosts[0] in LOCAL_HOSTS or hosts[0].startswith("/")):
@@ -212,12 +216,19 @@ def read_pilot_env(home):
     if not path.exists():
         return {}
     names = ("PILOT_INSTANCE", "UPGRADE_PG_DATA_FS", "UPGRADE_PG_WAL_FS", "PILOT_CATCHUP_SECONDS")
-    r = subprocess.run(["bash", "-c", '. "$1" >/dev/null || exit; shift; for n; do printf "%s\\0" "${!n-}"; done', "pilot.env",
-                        str(path), *names], capture_output=True, text=True, timeout=30,
-                       env={"PATH": os.environ.get("PATH", os.defpath), "QASPA_HOME": str(home)})
+    # Match pilot.sh: inherit exported variables and source under strict shell options. Do not
+    # source in an `if`/`||` condition, which would disable errexit inside the entire file.
+    try:
+        r = subprocess.run(["bash", "-euo", "pipefail", "-c",
+                            '. "$1" >/dev/null; shift; for n; do printf "%s\\0" "${!n-}"; done', "pilot.env",
+                            str(path), *names], capture_output=True, text=True, timeout=30,
+                           env={**os.environ, "QASPA_HOME": str(home)})
+    except subprocess.TimeoutExpired as e:
+        raise OSError(f"{path} cannot be read as shell code: timed out") from e
     values = r.stdout.split("\0")[:-1]
     if r.returncode != 0 or len(values) != len(names):
-        raise OSError(f"{path} cannot be read as shell code: {r.stderr.strip() or f'exit {r.returncode}'}")
+        # Shell diagnostics may contain expanded secrets from the operator's environment.
+        raise OSError(f"{path} cannot be read as shell code: exit {r.returncode}")
     return {name: value for name, value in zip(names, values) if value}
 
 

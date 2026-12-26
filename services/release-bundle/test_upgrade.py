@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import pgconn
@@ -83,6 +84,18 @@ class Rules(unittest.TestCase):
                 self.assertEqual(result["status"], "fail")
                 self.assertIn(expected, result["message"])
 
+    def test_inherited_destinations_cannot_bypass_the_local_server_check(self):
+        parsed = {"host": field("host", "localhost")}
+        for name in ("PGHOSTADDR", "PGSERVICE", "PGPORT"):
+            with self.subTest(name=name), mock.patch.dict(os.environ, {name: "remote"}, clear=True):
+                result = upgrade.url_check(parsed)
+                self.assertEqual(result["status"], "fail")
+                self.assertIn(name, result["message"])
+        with mock.patch.dict(os.environ, {"PGHOSTADDR": "192.0.2.10"}, clear=True):
+            explicit = {**parsed, "hostaddr": field("hostaddr", "127.0.0.1")}
+            self.assertEqual(upgrade.url_check(explicit)["status"], "ok")
+        self.assertEqual(upgrade.url_check({**parsed, "service": field("service", "hidden")})["status"], "fail")
+
     def test_names_fit_63_bytes_and_no_previous_copy_remains(self):
         self.assertEqual(upgrade.names_check("q" * 29, [])["status"], "ok")
         self.assertIn("at most 29", upgrade.names_check("q" * 30, [])["message"])
@@ -135,6 +148,20 @@ class Rules(unittest.TestCase):
             path.write_text("UPGRADE_PG_DATA_FS='open\n")
             with self.assertRaisesRegex(OSError, "cannot be read as shell code"):
                 upgrade.read_pilot_env(home)
+
+    def test_pilot_env_inherits_exported_roots_and_uses_launcher_strictness(self):
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home) / "pilot.env"
+            with mock.patch.dict(os.environ, {"UPGRADE_TEST_ROOT": "/srv/operator root"}, clear=True):
+                path.write_text('UPGRADE_PG_DATA_FS="$UPGRADE_TEST_ROOT/pg"\n')
+                self.assertEqual(upgrade.read_pilot_env(home)["UPGRADE_PG_DATA_FS"], "/srv/operator root/pg")
+            for contents in ('UPGRADE_PG_DATA_FS="$MISSING_UPGRADE_ROOT/pg"\n',
+                             'false\nUPGRADE_PG_DATA_FS=/srv/pg\n',
+                             'false | true\nUPGRADE_PG_DATA_FS=/srv/pg\n'):
+                with self.subTest(contents=contents), mock.patch.dict(os.environ, {}, clear=True):
+                    path.write_text(contents)
+                    with self.assertRaisesRegex(OSError, "cannot be read as shell code"):
+                        upgrade.read_pilot_env(home)
 
     def test_only_loopback_connections_to_the_server_are_own(self):
         line = "ESTAB 0 0 {} {} users:((\"api\",pid={},fd=7))".format
