@@ -2293,6 +2293,7 @@ dependencies = [
  "allocator-api2",
  "equivalent",
  "foldhash 0.1.5",
+ "serde",
 ]
 
 [[package]]
@@ -3192,9 +3193,12 @@ dependencies = [
  "kaspa-hashes",
  "kaspa-math",
  "kaspa-merkle",
+ "kaspa-mldsa",
  "kaspa-muhash",
  "kaspa-notify",
  "kaspa-pow",
+ "kaspa-quhash",
+ "kaspa-quhash-store",
  "kaspa-txscript",
  "kaspa-txscript-errors",
  "kaspa-utils",
@@ -3209,6 +3213,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "tempfile",
  "thiserror 1.0.69",
  "tokio",
 ]
@@ -3256,6 +3261,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.2.17",
  "getrandom 0.3.4",
+ "hex-literal",
  "itertools 0.13.0",
  "js-sys",
  "kaspa-addresses",
@@ -3264,6 +3270,7 @@ dependencies = [
  "kaspa-math",
  "kaspa-merkle",
  "kaspa-muhash",
+ "kaspa-quhash",
  "kaspa-txscript-errors",
  "kaspa-utils",
  "rand 0.8.5",
@@ -3653,6 +3660,7 @@ dependencies = [
  "rand 0.8.5",
  "secp256k1",
  "serde",
+ "serde_json",
  "smallvec",
  "sweep-bptree",
  "thiserror 1.0.69",
@@ -3676,6 +3684,7 @@ dependencies = [
  "getrandom 0.2.17",
  "hex",
  "hkdf",
+ "kaspa-addresses",
  "kaspa-hashes",
  "ml-dsa",
  "rand 0.8.5",
@@ -3768,6 +3777,7 @@ dependencies = [
  "kaspa-utils-tower",
  "log",
  "parking_lot",
+ "prost",
  "rand 0.8.5",
  "thiserror 1.0.69",
  "tokio",
@@ -3850,6 +3860,35 @@ dependencies = [
  "num",
  "wasm-bindgen",
  "workflow-wasm",
+]
+
+[[package]]
+name = "kaspa-quhash"
+version = "1.1.0"
+dependencies = [
+ "bincode",
+ "blake2b_simd",
+ "hashbrown 0.15.5",
+ "hex-literal",
+ "kaspa-hashes",
+ "rayon",
+ "serde",
+ "serde_with",
+ "zerocopy",
+]
+
+[[package]]
+name = "kaspa-quhash-store"
+version = "1.1.0"
+dependencies = [
+ "kaspa-database",
+ "kaspa-hashes",
+ "kaspa-quhash",
+ "kaspa-utils",
+ "parking_lot",
+ "rocksdb",
+ "serde",
+ "zerocopy",
 ]
 
 [[package]]
@@ -4064,6 +4103,7 @@ dependencies = [
  "kaspa-notify",
  "kaspa-p2p-lib",
  "kaspa-pow",
+ "kaspa-quhash",
  "kaspa-rpc-core",
  "kaspa-rpc-service",
  "kaspa-stealth",
@@ -4190,6 +4230,7 @@ dependencies = [
 name = "kaspa-utxoindex"
 version = "1.1.0"
 dependencies = [
+ "async-channel 2.5.0",
  "futures",
  "kaspa-consensus",
  "kaspa-consensus-core",
@@ -7414,8 +7455,10 @@ dependencies = [
  "kaspa-core",
  "kaspa-database",
  "kaspa-hashes",
+ "kaspa-mldsa",
  "kaspa-perf-monitor",
  "kaspa-testing-integration",
+ "kaspa-txscript",
  "kaspa-utils",
  "log",
  "num_cpus",

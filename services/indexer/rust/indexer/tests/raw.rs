@@ -23,14 +23,29 @@ async fn numeric_and_optional_fields_roundtrip_exactly() {
     let db = TestDb::current().await;
     let m = mapper();
     let mut rpc = block(7, &[5, 6], vec![tx(7, true, b"\x00\xff\x80\x41", &[]), tx(8, false, b"", &[(7, 0)])]);
+    // A real public fixture witness through the raw mapper and SQL. The synthetic surrounding tx is not signed.
+    let corpus: serde_json::Value =
+        serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../testing/fixtures/pq_payment_87.json")))
+            .unwrap();
+    let payment = &corpus["cases"][0]["transaction"];
+    let witness = hex::decode(payment["inputs"][0]["witness_hex"].as_str().unwrap()).unwrap();
+    assert_eq!(witness.len(), 7226);
+    let pilot_witness = std::mem::replace(&mut rpc.transactions[1].inputs[0].signature_script, witness.clone());
+    let address = corpus["keys"][5]["address"].as_str().unwrap();
+    let script = hex::decode(payment["outputs"][0]["script_hex"].as_str().unwrap()).unwrap();
+    assert_eq!(payment["outputs"][0]["script_hex"], corpus["keys"][5]["script_hex"]);
+    let output = &mut rpc.transactions[1].outputs[0];
+    output.script_public_key = kaspa_rpc_core::RpcScriptPublicKey::from_vec(1, script.clone());
+    output.verbose_data.as_mut().unwrap().script_public_key_address = kaspa_rpc_core::RpcAddress::try_from(address).unwrap();
     rpc.header.parents_by_level.push(vec![common::chain::h(6), common::chain::h(4)]);
     let b = m.map_block(&rpc).unwrap();
     let mut txs: Vec<Transaction> = rpc.transactions.iter().map(|t| m.map_transaction(t).unwrap()).collect();
-    txs[1].outputs[0].script_public_key_address = None; // as for a script without an address
-    txs[1].outputs[0].script_type = "non_standard";
     let mut legacy = txs[1].clone(); // a row stored as unavailable (NULL) by an earlier writer
     legacy.transaction_id = hex_of(9);
     legacy.payload = None;
+    legacy.inputs[0].signature_script = pilot_witness;
+    legacy.outputs[0].script_public_key_address = None;
+    legacy.outputs[0].script_type = "non_standard";
     txs.push(legacy);
     let appearances: Vec<_> =
         txs.iter().map(|t| TransactionBlock { transaction_id: t.transaction_id.clone(), block_hash: b.hash.clone() }).collect();
@@ -89,15 +104,22 @@ async fn numeric_and_optional_fields_roundtrip_exactly() {
     let o = &outs[0];
     assert_eq!((o.2, o.3, o.5, o.6.as_str(), o.7.as_deref(), o.8), (0, 7_000, 1, "pubkey_mldsa_hash", Some(CORPUS_ADDRESS), false));
     assert_eq!(o.4, hex::decode(CORPUS_SCRIPT).unwrap());
-    assert_eq!((outs[1].6.as_str(), outs[1].7.as_deref()), ("non_standard", None));
-    let inputs: Vec<(String, i32, String, i32, i32, i64, i32)> = sqlx::query_as(
+    assert_eq!((outs[1].6.as_str(), outs[1].7.as_deref()), ("pubkey_mldsa_hash", Some(address)));
+    assert_eq!(outs[1].4, script);
+    assert_eq!((outs[2].6.as_str(), outs[2].7.as_deref()), ("non_standard", None));
+    let root: String =
+        sqlx::query_scalar("SELECT utxo_commitment FROM blocks WHERE hash = $1").bind(&b.hash).fetch_one(&db.pool).await.unwrap();
+    assert_eq!(root, rpc.header.utxo_commitment.to_string());
+    type InputRow = (String, i32, String, i32, i32, i64, Vec<u8>);
+    let inputs: Vec<InputRow> = sqlx::query_as(
         "SELECT transaction_id, input_index, previous_outpoint_hash, previous_outpoint_index, sig_op_count, sequence,
-                length(signature_script) FROM tx_inputs ORDER BY id",
+                signature_script FROM tx_inputs ORDER BY id",
     )
     .fetch_all(&db.pool)
     .await
     .unwrap();
-    assert_eq!(inputs[0], (hex_of(8), 0, hex_of(7), 0, 1, 0, 3739));
+    assert_eq!(inputs[0], (hex_of(8), 0, hex_of(7), 0, 1, 0, witness));
+    assert_eq!(inputs[1].6, vec![0xab; 3739]);
 
     // a re-observed block updates its observation in place and keeps what acceptance and others wrote
     sqlx::query("UPDATE blocks SET is_chain_block = TRUE, miner_address = 'm' WHERE hash = $1")

@@ -8,7 +8,7 @@
 #
 # Funding: by default this script runs its own miner to the wallet's payout address (a REHEARSAL, not H4). H4 uses
 # Mining's H3 receipt for the reward instead; see the Wallet PR.
-# WALLET_E2E_PROFILE=pq-testnet-2 selects the public candidate and stops after the first three
+# WALLET_E2E_PROFILE=pq-testnet-2 or pq-testnet-3 selects a Testnet profile and stops after the first three
 # payments, clean node restart and stale wallet recovery. The public candidate uses its actual PoW and 1000-DAA
 # maturity and a real loopback peer required by Testnet readiness, with no funding injection or clock adjustment.
 # Both profiles create fresh encrypted/covered keys and use no H2/H3
@@ -57,14 +57,14 @@ cleanup() {
         fi
     fi
     for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
-    docker rm -f "$ctr" >/dev/null 2>&1 || true
+    stop_cli_container
     exit "$status"
 }
 trap cleanup EXIT
 NODE_GRPC="127.0.0.1:$RPC_PORT"
 MATURITY_DAA=10
 MINER_TARGET_BPS=1
-if [ "$WALLET_PROFILE" = pq-testnet-2 ]; then
+if [ "$WALLET_PROFILE" != pq-devnet-1 ]; then
     MATURITY_DAA=1000
     MINER_TARGET_BPS=10
 fi
@@ -75,7 +75,10 @@ fi
 EXPECTED_GENESIS=$("$OBSERVER_PYTHON" - "$here/../../testing/fixtures/pq_address_profiles_v1.json" \
     "$work/compiled-profile.json" "$WALLET_PROFILE" "$WALLET_CLI_NETWORK" "$MATURITY_DAA" <<'PY'
 import json, sys
+from pathlib import Path
 profiles = [p for p in json.load(open(sys.argv[1]))['profiles'] if p['profile'] == sys.argv[3]]
+if sys.argv[3] == 'pq-testnet-3':
+    profiles = [json.loads(Path(sys.argv[1]).with_name('pq_testnet3.json').read_bytes())]
 assert len(profiles) == 1
 fixture = profiles[0]
 actual = json.load(open(sys.argv[2]))
@@ -86,6 +89,11 @@ assert identity['profile_name'] == fixture['profile']
 assert identity['genesis']['hash'] == fixture['genesis_hash']
 assert identity['chain_id'] == fixture['chain_id']
 assert identity['genesis']['spendable_outputs'] == 0
+if sys.argv[3] == 'pq-testnet-3':
+    assert identity['admission_contract_version'] == fixture['admission_version'] == 3
+    assert actual['authorization']['suite'] == fixture['suite_byte'] == 2
+    assert actual['authorization']['signature_script_bytes'] == 7226
+    assert identity['address_hrp'] == fixture['hrp'] and actual['state_commitment']['scheme'] == 'quhash-v1'
 assert timing['effective_bps_at_genesis'] == 10 and not timing['skip_proof_of_work']
 assert timing['coinbase_maturity_daa_score'] == sys.argv[5]
 assert not any(actual['build_features'].values())
@@ -143,7 +151,7 @@ for role, target in zip(('wallet_node', 'companion'), sys.argv[2:4]):
     dag = rpc(target, 'getBlockDagInfoRequest')['getBlockDagInfoResponse']
     utxos = rpc(target, 'getUtxosByAddressesRequest', {'addresses': sys.argv[6:]})['getUtxosByAddressesResponse']
     assert not any(response.get('error') for response in (info, peers, dag, utxos))
-    assert info['networkId'] == identity['network_id'] == 'testnet-2'
+    assert info['networkId'] == identity['network_id'] in ('testnet-2', 'testnet-3')
     assert info['pqChainId'] == identity['chain_id'] and info['genesisHash'] == identity['genesis']['hash']
     assert info.get('isSynced') and info.get('hasUtxoIndex') and len(peers.get('infos', [])) == 1
     nodes.append({'role': role, 'synced': True, 'connected_peers': 1, 'sink': dag['sink'],
@@ -163,7 +171,7 @@ PY
     done
     fail "public-profile pair did not become connected, synced and agree on the stopped chain ($stage)"
 }
-if [ "$WALLET_PROFILE" = pq-testnet-2 ]; then start_public_peer; fi
+if [ "$WALLET_PROFILE" != pq-devnet-1 ]; then start_public_peer; fi
 
 start_cli_container
 
@@ -177,7 +185,7 @@ start_wallet_miner() {
     pids+=("$wallet_miner_pid")
 }
 stop_wallet_miner() {
-    if [ "$WALLET_PROFILE" = pq-testnet-2 ]; then
+    if [ "$WALLET_PROFILE" != pq-devnet-1 ]; then
         # The miner's ordinary Ctrl+C path preserves its actual completed-PoW-check rate in miner.log.
         kill -INT "$wallet_miner_pid"
         local status=0
@@ -222,7 +230,7 @@ PY
     wait_public_pair funded
 }
 mine_payment() { # accepted txid; no assumed wall-time confirmation promise for the public candidate
-    if [ "$WALLET_PROFILE" != pq-testnet-2 ]; then mine 8; return; fi
+    if [ "$WALLET_PROFILE" = pq-devnet-1 ]; then mine 8; return; fi
     local deadline=$((SECONDS + 300)) accepted=0
     start_wallet_miner
     while [ "$SECONDS" -lt "$deadline" ]; do
@@ -243,25 +251,55 @@ PY
 }
 
 echo "== alice: wallet, batch 0 (2 receive, 2 change, 1 payout), backup exported"
+if [ "$WALLET_PROFILE" = pq-testnet-3 ]; then
+    refusal="payment root is unsupported on pq-testnet-3"
+    session root_refused root-check "$NODE_URL" "pq create root-check" "created wallet" \
+        "pq root create" "$refusal" "pq root show" "$refusal" "pq root restore" "$refusal" "pq root confirm test" "$refusal" \
+        "pq keys list" "^payment profile: pq-testnet-3 suite=2 standard_inputs=3 root=unsupported"
+    "$OBSERVER_PYTHON" - "$work/root_refused.out" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1])]
+for row in rows[3:7]:
+    assert 'wallet password:' not in row['output'] and 'recovery words:' not in row['output']
+assert "capacity keys=0/" in rows[7]["output"]
+PY
+fi
+locked=()
+if [ "$WALLET_PROFILE" = pq-testnet-3 ]; then
+    locked=("pq receive before-custody" "No covered Receive payment key" "pq payout" "No covered Payout payment key"
+            "pq keys list" "hidden-[0-9a-f]{64} fresh")
+fi
 session a1 alice "$NODE_URL" \
     "pq create alice" "created wallet" \
-    "pq keys generate 2 2 1" "batch 0 generated" \
+    "pq keys generate 2 2 1" "batch 0 generated" ${locked[@]+"${locked[@]}"} \
     "pq backup export /work/alice-b0.wallet" "sha256 [0-9a-f]{64}"
 SHA_A=$(grab a1 'sha256 ([0-9a-f]{64})')
 cp "$work/alice-b0.wallet" "$work/offline/alice-b0.wallet"   # the copy kept off the working profile
 
 echo "== alice: verify the backup read back, custody, covered payout address"
+if [ "$WALLET_PROFILE" != pq-testnet-3 ]; then locked=("pq payout" "No covered Payout payment key"); fi
 session a2 alice "$NODE_URL" \
     "pq open alice" "opened alice" \
-    "pq payout" "No covered Payout payment key" \
-    "pq backup verify 0 /work/offline/alice-b0.wallet" "restores exactly" \
+    "${locked[@]}" "pq backup verify 0 /work/offline/alice-b0.wallet" "restores exactly" "${locked[@]}" \
     "pq backup custody 0 $SHA_A test: disposable copy in a separate offline directory" "batch 0 covered" \
-    "pq payout" "^($WALLET_ADDRESS_PREFIX[0-9a-z]+)"
-PAYOUT=$(grab a2 "^($WALLET_ADDRESS_PREFIX[0-9a-z]+)")
+    "pq payout" "^(${WALLET_ADDRESS_PREFIX}[0-9a-z]+)"
+PAYOUT=$(grab a2 "^(${WALLET_ADDRESS_PREFIX}[0-9a-z]+)")
+if [ "$WALLET_PROFILE" = pq-testnet-3 ]; then
+    "$OBSERVER_PYTHON" - "$work/a1.out" "$work/a2.out" "$PAYOUT" <<'PY'
+import json, re, sys
+rows = [json.loads(line) for file in sys.argv[1:3] for line in open(file)]
+assert all(sys.argv[3] not in row["output"] for row in rows[:-1])
+listings = [row["output"] for row in rows if row["command"] == "pq keys list"]
+assert len(listings) == 3 and all("qaspa-qual31" not in text for text in listings)
+hidden = [sorted(re.findall(r"hidden-[0-9a-f]{64} fresh", text)) for text in listings]
+assert hidden[0] == hidden[1] == hidden[2] and len(set(hidden[0])) == 5
+PY
+    session payout_reopened alice "$NODE_URL" "pq open alice" "opened alice" "pq payout" "^$PAYOUT$"
+fi
 echo "   covered payout $PAYOUT"
 
 echo "== mine to the payout address; rewards mature (coinbase maturity $MATURITY_DAA DAA)"
-if [ "$WALLET_PROFILE" = pq-testnet-2 ]; then mine_public_funds; else mine 25; fi
+if [ "$WALLET_PROFILE" != pq-devnet-1 ]; then mine_public_funds; else mine 25; fi
 
 echo "== bob: wallet, covered receive address"
 session b1 bob "$NODE_URL" \
@@ -273,11 +311,14 @@ session b2 bob "$NODE_URL" \
     "pq open bob" "opened bob" \
     "pq backup verify 0 /work/bob-b0.wallet" "restores exactly" \
     "pq backup custody 0 $SHA_B test: disposable" "batch 0 covered" \
-    "pq receive r1" "^($WALLET_ADDRESS_PREFIX[0-9a-z]+)"
-BOB=$(grab b2 "^($WALLET_ADDRESS_PREFIX[0-9a-z]+)")
+    "pq receive r1" "^(${WALLET_ADDRESS_PREFIX}[0-9a-z]+)"
+BOB=$(grab b2 "^(${WALLET_ADDRESS_PREFIX}[0-9a-z]+)")
+if [ "$WALLET_PROFILE" = pq-testnet-3 ]; then
+    session receive_reopened bob "$NODE_URL" "pq open bob" "opened bob" "pq receive r1" "^$BOB$"
+fi
 
 echo "== alice: balance equals the node's view"
-if [ "$WALLET_PROFILE" = pq-testnet-2 ]; then
+if [ "$WALLET_PROFILE" != pq-devnet-1 ]; then
     # Measure the existing funded balance session; no extra mining or duplicated scan.
     "$OBSERVER_PYTHON" "$here/scan_resources.py" rewards "$ctr" "$work" alice alice "$NODE_URL" "$NODE_GRPC" "$PW" "$PAYOUT" "$node_a" "$KASPAD_BIN"
 else
@@ -372,7 +413,7 @@ PY
     checkpoint_addresses=()
     while IFS= read -r address; do checkpoint_addresses+=("$address"); done <"$work/restart-addresses.txt"
     # Reopen must prove this database's persistence before a companion could repair it through synchronization.
-    if [ "$WALLET_PROFILE" = pq-testnet-2 ]; then stop_public_peer; fi
+    if [ "$WALLET_PROFILE" != pq-devnet-1 ]; then stop_public_peer; fi
     observe utxos "${checkpoint_addresses[@]}" >"$work/public-before-restart.json"
     observe dag >"$work/restart-dag-before.json"
     kill -INT "$node_a"
@@ -406,7 +447,7 @@ old_dag = json.loads((root / 'restart-dag-before.json').read_text())
 new_dag = json.loads((root / 'restart-dag-after.json').read_text())
 old_dag['tips'] = sorted(old_dag['tips'])
 new_dag['tips'] = sorted(new_dag['tips'])
-if sys.argv[2] == 'pq-testnet-2':
+if sys.argv[2] in ('pq-testnet-2', 'pq-testnet-3'):
     sys.path.insert(0, sys.argv[3])
     from observe import rpc
     peers = rpc(sys.argv[4], 'getConnectedPeerInfoRequest')['getConnectedPeerInfoResponse']
@@ -417,7 +458,7 @@ PY
         sleep 1
     done
     [ "$checkpoint_restored" -eq 1 ] || fail "restart did not restore the complete wallet/recipient UTXO and DAG checkpoint"
-    if [ "$WALLET_PROFILE" = pq-testnet-2 ]; then start_public_peer; wait_public_pair reopened; fi
+    if [ "$WALLET_PROFILE" != pq-devnet-1 ]; then start_public_peer; wait_public_pair reopened; fi
     session public_restarted alice "$NODE_URL" "pq open alice" "opened alice" \
         "pq status $P1_ID" "^operation $P1_ID accepted" "pq status $P2_ID" "^operation $P2_ID accepted" \
         "pq keys list" "batch 0" "pq balance" "^balance total="
@@ -433,16 +474,20 @@ session r1 alice2 "$NODE_URL" \
     "pq resume $P1_ID" "no payment operation" \
     "pq send $BOB 300000000 1000000" "No covered Change payment key"
 grep -q 'allocated to' "$work/r1.out" && fail "the backup predates every allocation"
-[ "$(grep -o "$WALLET_ADDRESS_PREFIX[0-9a-z]* retired" "$work/r1.out" | sort -u | wc -l | tr -d ' ')" = 5 ] || fail "restore must retire all 5 keys"
+[ "$(grep -o "${WALLET_ADDRESS_PREFIX}[0-9a-z]* retired" "$work/r1.out" | sort -u | wc -l | tr -d ' ')" = 5 ] || fail "restore must retire all 5 keys"
 balance_matches_node r1
 
 echo "== spend recovered funds: a new covered batch for change, then pay bob"
+change_locked=()
+if [ "$WALLET_PROFILE" = pq-testnet-3 ]; then
+    change_locked=("pq send $BOB 300000000 1000000" "No covered Change payment key")
+fi
 session r2 alice2 "$NODE_URL" "pq open alice" "opened alice" "pq keys generate 1 3 0" "batch 1 generated" \
-    "pq backup export /work/alice-b1.wallet" "sha256 [0-9a-f]{64}"
+    ${change_locked[@]+"${change_locked[@]}"} "pq backup export /work/alice-b1.wallet" "sha256 [0-9a-f]{64}" ${change_locked[@]+"${change_locked[@]}"}
 SHA_A1=$(grab r2 'sha256 ([0-9a-f]{64})')
 cp "$work/alice-b1.wallet" "$work/offline/"
 session r3 alice2 "$NODE_URL" "pq open alice" "opened alice" \
-    "pq backup verify 1 /work/offline/alice-b1.wallet" "restores exactly" \
+    "pq backup verify 1 /work/offline/alice-b1.wallet" "restores exactly" ${change_locked[@]+"${change_locked[@]}"} \
     "pq backup custody 1 $SHA_A1 test: disposable copy in a separate offline directory" "batch 1 covered" \
     "pq send $BOB 300000000 1000000" "^operation $ID [a-z]"
 P3_ID=$(grab r3 "^operation ($ID) submitted")
@@ -471,7 +516,7 @@ receipt = {'profile': sys.argv[11], 'network_id': sys.argv[12], 'genesis': sys.a
            'initial_backup_sha256': sys.argv[9], 'continued_backup_sha256': sys.argv[10],
            'node_restart': True, 'stale_backup_restore_then_spend': True,
            'scope': 'real-node CLI qualification of the selected compiled profile; not H4 or a public deployment'}
-if sys.argv[11] == 'pq-testnet-2':
+if sys.argv[11] in ('pq-testnet-2', 'pq-testnet-3'):
     from pathlib import Path
     root = Path(sys.argv[2]).parent
     receipt['reopen_verified_while_disconnected'] = True
@@ -485,9 +530,10 @@ PY
         mkdir -p "$WALLET_E2E_OUTPUT_DIR"
         cp "$work/public-wallet-receipt.json" "$work/public-selected.json" "$work/transcript.jsonl" "$WALLET_E2E_OUTPUT_DIR/"
         cp "$work/compiled-profile.json" "$WALLET_E2E_OUTPUT_DIR/"
-        if [ "$WALLET_PROFILE" = pq-testnet-2 ]; then cp "$work/public-funding.json" "$WALLET_E2E_OUTPUT_DIR/"; fi
+        if [ "$WALLET_PROFILE" != pq-devnet-1 ]; then cp "$work/public-funding.json" "$WALLET_E2E_OUTPUT_DIR/"; fi
     fi
     marker=PQ_TESTNET_WALLET_PASS
+    if [ "$WALLET_PROFILE" = pq-testnet-3 ]; then marker=PQ_TESTNET3_WALLET_PASS; fi
     echo "== $marker: mature reward, pay/change, original-byte resume, clean node restart, stale backup and continued spend (transcript $work/transcript.jsonl)"
     exit 0
 fi

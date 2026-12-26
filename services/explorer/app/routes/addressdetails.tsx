@@ -21,7 +21,7 @@ import FooterHelper from "../layout/FooterHelper";
 import { isStealthAddress } from "../utils/address";
 import { balanceLabel } from "../utils/indexState";
 import { isValidKaspaAddressSyntax } from "../utils/kaspa";
-import { knownProfile, maturity, STAGE_A_PRIVACY } from "../utils/qaspa";
+import { knownProfile, paymentSuiteLabel, maturity, STAGE_A_PRIVACY } from "../utils/qaspa";
 import { formatSompi, parseSompi } from "../utils/sompi";
 import type { Route } from "./+types/addressdetails";
 import type { AxiosError } from "axios";
@@ -44,7 +44,7 @@ export async function loader({ params }: Route.LoaderArgs) {
   if (!isValidKaspaAddressSyntax(address))
     throw new Response(`${address} is not a valid Qaspa address.`, { status: 400 });
 
-  // pq-devnet-1 addresses are case-insensitive; compare and query the canonical (lowercase) form
+  // Compact PQ addresses are case-insensitive; compare and query the canonical (lowercase) form
   return { address: isPQAddressCandidate(address) ? (parsePQAddress(address)?.address ?? address) : address };
 }
 
@@ -140,8 +140,8 @@ function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
           <AccountBalanceWallet className="mr-2 h-8 w-8 dark:fill-gray-200" />
           <span className="me-2">Address</span>
           {pqAddress && (
-            <Tag tone="pq" testId="address-kind" tip="A compact PQ payment address: it commits to an ML-DSA-44 public key.">
-              PQ Address · ML-DSA-44
+            <Tag tone="pq" testId="address-kind" tip="A compact PQ payment address: it commits to a profile-specific ML-DSA public key.">
+              PQ Address{paymentSuiteLabel(profile)}
             </Tag>
           )}
         </div>

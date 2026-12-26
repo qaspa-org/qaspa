@@ -1,7 +1,7 @@
 import Tooltip, { TooltipDisplayMode } from "../Tooltip";
 import { useIndexState } from "../hooks/useIndexState";
 import { type IndexState, indexStateText } from "../utils/indexState";
-import { type OutputKind, type TxKind, networkKind, outputKind, type ScriptLike } from "../utils/qaspa";
+import { type OutputKind, type TxKind, knownProfile, networkKind, outputKind, paymentSuiteLabel, type ScriptLike } from "../utils/qaspa";
 import type { ReactNode } from "react";
 
 export type TagTone = "ok" | "warn" | "bad" | "pq" | "neutral";
@@ -67,7 +67,7 @@ const TX_KIND: Record<TxKind, [TagTone, string, string]> = {
   pq_payment: [
     "pq",
     "PQ Payment",
-    "Every input spends and every output creates an ML-DSA-44 PQ output (pq-devnet-1 payment contract v1).",
+    "Every input spends and every output creates a compact ML-DSA payment output.",
   ],
   unknown: ["neutral", "Unknown type", "Not every input or output could be classified from the indexed data."],
 };
@@ -80,18 +80,21 @@ export const TxKindTag = ({ kind }: { kind: TxKind }) => (
 const OUTPUT_KIND: Record<OutputKind, [TagTone, string, string]> = {
   pq: [
     "pq",
-    "PQ Output · ML-DSA-44",
-    "Script version 1 commitment to an ML-DSA-44 public key (pq-devnet-1 payment contract v1).",
+    "PQ Output",
+    "Script version 1 commitment to a profile-specific ML-DSA public key.",
   ],
   stealth: ["neutral", "Stealth", "A Stage A stealth output."],
   unsupported: ["warn", "Unsupported", "A script class this network profile does not support for payments."],
   unknown: ["neutral", "Unknown", "The script could not be classified from the indexed data."],
 };
 export const OutputTag = ({ output }: { output: ScriptLike }) => {
-  const [tone, text, tip] = OUTPUT_KIND[outputKind(output)];
+  const { ready } = useIndexState();
+  const kind = outputKind(output);
+  const [tone, text, tip] = OUTPUT_KIND[kind];
   return (
     <Tag tone={tone} tip={`${tip} Script class: ${output.script_public_key_type || "none"}.`} testId="output-kind">
       {text}
+      {kind === "pq" && paymentSuiteLabel(knownProfile(ready?.coverage))}
     </Tag>
   );
 };

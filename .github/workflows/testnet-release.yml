@@ -1,5 +1,8 @@
 name: pq-testnet-2 release
 
+# The isolated pq-testnet-3 job never accepts a tag or invokes a publication step.
+# The existing tag-based release instructions below apply only to pq-testnet-2.
+
 # Node and miner images for pq-testnet-2 (testnet/deploy/pq-testnet-2), built from one commit and run before anything
 # is published.
 #
@@ -12,6 +15,12 @@ name: pq-testnet-2 release
 on:
   workflow_dispatch:
     inputs:
+      profile:
+        description: Testnet2 release or private Testnet3 rehearsal
+        type: choice
+        required: true
+        default: pq-testnet-2
+        options: [pq-testnet-2, pq-testnet-3]
       commit:
         description: Full commit hash on master to release
         type: string
@@ -23,6 +32,9 @@ on:
   pull_request:
     paths:
       - .github/workflows/testnet-release.yml
+      - testnet/deploy/pq-testnet-3/**
+      - testing/fixtures/pq_testnet3*.py
+      - testing/fixtures/pq_testnet3.json
       - testnet/deploy/pq-testnet-2/Dockerfile
       - testnet/deploy/pq-testnet-2/Dockerfile.dockerignore
       - testnet/deploy/pq-testnet-2/docker-compose.yml
@@ -44,7 +56,9 @@ env:
 jobs:
   images:
     name: Build and check the images
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.profile == 'pq-testnet-2') ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -123,6 +137,7 @@ jobs:
     needs: images
     if: >-
       github.event_name == 'workflow_dispatch' &&
+      inputs.profile == 'pq-testnet-2' &&
       github.ref == 'refs/heads/master' &&
       inputs.tag != ''
     runs-on: ubuntu-24.04
@@ -193,7 +208,7 @@ jobs:
             echo
             echo "- Network: \`pq-testnet-2\`, genesis \`$genesis\`"
             echo "- Source commit: \`$COMMIT\`"
-            echo "- How to join: [JOIN.md](https://github.com/$GITHUB_REPOSITORY/blob/master/testnet/deploy/pq-testnet-2/JOIN.md)"
+            echo "- How to join: [JOIN.md](https://github.com/$GITHUB_REPOSITORY/blob/$COMMIT/testnet/deploy/pq-testnet-2/JOIN.md)"
             echo
             echo "Images, Linux x86_64 only:"
             echo '```'; cat pull.txt; echo '```'
@@ -201,3 +216,64 @@ jobs:
           } >notes.md
           tooling/testnet/deploy/pq-testnet-2/check-tag.sh "https://github.com/$GITHUB_REPOSITORY" "$TAG" "$COMMIT"
           gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --prerelease --title "$TAG" --notes-file notes.md out/*
+
+  qualification:
+    name: Private Testnet3 image and program rehearsal
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.profile == 'pq-testnet-3') ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    steps:
+      - name: Check private job inputs
+        run: |
+          set -euo pipefail
+          [[ -z "$TAG" && "$COMMIT" =~ ^[a-f0-9]{40}$ ]] || { echo "Testnet3 accepts a full commit and no tag"; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+          persist-credentials: false
+      - name: Build and verify the isolated package
+        working-directory: testnet/deploy/pq-testnet-3
+        env:
+          WORKFLOW_COMMIT: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          python3 -I -B test-preflight.py
+          ./build.sh "$COMMIT"
+          payout="$(python3 -I -c 'import json; print(json.load(open("../../../testing/fixtures/pq_testnet3.json"))["addresses"][1]["address"])')"
+          sudo install -d -o 65532 -g 65532 -m 755 "$RUNNER_TEMP/qualification"
+          cp kaspad.toml.example kaspad.toml
+          sed -e "s|^QASPA_SOURCE_SHA=.*|QASPA_SOURCE_SHA=$COMMIT|" \
+              -e "s|^QASPA_DATA_DIR=.*|QASPA_DATA_DIR=$RUNNER_TEMP/qualification|" \
+              -e "s|^PAYOUT_ADDRESS=.*|PAYOUT_ADDRESS=$payout|" .env.example >.env
+          python3 -I -B test-preflight.py --live
+          mkdir out
+          ./check-images.sh "$COMMIT" | tee out/image-check.txt
+          grep -F "IMAGE_CHECK_PASS pq-testnet-3 $COMMIT " out/image-check.txt
+          cp build/source.txt JOIN.md out/
+          printf '%s\n' "$WORKFLOW_COMMIT" >out/workflow-sha.txt
+          tar -C build --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git log -1 --format=%ct)" -cf - . \
+            | gzip -n >out/qaspa-pq-testnet-3-programs-linux-x86_64.tar.gz
+          docker save "qaspa/pq-testnet-3-kaspad:$COMMIT" "qaspa/pq-testnet-3-miner-agent:$COMMIT" \
+            | gzip -n >out/qaspa-pq-testnet-3-images-amd64.tar.gz
+          (cd out && sha256sum -- *.tar.gz JOIN.md *.txt >SHA256SUMS && sha256sum -c SHA256SUMS)
+          digest="$(sha256sum out/SHA256SUMS | cut -d' ' -f1)"
+          git worktree add --detach "$RUNNER_TEMP/install" "$COMMIT"
+          installed="$RUNNER_TEMP/install/testnet/deploy/pq-testnet-3"
+          cp kaspad.toml .env "$installed/"
+          if "$installed/install.sh" "$PWD/out" "$(printf '%064d' 0)"; then exit 1; fi
+          test ! -e "$installed/build"
+          "$installed/install.sh" "$PWD/out" "$digest"
+          "$installed/preflight.sh" --mining
+          echo "Private Testnet3 SHA256SUMS digest for $COMMIT is $digest" >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pq-testnet-3-private-${{ env.COMMIT }}-${{ github.run_attempt }}
+          path: testnet/deploy/pq-testnet-3/out/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

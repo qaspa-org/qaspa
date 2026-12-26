@@ -38,7 +38,13 @@ describe("fixed PQ profile address vectors", () => {
     expect(profiles.revision).toBe("pq-address-profiles-v1-r1");
     expect(profiles.profiles).toHaveLength(2);
     expect(profiles.reject).toHaveLength(9);
-    for (const profile of profiles.profiles) {
+    const qualification = JSON.parse(readFileSync(resolve(__dirname, "../../../../testing/fixtures/pq_testnet3.json"), "utf8"));
+    expect(qualification.reject.length).toBeGreaterThan(0);
+    for (const bad of qualification.reject) {
+      expect(parsePQAddress(bad)).toBeNull();
+      expect(isValidKaspaAddressSyntax(bad)).toBe(false);
+    }
+    for (const profile of [...profiles.profiles, qualification]) {
       expect(profile.addresses).toHaveLength(3);
       for (const sample of profile.addresses) {
         expect(sample.address.length).toBe(profile.hrp.length + 60);

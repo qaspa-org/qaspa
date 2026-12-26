@@ -44,6 +44,8 @@ pub enum PqRootError {
     UnsupportedVersion(u8),
     #[error("payment suite {0} is not supported for root derivation")]
     UnsupportedSuite(u8),
+    #[error("payment root derivation is unsupported on this chain; use covered random key batches")]
+    UnsupportedChain,
     #[error("slot {0} is outside the supported range 0..{PQ_ROOT_SLOT_COUNT}")]
     SlotOutOfRange(u32),
     #[error("root generation needs Linux x86_64, the supported signing platform")]
@@ -71,11 +73,19 @@ impl PqRootContext {
         if suite != PAYMENT_SUITE {
             return Err(PqRootError::UnsupportedSuite(suite));
         }
-        Ok(Self { chain_id, suite })
+        use kaspa_consensus_core::config::params::PqProfile;
+        match PqProfile::from_chain_id(&chain_id) {
+            Some(PqProfile::Devnet1 | PqProfile::Testnet2) => Ok(Self { chain_id, suite }),
+            _ => Err(PqRootError::UnsupportedChain),
+        }
     }
 
     pub fn chain_id(&self) -> &[u8; 32] {
         &self.chain_id
+    }
+
+    pub fn suite(&self) -> u8 {
+        self.suite
     }
 
     fn child_info(&self, slot: u32) -> Result<[u8; CHILD_INFO_LEN]> {

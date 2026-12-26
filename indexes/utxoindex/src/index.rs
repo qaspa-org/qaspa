@@ -40,6 +40,15 @@ pub struct UtxoIndex {
 }
 
 impl UtxoIndex {
+    fn ensure_ready(&self) -> StoreResult<()> {
+        let consensus = self.consensus_manager.consensus();
+        let session = consensus.unguarded_session_blocking();
+        if !session.is_pruning_utxoset_stable() || self.utxo_set_generation != Some(session.utxo_set_generation()) {
+            return Err(StoreError::DataInconsistency("UTXO index reset in progress".into()));
+        }
+        Ok(())
+    }
+
     /// Creates a new [`UtxoIndex`] within a [`RwLock`]
     pub fn new(consensus_manager: Arc<ConsensusManager>, db: Arc<DB>) -> UtxoIndexResult<Arc<RwLock<Self>>> {
         let generation = consensus_manager.consensus().unguarded_session_blocking().utxo_set_generation();
@@ -49,15 +58,17 @@ impl UtxoIndex {
             monotonic_circulating_supply: 0,
             utxo_set_generation: None,
         };
-        if !utxoindex.is_synced()? {
-            utxoindex.resync()?;
-        } else {
+        if utxoindex.is_synced()? {
             utxoindex.monotonic_circulating_supply = utxoindex.store.get_circulating_supply()?;
             if generation != consensus_manager.consensus().unguarded_session_blocking().utxo_set_generation() {
                 return Err(StoreError::DataInconsistency("consensus changed during UTXO-index initialization".into()).into());
             }
             utxoindex.utxo_set_generation = Some(generation);
+        } else if consensus_manager.consensus().unguarded_session_blocking().is_pruning_utxoset_stable() {
+            utxoindex.resync()?;
         }
+        // A retryable installation can have the same tips as the old placeholder.
+        // Keep it unbound until the importer calls the registered handler.
         let utxoindex = Arc::new(RwLock::new(utxoindex));
         consensus_manager.register_consensus_reset_handler(Arc::new(UtxoIndexConsensusResetHandler::new(Arc::downgrade(&utxoindex))));
         Ok(utxoindex)
@@ -69,6 +80,7 @@ impl UtxoIndexApi for UtxoIndex {
     fn get_circulating_supply(&self) -> StoreResult<u64> {
         trace!("[{0}] retrieving circulating supply", IDENT);
 
+        self.ensure_ready()?;
         Ok(self.monotonic_circulating_supply)
     }
 
@@ -76,6 +88,7 @@ impl UtxoIndexApi for UtxoIndex {
     fn get_utxos_by_script_public_keys(&self, script_public_keys: ScriptPublicKeys) -> StoreResult<UtxoSetByScriptPublicKey> {
         trace!("[{0}] retrieving utxos from {1} script public keys", IDENT, script_public_keys.len());
 
+        self.ensure_ready()?;
         self.store.get_utxos_by_script_public_key(script_public_keys)
     }
 
@@ -83,6 +96,7 @@ impl UtxoIndexApi for UtxoIndex {
     fn get_balance_by_script_public_keys(&self, script_public_keys: ScriptPublicKeys) -> StoreResult<BalanceByScriptPublicKey> {
         trace!("[{0}] retrieving utxos from {1} script public keys", IDENT, script_public_keys.len());
 
+        self.ensure_ready()?;
         self.store.get_balance_by_script_public_key(script_public_keys)
     }
 
@@ -90,6 +104,7 @@ impl UtxoIndexApi for UtxoIndex {
     fn get_utxo_index_tips(&self) -> StoreResult<Arc<BlockHashSet>> {
         trace!("[{0}] retrieving tips", IDENT);
 
+        self.ensure_ready()?;
         self.store.get_tips()
     }
 
@@ -99,6 +114,7 @@ impl UtxoIndexApi for UtxoIndex {
         cursor_key: Option<Vec<u8>>,
         limit: usize,
     ) -> StoreResult<Vec<(ScriptPublicKey, TransactionOutpoint, CompactUtxoEntry, Vec<u8>)>> {
+        self.ensure_ready()?;
         self.store.get_utxos_by_script_version(version, cursor_key, limit)
     }
 
@@ -108,7 +124,12 @@ impl UtxoIndexApi for UtxoIndex {
     fn update(&mut self, utxo_diff: Arc<UtxoDiff>, tips: Arc<Vec<Hash>>, utxo_set_generation: u64) -> UtxoIndexResult<UtxoChanges> {
         // The caller holds the same index write lock used by resync. Reject queued
         // pre-reset/retired-instance work before mutating any UTXO, supply or tip.
-        if self.utxo_set_generation != Some(utxo_set_generation) {
+        let consensus = self.consensus_manager.consensus();
+        let session = consensus.unguarded_session_blocking();
+        if self.utxo_set_generation != Some(utxo_set_generation)
+            || session.utxo_set_generation() != utxo_set_generation
+            || !session.is_pruning_utxoset_stable()
+        {
             return Err(UtxoIndexError::StaleGeneration { received: utxo_set_generation, expected: self.utxo_set_generation });
         }
         trace!("[{0}] updating...", IDENT);
@@ -147,6 +168,9 @@ impl UtxoIndexApi for UtxoIndex {
         let consensus = self.consensus_manager.consensus();
         let session = futures::executor::block_on(consensus.session_blocking());
 
+        if !session.is_pruning_utxoset_stable() {
+            return Ok(false);
+        }
         let utxoindex_tips = self.store.get_tips();
         match utxoindex_tips {
             Ok(utxoindex_tips) => {
@@ -183,7 +207,7 @@ impl UtxoIndexApi for UtxoIndex {
         let mut circulating_supply: CirculatingSupply = 0;
 
         //Initial batch is without specified seek and none-skipping.
-        let mut virtual_utxo_batch = session.get_virtual_utxos(None, RESYNC_CHUNK_SIZE, false);
+        let mut virtual_utxo_batch = session.try_get_virtual_utxos(None, RESYNC_CHUNK_SIZE, false)?;
         let mut current_chunk_size = virtual_utxo_batch.len();
         trace!("[{0}] resyncing with batch of {1} utxos from consensus db", IDENT, current_chunk_size);
         // While loop stops resync attempts from an empty utxo db, and unneeded processing when the utxo state size happens to be a multiple of [`RESYNC_CHUNK_SIZE`]
@@ -204,7 +228,7 @@ impl UtxoIndexApi for UtxoIndex {
                 break;
             };
 
-            virtual_utxo_batch = session.get_virtual_utxos(next_outpoint_from, RESYNC_CHUNK_SIZE, true);
+            virtual_utxo_batch = session.try_get_virtual_utxos(next_outpoint_from, RESYNC_CHUNK_SIZE, true)?;
             current_chunk_size = virtual_utxo_batch.len();
             trace!("[{0}] resyncing with batch of {1} utxos from consensus db", IDENT, current_chunk_size);
         }
@@ -253,10 +277,11 @@ impl UtxoIndexConsensusResetHandler {
 }
 
 impl ConsensusResetHandler for UtxoIndexConsensusResetHandler {
-    fn handle_consensus_reset(&self) {
+    fn handle_consensus_reset(&self) -> kaspa_consensusmanager::ConsensusResetResult {
         if let Some(utxoindex) = self.utxoindex.upgrade() {
-            utxoindex.write().resync().unwrap();
+            utxoindex.write().resync().map_err(|err| err.to_string())?;
         }
+        Ok(())
     }
 }
 
@@ -305,6 +330,77 @@ mod tests {
         let empty = Arc::new(UtxoDiff::default());
         assert!(index.write().update(empty.clone(), tips.clone(), first_generation).is_err());
         assert!(index.write().update(empty, tips, generation).is_ok());
+    }
+
+    #[test]
+    fn failed_index_write_keeps_reset_unbound_until_reopen() {
+        let tc = TestConsensus::new(&Config::new(DEVNET_PARAMS));
+        let manager = Arc::new(ConsensusManager::from_consensus(tc.consensus_clone()));
+        let (_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let path = db.path().to_owned();
+        let open = || ConnBuilder::default().with_db_path(path.clone()).with_files_limit(10).with_create_if_missing(false);
+        drop(UtxoIndex::new(manager.clone(), db).unwrap());
+        let index = UtxoIndex::new(manager.clone(), open().build_readonly().unwrap()).unwrap();
+        assert!(index.read().is_synced().unwrap());
+        tc.set_pruning_utxoset_stable_flag(false);
+        let generation = tc.utxo_set_generation();
+        manager.reset_consensus_generation(generation).unwrap_err();
+        assert_eq!(index.read().utxo_set_generation, None);
+        assert!(index.read().get_circulating_supply().is_err());
+        drop(index);
+
+        let index = UtxoIndex::new(manager.clone(), open().build().unwrap()).unwrap();
+        assert_eq!(index.read().utxo_set_generation, None);
+        manager.reset_consensus_generation(generation).unwrap();
+        tc.set_pruning_utxoset_stable_flag(true);
+        assert_eq!(index.read().utxo_set_generation, Some(generation));
+        assert_eq!(index.read().get_circulating_supply().unwrap(), 0);
+    }
+
+    #[test]
+    fn failed_virtual_page_keeps_reset_unbound_until_retry() {
+        use kaspa_consensus_core::tx::{TransactionOutpoint, UtxoEntry};
+        use kaspa_database::registry::DatabaseStorePrefixes;
+        use kaspa_hashes::Hash;
+        for good_rows in [0usize, super::RESYNC_CHUNK_SIZE] {
+            let (_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+            let tc = TestConsensus::with_db(db.clone(), &Config::new(DEVNET_PARAMS), async_channel::unbounded().0);
+            let manager = Arc::new(ConsensusManager::from_consensus(tc.consensus_clone()));
+            let (_index_lifetime, index_db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+            let index = UtxoIndex::new(manager.clone(), index_db.clone()).unwrap();
+            let records: Vec<_> = (0..good_rows)
+                .map(|i| {
+                    let mut id = [0; 32];
+                    id[..8].copy_from_slice(&(i as u64).to_be_bytes());
+                    (TransactionOutpoint::new(Hash::from_bytes(id), 0), UtxoEntry { amount: 1, ..Default::default() })
+                })
+                .collect();
+            tc.virtual_stores.write().utxo_set.write_many(&records).unwrap();
+            let invalid = [DatabaseStorePrefixes::VirtualUtxoset.as_ref(), &[0xff; 32], &[0]].concat();
+            db.put(&invalid, [0]).unwrap();
+            let generation = tc.utxo_set_generation();
+            let error = manager.reset_consensus_generation(generation).unwrap_err();
+            assert!(error.contains("virtual UTXO page"), "{error}");
+            assert_eq!(index.read().utxo_set_generation, None);
+            assert!(index.read().get_circulating_supply().is_err());
+            assert!(index.read().get_utxo_index_tips().is_err());
+            db.delete(invalid).unwrap();
+            manager.reset_consensus_generation(generation).unwrap();
+            assert_eq!(index.read().get_circulating_supply().unwrap(), good_rows as u64);
+            assert_eq!(index.read().get_all_outpoints().unwrap().len(), good_rows);
+
+            // An interrupted transition can have identical tips before and after
+            // install. Restarting with those tips cannot certify this generation.
+            drop(index);
+            tc.set_pruning_utxoset_stable_flag(false);
+            let reopened = UtxoIndex::new(manager.clone(), index_db).unwrap();
+            assert_eq!(reopened.read().utxo_set_generation, None);
+            assert!(manager.reset_consensus_generation(generation).is_err());
+            manager.reset_consensus_generation(tc.utxo_set_generation()).unwrap();
+            assert!(reopened.read().get_circulating_supply().is_err());
+            tc.set_pruning_utxoset_stable_flag(true);
+            assert_eq!(reopened.read().get_circulating_supply().unwrap(), good_rows as u64);
+        }
     }
 
     /// TODO: use proper Simnet when implemented.

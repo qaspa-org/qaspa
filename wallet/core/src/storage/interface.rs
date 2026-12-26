@@ -227,11 +227,13 @@ impl CreateArgs {
 #[derive(Debug)]
 pub struct OpenArgs {
     pub filename: Option<String>,
+    /// Checked on the loaded snapshot before replacing an existing wallet session.
+    pub payment_profile: Option<kaspa_consensus_core::config::params::PqProfile>,
 }
 
 impl OpenArgs {
     pub fn new(filename: Option<String>) -> Self {
-        Self { filename }
+        Self { filename, payment_profile: None }
     }
 }
 

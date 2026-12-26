@@ -3,7 +3,9 @@
 //! never starts those networks or contacts their seeders or public peers.
 
 use crate::common::{daemon::Daemon, utils::wait_for};
-use kaspa_consensus_core::config::params::{DEVNET_PARAMS, MAINNET_PARAMS, TESTNET_PARAMS, pq_devnet_params};
+use kaspa_consensus_core::config::params::{
+    DEVNET_PARAMS, MAINNET_PARAMS, TESTNET_PARAMS, pq_devnet_params, pq_testnet_params, pq_testnet3_params,
+};
 use kaspa_grpc_client::GrpcClient;
 use kaspa_hashes::Hash;
 use kaspa_p2p_lib::{
@@ -38,8 +40,8 @@ async fn connect_valid_peer(node: &Daemon, client: &GrpcClient, peer_client: &Gr
     .await;
 }
 
-async fn reject_network_before_ready(node: &Daemon, expected_network: &str, advertised_network: &str) {
-    assert_ne!(advertised_network, expected_network);
+async fn reject_network_before_ready(node: &Daemon, expected_network: &str, advertised_network: &str, wrong_version: Option<u32>) {
+    assert_eq!(advertised_network == expected_network, wrong_version.is_some());
     tokio::time::timeout(Duration::from_secs(10), async {
         // Read the actual wire Reject: Router consumes it internally, so merely
         // observing a KaspadHandshake ConnectionClosed would lose the reason.
@@ -53,12 +55,22 @@ async fn reject_network_before_ready(node: &Daemon, expected_network: &str, adve
         assert_eq!(version.network, expected_network);
         assert_eq!(version.id.len(), 16);
 
-        // Use the node's current protocol version, a valid distinct peer ID and
-        // the ordinary Version conversion. Only the network identity differs.
+        // Vary one field, keeping the peer ID valid and distinct.
+        let expected_reason = if let Some(remote) = wrong_version {
+            assert_eq!(version.protocol_version, 10);
+            format!("P2P protocol version mismatch - local: 10, remote: {remote}")
+        } else {
+            format!("Network mismatch - local: {expected_network}, remote: {advertised_network}")
+        };
         let mut peer_id = version.id;
         peer_id[15] ^= 1;
-        let advertised =
-            Version::new(None, PeerId::from_slice(&peer_id).unwrap(), advertised_network.to_owned(), None, version.protocol_version);
+        let advertised = Version::new(
+            None,
+            PeerId::from_slice(&peer_id).unwrap(),
+            advertised_network.to_owned(),
+            None,
+            wrong_version.unwrap_or(version.protocol_version),
+        );
         outgoing.send(make_message!(Payload::Version, advertised.into())).await.unwrap();
         outgoing.send(make_message!(Payload::Verack, VerackMessage {})).await.unwrap();
 
@@ -72,7 +84,7 @@ async fn reject_network_before_ready(node: &Daemon, expected_network: &str, adve
                 }
                 Some(Payload::Reject(reject)) => {
                     assert!(received_verack, "node rejected before completing the Version exchange");
-                    assert_eq!(reject.reason, format!("Network mismatch - local: {expected_network}, remote: {advertised_network}"));
+                    assert_eq!(reject.reason, expected_reason);
                     break;
                 }
                 other => panic!("identity mismatch reached Ready or a working P2P flow: {other:?}"),
@@ -93,20 +105,27 @@ async fn reject_network_before_ready(node: &Daemon, expected_network: &str, adve
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pq_p2p_identity_rejects_mismatches_before_ready_and_reconnects() {
-    let mut qualification = Box::pin(run_identity_qualification());
+    let mut qualification = Box::pin(run_identity_qualification(false));
     let completed = tokio::time::timeout(Duration::from_secs(90), qualification.as_mut()).await;
     assert!(completed.is_ok(), "PQ identity qualification timed out");
 }
 
-async fn run_identity_qualification() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pq_quhash_requires_exact_sync_before_ready_and_reconnects() {
+    tokio::time::timeout(Duration::from_secs(90), Box::pin(run_identity_qualification(true))).await.expect("QuHash handshake timeout");
+}
+
+async fn run_identity_qualification(candidate: bool) {
     kaspa_alloc::init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("warn");
-    let params = pq_devnet_params();
+    let params = if candidate { pq_testnet3_params() } else { pq_devnet_params() };
+    let admission = if candidate { 3 } else { 2 };
     let chain = params.pq_chain_id.expect("PQ qualification profile must have a chain ID");
-    let expected_network = format!("qaspa-pq-v2-{}-{}", Hash::from_bytes(chain), params.genesis.hash);
+    let expected_network = format!("qaspa-pq-v{admission}-{}-{}", Hash::from_bytes(chain), params.genesis.hash);
     assert_eq!(params.network_name(), expected_network);
     let args = Args {
-        pq_devnet: true,
+        pq_devnet: !candidate,
+        pq_testnet_3: candidate,
         unsafe_rpc: true,
         disable_dns_seeding: true,
         disable_upnp: true,
@@ -147,17 +166,27 @@ async fn run_identity_qualification() {
     wrong_chain[31] ^= 1;
     let mut wrong_genesis = params.genesis.hash.as_bytes();
     wrong_genesis[31] ^= 1;
-    let wrong_networks = [
-        format!("qaspa-pq-v2-{}-{}", Hash::from_bytes(wrong_chain), params.genesis.hash),
-        format!("qaspa-pq-v2-{}-{}", Hash::from_bytes(chain), Hash::from_bytes(wrong_genesis)),
+    let mut wrong_networks = vec![
+        format!("qaspa-pq-v{admission}-{}-{}", Hash::from_bytes(wrong_chain), params.genesis.hash),
+        format!("qaspa-pq-v{admission}-{}-{}", Hash::from_bytes(chain), Hash::from_bytes(wrong_genesis)),
         // The same chain/genesis under the old empty-payload contract is incompatible.
         format!("qaspa-pq-v1-{}-{}", Hash::from_bytes(chain), params.genesis.hash),
         DEVNET_PARAMS.network_name(),
         MAINNET_PARAMS.network_name(),
         TESTNET_PARAMS.network_name(),
     ];
-    for network in &wrong_networks {
-        reject_network_before_ready(&node, &expected_network, network).await;
+    if candidate {
+        wrong_networks.extend([
+            pq_devnet_params().network_name(),
+            pq_testnet_params().network_name(),
+            format!("qaspa-pq-v2-{}-{}", Hash::from_bytes(chain), params.genesis.hash),
+        ]);
+    }
+    let versions: &[u32] = if candidate { &[0, 7, 8, 9, 11, 12, u32::MAX] } else { &[] };
+    for (network, version) in
+        wrong_networks.iter().map(|network| (network, None)).chain(versions.iter().map(|v| (&expected_network, Some(*v))))
+    {
+        reject_network_before_ready(&node, &expected_network, network, version).await;
         // These are residue checks in addition to the positive wire evidence.
         assert!(client.get_connected_peer_info().await.unwrap().peer_info.is_empty());
         assert!(client.get_peer_addresses().await.unwrap().known_addresses.is_empty());
@@ -174,6 +203,9 @@ async fn run_identity_qualification() {
     drop(client);
     peer.shutdown();
     node.shutdown();
+    if candidate {
+        eprintln!("QUHASH_IDENTITY PASS v10 exact version before Ready and valid reconnect");
+    }
     eprintln!(
         "PQ_P2P_IDENTITY_REJECTION PASS: full Chain-ID, genesis, old admission contract, inherited devnet/mainnet/testnet; valid peer reconnect"
     );

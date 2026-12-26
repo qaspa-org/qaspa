@@ -1,11 +1,11 @@
 use crate::{
-    PQ_OUTPUT_SIZE, PQ_SCRIPT_VERSION, PQ_SIGNATURE_SCRIPT_SIZE, STEALTH_OUTPUT_SIZE, STEALTH_SCRIPT_VERSION,
+    PQ_OUTPUT_SIZE, PQ_SCRIPT_VERSION, STEALTH_OUTPUT_SIZE, STEALTH_SCRIPT_VERSION,
     opcodes::codes::{OpBlake2b, OpCheckSig, OpCheckSigECDSA, OpCheckSigMLDSA, OpData32, OpData33, OpEqual, OpPushData2},
     script_builder::{ScriptBuilder, ScriptBuilderResult},
     script_class::ScriptClass,
 };
 use blake2b_simd::Params;
-use kaspa_addresses::{Address, Prefix, Version};
+use kaspa_addresses::{Address, PaymentSuite, Prefix, Version};
 use kaspa_consensus_core::tx::{ScriptPublicKey, ScriptVec};
 use kaspa_stealth::EphemeralOutput;
 use kaspa_txscript_errors::TxScriptError;
@@ -99,35 +99,54 @@ pub fn extract_pq_commitment(script_public_key: &ScriptPublicKey) -> Result<[u8;
     script_public_key.script().try_into().map_err(|_| TxScriptError::PubKeyFormat)
 }
 
-/// Encode the only supported witness. Signing and submission remain the caller's responsibility.
+/// Original ML-DSA-44 witness encoder.
 pub fn pq_signature_script(signature: &[u8], public_key: &[u8]) -> Result<Vec<u8>, TxScriptError> {
-    if signature.len() != 2420 {
+    pq_signature_script_for_suite(PaymentSuite::Mldsa44, signature, public_key)
+}
+
+// Lengths here are fixed by the compiled suite. We never read a length from
+// an incoming witness to allocate memory, advance an offset or select a suite.
+fn pq_push_header(len: usize) -> [u8; 3] {
+    let [lo, hi] = u16::try_from(len).expect("payment contract requires PUSHDATA2").to_le_bytes();
+    [OpPushData2, lo, hi]
+}
+
+/// Encode two canonical pushes: the signature with ALL and the public key.
+pub fn pq_signature_script_for_suite(suite: PaymentSuite, signature: &[u8], public_key: &[u8]) -> Result<Vec<u8>, TxScriptError> {
+    if signature.len() != suite.signature_len() {
         return Err(TxScriptError::SigLength(signature.len()));
     }
-    if public_key.len() != 1312 {
+    if public_key.len() != suite.public_key_len() {
         return Err(TxScriptError::InvalidPublicKeyLen(public_key.len()));
     }
-    let mut witness = Vec::with_capacity(PQ_SIGNATURE_SCRIPT_SIZE);
-    witness.extend_from_slice(&[OpPushData2, 0x75, 0x09]); // 2421 bytes
+    let mut witness = Vec::with_capacity(suite.witness_len());
+    witness.extend_from_slice(&pq_push_header(suite.signature_len() + 1));
     witness.extend_from_slice(signature);
-    witness.push(1); // SIGHASH_ALL
-    witness.extend_from_slice(&[OpPushData2, 0x20, 0x05]); // 1312 bytes
+    witness.push(suite.signing_mode());
+    witness.extend_from_slice(&pq_push_header(suite.public_key_len()));
     witness.extend_from_slice(public_key);
     Ok(witness)
 }
 
-/// Parse exactly two minimal data pushes and the sole accepted ALL mode.
+/// Original ML-DSA-44 witness parser.
 pub fn parse_pq_signature_script(witness: &[u8]) -> Result<(&[u8], &[u8]), TxScriptError> {
-    if witness.len() != PQ_SIGNATURE_SCRIPT_SIZE
-        || witness[..3] != [OpPushData2, 0x75, 0x09]
-        || witness[2424..2427] != [OpPushData2, 0x20, 0x05]
+    parse_pq_signature_script_for_suite(PaymentSuite::Mldsa44, witness)
+}
+
+/// Parse exactly the trusted suite's fixed framing without running the generic VM.
+pub fn parse_pq_signature_script_for_suite(suite: PaymentSuite, witness: &[u8]) -> Result<(&[u8], &[u8]), TxScriptError> {
+    let mode = 3 + suite.signature_len();
+    let key = mode + 1 + 3;
+    if witness.len() != suite.witness_len()
+        || witness[..3] != pq_push_header(suite.signature_len() + 1)
+        || witness[mode + 1..key] != pq_push_header(suite.public_key_len())
     {
         return Err(TxScriptError::PqPayment("noncanonical payment witness".into()));
     }
-    if witness[2423] != 1 {
-        return Err(TxScriptError::InvalidSigHashType(witness[2423]));
+    if witness[mode] != suite.signing_mode() {
+        return Err(TxScriptError::InvalidSigHashType(witness[mode]));
     }
-    Ok((&witness[3..2423], &witness[2427..]))
+    Ok((&witness[3..mode], &witness[key..]))
 }
 
 /// Creates a ScriptPublicKey for a stealth output.

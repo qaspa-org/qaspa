@@ -90,7 +90,7 @@ def current_genesis(target):
     return genesis
 
 
-def selected_acceptance(target, genesis, txids):
+def selected_acceptance(target, genesis, txids, with_context=False):
     """Read a bounded selected-chain prefix to the sink captured before paging."""
     dag = rpc(target, "getBlockDagInfoRequest")["getBlockDagInfoResponse"]
     sink = dag.get("sink")
@@ -98,6 +98,7 @@ def selected_acceptance(target, genesis, txids):
         raise RuntimeError("missing retained selected-chain checkpoint")
     cursor, seen, accepted = genesis, {genesis}, set()
     wanted = set(txids)
+    contexts = {}
     for _ in range(128):
         response = rpc(target, "getVirtualChainFromBlockRequest",
                        {"startHash": cursor, "includeAcceptedTransactionIds": True})["getVirtualChainFromBlockResponse"]
@@ -111,9 +112,14 @@ def selected_acceptance(target, genesis, txids):
             if block in seen:
                 raise RuntimeError("selected-chain cursor repeated")
             seen.add(block)
-            accepted.update(wanted.intersection(item.get("acceptedTransactionIds", [])))
+            for txid in item.get("acceptedTransactionIds", []):
+                if txid in wanted:
+                    if with_context and txid in contexts:
+                        raise RuntimeError("repeated selected-chain acceptance")
+                    accepted.add(txid)
+                    contexts[txid] = block
             if block == sink:
-                return {"sink": sink, "accepted": sorted(accepted)}
+                return {"sink": sink, "accepted": sorted(accepted), **({"accepting_blocks": contexts} if with_context else {})}
         cursor = added[-1]
     raise RuntimeError("selected-chain checkpoint exceeded bounded page count")
 
@@ -158,13 +164,13 @@ def main():
         r = rpc(target, "getBlockRequest", {"hash": args[0], "includeTransactions": False})["getBlockResponse"]
         header = r.get("block", {}).get("header", {})
         print(json.dumps({"found": not r.get("error") and bool(header), "parentless": not header.get("parents")}))
-    elif what == "selected":
+    elif what in ("selected", "selected-context"):
         if args and args[0] == "--current":
             genesis = current_genesis(target)
             txids = args[1:]
         else:
             genesis, *txids = args
-        print(json.dumps(selected_acceptance(target, genesis, txids)))
+        print(json.dumps(selected_acceptance(target, genesis, txids, what == "selected-context")))
     elif what == "dag":
         r = rpc(target, "getBlockDagInfoRequest")["getBlockDagInfoResponse"]
         # Keep the existing block-count/tip DAG observation contract.

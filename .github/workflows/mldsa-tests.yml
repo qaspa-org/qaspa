@@ -7,6 +7,9 @@ on:
       - 'crypto/mldsa/**'
       - 'crypto/txscript/**'
       - 'crypto/addresses/**'
+      - 'consensus/core/src/pq_payment.rs'
+      - 'consensus/core/src/hashing/pq_payment.rs'
+      - 'testing/fixtures/pq_payment_87.*'
       - 'testing/integration/**'
       - 'wallet/**'
       - 'crypto/stealth/**'
@@ -22,6 +25,9 @@ on:
       - 'crypto/mldsa/**'
       - 'crypto/txscript/**'
       - 'crypto/addresses/**'
+      - 'consensus/core/src/pq_payment.rs'
+      - 'consensus/core/src/hashing/pq_payment.rs'
+      - 'testing/fixtures/pq_payment_87.*'
       - 'testing/integration/**'
       - 'wallet/**'
       - 'crypto/stealth/**'
@@ -83,10 +89,13 @@ jobs:
           key: ${{ runner.os }}-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Run ML-DSA unit tests
-        run: cargo test -p kaspa-mldsa --release
+        run: |
+          cargo test --locked -p kaspa-mldsa --release
+          cargo test --locked -p kaspa-addresses --no-default-features --lib payment_contract
+          cargo test --locked -p kaspa-txscript --release --test pq_payment_87
 
       - name: Run wallet keys tests
-        run: cargo test -p kaspa-wallet-keys --release
+        run: cargo test --locked -p kaspa-wallet-keys --release
 
   # Job 2: Integration Tests (medium speed)
   integration-tests:

@@ -9,14 +9,14 @@ use kaspa_wallet_core::storage::payment_keys::{KeyState, OperationState, Payment
 use std::path::PathBuf;
 
 #[derive(Default, Handler)]
-#[help("Compact PQ payments: keys, backup, receive, balance, send, status, restore (devnet or testnet-2)")]
+#[help("Compact PQ payments: keys, backup, receive, balance, send, status, restore (devnet, testnet-2 or testnet-3)")]
 pub struct Pq;
 
 const USAGE: &str = "\
 pq create <name>                      create an empty wallet (asks the password twice)
 pq open <name>                        open a wallet
 pq restore <backup-file>              import a verified backup into this wallet folder, then open it
-pq root create                        a 24-word root for this EMPTY wallet: shows the words once
+pq root create                        a 24-word root for an EMPTY devnet or testnet-2 wallet only
 pq root show                          the words again, only while the root awaits confirmation
 pq root restore                       recover a root into this EMPTY wallet from its 24 words (hidden): every
                                       supported slot is retained and watched; no fresh address is issued
@@ -35,7 +35,7 @@ pq send <address> <amount-sompi> <max-fee-sompi> [separate] [from=<txid:index>,.
                                       a new payment; prints its operation id. Refused while an unresolved
                                       payment has the same destination and amount, unless `separate`
 pq send-all <address> <max-fee-sompi> [separate]
-                                      every mature unreserved output (at most 6) in one payment, no change;
+                                      every mature unreserved output within the profile limit, no change;
                                       the recipient's output pays the fee
 pq status [<operation>]               saved operations (with an id: reconciled with the node)
 pq resume <operation> [restored]      the only retry: resubmits the original signed bytes (never re-signs);
@@ -52,7 +52,36 @@ impl Pq {
         let op = argv.remove(0);
         let wallet = ctx.wallet();
         let arg = |i: usize| argv.get(i).cloned().ok_or_else(|| Error::custom(format!("missing argument\n{USAGE}")));
+        let batch_id = |i: usize| -> Result<u32> { arg(i)?.parse::<u32>().map_err(|e| Error::custom(format!("batch: {e}"))) };
         let int = |i: usize| -> Result<u64> { arg(i)?.parse::<u64>().map_err(|e| Error::custom(format!("argument {}: {e}", i + 1))) };
+        let profile = wallet.pq_profile()?;
+        if op == "root" {
+            // Refuse unsupported modes before asking for passwords or recovery words.
+            kaspa_wallet_core::wallet::payments::pq_root_context(profile)?;
+            tprintln!(
+                ctx,
+                "root profile: {} chain={} suite={}",
+                profile.name(),
+                faster_hex::hex_string(&profile.chain_id()),
+                profile.payment_suite().suite_byte()
+            );
+        }
+        if op == "status" || (op == "keys" && argv.first().is_some_and(|arg| arg == "list")) {
+            let format = WalletStorage::format();
+            let suite = profile.payment_suite();
+            let root = if suite.suite_byte() == format.root_payment_suite {
+                format!("v{} slots=0..{}", format.root_derivation_version, format.root_slot_count - 1)
+            } else {
+                "unsupported".to_string()
+            };
+            tprintln!(
+                ctx,
+                "payment profile: {} suite={} standard_inputs={} root={root}",
+                profile.name(),
+                suite.suite_byte(),
+                kaspa_consensus_core::mass::pq_standard_max_inputs(suite)
+            );
+        }
         match op.as_str() {
             "create" => {
                 let name = arg(0)?;
@@ -76,8 +105,9 @@ impl Pq {
                 let artifact = std::fs::read(&path)?;
                 let secret = self.secret(&ctx).await?;
                 wallet.pq_check_backup_profile(&secret, &artifact)?;
-                wallet.close().await?;
+                // Import uses a new, non-overwriting file. A refusal must leave the live session usable.
                 let descriptor = wallet.store().wallet_import(&secret, &artifact).await?;
+                wallet.close().await?;
                 let guard = wallet.guard();
                 let guard = guard.lock().await;
                 wallet
@@ -189,7 +219,7 @@ impl Pq {
                         "payment key material: kind={} version={} suite={} seed_bytes={}",
                         format.payment_material_kind,
                         format.payment_material_version,
-                        format.payment_suite,
+                        format.write_suite_by_profile[profile.name()],
                         format.payment_seed_bytes
                     );
                     if let Some(root) = inventory.root() {
@@ -217,7 +247,8 @@ impl Pq {
                         };
                         tprintln!(ctx, "batch {} {}: {coverage}", batch.id, batch.digest().as_slice().to_hex());
                     }
-                    for (address, key) in inventory.addresses()? {
+                    for key in inventory.keys() {
+                        let address = inventory.listed_destination(key)?;
                         let state = match key.state() {
                             KeyState::Fresh => "fresh".to_string(),
                             KeyState::Allocated(op) => format!("allocated to {op}"),
@@ -243,7 +274,7 @@ impl Pq {
                 }
                 "verify" => {
                     let secret = self.secret(&ctx).await?;
-                    let sha = wallet.pq_verify_backup(&secret, int(1)? as u32, &PathBuf::from(arg(2)?)).await?;
+                    let sha = wallet.pq_verify_backup(&secret, batch_id(1)?, &PathBuf::from(arg(2)?)).await?;
                     tprintln!(ctx, "batch {} restores exactly from {}: sha256 {}", arg(1)?, arg(2)?, sha.as_slice().to_hex());
                 }
                 "custody" => {
@@ -251,7 +282,7 @@ impl Pq {
                     faster_hex::hex_decode(arg(2)?.as_bytes(), &mut sha).map_err(|_| Error::custom("sha256: 64 hex digits"))?;
                     let statement = argv[3..].join(" ");
                     let secret = self.secret(&ctx).await?;
-                    wallet.pq_acknowledge_custody(&secret, int(1)? as u32, sha, &statement).await?;
+                    wallet.pq_acknowledge_custody(&secret, batch_id(1)?, sha, &statement).await?;
                     tprintln!(ctx, "batch {} covered", arg(1)?);
                 }
                 _ => tprintln!(ctx, "{USAGE}"),
@@ -267,6 +298,9 @@ impl Pq {
             "balance" => {
                 let secret = self.secret(&ctx).await?;
                 let balance = wallet.pq_balance(&secret).await?;
+                let immature: u64 = balance.utxos.iter().filter(|u| !u.mature).map(|u| u.amount).sum();
+                let reserved: u64 = balance.utxos.iter().filter(|u| u.reserved).map(|u| u.amount).sum();
+                tprintln!(ctx, "balance flags: immature={immature} reserved={reserved} sompi");
                 for u in &balance.utxos {
                     let flags = [(!u.mature).then_some("immature"), u.reserved.then_some("reserved")]
                         .into_iter()
@@ -366,7 +400,10 @@ impl Pq {
             }
             "send-all" => {
                 let (address, max_fee) = (Address::try_from(arg(0)?.as_str())?, int(1)?);
-                let separate = argv.get(2).map(|a| a == "separate").unwrap_or(false);
+                if argv.len() > 3 || argv.get(2).is_some_and(|arg| arg != "separate") {
+                    return Err(Error::custom("send-all accepts no coin control; use pq send for selected outputs"));
+                }
+                let separate = argv.len() == 3;
                 tprintln!(ctx, "send everything spendable to {address}, fee at most {max_fee} sompi");
                 let secret = self.secret(&ctx).await?;
                 match wallet.pq_send_all(&secret, &address, max_fee, separate).await {

@@ -22,6 +22,7 @@ use crate::{
     },
 };
 use itertools::Itertools;
+use kaspa_addresses::PaymentSuite;
 use kaspa_consensus_core::{
     Hash,
     api::{
@@ -31,6 +32,7 @@ use kaspa_consensus_core::{
     block::{BlockTemplate, TemplateBuildMode, TemplateTransactionSelector},
     coinbase::MinerData,
     errors::{block::RuleError as BlockRuleError, tx::TxRuleError},
+    pq_payment::PqPaymentContext,
     tx::{MutableTransaction, Transaction, TransactionId, TransactionOutput},
 };
 use kaspa_consensusmanager::{ConsensusProxy, spawn_blocking};
@@ -82,13 +84,58 @@ impl MiningManager {
         )
     }
 
-    /// Extended constructor with an explicit per-node stealth-only policy override.
+    /// Compatibility constructor. The original boolean selects only ML-DSA-44.
     pub fn new_with_extended_config_and_stealth_policy(
         target_time_per_block: u64,
         relay_non_std_transactions: bool,
         max_block_mass: u64,
         ram_scale: f64,
         pq_only: bool,
+        disable_stealth_policy: bool,
+        cache_lifetime: Option<u64>,
+        counters: Arc<MiningCounters>,
+    ) -> Self {
+        Self::with_payment_suite(
+            target_time_per_block,
+            relay_non_std_transactions,
+            max_block_mass,
+            ram_scale,
+            pq_only.then_some(PaymentSuite::Mldsa44),
+            disable_stealth_policy,
+            cache_lifetime,
+            counters,
+        )
+    }
+
+    /// Select payment policy from the same validated context used by consensus.
+    pub fn new_with_payment_context_and_stealth_policy(
+        target_time_per_block: u64,
+        relay_non_std_transactions: bool,
+        max_block_mass: u64,
+        ram_scale: f64,
+        context: Option<PqPaymentContext>,
+        disable_stealth_policy: bool,
+        cache_lifetime: Option<u64>,
+        counters: Arc<MiningCounters>,
+    ) -> Self {
+        Self::with_payment_suite(
+            target_time_per_block,
+            relay_non_std_transactions,
+            max_block_mass,
+            ram_scale,
+            context.map(PqPaymentContext::suite),
+            disable_stealth_policy,
+            cache_lifetime,
+            counters,
+        )
+    }
+
+    fn with_payment_suite(
+        target_time_per_block: u64,
+        relay_non_std_transactions: bool,
+        max_block_mass: u64,
+        ram_scale: f64,
+        suite: Option<PaymentSuite>,
         disable_stealth_policy: bool,
         cache_lifetime: Option<u64>,
         counters: Arc<MiningCounters>,
@@ -100,8 +147,8 @@ impl MiningManager {
             !disable_stealth_policy,
         )
         .apply_ram_scale(ram_scale);
-        config.pq_only = pq_only;
-        if pq_only {
+        config.pq_payment_suite = suite;
+        if config.pq_only() {
             config.stealth_only_inputs = false;
             config.stealth_only_outputs = false;
             config.accept_non_standard = false;

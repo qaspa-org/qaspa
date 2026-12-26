@@ -11,6 +11,7 @@ Used by run.sh inside a linux/amd64 container: compact PQ signing is Linux x86_6
 """
 import json
 import os
+from pathlib import Path
 import pty
 import re
 import select
@@ -150,6 +151,9 @@ def run_session(cli, home, password, script_path):
     ok_all = False
     graceful_exit = False
     try:
+        native = os.environ.get("QASPA_E2E_NATIVE_WORK")
+        if native:
+            (Path(native) / "cli.pid").write_text(str(pid))
         ready, _ = wait_for(r"\$ ?$", 60)
         ok_all = ready and not dead
         if ok_all:
@@ -158,7 +162,7 @@ def run_session(cli, home, password, script_path):
                 read(0.2)
             for command, expect in script:
                 start = len(buf)
-                send(command)
+                send(command.replace("/work/", native + "/") if native else command)
                 ok, _ = wait_for(rf"(?:{expect})|^(?:ERROR|Error)\b", 240, start)
                 # Let trailing output and the next prompt arrive.
                 end = time.monotonic() + 1.0
@@ -187,6 +191,8 @@ def run_session(cli, home, password, script_path):
                 terminate_child()
         finally:
             os.close(fd)
+            if native:
+                (Path(native) / "cli.pid").unlink(missing_ok=True)
 
     clean_exit = (graceful_exit and child_status is not None
                   and os.WIFEXITED(child_status) and os.WEXITSTATUS(child_status) == 0)

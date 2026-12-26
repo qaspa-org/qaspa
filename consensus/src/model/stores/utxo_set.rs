@@ -8,9 +8,9 @@ use kaspa_consensus_core::{
 use kaspa_database::prelude::DB;
 use kaspa_database::prelude::StoreResultExt;
 use kaspa_database::prelude::{BatchDbWriter, CachedDbAccess, DirectDbWriter};
-use kaspa_database::prelude::{CachePolicy, StoreError};
+use kaspa_database::prelude::{CachePolicy, DbDecode, StoreError, StoreResult};
 use kaspa_hashes::Hash;
-use rocksdb::WriteBatch;
+use rocksdb::{Direction, IteratorMode, PrefixRange, ReadOptions, WriteBatch};
 use std::{error::Error, fmt::Display, sync::Arc};
 
 type UtxoCollectionIterator<'a> = Box<dyn Iterator<Item = Result<(TransactionOutpoint, UtxoEntry), Box<dyn Error>>> + 'a>;
@@ -31,7 +31,7 @@ pub trait UtxoSetStore: UtxoSetStoreReader {
 pub const UTXO_KEY_SIZE: usize = kaspa_hashes::HASH_SIZE + size_of::<TransactionIndexType>();
 
 #[derive(Eq, Hash, PartialEq, Debug, Copy, Clone)]
-struct UtxoKey([u8; UTXO_KEY_SIZE]);
+pub(crate) struct UtxoKey([u8; UTXO_KEY_SIZE]);
 
 impl AsRef<[u8]> for UtxoKey {
     fn as_ref(&self) -> &[u8] {
@@ -52,6 +52,9 @@ impl TryFrom<&[u8]> for UtxoKey {
         }
         if slice.len() < kaspa_hashes::HASH_SIZE + 1 {
             return Err("src slice is too short");
+        }
+        if slice.len() > kaspa_hashes::HASH_SIZE + 1 && slice.last() == Some(&0) {
+            return Err("non-canonical compressed UTXO index");
         }
         // If the slice is shorter than HASH len + u32 len then we pad with zeros, effectively
         // implementing the inverse logic of `AsRef`.
@@ -103,6 +106,27 @@ impl DbUtxoSetStore {
         Self::new(Arc::clone(&self.db), cache_policy, self.prefix.clone())
     }
 
+    pub fn stage_write_diff_batch(&self, batch: &mut WriteBatch, utxo_diff: &impl ImmutableUtxoDiff) -> StoreResult<()> {
+        for outpoint in utxo_diff.removed().keys() {
+            self.access.stage_delete(batch, (*outpoint).into())?;
+        }
+        for (outpoint, entry) in utxo_diff.added().iter() {
+            self.access.stage_write(batch, (*outpoint).into(), Arc::new(entry.clone()))?;
+        }
+        Ok(())
+    }
+
+    /// Call after the staged diff commits under the UTXO write guard.
+    pub fn invalidate_diff(&self, diff: &impl ImmutableUtxoDiff) {
+        for outpoint in diff.removed().keys().chain(diff.added().keys()) {
+            self.access.invalidate_key((*outpoint).into());
+        }
+    }
+
+    pub fn invalidate_cache(&self) {
+        self.access.invalidate_cache();
+    }
+
     /// See comment at [`UtxoSetStore::write_diff`]
     pub fn write_diff_batch(&mut self, batch: &mut WriteBatch, utxo_diff: &impl ImmutableUtxoDiff) -> Result<(), StoreError> {
         let mut writer = BatchDbWriter::new(batch);
@@ -124,7 +148,59 @@ impl DbUtxoSetStore {
         })
     }
 
-    /// Clear the store completely in DB and cache
+    /// Scan by outpoint prefix, resuming strictly after the last full key of the previous batch.
+    pub(crate) fn outpoint_range(
+        &self,
+        start_outpoint_prefix: Hash,
+        end_outpoint_prefix: Option<Hash>,
+        after: Option<TransactionOutpoint>,
+    ) -> impl Iterator<Item = StoreResult<(TransactionOutpoint, UtxoEntry)>> + '_ {
+        let mut start = self.prefix.clone();
+        if let Some(outpoint) = after {
+            start.extend_from_slice(UtxoKey::from(outpoint).as_ref());
+            // Seeking past the exact key must still include longer keys with the same prefix.
+            start.push(0);
+            if outpoint.transaction_id.as_bytes() < start_outpoint_prefix.as_bytes() {
+                start.truncate(self.prefix.len());
+                start.extend_from_slice(&start_outpoint_prefix.as_bytes());
+            }
+        } else {
+            start.extend_from_slice(&start_outpoint_prefix.as_bytes());
+        }
+        let mut opts = ReadOptions::default();
+        if let Some(end_prefix) = end_outpoint_prefix {
+            let mut end = self.prefix.clone();
+            end.extend_from_slice(&end_prefix.as_bytes());
+            opts.set_iterate_upper_bound(end);
+        } else {
+            opts.set_iterate_range(PrefixRange(self.prefix.as_slice()));
+        }
+        opts.fill_cache(false);
+        let prefix_len = self.prefix.len();
+        self.db.iterator_opt(IteratorMode::From(&start, Direction::Forward), opts).map(move |res| {
+            let (key, entry) = res?;
+            let outpoint = UtxoKey::try_from(&key[prefix_len..]).map_err(|e| StoreError::DataInconsistency(e.into()))?.into();
+            Ok((outpoint, UtxoEntry::decode(&entry)?))
+        })
+    }
+
+    /// Only stages deletion. Invalidate under the write guard after DB commit.
+    pub(crate) fn clear_batch(&mut self, batch: &mut WriteBatch) -> StoreResult<()> {
+        self.access.stage_delete_all(batch)
+    }
+
+    /// Commit verified records and their import checkpoint in the same batch.
+    pub(crate) fn write_many_batch<'a>(
+        &mut self,
+        batch: &mut WriteBatch,
+        records: impl Iterator<Item = &'a (TransactionOutpoint, UtxoEntry)>,
+    ) -> StoreResult<()> {
+        for (outpoint, entry) in records {
+            self.access.stage_write(batch, (*outpoint).into(), Arc::new(entry.clone()))?;
+        }
+        Ok(())
+    }
+
     pub fn clear(&mut self) -> Result<(), StoreError> {
         self.access.delete_all(DirectDbWriter::new(&self.db))
     }
@@ -155,7 +231,7 @@ impl UtxoSetStoreReader for DbUtxoSetStore {
         let seek_key = from_outpoint.map(UtxoKey::from);
         Box::new(self.access.seek_iterator(None, seek_key, limit, skip_first).map(|res| {
             let (key, entry) = res?;
-            let outpoint: TransactionOutpoint = UtxoKey::try_from(key.as_ref()).unwrap().into();
+            let outpoint: TransactionOutpoint = UtxoKey::try_from(key.as_ref())?.into();
             Ok((outpoint, UtxoEntry::clone(&entry)))
         }))
     }
@@ -192,5 +268,38 @@ mod tests {
             assert_eq!(outpoint, key.into());
             assert_eq!(key.0.to_vec(), tx_id.as_bytes().iter().copied().chain(index.to_le_bytes().iter().copied()).collect_vec());
         });
+    }
+    #[test]
+    fn compressed_key_resume_preserves_prefix_extensions_and_respects_the_end() {
+        use kaspa_database::{create_temp_db, prelude::ConnBuilder};
+        let (_guard, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let mut store = DbUtxoSetStore::new(db.clone(), CachePolicy::Count(4), vec![27]);
+        let tx = Hash::from_bytes([0xfe; 32]);
+        let end = Hash::from_bytes([0xff; 32]);
+        let indices = [0u32, 65536, 256, 1, 65537, 255];
+        let records = indices
+            .into_iter()
+            .map(|i| (TransactionOutpoint::new(tx, i), UtxoEntry::default()))
+            .chain([(TransactionOutpoint::new(end, 0), UtxoEntry::default())])
+            .collect_vec();
+        let mut batch = WriteBatch::default();
+        store.write_many_batch(&mut batch, records.iter()).unwrap();
+        assert!(store.outpoint_range(tx, None, None).next().is_none());
+        db.write(batch).unwrap();
+        store.invalidate_cache();
+        let range = |after, end| store.outpoint_range(tx, end, after).map(|r| r.unwrap().0.index).collect_vec();
+        assert_eq!(range(None, Some(end)), indices);
+        for (offset, (outpoint, _)) in records[..6].iter().enumerate() {
+            let raw = UtxoKey::from(*outpoint);
+            assert!(db.get([&[27][..], raw.as_ref()].concat()).unwrap().is_some());
+            assert_eq!(range(Some(*outpoint), Some(end)), indices[offset + 1..]);
+        }
+        assert_eq!(range(Some(records[5].0), None), [0]);
+        assert_eq!(range(None, None).len(), 7);
+        // Non-minimal physical keys must not decode to a second copy of a record.
+        let bad = [&[27][..], &tx.as_bytes(), &[0, 0]].concat();
+        db.put(bad, bincode::serialize(&UtxoEntry::default()).unwrap()).unwrap();
+        assert!(store.outpoint_range(tx, Some(end), None).nth(1).unwrap().is_err());
+        assert!(store.seek_iterator(None, 10, false).nth(1).unwrap().is_err());
     }
 }

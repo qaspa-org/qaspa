@@ -732,6 +732,12 @@ impl KaspaApi {
             let address =
                 Address::try_from(wallet_addr).map_err(|e| anyhow::anyhow!("Could not decode address {}: {}", wallet_addr, e))?;
 
+            if let Some(profile) = self.pq_payout_profile() {
+                anyhow::ensure!(
+                    address.prefix == profile.prefix() && address.version == kaspa_addresses::Version::PubKeyMLDSAHash,
+                    "unsupported PQ payout"
+                );
+            }
             // Request block template using RPC client wrapper
             let response = match node_operation(
                 &self.shutdown_rx,
@@ -1080,13 +1086,14 @@ mod identity_tests {
     #[test]
     fn known_profiles_cannot_reuse_another_identity_binding() {
         use kaspa_consensus_core::config::params::PqProfile;
-        let profiles = [PqProfile::Devnet1, PqProfile::Testnet2];
+        let profiles = PqProfile::ALL;
         for profile in profiles {
             let params = profile.params();
             let identity =
                 ExpectedPqIdentity { chain_id: RpcHash::from_bytes(params.pq_chain_id.unwrap()), genesis_hash: params.genesis.hash };
             let mut info = pq_info();
             info.network_id = params.net;
+            info.pq_payment_version = Some(profile.admission_version());
             info.pq_chain_id = Some(identity.chain_id);
             info.genesis_hash = Some(identity.genesis_hash);
             assert!(verify_node_identity(&info, Some(identity)).is_ok());

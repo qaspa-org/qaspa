@@ -4,8 +4,7 @@
 use kaspa_addresses::{Address, Prefix, Version};
 use kaspa_consensus_core::{
     block::Block,
-    config::params::{PqProfile, SIMNET_PARAMS, pq_devnet_params},
-    constants::PQ_PAYMENT_CONTRACT_VERSION,
+    config::params::{PqProfile, SIMNET_PARAMS},
 };
 use kaspa_hashes::Hash;
 use kaspa_rpc_core::{RpcBlockColor, RpcTransactionOutpoint, RpcUtxoEntry, api::rpc::RpcApi};
@@ -150,7 +149,9 @@ async fn reward_checkpoint(
                     }
                     // Preserve public, actual node-indexed evidence only. No
                     // wallet secret, backup or artificial credit is exported.
-                    let maturity = pq_devnet_params().coinbase_maturity();
+                    let profile = PqProfile::from_prefix(addresses[0].prefix).unwrap();
+                    assert_eq!(addresses[1].prefix, profile.prefix());
+                    let maturity = profile.params().coinbase_maturity();
                     let entries: Vec<_> = expected
                         .iter()
                         .zip(&observed)
@@ -199,16 +200,27 @@ fn identity_rejection<T>(result: anyhow::Result<T>) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pq_reward_reorg_recalculates_virtual_entry_score() {
-    tokio::time::timeout(Duration::from_secs(90), run_reward_reorg()).await.expect("PQ reward reorg scenario timed out");
+    tokio::time::timeout(Duration::from_secs(90), run_reward_reorg(PqProfile::Devnet1))
+        .await
+        .expect("PQ reward reorg scenario timed out");
 }
 
-async fn run_reward_reorg() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pq_testnet3_reward_reorg_recalculates_virtual_entry_score() {
+    tokio::time::timeout(Duration::from_secs(300), run_reward_reorg(PqProfile::Testnet3))
+        .await
+        .expect("PQ reward reorg scenario timed out");
+}
+
+async fn run_reward_reorg(profile: PqProfile) {
     kaspa_alloc::init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("warn");
-    let params = pq_devnet_params();
+    let params = profile.params();
     assert!(!params.skip_proof_of_work);
     let args = Args {
-        pq_devnet: true,
+        pq_devnet: profile == PqProfile::Devnet1,
+        pq_testnet: profile == PqProfile::Testnet2,
+        pq_testnet_3: profile == PqProfile::Testnet3,
         utxoindex: true,
         unsafe_rpc: true,
         enable_unsynced_mining: true,
@@ -232,8 +244,8 @@ async fn run_reward_reorg() {
 
     // Disposable compact commitments: no H2-covered wallet or spend claim.
     let addresses = [
-        Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[7; 32]).unwrap(),
-        Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[8; 32]).unwrap(),
+        Address::try_new(profile.prefix(), Version::PubKeyMLDSAHash, &[7; 32]).unwrap(),
+        Address::try_new(profile.prefix(), Version::PubKeyMLDSAHash, &[8; 32]).unwrap(),
     ];
     let common = mine_branch_block(&l, &addresses[0], params.genesis.hash).await;
     assert!(common.transactions[0].outputs.is_empty(), "genesis supplies no premine");
@@ -316,6 +328,13 @@ async fn pq_testnet_stratum_wire_authorize_submit_and_reauthorize() {
     tokio::time::timeout(Duration::from_secs(300), run_pq_stratum_wire(PqProfile::Testnet2))
         .await
         .expect("Testnet Stratum wire scenario timed out");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pq_testnet3_stratum_wire_authorize_submit_and_reauthorize() {
+    tokio::time::timeout(Duration::from_secs(300), run_pq_stratum_wire(PqProfile::Testnet3))
+        .await
+        .expect("qualification Stratum wire scenario timed out");
 }
 
 async fn run_pq_stratum_wire(profile: PqProfile) {
@@ -429,6 +448,7 @@ async fn run_pq_stratum_wire(profile: PqProfile) {
     let args = Args {
         pq_devnet: profile == PqProfile::Devnet1,
         pq_testnet: profile == PqProfile::Testnet2,
+        pq_testnet_3: profile == PqProfile::Testnet3,
         utxoindex: true,
         unsafe_rpc: true,
         enable_unsynced_mining: true,
@@ -557,28 +577,54 @@ async fn run_pq_stratum_wire(profile: PqProfile) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pq_profile_bridge_reopen_and_replacement() {
-    tokio::time::timeout(Duration::from_secs(90), run_profile_binding()).await.expect("profile-binding scenario timed out");
+    tokio::time::timeout(Duration::from_secs(90), run_profile_binding(PqProfile::Devnet1, H2_PAYOUT_FIXTURE))
+        .await
+        .expect("profile-binding scenario timed out");
 }
 
-async fn run_profile_binding() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a same-source public projection of a freshly covered private H2 wallet"]
+async fn pq_testnet3_profile_bridge_reopen_and_replacement() {
+    let path = std::env::var("QASPA_H2_PUBLIC").expect("sanitized H2 projection");
+    let projection = fs::read_to_string(path).expect("read public H2");
+    let fixture: serde_json::Value = serde_json::from_str(&projection).unwrap();
+    let source = std::env::var("QASPA_H2_SOURCE").expect("expected build commit");
+    assert_eq!(hex::decode(&source).unwrap().len(), 20);
+    assert_eq!(fixture["wallet_handoff"]["source_commit"], source);
+    assert_eq!(fixture["batch"]["keys"], serde_json::json!({"receive":4,"change":4,"payout":1}));
+    assert_eq!(fixture["suite"], 2);
+    assert!(fixture["backup"]["bytes"].as_u64().unwrap() > 0);
+    for value in [&fixture["batch"]["digest"], &fixture["backup"]["sha256"], &fixture["wallet_handoff"]["transcript_sha256"]] {
+        assert_eq!(hex::decode(value.as_str().unwrap()).unwrap().len(), 32);
+    }
+    tokio::time::timeout(Duration::from_secs(300), run_profile_binding(PqProfile::Testnet3, &projection))
+        .await
+        .expect("qualification profile-binding scenario timed out");
+}
+
+async fn run_profile_binding(profile: PqProfile, h2: &str) {
     kaspa_alloc::init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("warn");
-    let params = pq_devnet_params();
+    let params = profile.params();
     assert!(!params.skip_proof_of_work);
     let expected = ExpectedPqIdentity { chain_id: Hash::from_bytes(params.pq_chain_id.unwrap()), genesis_hash: params.genesis.hash };
     eprintln!(
-        "compiled PQ profile: chain_id={}, genesis_hash={}, payment_version={PQ_PAYMENT_CONTRACT_VERSION}",
-        expected.chain_id, expected.genesis_hash
+        "compiled PQ profile: chain_id={}, genesis_hash={}, payment_version={}",
+        expected.chain_id,
+        expected.genesis_hash,
+        profile.admission_version()
     );
     let args = Args {
-        pq_devnet: true,
+        pq_devnet: profile == PqProfile::Devnet1,
+        pq_testnet: profile == PqProfile::Testnet2,
+        pq_testnet_3: profile == PqProfile::Testnet3,
         utxoindex: true,
         unsafe_rpc: true,
         enable_unsynced_mining: true,
         disable_upnp: true,
         disable_dns_seeding: true,
         outbound_target: 0,
-        block_template_cache_lifetime: Some(0),
+        block_template_cache_lifetime: Some(if profile == PqProfile::Testnet3 { 60_000 } else { 0 }),
         ..Default::default()
     };
     let mut node = Daemon::new_random_with_args(args.clone(), 32);
@@ -602,9 +648,9 @@ async fn run_profile_binding() {
     identity_rejection(KaspaApi::new_with_identity(endpoint.clone(), None, Some(wrong), shutdown_rx.clone()).await);
 
     let api = KaspaApi::new_with_identity(endpoint, None, Some(expected), shutdown_rx).await.unwrap();
-    let h2_fixture: serde_json::Value = serde_json::from_str(H2_PAYOUT_FIXTURE).expect("H2 payout provenance fixture must parse");
+    let h2_fixture: serde_json::Value = serde_json::from_str(h2).expect("H2 payout provenance fixture must parse");
     assert_eq!(h2_fixture["schema"].as_str(), Some("qaspa.mining.h2-payout.v1"));
-    assert_eq!(h2_fixture["network"].as_str(), Some("pq-devnet-1"));
+    assert_eq!(h2_fixture["network"].as_str(), Some(profile.name()));
     assert_eq!(h2_fixture["batch"]["id"].as_u64(), Some(0));
     assert_eq!(h2_fixture["batch"]["keys"]["payout"].as_u64(), Some(1));
     assert!(h2_fixture["backup"].get("password").is_none(), "Mining fixture must not contain wallet passwords");
@@ -613,7 +659,7 @@ async fn run_profile_binding() {
     let backup_sha256 = h2_fixture["backup"]["sha256"].as_str().expect("H2 backup digest");
     let wallet_source = h2_fixture["wallet_handoff"]["source_commit"].as_str().expect("Wallet source commit");
     let address_a = Address::try_from(h2_address).expect("Wallet H2 payout fixture must parse");
-    assert_eq!(address_a.prefix, Prefix::PqDevnet);
+    assert_eq!(address_a.prefix, profile.prefix());
     assert_eq!(address_a.version, Version::PubKeyMLDSAHash);
     assert_eq!(address_a.payload.as_slice().len(), 32);
     let payout = address_a.to_string();
@@ -622,6 +668,13 @@ async fn run_profile_binding() {
     );
     let original = api.get_block_template(&payout, "", "").await.unwrap();
     assert_eq!(original.header.direct_parents(), &[params.genesis.hash]);
+    if profile == PqProfile::Testnet3 {
+        assert_eq!(original.header.version, 1);
+        assert_eq!(original.header.utxo_commitment, params.genesis.utxo_commitment);
+        assert!(original.transactions[0].outputs.is_empty(), "no genesis distribution");
+        let legacy_pq = Address::try_new(PqProfile::Testnet2.prefix(), Version::PubKeyMLDSAHash, &[7; 32]).unwrap();
+        assert!(api.get_block_template(&legacy_pq.to_string(), "", "").await.is_err());
+    }
     let legacy = Address::new(Prefix::Devnet, Version::PubKey, &[7; 32]).to_string();
     assert!(api.get_block_template(&legacy, "", "").await.is_err(), "unsupported payout must not be substituted");
     assert!(api.get_balances_by_addresses(std::slice::from_ref(&payout)).await.unwrap().is_empty());
@@ -644,7 +697,7 @@ async fn run_profile_binding() {
     // different disposable payout B. The descendant must pay A's recorded
     // destination, and the real node index must expose the covered outpoint.
     let source_hash = submit_local_pow(&api, &old_work).await;
-    let address_b = Address::try_new(Prefix::PqDevnet, Version::PubKeyMLDSAHash, &[8; 32]).unwrap();
+    let address_b = Address::try_new(profile.prefix(), Version::PubKeyMLDSAHash, &[8; 32]).unwrap();
     let payout_b = address_b.to_string();
     let reward_work = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -671,6 +724,29 @@ async fn run_profile_binding() {
     assert_eq!(output.script_public_key.version(), 1);
     assert_eq!(output.script_public_key.script(), address_a.payload.as_slice());
     let outpoint = RpcTransactionOutpoint { transaction_id: coinbase.id(), index: 0 };
+
+    if profile == PqProfile::Testnet3 {
+        // A different miner requests the same virtual tip. The cached path must
+        // replace its coinbase payload without redirecting the prior blue reward.
+        use kaspa_consensus_core::merkle::calc_hash_merkle_root;
+        let modified = api.get_block_template(&payout, "", "").await.unwrap();
+        let changed = &modified.transactions[0];
+        assert_eq!(changed.outputs, coinbase.outputs);
+        assert_eq!(changed.payload[..16], coinbase.payload[..16]);
+        assert_eq!(&changed.payload[16..19], &[1, 0, 32]);
+        assert_eq!(&changed.payload[19..51], address_a.payload.as_slice());
+        assert_eq!(&coinbase.payload[19..51], address_b.payload.as_slice());
+        assert_eq!(changed.payload[51..], coinbase.payload[51..]);
+        assert!(modified.header.timestamp >= reward_work.header.timestamp);
+        assert_ne!(modified.hash(), reward_work.hash());
+        let mut header = (*reward_work.header).clone();
+        header.timestamp = modified.header.timestamp;
+        header.hash_merkle_root = calc_hash_merkle_root(modified.transactions.iter());
+        header.finalize();
+        assert_eq!(modified.hash(), header.hash, "only timestamp and the transaction Merkle root may change");
+        assert_eq!(modified.header.utxo_commitment, reward_work.header.utxo_commitment);
+        assert_eq!(api.get_block_template(&payout_b, "", "").await.unwrap().hash(), reward_work.hash());
+    }
 
     let producing_hash = submit_local_pow(&api, &reward_work).await;
     let addresses = [address_a, address_b];
@@ -808,6 +884,7 @@ async fn run_profile_binding() {
     drop(node3);
     let mut replacement_args = node.args.read().clone();
     replacement_args.pq_devnet = false;
+    replacement_args.pq_testnet_3 = false;
     replacement_args.simnet = true;
     client.disconnect().await.unwrap();
     drop(client);
@@ -823,9 +900,9 @@ async fn run_profile_binding() {
             // Never merge a new capture into a stale artifact directory.
             fs::create_dir(&node_data_dir).expect("H3 node-data must be a fresh directory");
             copy_h3_node_data(stopped_directory, &node_data_dir).expect("preserve the H3 node data directory");
-            let h3_receipt = serde_json::json!({
+            let mut h3_receipt = serde_json::json!({
                 "schema": "qaspa.mining.h3-node.v1",
-                "network": "pq-devnet-1",
+                "network": profile.name(),
                 "chain_id": expected.chain_id.to_string(),
                 "genesis_hash": expected.genesis_hash.to_string(),
                 "node_rpc_endpoint_at_capture": format!("127.0.0.1:{capture_rpc_port}"),
@@ -857,6 +934,10 @@ async fn run_profile_binding() {
                 },
                 "qualification": "real kHeavyHash and production bridge submission; accepted UTXO index, persistence and three-node convergence verified; no H4 spend or physical ASIC G5 claim"
             });
+            if profile == PqProfile::Testnet3 {
+                h3_receipt["admission_version"] = profile.admission_version().into();
+                h3_receipt["suite"] = profile.payment_suite().suite_byte().into();
+            }
             fs::write(artifact_dir.join("h3-receipt.json"), serde_json::to_vec_pretty(&h3_receipt).unwrap())
                 .expect("write H3 receipt");
             eprintln!("H3_NODE_DATA_DIR {}", node_data_dir.display());

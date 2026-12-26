@@ -7,6 +7,7 @@
 
 use crate::{
     constants::{PQ_PAYMENT_COMMITMENT_SIZE, PQ_PAYMENT_MAX_INPUTS, PQ_PAYMENT_MAX_OUTPUTS, PQ_PAYMENT_SCRIPT_VERSION},
+    pq_payment::PqPaymentContext,
     tx::{ScriptPublicKey, VerifiableTransaction},
 };
 use thiserror::Error;
@@ -35,17 +36,28 @@ pub enum PqSigningError {
     UnsupportedOutput(usize),
 }
 
-/// Encode the only supported signing mode: ALL, version 1, suite 1 (ML-DSA-44).
-///
-/// Witness bytes, storage-mass commitment and cached transaction ID are omitted.
-/// Recompute this message after any draft/prevout mutation; it keeps no cache.
-/// Missing entries return an error without calling the potentially panicking
-/// `populated_input` accessor. The VM separately checks the witness mode byte.
+/// Original ML-DSA-44 API, including synthetic chain IDs.
 pub fn pq_payment_signing_message(
     transaction: &impl VerifiableTransaction,
     input_index: usize,
     chain_id: [u8; 32],
 ) -> Result<Vec<u8>, PqSigningError> {
+    pq_payment_signing_message_with_context(transaction, input_index, PqPaymentContext::legacy_44(chain_id))
+}
+
+/// Encode the full ALL message for the trusted payment profile.
+///
+/// Witness bytes, storage-mass commitment and cached transaction ID are omitted.
+/// Recompute this message after any draft/prevout mutation; it keeps no cache.
+/// Missing entries return an error without calling the potentially panicking
+/// `populated_input` accessor. The VM separately checks the witness mode byte.
+pub fn pq_payment_signing_message_with_context(
+    transaction: &impl VerifiableTransaction,
+    input_index: usize,
+    context: PqPaymentContext,
+) -> Result<Vec<u8>, PqSigningError> {
+    let chain_id = context.chain_id();
+    let suite = context.suite();
     if chain_id == [0; 32] {
         return Err(PqSigningError::MissingChainIdentity);
     }
@@ -63,7 +75,7 @@ pub fn pq_payment_signing_message(
 
     let mut message = PQ_PAYMENT_MESSAGE_DOMAIN.to_vec();
     message.extend_from_slice(&chain_id);
-    message.extend_from_slice(&[1, 1, 1]); // suite, signing version, ALL mode
+    message.extend_from_slice(&[suite.suite_byte(), suite.signing_version(), suite.signing_mode()]);
     message.extend_from_slice(&(input_index as u32).to_le_bytes());
     message.extend_from_slice(&tx.version.to_le_bytes());
     message.extend_from_slice(&(tx.inputs.len() as u32).to_le_bytes());
@@ -157,6 +169,46 @@ mod tests {
             assert_eq!(&encoded[62..66], &0u32.to_le_bytes());
             assert_eq!(&encoded[66..68], &0u16.to_le_bytes());
             assert_eq!(&encoded[68..72], &(inputs as u32).to_le_bytes());
+        }
+    }
+
+    #[test]
+    fn pq_testnet3_message_and_legacy_chain_adapter() {
+        use crate::config::params::PqProfile;
+        let (mut tx, entries) = fixture(1, 1);
+        tx.payload = vec![0, 0xff, 0x80, 1];
+        let populated = PopulatedTransaction::new(&tx, entries);
+        let context = PqPaymentContext::from_profile(PqProfile::Testnet3);
+        let message = pq_payment_signing_message_with_context(&populated, 0, context).unwrap();
+        // Public encoding trace. Dummy compact outputs isolate encoding from
+        // key generation. Integers below are written in wire order.
+        assert_eq!(message.len(), 257);
+        assert_eq!(
+            faster_hex::hex_string(&message),
+            concat!(
+                "51617370612f50515061796d656e742f4d6573736167652f763100",
+                "cd2d91a713fa299331623da3b2c29eacc9437796339e91306ea30b189d2bebce",
+                "02010100000000000001000000",
+                "0101010101010101010101010101010101010101010101010101010101010101",
+                "00000000070000000000000001c0c62d0000000000010020000000",
+                "6161616161616161616161616161616161616161616161616161616161616161",
+                "0100000040420f0000000000010020000000",
+                "8282828282828282828282828282828282828282828282828282828282828282",
+                "0500000000000000",
+                "0000000000000000000000000000000000000000",
+                "00000000000000000400000000ff8001",
+            )
+        );
+        let legacy = pq_payment_signing_message(&populated, 0, context.chain_id()).unwrap();
+        assert_eq!(legacy[59], 1);
+        assert_eq!(&message[..59], &legacy[..59]);
+        assert_eq!(&message[60..], &legacy[60..]);
+        for profile in [PqProfile::Devnet1, PqProfile::Testnet2] {
+            let old = PqPaymentContext::from_profile(profile);
+            assert_eq!(
+                pq_payment_signing_message_with_context(&populated, 0, old),
+                pq_payment_signing_message(&populated, 0, old.chain_id())
+            );
         }
     }
 

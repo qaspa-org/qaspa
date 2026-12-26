@@ -12,6 +12,11 @@ on:
     paths-ignore: ['docs/**']
   workflow_dispatch:
     inputs:
+      profile:
+        description: Isolated service rehearsal profile (no publication)
+        type: choice
+        default: pq-devnet-1
+        options: [pq-devnet-1, pq-testnet-3]
       diagnose_symbols:
         description: Also build an unstripped kaspad on both runners and diff it symbol by symbol
         type: boolean
@@ -21,10 +26,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: services-release-bundle-${{ github.event.pull_request.number || github.ref_name }}-${{ github.event_name }}
+  group: services-release-bundle-${{ github.event.pull_request.number || github.ref_name }}-${{ github.event_name }}-${{ inputs.profile || 'pq-devnet-1' }}
   cancel-in-progress: true
 
 env:
+  BUNDLE_PROFILE: ${{ inputs.profile || 'pq-devnet-1' }}
+  SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
 
@@ -37,6 +44,7 @@ jobs:
     outputs:
       commit: ${{ steps.seal.outputs.commit }}
       seal: ${{ steps.seal.outputs.seal }}
+      tarsum: ${{ steps.seal.outputs.tarsum }}
       payout: ${{ steps.seal.outputs.payout }}
     steps:
       - uses: actions/checkout@v4
@@ -63,7 +71,8 @@ jobs:
       - name: release.py build (existing locked build commands)
         run: |
           set -euo pipefail
-          python3 -B services/release-bundle/release.py build --repo . --bundle "$RUNNER_TEMP/bundle" 2>&1 | tee "$RUNNER_TEMP/build.log"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          python3 -B services/release-bundle/release.py build --profile "$BUNDLE_PROFILE" --repo . --bundle "$RUNNER_TEMP/bundle" 2>&1 | tee "$RUNNER_TEMP/build.log"
           grep -E '^RELEASE_BUNDLE=GENERATED [0-9a-f]{40} ' "$RUNNER_TEMP/build.log"
           test -z "$(git status --porcelain)"
       - name: Unstripped kaspad for symbol-level rebuild diagnosis
@@ -85,16 +94,16 @@ jobs:
         run: |
           set -euo pipefail
           sha="$(git rev-parse HEAD)"
-          python3 -B services/release-bundle/release.py verify --bundle "$RUNNER_TEMP/bundle" --expect-commit "$sha" | tee verify.log
+          python3 -B services/release-bundle/release.py verify --profile "$BUNDLE_PROFILE" --bundle "$RUNNER_TEMP/bundle" --expect-commit "$sha" | tee verify.log
           grep -F "RELEASE_BUNDLE=VERIFIED $sha" verify.log | grep -F 'source NOT recomputed'
-          python3 -B services/release-bundle/release.py verify --bundle "$RUNNER_TEMP/bundle" --repo . --expect-commit "$sha" | tee verify-repo.log
+          python3 -B services/release-bundle/release.py verify --profile "$BUNDLE_PROFILE" --bundle "$RUNNER_TEMP/bundle" --repo . --expect-commit "$sha" | tee verify-repo.log
           grep -F "RELEASE_BUNDLE=VERIFIED $sha" verify-repo.log | grep -F 'source recomputed'
       - name: Verifier rejects altered copies of the real bundle
         run: |
           set -euo pipefail
           rejects() { # name expected-message: verify the altered copy, require that exact rejection
             local out
-            if out="$(python3 -B services/release-bundle/release.py verify --bundle "$RUNNER_TEMP/neg-$1" 2>&1)"; then
+            if out="$(python3 -B services/release-bundle/release.py verify --profile "$BUNDLE_PROFILE" --bundle "$RUNNER_TEMP/neg-$1" 2>&1)"; then
               echo "::error::altered bundle ($1) was accepted"; exit 1
             fi
             printf '%s: %s\n' "$1" "$out"
@@ -120,7 +129,13 @@ jobs:
           b = sys.argv[1]; files = release.bundle_files(b)
           release.write_sums(f"{b}/{release.SEAL}", b, [f for f in files if f != release.SEAL])' "$RUNNER_TEMP/neg-resealed-source")
           rejects resealed-source 'indexer source does not match its git tree'
-          echo "NEGATIVE_CASES=4/4 rejected"
+          other=pq-testnet-3
+          if [[ "$BUNDLE_PROFILE" = pq-testnet-3 ]]; then other=pq-devnet-1; fi
+          if out="$(python3 -B services/release-bundle/release.py verify --profile "$other" --bundle "$RUNNER_TEMP/bundle" 2>&1)"; then
+            echo "::error::accepted an unrelated profile"; exit 1
+          fi
+          grep -F 'RELEASE_BUNDLE=REJECTED unsupported or mismatched profile selector' <<<"$out"
+          echo "NEGATIVE_CASES=5/5 rejected"
       - name: Seal, package and record the trust anchor
         id: seal
         run: |
@@ -130,29 +145,36 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out" "$RUNNER_TEMP/meta-a"
           tar -C "$RUNNER_TEMP/bundle" --sort=name --owner=0 --group=0 --numeric-owner -cf "$RUNNER_TEMP/out/qaspa-release-bundle.tar" .
           cp "$RUNNER_TEMP/bundle/release-manifest.json" "$RUNNER_TEMP/bundle/artifact-inputs.sha256" "$RUNNER_TEMP/bundle/toolchain.txt" "$RUNNER_TEMP/meta-a/"
-          payout="$(python3 -c 'import json; print(json.load(open("testing/fixtures/pq_payment_v1.json"))["keys"][0]["address"])')"
+          corpus=testing/fixtures/pq_payment_v1.json
+          if [[ "$BUNDLE_PROFILE" = pq-testnet-3 ]]; then corpus=testing/fixtures/pq_payment_87.json; fi
+          # Disposable public vector only. This clean install creates its own demo wallet and does not count as H4 or H5.
+          payout=$(jq -er '.keys[0].address' "$corpus")
+          jq -e --arg profile "$BUNDLE_PROFILE" --arg sha "$sha" --arg tree "$(git rev-parse 'HEAD^{tree}')" \
+            '.profile.name == $profile and .source.commit == $sha and .source.tree == $tree' "$RUNNER_TEMP/bundle/release-manifest.json"
           tarsum="$(sha256sum "$RUNNER_TEMP/out/qaspa-release-bundle.tar" | cut -d' ' -f1)"
           {
             echo "commit=$sha"
             echo "seal=$seal"
+            echo "tarsum=$tarsum"
             echo "payout=$payout"
           } >> "$GITHUB_OUTPUT"
           echo "BUNDLE commit $sha seal(artifact-inputs.sha256) $seal tar $tarsum $(du -b "$RUNNER_TEMP/out/qaspa-release-bundle.tar" | cut -f1) bytes"
           {
             echo "### Release bundle (build A)"
+            echo "- rehearsal profile: $BUNDLE_PROFILE"
             echo "- source commit: \`$sha\`"
             echo "- trust anchor, SHA-256 of artifact-inputs.sha256: \`$seal\`"
             echo "- tar SHA-256 (packaging only; not reproducible): \`$tarsum\`"
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: qaspa-release-bundle-${{ steps.seal.outputs.commit }}
+          name: qaspa-release-bundle${{ inputs.profile == 'pq-testnet-3' && '-testnet3' || '' }}-${{ steps.seal.outputs.commit }}
           path: ${{ runner.temp }}/out/qaspa-release-bundle.tar
           if-no-files-found: error
           compression-level: 6
       - uses: actions/upload-artifact@v4
         with:
-          name: release-meta-a-${{ steps.seal.outputs.commit }}
+          name: release-meta-a${{ inputs.profile == 'pq-testnet-3' && '-testnet3' || '' }}-${{ steps.seal.outputs.commit }}
           path: ${{ runner.temp }}/meta-a/
           if-no-files-found: error
 
@@ -186,8 +208,9 @@ jobs:
       - name: release.py build and verify
         run: |
           set -euo pipefail
-          python3 -B services/release-bundle/release.py build --repo . --bundle "$RUNNER_TEMP/bundle"
-          python3 -B services/release-bundle/release.py verify --bundle "$RUNNER_TEMP/bundle" --repo . --expect-commit "$(git rev-parse HEAD)"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          python3 -B services/release-bundle/release.py build --profile "$BUNDLE_PROFILE" --repo . --bundle "$RUNNER_TEMP/bundle"
+          python3 -B services/release-bundle/release.py verify --profile "$BUNDLE_PROFILE" --bundle "$RUNNER_TEMP/bundle" --repo . --expect-commit "$(git rev-parse HEAD)"
           mkdir -p "$RUNNER_TEMP/meta-b"
           cp "$RUNNER_TEMP/bundle/release-manifest.json" "$RUNNER_TEMP/bundle/artifact-inputs.sha256" "$RUNNER_TEMP/bundle/toolchain.txt" "$RUNNER_TEMP/meta-b/"
           # the ELF outputs too, so a differing binary can be diagnosed section by section
@@ -210,7 +233,7 @@ jobs:
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: release-meta-b-${{ github.event.pull_request.head.sha || github.sha }}
+          name: release-meta-b${{ inputs.profile == 'pq-testnet-3' && '-testnet3' || '' }}-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/meta-b/
           if-no-files-found: error
 
@@ -227,21 +250,25 @@ jobs:
           sparse-checkout: services/release-bundle
       - uses: actions/download-artifact@v4
         with:
-          name: release-meta-a-${{ needs.build.outputs.commit }}
+          name: release-meta-a${{ inputs.profile == 'pq-testnet-3' && '-testnet3' || '' }}-${{ needs.build.outputs.commit }}
           path: ${{ runner.temp }}/a
       - uses: actions/download-artifact@v4
         with:
-          name: release-meta-b-${{ needs.build.outputs.commit }}
+          name: release-meta-b${{ inputs.profile == 'pq-testnet-3' && '-testnet3' || '' }}-${{ needs.build.outputs.commit }}
           path: ${{ runner.temp }}/b
       - name: Identity fields equal; every differing file explained
         run: |
           set -euo pipefail
+          for dir in a b; do
+            jq -e --arg profile "$BUNDLE_PROFILE" --arg sha "$SOURCE_SHA" --arg tree "$(git rev-parse 'HEAD^{tree}')" \
+              '.profile.name == $profile and .source.commit == $sha and .source.tree == $tree' "$RUNNER_TEMP/$dir/release-manifest.json"
+          done
           python3 -B services/release-bundle/release.py compare --bundle "$RUNNER_TEMP/a" --other "$RUNNER_TEMP/b" | tee compare.log
           grep -E '^REBUILD_COMPARE ' compare.log >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/download-artifact@v4
         if: always()
         with:
-          name: qaspa-release-bundle-${{ needs.build.outputs.commit }}
+          name: qaspa-release-bundle${{ inputs.profile == 'pq-testnet-3' && '-testnet3' || '' }}-${{ needs.build.outputs.commit }}
           path: ${{ runner.temp }}/a-bundle
       - name: Diagnose differing binaries (sections, byte counts)
         if: always()
@@ -309,7 +336,7 @@ jobs:
           echo /usr/lib/postgresql/16/bin >>"$GITHUB_PATH"
       - uses: actions/download-artifact@v4
         with:
-          name: qaspa-release-bundle-${{ needs.build.outputs.commit }}
+          name: qaspa-release-bundle${{ inputs.profile == 'pq-testnet-3' && '-testnet3' || '' }}-${{ needs.build.outputs.commit }}
           path: ${{ runner.temp }}/download
       - name: Rehearse RUNBOOK.md literally
         env:
@@ -317,6 +344,7 @@ jobs:
           QASPA_BUNDLE_TAR: ${{ runner.temp }}/download/qaspa-release-bundle.tar
           QASPA_EXPECT_COMMIT: ${{ needs.build.outputs.commit }}
           QASPA_EXPECT_SEAL: ${{ needs.build.outputs.seal }}
+          EXPECT_TAR_SHA256: ${{ needs.build.outputs.tarsum }}
           QASPA_DATABASE_URL: postgresql://qaspa:rehearsal-only-disposable@127.0.0.1:5432/qaspa
           QASPA_RESTORE_DATABASE_URL: postgresql://qaspa:rehearsal-only-disposable@127.0.0.1:5432/qaspa_restored
           MINER_PAYOUT_ADDRESS: ${{ needs.build.outputs.payout }}
@@ -434,11 +462,17 @@ jobs:
           )
 
           verified="$RUNNER_TEMP/verified-bundle"
+          test "$SOURCE_SHA" = "$QASPA_EXPECT_COMMIT"
+          test "$(sha256sum < "$QASPA_BUNDLE_TAR" | cut -d' ' -f1)" = "$EXPECT_TAR_SHA256"
           verify_bundle "$QASPA_BUNDLE_TAR" "$verified" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"
+          python3.11 -I -B "$verified/services/release-bundle/release.py" verify --bundle "$verified" \
+            --profile "$BUNDLE_PROFILE" --expect-commit "$QASPA_EXPECT_COMMIT"
 
           # Negative trust-ordering tests: alter the bundle-supplied harness, or the runbook it executes, but keep the
           # out-of-band seal. The verifier must reject each before any bundle code runs: the marker command added to
           # either file must never execute (verify_bundle runs only trusted workflow commands before the hash checks).
+          # Leave $RUNNER_TEMP literal inside each injected test command.
+          # shellcheck disable=SC2016
           for altered in rehearse.sh RUNBOOK.md; do
             rm -rf "$RUNNER_TEMP/tampered-bundle" "$RUNNER_TEMP/tampered-extracted" "$RUNNER_TEMP/untrusted-executed"
             cp -a "$verified" "$RUNNER_TEMP/tampered-bundle"
@@ -467,6 +501,15 @@ jobs:
           bash "$verified/services/release-bundle/rehearse.sh" \
             "$verified/services/release-bundle/RUNBOOK.md" 2>&1 | tee "$RUNNER_TEMP/rehearsal.log"
           grep -Fx '== REHEARSAL PASS' "$RUNNER_TEMP/rehearsal.log"
+          awk -F '\t' '$1=="stage-b-demo-on-bundle" && $2=="harness" && $4=="ok"{n++} END{exit n!=1}' "$EVIDENCE_DIR/steps.tsv"
+          jq -e --arg sha "$SOURCE_SHA" --arg seal "$QASPA_EXPECT_SEAL" \
+            '.source_commit == $sha and .seal_sha256 == $seal and .backup.dump_bytes > 0' "$EVIDENCE_DIR/measurements.json"
+          jq -e '[.p1,.p2,.p3] | (all(.fee > 0 and (.txid | test("^[0-9a-f]{64}$")))) and (map(.txid) | unique | length == 3)' \
+            "$EVIDENCE_DIR/wallet-demo.json"
+          cp "$verified/release-manifest.json" "$verified/compiled-node-profile.json" "$verified/compiled-wallet-format.json" "$EVIDENCE_DIR/"
+          if [[ "$BUNDLE_PROFILE" = pq-testnet-3 ]]; then
+            echo 'Private fresh instance only. Installed pilot update and H5 were not exercised.' >> "$GITHUB_STEP_SUMMARY"
+          fi
           {
             echo "### Clean-install rehearsal: PASS (commit \`$QASPA_EXPECT_COMMIT\`)"
             echo '```'
@@ -477,10 +520,15 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: release-clean-install-${{ needs.build.outputs.commit }}
+          name: release-clean-install${{ inputs.profile == 'pq-testnet-3' && '-testnet3' || '' }}-${{ needs.build.outputs.commit }}
           path: |
-            ${{ runner.temp }}/evidence/
-            ${{ runner.temp }}/rehearsal.log
+            ${{ runner.temp }}/evidence/steps.tsv
+            ${{ runner.temp }}/evidence/lag.tsv
+            ${{ runner.temp }}/evidence/samples.tsv
+            ${{ runner.temp }}/evidence/measurements.json
+            ${{ runner.temp }}/evidence/wallet-demo.json
+            ${{ runner.temp }}/evidence/release-manifest.json
+            ${{ runner.temp }}/evidence/compiled-*.json
           if-no-files-found: error
       - uses: actions/download-artifact@v4
         if: always() && inputs.diagnose_symbols
@@ -526,6 +574,8 @@ jobs:
           PY
 
   pilot-rehearsal:
+    # Never mix an installed devnet predecessor with a fresh Testnet3 qualification instance.
+    if: inputs.profile != 'pq-testnet-3'
     # Runtime comes only from independently verified predecessor/current installed bundles. The exact candidate
     # checkout supplies the actual node/miner launcher and read-only browser/RPC observers; no application is built.
     name: Installed A to B (real pilot, 3 nodes, 2 miners, browser recovery and payment)
@@ -569,7 +619,7 @@ jobs:
           echo /usr/lib/postgresql/16/bin >>"$GITHUB_PATH"
       - uses: actions/download-artifact@v4
         with:
-          name: qaspa-release-bundle-${{ needs.build.outputs.commit }}
+          name: qaspa-release-bundle${{ inputs.profile == 'pq-testnet-3' && '-testnet3' || '' }}-${{ needs.build.outputs.commit }}
           path: ${{ runner.temp }}/download
       # Successful master bundle with the same schema-5 Rust writer contract as the candidate.
       # The older schema-4 bundle is not an input for a same-schema update rehearsal.
@@ -628,8 +678,9 @@ jobs:
           test -z "$(git -C "$PILOT_SOURCE_REPO" status --porcelain)"
           printf '%s  %s\n' 4944ab9b7509800c5c8d36b2433d846dc31e2d7afd9c0d220ec1f84aa3e191aa \
             "$QASPA_BUNDLE_TAR" | sha256sum --strict -c -
-          export MINER_SECOND_PAYOUT_ADDRESS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["keys"][1]["address"])' \
+          MINER_SECOND_PAYOUT_ADDRESS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["keys"][1]["address"])' \
             "$PILOT_SOURCE_REPO/testing/fixtures/pq_payment_v1.json")"
+          export MINER_SECOND_PAYOUT_ADDRESS
           (cd "$PILOT_SOURCE_REPO" && sha256sum testnet/pilot/pilot.py testnet/pilot/rpc_probe.py \
             wallet/e2e/observe.py services/explorer/package-lock.json) >"$EVIDENCE_DIR/observer-inputs.sha256"
           # the harness is run only from a bundle whose seal matches the out-of-band value and that the verifier accepts,
@@ -775,6 +826,16 @@ jobs:
         with:
           name: pilot-rehearsal-${{ needs.build.outputs.commit }}
           path: |
-            ${{ runner.temp }}/pilot-evidence/
-            ${{ runner.temp }}/pilot-rehearsal.log
+            ${{ runner.temp }}/pilot-evidence/steps.tsv
+            ${{ runner.temp }}/pilot-evidence/pilot-measurements.json
+            ${{ runner.temp }}/pilot-evidence/predecessor-provenance.json
+            ${{ runner.temp }}/pilot-evidence/observer-inputs.sha256
+            ${{ runner.temp }}/pilot-evidence/installed-update-not-run.txt
+            ${{ runner.temp }}/pilot-evidence/payment-plan.jsonl
+            ${{ runner.temp }}/pilot-evidence/checkpoint-*.json
+            ${{ runner.temp }}/pilot-evidence/update-oracle.xml
+            ${{ runner.temp }}/pilot-evidence/balances-*.json
+            ${{ runner.temp }}/pilot-evidence/fingerprint-*.txt
+            ${{ runner.temp }}/pilot-evidence/browser-*.json
+            ${{ runner.temp }}/pilot-evidence/ready.json
           if-no-files-found: error

@@ -5,11 +5,11 @@
 use kaspa_consensus_core::{
     BlockHashSet, BlueWorkType, ChainPath, Hash,
     acceptance_data::{AcceptanceData, MergedBlockContext, MergesetBlockAcceptanceData},
-    api::{BlockCount, BlockValidationFutures, ConsensusApi, ConsensusStats, DynConsensus},
+    api::{BlockCount, BlockValidationFutures, ConsensusApi, ConsensusStats, DynConsensus, QuHashImport, QuHashImportProgress},
     block::Block,
     blockstatus::BlockStatus,
     daa_score_timestamp::DaaScoreTimestamp,
-    errors::consensus::ConsensusResult,
+    errors::{consensus::ConsensusResult, pruning::PruningImportResult},
     header::Header,
     mass::{ContextualMasses, NonContextualMasses},
     pruning::{PruningPointProof, PruningPointTrustedData, PruningPointsList},
@@ -78,6 +78,11 @@ pub struct ConsensusInstance {
 }
 
 impl ConsensusInstance {
+    /// Compare instance identity across staging promotion without keeping the old database open.
+    pub fn weak_consensus(&self) -> std::sync::Weak<dyn ConsensusApi> {
+        Arc::downgrade(&self.consensus)
+    }
+
     pub fn new(session_lock: SessionLock, consensus: DynConsensus) -> Self {
         Self { session_lock, consensus }
     }
@@ -485,6 +490,23 @@ impl ConsensusSessionOwned {
     pub async fn async_finality_point(&self) -> Hash {
         self.clone().spawn_blocking(move |c| c.finality_point()).await
     }
+
+    pub fn quhash_import_progress(&self) -> PruningImportResult<Option<QuHashImportProgress>> {
+        self.consensus.quhash_import_progress()
+    }
+
+    pub fn resumed_quhash_import(&self) -> PruningImportResult<Option<Hash>> {
+        self.consensus.resumed_quhash_import()
+    }
+
+    pub fn open_quhash_import(&self, point: Hash) -> PruningImportResult<Box<dyn QuHashImport>> {
+        self.consensus.open_quhash_import(point)
+    }
+
+    pub fn utxo_set_generation(&self) -> u64 {
+        self.consensus.utxo_set_generation()
+    }
+
     pub async fn async_clear_pruning_utxo_set(&self) {
         self.clone().spawn_blocking(move |c| c.clear_pruning_utxo_set()).await
     }

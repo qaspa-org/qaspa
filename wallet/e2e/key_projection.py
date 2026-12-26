@@ -2,15 +2,19 @@
 """All-key preservation in the existing capacity CLI rehearsal; public projections only."""
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
 
+ADDRESS = r"qaspa-qual31[0-9a-z]{59}" if os.environ.get("WALLET_PROFILE") == "pq-testnet-3" else r"qaspa-dev1[0-9a-z]+"
+
+
 def canonical(projection):
     keys, batches = projection["keys"], projection["batches"]
     assert keys and batches, "empty key projection"
-    assert all(len(row) == 4 and re.fullmatch(r"qaspa-dev1[0-9a-z]+", row[0])
+    assert all(len(row) == 4 and re.fullmatch(ADDRESS, row[0])
                and row[1] in ("Receive", "Change", "Payout")
                and type(row[2]) is int and row[2] >= 0
                and re.fullmatch(r"fresh|retired|allocated to \S+", row[3]) for row in keys), "invalid key row"
@@ -30,7 +34,7 @@ def transcript(path):
     keys, batches = [], []
     for line in listings[0].splitlines():
         batch = re.fullmatch(r"batch ([0-9]+) ([0-9a-f]{64}): .+", line)
-        key = re.fullmatch(r"\s+batch ([0-9]+) (Receive|Change|Payout) (qaspa-dev1[0-9a-z]+) (fresh|retired|allocated to \S+)", line)
+        key = re.fullmatch(r"\s+batch ([0-9]+) (Receive|Change|Payout) (" + ADDRESS + r") (fresh|retired|allocated to \S+)", line)
         if batch:
             batches.append([int(batch[1]), batch[2]])
         elif key:
@@ -86,8 +90,8 @@ def main():
         return transcript(work / (name + ".out"))
     checks = {}
     checks["native_fixture_to_first_restore"] = compare(fixture, read("a0"), restore=True)
-    checks["grow_preserving_every_old_key"] = compare(read("a0"), read("a1"), new_batch=(int(next_batch), 4))
-    checks["ordinary_reopen_before_first_payment"] = compare(read("a1"), read("before"))
+    checks["grow_preserving_every_old_key"] = compare(read("a0"), read("a2"), new_batch=(int(next_batch), 4))
+    checks["ordinary_reopen_before_first_payment"] = compare(read("a2"), read("before"))
     checks["first_payment_change_allocation"] = compare(read("before"), read("first"), allocations=(first_id,))
     if old_opened == "1":
         checks["actual_old_reader"] = compare(read("first"), read("old_reader"))
@@ -95,8 +99,8 @@ def main():
         old_result = "all-key read/export/restore verified"
     else:
         assert old_opened == "0", "invalid old reader outcome"
-        old_result = "explicit no-write capacity refusal; old export/restore not run"
-    checks["stale_backup_after_losing_working_copy"] = compare(read("a1"), read("restored"), restore=True)
+        old_result = "explicit no-write refusal; old export not run"
+    checks["stale_backup_after_losing_working_copy"] = compare(read("a2"), read("restored"), restore=True)
     checks["complete_2048_key_read_only_scan"] = compare(read("scan_prepare"), read("scan-keys"))
     receipt = {"schema": "qaspa.wallet-key-preservation.v1", "checks": checks, "old_reader": old_result,
                "scope": "Every canonical address represents its full payment-key commitment; role, batch and state are compared for every key. Batch digests also bind material/version/suite, chain and ordered identities. Only existing public CLI output is read; seeds are not published."}

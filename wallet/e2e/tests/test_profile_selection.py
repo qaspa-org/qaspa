@@ -39,6 +39,11 @@ class ProfileSelectionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'pq-testnet-2|testnet-2|qaspa-test2|--pq-testnet')
 
+    def test_qualification_profile_binds_cli_payout_and_daemon(self):
+        result = self.selection('pq-testnet-3')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'pq-testnet-3|testnet-3|qaspa-qual3|--pq-testnet-3')
+
     def test_unknown_profile_starts_neither_daemon_miner_nor_cli(self):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)

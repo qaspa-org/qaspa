@@ -17,13 +17,30 @@ PY_INDEXER=$QASPA_HOME/venv-indexer/bin/python
 export PYTHONDONTWRITEBYTECODE=1     # the bundle is read-only; Python must not try to write caches into it
 # --enable-unsynced-mining: a lone controlled devnet node has no synced peer to follow (preflight override
 # `unsynced-mining`). Omit it once the node follows other synced nodes.
-NODE_ARGS=(--pq-devnet --utxoindex --enable-unsynced-mining --disable-upnp --nodnsseed --appdir="$QASPA_HOME/node"
-    --rpclisten="$NODE_RPC" --rpclisten-borsh="$NODE_BORSH" --listen="$NODE_P2P")
+# Only sealed local profiles can select arguments. The helper-only shell used during extraction has no node.
+NODE_FLAG=
+BUNDLE_PROFILE=
+NODE_ARGS=()
+if [[ -f "$B/genesis.json" ]]; then
+    BUNDLE_PROFILE=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["profile"])' "$B/genesis.json") || return 1
+    case "$BUNDLE_PROFILE" in
+        pq-devnet-1)
+            NODE_FLAG=--pq-devnet; NODE_NETWORK=devnet; MINER_BPS=1
+            ENV_TEMPLATE=services.env.example ;;
+        pq-testnet-3)
+            NODE_FLAG=--pq-testnet-3; NODE_NETWORK=testnet-3; MINER_BPS=10
+            NODE_RPC=127.0.0.1:26213; NODE_BORSH=127.0.0.1:27213; NODE_P2P=127.0.0.1:26413
+            ENV_TEMPLATE=qualification.env.example ;;
+        *) echo "unsupported bundle profile" >&2; return 1 ;;
+    esac
+    NODE_ARGS=("$NODE_FLAG" --utxoindex --enable-unsynced-mining --disable-upnp --nodnsseed --appdir="$QASPA_HOME/node"
+        --rpclisten="$NODE_RPC" --rpclisten-borsh="$NODE_BORSH" --listen="$NODE_P2P")
+fi
 
 # load_services_env: export services.env (mode 600; holds the database credentials) into this shell only. The database
 # URLs come from the file alone: an inherited SQL_URI or DATABASE_URL is dropped first, so the indexer (SQL_URI before
 # DATABASE_URL) and the API (DATABASE_URL) open the database that file-only preflight checked.
-load_services_env() { unset SQL_URI DATABASE_URL; set -a; . "$QASPA_HOME/services.env"; set +a; }
+load_services_env() { unset SQL_URI DATABASE_URL ADDRESS_PROFILE EXPECTED_GENESIS_HASH EXPECTED_NETWORK_NAME; set -a; . "$QASPA_HOME/services.env"; set +a; }
 
 # with_database_url <env file> <url>: that env file with DATABASE_URL and SQL_URI set to the url, written literally
 # inside double quotes, so that `load_services_env` (bash) and preflight.py both read exactly the url (`&`, `|`, `;`,

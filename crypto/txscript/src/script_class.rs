@@ -32,7 +32,7 @@ pub enum ScriptClass {
     ScriptHash,
     /// Pay to stealth address (Native SegWit style)
     Stealth,
-    /// Compact context-bound ML-DSA-44 payment, change and reward commitment.
+    /// Compact profile-bound ML-DSA payment, change and reward commitment.
     PubKeyMLDSAHash,
 }
 

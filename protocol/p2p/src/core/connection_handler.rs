@@ -1,3 +1,4 @@
+use super::quhash::Outgoing;
 use crate::common::ProtocolError;
 use crate::core::hub::HubEvent;
 use crate::pb::{
@@ -123,7 +124,8 @@ impl ConnectionHandler {
             .max_decoding_message_size(P2P_MAX_MESSAGE_SIZE);
 
         let (outgoing_route, outgoing_receiver) = mpsc_channel(Self::outgoing_network_channel_size());
-        let incoming_stream = client.message_stream(ReceiverStream::new(outgoing_receiver)).await?.into_inner();
+        let incoming_stream =
+            client.message_stream(ReceiverStream::new(outgoing_receiver).filter_map(Outgoing::dequeue)).await?.into_inner();
 
         let router = Router::new(socket_address, true, self.hub_sender.clone(), incoming_stream, outgoing_route).await;
 
@@ -229,6 +231,8 @@ impl ProtoP2p for ConnectionHandler {
         permit.send(HubEvent::NewPeer(router));
 
         // Give tonic a receiver stream (messages sent to it will be forwarded to the network peer)
-        Ok(Response::new(Box::pin(ReceiverStream::new(outgoing_receiver).map(Ok)) as Self::MessageStreamStream))
+        Ok(Response::new(
+            Box::pin(ReceiverStream::new(outgoing_receiver).filter_map(Outgoing::dequeue).map(Ok)) as Self::MessageStreamStream
+        ))
     }
 }

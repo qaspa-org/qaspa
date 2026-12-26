@@ -3,7 +3,10 @@ use crate::flowcontext::{
     process_queue::ProcessQueue,
     transactions::TransactionsSpread,
 };
-use crate::{v7, v8};
+use crate::{
+    quhash::{EXPORT_BYTES, MAX_EXPORTS, QUHASH_PROTOCOL_VERSION},
+    v7, v8,
+};
 use async_trait::async_trait;
 use futures::future::join_all;
 use kaspa_addressmanager::AddressManager;
@@ -215,6 +218,7 @@ pub struct FlowContextInner {
     transactions_spread: AsyncRwLock<TransactionsSpread>,
     shared_transaction_requests: Arc<Mutex<HashMap<TransactionId, RequestScopeMetadata>>>,
     is_ibd_running: Arc<AtomicBool>,
+    pub(crate) quhash_export_bytes: Arc<tokio::sync::Semaphore>,
     ibd_metadata: Arc<RwLock<Option<IbdMetadata>>>,
     pub address_manager: Arc<Mutex<AddressManager>>,
     connection_manager: RwLock<Option<Arc<ConnectionManager>>>,
@@ -323,6 +327,7 @@ impl FlowContext {
                 transactions_spread: AsyncRwLock::new(TransactionsSpread::new(hub.clone())),
                 shared_transaction_requests: Arc::new(Mutex::new(HashMap::new())),
                 is_ibd_running: Default::default(),
+                quhash_export_bytes: Arc::new(tokio::sync::Semaphore::new(MAX_EXPORTS * EXPORT_BYTES)),
                 ibd_metadata: Default::default(),
                 hub,
                 address_manager,
@@ -706,13 +711,15 @@ impl ConnectionInitializer for FlowContext {
         // We start the router receive loop only after we registered to handshake routes
         router.start();
 
+        let quhash = self.config.validate_pq_profile().map_err(ProtocolError::Other)?.is_some_and(|profile| profile.uses_quhash());
         let network_name = self.config.network_name();
+        let local_version = if quhash { QUHASH_PROTOCOL_VERSION } else { PROTOCOL_VERSION };
 
         let local_address = self.address_manager.lock().best_local_address();
 
         // Build the local version message
         // Subnets are not currently supported
-        let mut self_version_message = Version::new(local_address, self.node_id, network_name.clone(), None, PROTOCOL_VERSION);
+        let mut self_version_message = Version::new(local_address, self.node_id, network_name.clone(), None, local_version);
         self_version_message.add_user_agent(name(), version(), &self.config.user_agent_comments);
         // TODO: get number of live services
         // TODO: disable_relay_tx from config/cmd
@@ -739,10 +746,12 @@ impl ConnectionInitializer for FlowContext {
             return Err(ProtocolError::WrongNetwork(network_name, peer_version.network));
         }
 
-        debug!("protocol versions - self: {}, peer: {}", PROTOCOL_VERSION, peer_version.protocol_version);
+        debug!("protocol versions - self: {}, peer: {}", local_version, peer_version.protocol_version);
 
         // Register all flows according to version
         let (flows, applied_protocol_version) = match peer_version.protocol_version {
+            QUHASH_PROTOCOL_VERSION if quhash => (v8::register_quhash(self.clone(), router.clone()), QUHASH_PROTOCOL_VERSION),
+            v if quhash => return Err(ProtocolError::VersionMismatch(local_version, v)),
             v if v >= PROTOCOL_VERSION => (v8::register(self.clone(), router.clone(), PROTOCOL_VERSION), PROTOCOL_VERSION),
             8 => (v8::register(self.clone(), router.clone(), 8), 8),
             7 => (v7::register(self.clone(), router.clone()), 7),

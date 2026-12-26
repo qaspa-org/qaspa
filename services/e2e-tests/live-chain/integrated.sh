@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Integrated Stage B qualification (G7.5 + G8, NETWORK_RECOVERY_RELEASE_GOAL.md): three pq-devnet-1 nodes with
+# Integrated Stage B qualification (G7.5 + G8, NETWORK_RECOVERY_RELEASE_GOAL.md): three PQ nodes (LIVE_PROFILE, default pq-devnet-1) with
 # separate appdirs, real PoW mining to a covered PQ payout, maturity and a refused premature spend, PQ payments through
 # the real wallet CLI (`kaspa-cli pq`), receive/change/spend in a second wallet, the indexer (all three nodes as
 # endpoints), PostgreSQL, REST, Socket.IO and the explorer running throughout. One node is stopped while a payment is
@@ -19,6 +19,9 @@
 #           and Playwright Chromium in services/explorer.
 #           INDEXER_BIN (built Rust indexer, services/indexer/rust): the only indexer writer (the Python writer is
 #           deleted, I6.5); the Python code under services/indexer is read-only probes.
+# Native Linux amd64: WALLET_CLI_NATIVE=1 LIVE_NATIVE_SOCKET_BIN=/absolute/path/to/socket-venv/bin/gunicorn
+# (services/socket/requirements.txt with --require-hashes). Leave PG_TOOLS unset for matching-major pg_dump/pg_restore
+# in PATH. Use only disposable PostgreSQL and fresh CLI homes. Docker remains the default.
 # Optional: PG_TOOLS (command prefix for pg_dump/pg_restore, e.g. "docker exec -i <postgres container>") with
 #           PG_TOOLS_URL (the same database as those tools see it); SOURCE_SHA, WALLET_SOURCE_SHA (provenance);
 #           INTEGRATED_PORT_BASE (default 27000).
@@ -30,6 +33,13 @@ repo=$(cd "$services/.." && pwd)
 : "${KASPAD_BIN:?}" "${MINER_BIN:?}" "${CLI_LINUX_BIN:?}" "${WALLET_E2E:?}" "${DATABASE_URL:?}" "${PYTHON:?}" "${EVIDENCE_DIR:?}"
 [[ -n "${INDEXER_BIN:-}" && -x "$INDEXER_BIN" ]] || { echo "INDEXER_BIN must name the built Rust indexer executable" \
     "(services/indexer/rust, simply-kaspa-indexer); the Python writer is retired from this harness" >&2; exit 2; }
+# shellcheck source=profile.sh
+source "$live/profile.sh"
+if [[ "$LIVE_PROFILE" == pq-testnet-3 ]]; then
+    SOURCE_SHA=${SOURCE_SHA:-$(git -C "$repo" rev-parse HEAD)}
+    WALLET_SOURCE_SHA=${WALLET_SOURCE_SHA:-$(git -C "$WALLET_E2E" rev-parse HEAD)}
+    [[ "$SOURCE_SHA" == "$WALLET_SOURCE_SHA" ]] || { echo "wallet source differs from candidate" >&2; exit 2; }
+fi
 DATABASE_URL=${DATABASE_URL%%\?*}
 [[ "$DATABASE_URL" =~ ^postgres(ql)?://[^/]+/[A-Za-z0-9_]+_test$ ]] \
     || { echo "DATABASE_URL must be postgresql://host/<name>_test without a query string" >&2; exit 2; }
@@ -56,10 +66,7 @@ CONVERGENCE_DEADLINE=300
 INDEX_DEADLINE=300
 READY_DEADLINE=90
 REFUSAL_DEADLINE=60
-COINBASE_MATURITY=10   # pq-devnet-1 coinbase maturity in DAA score (consensus params)
 REORG_MARGIN=40        # the partitioned branch ends this many DAA scores above node A's virtual
-EXPECTED_GENESIS_HASH=1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8
-export EXPECTED_GENESIS_HASH
 
 BASE=${INTEGRATED_PORT_BASE:-27000}
 A_RPC=$((BASE + 10)); A_P2P=$((BASE + 11)); A_BORSH=$((BASE + 12))
@@ -91,6 +98,8 @@ OBSERVER_PYTHON=$PYTHON
 NODE_GRPC="127.0.0.1:$A_RPC"
 # shellcheck source=/dev/null
 source "$here/lib.sh"
+wallet_select_profile "$LIVE_PROFILE"
+[[ "$WALLET_NODE_FLAG" == "$NODE_FLAG" && "$WALLET_ADDRESS_PREFIX" == "$ADDRESS_HRP" ]] || fail "wallet profile mismatch"
 # shellcheck source=procs.sh
 source "$live/procs.sh"
 # shellcheck source=browser.sh
@@ -111,7 +120,7 @@ finish() {
     [ ${#pids[@]} -gt 0 ] && stop_pids "${pids[@]}"
     [ -n "$socket_container" ] && docker logs "$socket_container" >"$work/socket-server.log" 2>&1
     [ -n "$socket_container" ] && docker rm -f "$socket_container" >/dev/null 2>&1
-    docker rm -f "$ctr" >/dev/null 2>&1
+    stop_cli_container
     mkdir -p "$evidence/logs"
     for f in "$work"/*.log "$work"/*.out "$work"/*.jsonl "$work"/browser-*.json; do
         [ -f "$f" ] && sanitize <"$f" >"$evidence/logs/$(basename "$f")"
@@ -184,7 +193,7 @@ node_rpc() { case $1 in A) echo "$A_RPC" ;; B) echo "$B_RPC" ;; C) echo "$C_RPC"
 start_node() { # name p2p_port [kaspad args]: same profile, its own appdir; data persists across restarts
     local n=$1 p2p=$2 extra=(); shift 2
     [ "$n" = A ] && extra=(--rpclisten-borsh=127.0.0.1:$A_BORSH)
-    spawn "$KASPAD_BIN" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
+    spawn "$KASPAD_BIN" "$NODE_FLAG" --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
         --appdir="$work/node$n" --rpclisten=127.0.0.1:"$(node_rpc "$n")" --listen=127.0.0.1:"$p2p" \
         ${extra[@]+"${extra[@]}"} "$@" >>"$work/node$n.log" 2>&1
     eval "pid_$n=$!"
@@ -209,7 +218,7 @@ virtual_daa() { lc dag "127.0.0.1:$(node_rpc "$1")" | cut -d' ' -f2; }
 
 # --- mining ---
 start_miner() { # node
-    spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$(node_rpc "$1")" --payout-address "$PAYOUT" --threads 2 --target-bps 1 \
+    spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$(node_rpc "$1")" --payout-address "$PAYOUT" --threads 2 --target-bps "$MINER_BPS" \
         --stats-port 0 >>"$work/miner.log" 2>&1
     miner=$!
     pids+=($miner)
@@ -232,7 +241,7 @@ advanced() { [ "$(lc dag "$NODE_GRPC" | cut -d' ' -f1)" -ge "$1" ]; }
 use_db() { # url: the database the indexer, checks and browser phase use from now on
     db_url=$1
     indexer_env=(env KASPAD_HOST_1="127.0.0.1:$A_RPC" KASPAD_HOST_2="127.0.0.1:$B_RPC" KASPAD_HOST_3="127.0.0.1:$C_RPC"
-        ENABLE_STEALTH_INDEXING=false ADDRESS_PROFILE=pq-devnet-1 EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH
+        ENABLE_STEALTH_INDEXING=false ADDRESS_PROFILE=$LIVE_PROFILE EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH
         SQL_URI="$db_url")
 }
 use_db "$DATABASE_URL"
@@ -250,9 +259,9 @@ indexed() { # the durable acceptance cursor equals node A's sink
     (cd "$services/indexer" && SQL_URI="$db_url" INDEXER_LIVE_RPC="$NODE_GRPC" within_wait_deadline "$PYTHON" -c \
         "from tests import live_check; live_check.wait_caught_up(timeout=$INDEX_DEADLINE)")
 }
-api_env=(env HOST=127.0.0.1 KASPAD_ENABLED=true RATE_LIMIT_ENABLED=false LOG_LEVEL=warn ADDRESS_PROFILE=pq-devnet-1)
+api_env=(env HOST=127.0.0.1 KASPAD_ENABLED=true RATE_LIMIT_ENABLED=false LOG_LEVEL=warn ADDRESS_PROFILE=$LIVE_PROFILE)
 start_api() { # port db genesis node_rpc [address_profile]; blank is only for the generic wrong-chain fixture
-    spawn "${api_env[@]}" ADDRESS_PROFILE="${5-pq-devnet-1}" DATABASE_URL="$2" PORT="$1" \
+    spawn "${api_env[@]}" ADDRESS_PROFILE="${5-$LIVE_PROFILE}" DATABASE_URL="$2" PORT="$1" \
         EXPECTED_GENESIS_HASH="$3" KASPAD_RPC_ADDRESS="127.0.0.1:$4" \
         "$work/api" >>"$work/api-$1.log" 2>&1
     eval "api_$1=$!"
@@ -275,10 +284,10 @@ import json, re, sys
 name, path, op = sys.argv[1:]
 out = "\n".join(json.loads(l)["output"] for l in open(path))
 m = re.search(rf"^operation {re.escape(op)} [^:]*: txid=(\w+) to=(\S+) amount=(\d+) fee=(\d+) change=(\d+) "
-              r"inputs=([0-9a-f:,]+)", out, re.M)
-txid, to, amount, fee, change, inputs = m.groups()
+              r"inputs=([0-9a-f:,]+) attempts=\d+ full_hash=([0-9a-f]{64}) witness_sha256=([0-9a-f]{64})", out, re.M)
+txid, to, amount, fee, change, inputs, full_hash, witness = m.groups()
 print(json.dumps({"name": name, "operation": op, "txid": txid, "to": to, "amount": int(amount), "fee": int(fee),
-                  "change": int(change), "inputs": inputs.split(",")}))
+                  "change": int(change), "inputs": inputs.split(","), "full_hash": full_hash, "witness_sha256": witness}))
 PY
 }
 plan_txid() { "$PYTHON" -c 'import json,sys
@@ -336,12 +345,16 @@ def sh(*a):
     try: return subprocess.run(a, capture_output=True, text=True).stdout.strip()
     except OSError: return None
 json.dump({"source_sha": "${SOURCE_SHA:-$(git -C "$repo" rev-parse HEAD 2>/dev/null || echo unknown)}",
+           "socket_runtime": "native" if "${LIVE_NATIVE_SOCKET_BIN:-}" else "docker",
+           "wallet_runtime": "native" if "${WALLET_CLI_NATIVE:-0}" == "1" else "docker",
            "wallet_source_sha": "${WALLET_SOURCE_SHA:-unknown}",
            "binaries": {"kaspad": {"path": "$KASPAD_BIN", "sha256": "$(sha "$KASPAD_BIN")"},
                         "miner-agent": {"path": "$MINER_BIN", "sha256": "$(sha "$MINER_BIN")"},
                         "kaspa-cli (linux/amd64)": {"path": "$CLI_LINUX_BIN", "sha256": "$(sha "$CLI_LINUX_BIN")"}},
            "indexer_writer": {"rust": {"path": "$INDEXER_BIN", "sha256": "$(sha "$INDEXER_BIN")"}},
-           "profile": "pq-devnet-1 (--pq-devnet --utxoindex --enable-unsynced-mining --nodnsseed --disable-upnp)",
+           "profile_vector_sha256": "$(sha "$PROFILE_FIXTURE")", "payment_vector_sha256": "$(sha "$PAYMENT_CORPUS")",
+           "chain_id": "$EXPECTED_CHAIN_ID", "admission_version": $EXPECTED_ADMISSION,
+           "profile": "$LIVE_PROFILE ($NODE_FLAG --utxoindex --enable-unsynced-mining --nodnsseed --disable-upnp)",
            "expected_genesis": "$EXPECTED_GENESIS_HASH", "coinbase_maturity_daa": $COINBASE_MATURITY,
            "deadlines_s": {"node_start": $NODE_START_DEADLINE, "sync": $SYNC_DEADLINE, "fund": $FUND_DEADLINE,
                            "accept": $ACCEPT_DEADLINE, "branch": $BRANCH_DEADLINE,
@@ -355,10 +368,10 @@ PY
 }
 node_identities() { # file: every node's identity as its own RPC reports it
     for n in A B C; do lc identity "127.0.0.1:$(node_rpc "$n")"; done | "$PYTHON" -c '
-import json, sys
+import json, os, sys
 nodes = [json.loads(l) for l in sys.stdin]
 for n in nodes:
-    assert n["network"] == "pq-devnet-1" or "devnet" in n["network"], n
+    assert n["network"] == os.environ["EXPECTED_NETWORK_NAME"], n
     assert n["genesis_served"] and n["genesis_parentless"] and n["utxo_indexed"], n
 assert len({n["p2p_id"] for n in nodes}) == 3, "three independent nodes"
 json.dump(dict(zip("ABC", nodes)), open(sys.argv[1], "w"), indent=1)
@@ -417,8 +430,8 @@ alice_keys() {
         "pq open alice" "opened alice" \
         "pq backup verify 0 /work/offline/alice-b0.wallet" "restores exactly" \
         "pq backup custody 0 $SHA_A test: disposable copy in a separate offline directory" "batch 0 covered" \
-        "pq payout" "^(qaspa-dev1[0-9a-z]+)"
-    PAYOUT=$(grab a2 '^(qaspa-dev1[0-9a-z]+)')
+        "pq payout" "^(${ADDRESS_HRP}[0-9a-z]+)"
+    PAYOUT=$(grab a2 "^(${ADDRESS_HRP}[0-9a-z]+)")
     PAYOUT_ADDRESS=$PAYOUT  # the browser suite's live address
     echo "   alice covered payout $PAYOUT"
 }
@@ -433,8 +446,8 @@ bob_keys() {
         "pq open bob" "opened bob" \
         "pq backup verify 0 /work/bob-b0.wallet" "restores exactly" \
         "pq backup custody 0 $SHA_B test: disposable" "batch 0 covered" \
-        "pq receive r1" "^(qaspa-dev1[0-9a-z]+)"
-    BOB=$(grab b2 '^(qaspa-dev1[0-9a-z]+)')
+        "pq receive r1" "^(${ADDRESS_HRP}[0-9a-z]+)"
+    BOB=$(grab b2 "^(${ADDRESS_HRP}[0-9a-z]+)")
 }
 
 maturity_refusal() {
@@ -474,8 +487,8 @@ confirm() { # name wallet_home wallet_name: mine until the node's selected chain
 }
 
 bob_spends() {
-    session a5 alice "$NODE_URL" "pq open alice" "opened alice" "pq receive from-bob" "^(qaspa-dev1[0-9a-z]+)"
-    ALICE_R=$(grab a5 '^(qaspa-dev1[0-9a-z]+)')
+    session a5 alice "$NODE_URL" "pq open alice" "opened alice" "pq receive from-bob" "^(${ADDRESS_HRP}[0-9a-z]+)"
+    ALICE_R=$(grab a5 "^(${ADDRESS_HRP}[0-9a-z]+)")
     session b3 bob "$NODE_URL" "pq open bob" "opened bob" "pq keys list" "batch 0" "pq balance" "^balance total="
     balance_matches_node b3
     pay p2 b4 bob bob "$ALICE_R" 1000000000
@@ -544,8 +557,7 @@ restart_api_and_socket() {
     echo "   API restarted and ready in $(($(date +%s) - t0))s"
     t0=$(date +%s)
     local before; before=$(connects)
-    docker rm -f "$socket_container" >/dev/null
-    socket_container=""
+    stop_socket_server
     ready >/dev/null || fail "the API must stay ready while the socket server is down"
     start_socket_server "$A_RPC"
     wait_for "$READY_DEADLINE" "socket server after restart" curl -fsS "http://127.0.0.1:$SOCKET_PORT/docs"
@@ -609,7 +621,7 @@ wrong_chain_refused() {
     local before after
     before=$(db_fingerprint "$RESTORED_URL")
     spawn in_dir "$services/indexer" env KASPAD_HOST_1="127.0.0.1:$WRONG_RPC" ENABLE_STEALTH_INDEXING=false \
-        ADDRESS_PROFILE=pq-devnet-1 EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$RESTORED_URL" "${indexer_cmd[@]}" \
+        ADDRESS_PROFILE=$LIVE_PROFILE EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$RESTORED_URL" "${indexer_cmd[@]}" \
         >"$work/indexer-wrong.log" 2>&1
     local p=$!
     pids+=($p)
@@ -647,7 +659,7 @@ start_indexer_on() { # log endpoint...: an indexer on the current database with 
     local log=$1 i=1 e hosts=(); shift
     for e in "$@"; do hosts+=("KASPAD_HOST_$i=$e"); i=$((i + 1)); done
     spawn in_dir "$services/indexer" env "${hosts[@]}" ENABLE_STEALTH_INDEXING=false \
-        ADDRESS_PROFILE=pq-devnet-1 EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$db_url" "${indexer_cmd[@]}" \
+        ADDRESS_PROFILE=$LIVE_PROFILE EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH SQL_URI="$db_url" "${indexer_cmd[@]}" \
         >>"$work/$log" 2>&1
     indexer=$!
     pids+=($indexer)
@@ -788,8 +800,8 @@ wallet_restore_and_final_payment() {
     session r3 alice2 "$NODE_URL" "pq open alice" "opened alice" \
         "pq backup verify 1 /work/offline/alice-b1.wallet" "restores exactly" \
         "pq backup custody 1 $SHA_A1 test: disposable copy in a separate offline directory" "batch 1 covered"
-    session b5 bob "$NODE_URL" "pq open bob" "opened bob" "pq receive final" "^(qaspa-dev1[0-9a-z]+)"
-    BOB_FINAL=$(grab b5 '^(qaspa-dev1[0-9a-z]+)')
+    session b5 bob "$NODE_URL" "pq open bob" "opened bob" "pq receive final" "^(${ADDRESS_HRP}[0-9a-z]+)"
+    BOB_FINAL=$(grab b5 "^(${ADDRESS_HRP}[0-9a-z]+)")
     pay p3 r4 alice2 alice "$BOB_FINAL" 300000000
     confirm p3 alice2 alice
     "$PYTHON" - "$work/r1.out" "$evidence/plan.jsonl" <<'PY' || fail "p3 must spend outputs the restored wallet recovered"
@@ -820,7 +832,7 @@ PY
 # ======================================================================================================================
 echo "== integrated Stage B qualification: work $work, evidence $evidence"
 step "provenance and declared deadlines" provenance
-step "three nodes, separate appdirs, same pq-devnet-1 profile" setup_network
+step "three nodes, separate appdirs, same $LIVE_PROFILE profile" setup_network
 step "PostgreSQL migrate, indexer on A/B/C, API, socket server, explorers" setup_services
 step "alice: keys, verified backup, custody, covered payout" alice_keys
 step "real PoW to the payout until rewards mature (some still immature)" \

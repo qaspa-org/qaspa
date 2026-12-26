@@ -32,7 +32,14 @@ const PROFILES: Record<string, { profile: string; coinbaseMaturityDaa: number }>
     profile: "pq-testnet-2",
     coinbaseMaturityDaa: 1000,
   },
+  "af0a478802aa948613d3037749d34f143d0304bd5143fac4be950469de1007c5": {
+    profile: "pq-testnet-3",
+    coinbaseMaturityDaa: 1000,
+  },
 };
+
+export const paymentSuiteLabel = (profile: ReturnType<typeof knownProfile>) =>
+  profile ? (profile.profile === "pq-testnet-3" ? " · ML-DSA-87" : " · ML-DSA-44") : "";
 
 /** The profile of the indexed chain: known only when the index starts at a known genesis (GET /ready coverage). */
 export const knownProfile = (coverage: { history_start_hash?: string; history_from_genesis?: boolean } | undefined) =>
@@ -50,7 +57,7 @@ export type OutputKind = "pq" | "stealth" | "unsupported" | "unknown";
 
 /**
  * A PQ output is exactly the supported compact payment contract output: script version 1, class pubkey_mldsa_hash (a
- * commitment to an ML-DSA-44 key, docs/protocol/PQ_PAYMENT_V1.md). Other known classes are not part of the Stage B
+ * commitment to a profile-specific ML-DSA key, docs/protocol/PQ_PAYMENT_V1.md). Other known classes are not part of the Stage B
  * profile; anything else, including an output without an address, is unknown, never assumed private.
  */
 export function outputKind(o: ScriptLike): OutputKind {

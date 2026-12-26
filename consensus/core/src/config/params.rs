@@ -8,7 +8,7 @@ use crate::{
     constants::{PQ_PAYMENT_CONTRACT_VERSION, STORAGE_MASS_PARAMETER},
     network::{NetworkId, NetworkType},
 };
-use kaspa_addresses::Prefix;
+use kaspa_addresses::{PaymentSuite, Prefix};
 use kaspa_math::Uint256;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -452,10 +452,51 @@ impl Params {
         }
     }
 
+    /// Resolve the immutable tuple before opening storage, validating transactions or mining.
+    /// Devnet without a Chain ID is also a supported legacy network.
+    pub fn validate_pq_profile(&self) -> Result<Option<PqProfile>, &'static str> {
+        let Some(chain) = self.pq_chain_id else {
+            if matches!(PqProfile::from_network_id(self.net), Some(PqProfile::Testnet2 | PqProfile::Testnet3))
+                || PqProfile::ALL.iter().any(|profile| self.genesis.coinbase_payload.ends_with(&profile.chain_id()))
+            {
+                return Err("missing PQ Chain ID");
+            }
+            return Ok(None);
+        };
+        let profile = PqProfile::from_chain_id(&chain).ok_or("unknown PQ Chain ID")?;
+        if self.net != profile.network_id() || self.genesis != profile.params().genesis {
+            return Err("PQ Chain ID, network and genesis must match one compiled profile");
+        }
+        Ok(Some(profile))
+    }
+
+    pub fn pq_payment_context(&self) -> Result<Option<crate::pq_payment::PqPaymentContext>, &'static str> {
+        self.validate_pq_profile().map(|profile| profile.map(crate::pq_payment::PqPaymentContext::from_profile))
+    }
+
+    /// Fast state dispatch after tuple validation. Block data cannot select the rule.
+    pub fn uses_quhash(&self) -> bool {
+        self.pq_chain_id.is_some_and(|chain| PqProfile::from_chain_id(&chain).expect("unvalidated PQ chain").uses_quhash())
+    }
+
+    #[cfg(feature = "quhash-test-fixture")]
+    pub fn is_short_quhash_fixture(&self) -> bool {
+        self.uses_quhash() && self.pruning_depth() == SHORT_QUHASH_PRUNING_DEPTH
+    }
+
     pub fn network_name(&self) -> String {
         match self.pq_chain_id {
             Some(id) => {
-                format!("qaspa-pq-v{PQ_PAYMENT_CONTRACT_VERSION}-{}-{}", kaspa_hashes::Hash::from_bytes(id), self.genesis.hash)
+                let Some(profile) = PqProfile::from_chain_id(&id) else {
+                    return format!("unsupported-pq-{}-{}", kaspa_hashes::Hash::from_bytes(id), self.genesis.hash);
+                };
+                let name =
+                    format!("qaspa-pq-v{}-{}-{}", profile.admission_version(), kaspa_hashes::Hash::from_bytes(id), self.genesis.hash);
+                #[cfg(feature = "quhash-test-fixture")]
+                if self.is_short_quhash_fixture() {
+                    return format!("{name}-short-depth");
+                }
+                name
             }
             None => self.net.to_prefixed(),
         }
@@ -565,8 +606,9 @@ impl From<NetworkId> for Params {
             NetworkType::Mainnet => MAINNET_PARAMS,
             NetworkType::Testnet => match value.suffix {
                 Some(2) => pq_testnet_params(),
+                Some(3) => pq_testnet3_params(),
                 Some(10) => TESTNET_PARAMS,
-                // Legacy fallback remains testnet-10; the exact independent testnet-2 mapping is above.
+                // Legacy fallback remains testnet-10; known PQ mappings are exact.
                 Some(_) | None => TESTNET_PARAMS,
             },
             NetworkType::Devnet => DEVNET_PARAMS,
@@ -822,9 +864,42 @@ pub fn pq_devnet_params() -> Params {
 pub enum PqProfile {
     Devnet1,
     Testnet2,
+    /// Private qualification instance only. Never reused for public activation.
+    Testnet3,
 }
 
 impl PqProfile {
+    pub const ALL: [Self; 3] = [Self::Devnet1, Self::Testnet2, Self::Testnet3];
+
+    pub const fn chain_id(self) -> [u8; 32] {
+        match self {
+            Self::Devnet1 => super::genesis::PQ_DEVNET_CHAIN_ID,
+            Self::Testnet2 => super::genesis::PQ_TESTNET_CHAIN_ID,
+            Self::Testnet3 => super::genesis::PQ_TESTNET3_CHAIN_ID,
+        }
+    }
+
+    pub const fn payment_suite(self) -> PaymentSuite {
+        match self {
+            Self::Devnet1 | Self::Testnet2 => PaymentSuite::Mldsa44,
+            Self::Testnet3 => PaymentSuite::Mldsa87,
+        }
+    }
+
+    pub const fn admission_version(self) -> u16 {
+        match self {
+            Self::Devnet1 | Self::Testnet2 => PQ_PAYMENT_CONTRACT_VERSION,
+            Self::Testnet3 => 3,
+        }
+    }
+
+    pub const fn uses_quhash(self) -> bool {
+        match self {
+            Self::Devnet1 | Self::Testnet2 => false,
+            Self::Testnet3 => true,
+        }
+    }
+
     /// Distinguishes a public software candidate from disposable local qualification instances.
     /// It is not evidence that a deployment or release has been qualified.
     pub const fn is_public(self) -> bool {
@@ -835,6 +910,7 @@ impl PqProfile {
         match self {
             Self::Devnet1 => "pq-devnet-1",
             Self::Testnet2 => "pq-testnet-2",
+            Self::Testnet3 => "pq-testnet-3",
         }
     }
 
@@ -842,6 +918,7 @@ impl PqProfile {
         match self {
             Self::Devnet1 => Prefix::PqDevnet,
             Self::Testnet2 => Prefix::PqTestnet,
+            Self::Testnet3 => Prefix::PqTestnet3,
         }
     }
 
@@ -849,6 +926,7 @@ impl PqProfile {
         match prefix {
             Prefix::PqDevnet => Some(Self::Devnet1),
             Prefix::PqTestnet => Some(Self::Testnet2),
+            Prefix::PqTestnet3 => Some(Self::Testnet3),
             _ => None,
         }
     }
@@ -857,6 +935,7 @@ impl PqProfile {
         match self {
             Self::Devnet1 => NetworkId::new(NetworkType::Devnet),
             Self::Testnet2 => NetworkId::with_suffix(NetworkType::Testnet, 2),
+            Self::Testnet3 => NetworkId::with_suffix(NetworkType::Testnet, 3),
         }
     }
 
@@ -865,23 +944,21 @@ impl PqProfile {
         match network {
             NetworkId { network_type: NetworkType::Devnet, suffix: None } => Some(Self::Devnet1),
             NetworkId { network_type: NetworkType::Testnet, suffix: Some(2) } => Some(Self::Testnet2),
+            NetworkId { network_type: NetworkType::Testnet, suffix: Some(3) } => Some(Self::Testnet3),
             _ => None,
         }
     }
 
     /// Unknown domains cannot be adopted as a known signing/storage profile.
     pub fn from_chain_id(chain: &[u8; 32]) -> Option<Self> {
-        match *chain {
-            super::genesis::PQ_DEVNET_CHAIN_ID => Some(Self::Devnet1),
-            super::genesis::PQ_TESTNET_CHAIN_ID => Some(Self::Testnet2),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|profile| &profile.chain_id() == chain)
     }
 
     pub fn params(self) -> Params {
         match self {
             Self::Devnet1 => pq_devnet_params(),
             Self::Testnet2 => pq_testnet_params(),
+            Self::Testnet3 => pq_testnet3_params(),
         }
     }
 }
@@ -889,10 +966,45 @@ impl PqProfile {
 /// Owner-selected Testnet rules: 10 BPS from genesis, ordinary 1000-DAA maturity,
 /// the existing test emission, MuHash state and no inherited DNS seeds or premine.
 pub fn pq_testnet_params() -> Params {
+    pq_testnet_rules(PqProfile::Testnet2, super::genesis::pq_testnet_genesis())
+}
+
+/// Private QuHash instance. Shares only the reviewed timing, subsidy and mass rules.
+pub fn pq_testnet3_params() -> Params {
+    pq_testnet_rules(PqProfile::Testnet3, super::genesis::pq_testnet3_genesis())
+}
+
+#[cfg(feature = "quhash-test-fixture")]
+const SHORT_QUHASH_PRUNING_DEPTH: u64 = 200;
+
+/// Private, abbreviated proof/catch-up harness only. Ordinary node startup cannot select it.
+#[cfg(feature = "quhash-test-fixture")]
+pub fn pq_short_quhash_fixture_params() -> Params {
+    let mut params = pq_testnet3_params();
+    params.timestamp_deviation_tolerance = 16;
+    params.difficulty_window_size = 32;
+    params.min_difficulty_window_size = 16;
+    params.pruning_proof_m = 16;
+    params.blockrate = BlockrateParams {
+        target_time_per_block: 100,
+        ghostdag_k: 10,
+        past_median_time_sample_rate: 1,
+        difficulty_sample_rate: 1,
+        max_block_parents: 10,
+        mergeset_size_limit: 32,
+        merge_depth: 64,
+        finality_depth: 100,
+        pruning_depth: SHORT_QUHASH_PRUNING_DEPTH,
+        coinbase_maturity: 10,
+    };
+    params
+}
+
+fn pq_testnet_rules(profile: PqProfile, genesis: GenesisBlock) -> Params {
     let mut params = DEVNET_PARAMS;
-    params.net = PqProfile::Testnet2.network_id();
-    params.genesis = super::genesis::pq_testnet_genesis();
-    params.pq_chain_id = Some(super::genesis::PQ_TESTNET_CHAIN_ID);
+    params.net = profile.network_id();
+    params.genesis = genesis;
+    params.pq_chain_id = Some(profile.chain_id());
     params.blockrate = BlockrateParams::new::<10>();
     params.pre_crescendo_target_time_per_block = TenBps::target_time_per_block();
     params.crescendo_activation = ForkActivation::always();
@@ -907,7 +1019,15 @@ mod tests {
 
     #[test]
     fn no_network_selects_the_capped_schedule_yet() {
-        for params in [MAINNET_PARAMS, TESTNET_PARAMS, DEVNET_PARAMS, SIMNET_PARAMS, pq_devnet_params(), pq_testnet_params()] {
+        for params in [
+            MAINNET_PARAMS,
+            TESTNET_PARAMS,
+            DEVNET_PARAMS,
+            SIMNET_PARAMS,
+            pq_devnet_params(),
+            pq_testnet_params(),
+            pq_testnet3_params(),
+        ] {
             assert_eq!(params.subsidy_schedule, SubsidySchedule::Inherited);
             assert_eq!(params.subsidy_schedule.max_supply(), crate::constants::MAX_SOMPI);
         }
@@ -934,7 +1054,7 @@ mod tests {
 
     #[test]
     fn known_pq_profiles_resolve_exactly_without_legacy_category_fallback() {
-        for profile in [PqProfile::Devnet1, PqProfile::Testnet2] {
+        for profile in PqProfile::ALL {
             let params = profile.params();
             assert_eq!(PqProfile::from_chain_id(&params.pq_chain_id.unwrap()), Some(profile));
             assert_eq!(PqProfile::from_network_id(params.net), Some(profile));
@@ -942,7 +1062,7 @@ mod tests {
             assert_eq!(params.net, profile.network_id());
             assert_eq!(params.prefix(), profile.prefix());
             assert_eq!(params.target_time_per_block(), 100);
-            assert_eq!(params.coinbase_maturity(), if profile.is_public() { 1000 } else { 10 });
+            assert_eq!(params.coinbase_maturity(), if profile == PqProfile::Devnet1 { 10 } else { 1000 });
             assert!(!params.skip_proof_of_work && params.dns_seeders.is_empty());
             assert!(!params.mldsa_master_enabled(u64::MAX));
         }
@@ -970,6 +1090,43 @@ mod tests {
         assert_eq!(public.pre_deflationary_phase_base_subsidy, DEVNET_PARAMS.pre_deflationary_phase_base_subsidy);
         assert_eq!(Params::from(NetworkType::Testnet).pq_chain_id, None);
         assert_eq!(serde_json::from_str::<NetworkId>("\"testnet-2\"").unwrap(), public.net);
+    }
+
+    #[test]
+    fn pq_profiles_reject_crossed_or_missing_identity_before_selection() {
+        assert_eq!(DEVNET_PARAMS.pq_payment_context().unwrap(), None);
+        for selected in PqProfile::ALL {
+            let params = selected.params();
+            let context = params.pq_payment_context().unwrap().unwrap();
+            assert_eq!(context.chain_id(), selected.chain_id());
+            assert_eq!(context.suite(), selected.payment_suite());
+            for invalid in [None, Some([0; 32]), Some([0xa5; 32])] {
+                assert!(Params { pq_chain_id: invalid, ..params.clone() }.pq_payment_context().is_err());
+            }
+            let mut changed = params.clone();
+            changed.genesis.bits ^= 1;
+            assert!(changed.pq_payment_context().is_err());
+            for other in PqProfile::ALL.into_iter().filter(|other| *other != selected) {
+                assert_ne!(selected.name(), other.name());
+                assert_ne!(selected.prefix(), other.prefix());
+                assert_ne!(selected.network_id(), other.network_id());
+                assert_ne!(params.genesis.hash, other.params().genesis.hash);
+                assert!(Params { net: other.network_id(), ..params.clone() }.pq_payment_context().is_err());
+                assert!(Params { genesis: other.params().genesis, ..params.clone() }.pq_payment_context().is_err());
+            }
+        }
+        let params = pq_testnet3_params();
+        assert_eq!(params.pq_payment_context().unwrap().unwrap().suite(), PaymentSuite::Mldsa87);
+        assert!(params.uses_quhash());
+        assert_eq!(Params::from(params.net).genesis, params.genesis);
+        assert_eq!(Prefix::from(params.net), Prefix::PqTestnet3);
+        assert_eq!(params.net.to_string(), "testnet-3");
+        for alias in ["testnet-03", "testnet-+3", "Testnet-3", "testnet-3-extra"] {
+            assert!(alias.parse::<NetworkId>().is_err());
+        }
+        assert!(PqProfile::from_network_id(NetworkId::with_suffix(NetworkType::Testnet, 4)).is_none());
+        assert_eq!((params.default_p2p_port(), params.default_rpc_port()), (26413, 26213));
+        assert_eq!((params.net.default_borsh_rpc_port(), params.net.default_json_rpc_port()), (27213, 28213));
     }
 
     #[test]

@@ -18,6 +18,7 @@ ev=$(cd "$EVIDENCE_DIR" && pwd)
 : >"$ev/samples.tsv"
 : >"$ev/lag.tsv"
 declare -A took
+ops=
 
 step() { # name [label]: extract the exact block from RUNBOOK.md and run it
     local name=$1 file="$ev/step-$1.sh" t0 status
@@ -66,10 +67,11 @@ cleanup() {
     local status=$?
     [ -n "${sampler_pid:-}" ] && kill "$sampler_pid" 2>/dev/null
     [ -n "${lag_pid:-}" ] && kill "$lag_pid" 2>/dev/null
-    if [ -f "$QASPA_HOME/bundle/services/release-bundle/ops.sh" ]; then
-        (. "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
-         for s in explorer socket api indexer indexer-restored kaspad; do
-             [ -f "$RUN/$s.pid" ] && kill -TERM "$(cat "$RUN/$s.pid")" 2>/dev/null; done) || true
+    if [[ -n "$ops" ]]; then
+        (. "$ops" || exit 1
+         for s in explorer socket api indexer indexer-restored companion kaspad; do
+             if [[ -f "$RUN/$s.pid" ]]; then stop_service "$s" 60 || true; fi
+         done) || true
     fi
     mkdir -p "$ev/logs"
     # service logs only; services.env (credentials) is never copied; URLs are redacted
@@ -92,8 +94,10 @@ cmp "$0" "$QASPA_HOME/bundle/services/release-bundle/rehearse.sh"
 cmp "$runbook" "$QASPA_HOME/bundle/services/release-bundle/RUNBOOK.md"
 step install
 step configure
+. "$ops"
 step start-node
 step preflight
+unset MINE_STOP_DAA
 export MINE_SECONDS=${MINE_SECONDS:-60}
 step mine
 blocks_backfill=$(. "$ops"; node_dag | awk '{print $2}')
@@ -136,7 +140,11 @@ step check
 
 echo "== harness: abrupt node termination (SIGKILL), restart on the same appdir"
 t0=$(now)
-(. "$ops"; kill -KILL "$(cat "$RUN/kaspad.pid")"; rm -f "$RUN/kaspad.pid")
+[[ "$(service_state kaspad)" == running ]]
+read -r name pid boot start <"$RUN/kaspad.id"
+[[ "$name" == kaspad ]]
+pidfd_signal "$pid" "$boot" "$start" KILL 30
+[[ "$(service_state kaspad)" == stopped ]]
 step start-node
 # new blocks after the outage: the running indexer and API must follow them without a restart
 MINE_SECONDS=10
@@ -191,7 +199,14 @@ if [ "$wallet_pq" = True ]; then
     demo keys
     export MINER_PAYOUT_ADDRESS; MINER_PAYOUT_ADDRESS=$(sed -n 's/^PAYOUT=//p' "$ev/wallet-demo.txt")
     MINE_SECONDS=40
+    if [[ "$BUNDLE_PROFILE" == pq-testnet-3 ]]; then
+        MINE_SECONDS=240
+        read -r _ _ before _ < <(node_dag)
+        # Stop a few blocks after the first payout should mature. The wallet demo checks actual reward DAAs.
+        export MINE_STOP_DAA=$((before + 1020))
+    fi
     step mine
+    unset MINE_STOP_DAA
     step wait-indexed
     demo refuse-and-pay
     MINE_SECONDS=10
@@ -225,10 +240,10 @@ genesis=$(. "$ops"; load_services_env; echo "$EXPECTED_GENESIS_HASH")
 wallet_home=$(mktemp -d)
 wallet_pq=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("wallet_pq", False))' \
     "$QASPA_HOME/bundle/release-manifest.json")
-python3 - "$QASPA_HOME/bundle/built-cli/kaspa-cli" "$wallet_home" "$genesis" "$node_blocks" "$node_pruning" "$wallet_pq" \
+python3 - "$QASPA_HOME/bundle/built-cli/kaspa-cli" "$wallet_home" "$genesis" "$node_blocks" "$node_pruning" "$wallet_pq" "$NODE_NETWORK" "$NODE_BORSH" \
     >"$ev/wallet-cli.txt" <<'PY'
 import os, pty, re, select, sys, time
-cli, home, genesis, blocks, pruning, wallet_pq = sys.argv[1:]
+cli, home, genesis, blocks, pruning, wallet_pq, network, borsh = sys.argv[1:]
 ansi = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-Za-z]|\r")
 pid, fd = pty.fork()
 if pid == 0:
@@ -262,8 +277,8 @@ def wait_for(mark, pattern, timeout=60):
                 break
     sys.exit(f"timeout waiting for {pattern!r}\n{out[-3000:]}")
 wait_for(0, r"\$ ")
-send("network devnet", r"Setting network id")
-send("connect ws://127.0.0.1:17610", r"Connected to")
+send(f"network {network}", r"Setting network id")
+send(f"connect ws://{borsh}", r"Connected to")
 dag = send("rpc get-block-dag-info", r"sink: .*?^\}")
 block = send(f"rpc get-block {genesis} false", r"GetBlockResponse.*?^\}")
 if wallet_pq == "True":  # the manifest says this CLI carries the PQ wallet: its commands must be present

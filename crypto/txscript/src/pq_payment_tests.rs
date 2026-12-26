@@ -157,3 +157,134 @@ fn compact_class_borsh_and_constructor_contract() {
     assert!(extract_script_pub_key_address(&pay_to_pq_commitment(&[7; 32]), Prefix::Mainnet).is_err());
     assert!(extract_script_pub_key_address(&ScriptPublicKey::new(0, vec![codes::OpTrue].into()), Prefix::PqDevnet).is_err());
 }
+
+#[test]
+fn pq_witness_framing_requires_the_profile_and_both_canonical_pushes() {
+    use kaspa_addresses::PaymentSuite::{Mldsa44, Mldsa87};
+    for (suite, sig_len, key_len, first, second) in
+        [(Mldsa44, 2420, 1312, [0x4d, 0x75, 0x09], [0x4d, 0x20, 0x05]), (Mldsa87, 4627, 2592, [0x4d, 0x14, 0x12], [0x4d, 0x20, 0x0a])]
+    {
+        let sig = vec![0xa7; sig_len];
+        let key = vec![0x8d; key_len];
+        let witness = pq_signature_script_for_suite(suite, &sig, &key).unwrap();
+        let expected = [first.as_slice(), &sig, &[1], &second, &key].concat();
+        assert_eq!(witness, expected);
+        let (borrowed_sig, borrowed_key) = parse_pq_signature_script_for_suite(suite, &witness).unwrap();
+        assert_eq!(borrowed_sig, &sig);
+        assert_eq!(borrowed_key, &key);
+        let other = if suite == Mldsa44 { Mldsa87 } else { Mldsa44 };
+        assert!(parse_pq_signature_script_for_suite(other, &witness).is_err());
+        assert!(pq_signature_script_for_suite(suite, &vec![0; other.signature_len()], &key).is_err());
+        assert!(pq_signature_script_for_suite(suite, &sig, &vec![0; other.public_key_len()]).is_err());
+        let mode = sig_len + 3;
+        for at in [0, 1, 2, mode, mode + 1, mode + 2, mode + 3] {
+            let mut damaged = witness.clone();
+            damaged[at] ^= 1;
+            assert!(parse_pq_signature_script_for_suite(suite, &damaged).is_err());
+        }
+        for len in 0..witness.len() {
+            assert!(parse_pq_signature_script_for_suite(suite, &witness[..len]).is_err());
+        }
+        let mut oversized = witness;
+        oversized.push(0);
+        assert!(parse_pq_signature_script_for_suite(suite, &oversized).is_err());
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn pq_testnet3_direct_vm_binds_the_full_message_and_selected_input() {
+    use kaspa_consensus_core::{
+        config::params::PqProfile,
+        hashing::{sighash::pq_payment_signing_message_with_context, tx::hash},
+    };
+    use kaspa_mldsa::payment_commitment_for_suite;
+    let context = PqPaymentContext::from_profile(PqProfile::Testnet3);
+    let suite = context.suite();
+    let key = PaymentKey::from_seed_for_suite(suite, &[0x2a; 32]).unwrap();
+    let pk = key.public_key().as_bytes();
+    let script = pay_to_pq_commitment(&payment_commitment_for_suite(suite, pk).unwrap());
+    // Same key on each input isolates selector binding from ownership checks.
+    let entries = vec![UtxoEntry::new(10_000_000, script.clone(), 8, false); 3];
+    let mut tx = Transaction::new(
+        0,
+        (0..3).map(|i| TransactionInput::new(TransactionOutpoint::new(Hash::from_bytes([2; 32]), i), vec![], 7, 1)).collect(),
+        vec![TransactionOutput::new(10_000_000, script.clone()), TransactionOutput::new(19_000_000, script)],
+        5,
+        SUBNETWORK_ID_NATIVE,
+        0,
+        vec![0, 0xff, 0x80, 1],
+    );
+    let sign = |message: &[u8]| pq_signature_script_for_suite(suite, key.sign(message).unwrap().as_bytes(), pk).unwrap();
+    let message = |tx: &Transaction, index| {
+        pq_payment_signing_message_with_context(&PopulatedTransaction::new(tx, entries.clone()), index, context).unwrap()
+    };
+    for i in 0..tx.inputs.len() {
+        tx.inputs[i].signature_script = sign(&message(&tx, i));
+    }
+    tx.finalize();
+    let cache = Cache::new(16);
+    let reused = SigHashReusedValuesUnsync::new();
+    let execute = |tx: &Transaction, entries: &[UtxoEntry], index: usize, context| {
+        let populated = PopulatedTransaction::new(tx, entries.to_vec());
+        let mut vm = TxScriptEngine::from_transaction_input(&populated, &tx.inputs[index], index, &entries[index], &reused, &cache)
+            .with_pq_payment_context(Some(context));
+        let result = vm.execute();
+        (result, vm.used_sig_ops())
+    };
+    for i in 0..tx.inputs.len() {
+        assert_eq!(execute(&tx, &entries, i, context), (Ok(()), 1));
+        for j in 0..entries.len() {
+            let mut different = entries.clone();
+            different[j].amount += 1;
+            assert_eq!(execute(&tx, &different, i, context), (Err(TxScriptError::EvalFalse), 1));
+            different = entries.clone();
+            different[j].script_public_key = pay_to_pq_commitment(&[6; 32]);
+            if j == i {
+                assert!(matches!(execute(&tx, &different, i, context), (Err(TxScriptError::PqPayment(_)), 0)));
+            } else {
+                assert_eq!(execute(&tx, &different, i, context), (Err(TxScriptError::EvalFalse), 1));
+            }
+        }
+    }
+    for mutate in [
+        |tx: &mut Transaction| tx.inputs[1].previous_outpoint.transaction_id = Hash::from_bytes([3; 32]),
+        |tx: &mut Transaction| tx.inputs[1].previous_outpoint.index += 5,
+        |tx: &mut Transaction| tx.inputs[1].sequence += 1,
+        |tx: &mut Transaction| tx.inputs[0].signature_script = tx.inputs[1].signature_script.clone(),
+        |tx: &mut Transaction| tx.inputs.swap(1, 2),
+        |tx: &mut Transaction| tx.outputs.swap(0, 1),
+        |tx: &mut Transaction| tx.outputs[1].value -= 1,
+        |tx: &mut Transaction| tx.outputs[1].script_public_key = pay_to_pq_commitment(&[4; 32]),
+        |tx: &mut Transaction| tx.lock_time += 1,
+        |tx: &mut Transaction| tx.payload[0] ^= 1,
+        |tx: &mut Transaction| tx.payload.push(0),
+    ] {
+        let mut changed = tx.clone();
+        mutate(&mut changed);
+        changed.finalize();
+        assert_eq!(execute(&changed, &entries, 0, context), (Err(TxScriptError::EvalFalse), 1));
+    }
+    for old in [PqProfile::Devnet1, PqProfile::Testnet2] {
+        assert!(matches!(execute(&tx, &entries, 0, PqPaymentContext::from_profile(old)), (Err(TxScriptError::PqPayment(_)), 0)));
+    }
+    let mut changed = tx.clone();
+    for at in [27, 59, 60, 61] {
+        let mut wrong_domain = message(&tx, 0);
+        wrong_domain[at] ^= 1;
+        changed.inputs[0].signature_script = sign(&wrong_domain);
+        assert_eq!(execute(&changed, &entries, 0, context), (Err(TxScriptError::EvalFalse), 1));
+    }
+    changed.inputs[0].signature_script = sign(&message(&tx, 0));
+    changed.finalize();
+    assert_eq!(changed.id(), tx.id());
+    assert_ne!(hash(&changed), hash(&tx));
+    assert_eq!(execute(&changed, &entries, 0, context), (Ok(()), 1));
+    changed.set_mass(913);
+    assert_eq!(message(&changed, 0), message(&tx, 0));
+    assert_eq!(execute(&changed, &entries, 0, context), (Ok(()), 1));
+    let (old_tx, old_entries) = signed_payment(1);
+    assert!(matches!(execute(&old_tx, &old_entries, 0, context), (Err(TxScriptError::PqPayment(_)), 0)));
+    // The compatibility wrapper must not resolve a new suite from a known ID.
+    assert!(verify(&tx, &entries, context.chain_id()).is_err());
+}

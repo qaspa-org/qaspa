@@ -1,0 +1,4 @@
+# Build context for ./Dockerfile: only the repository database. The builder checks out QASPA_SOURCE_SHA from it,
+# so the compiled source is exactly that commit whatever the working tree holds.
+*
+!.git

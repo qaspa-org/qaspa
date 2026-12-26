@@ -1,6 +1,8 @@
 pub mod cache_policy_builder;
 pub mod ctl;
 pub mod factory;
+mod quhash_export;
+pub(crate) mod quhash_import;
 pub mod services;
 pub mod storage;
 pub mod test_consensus;
@@ -24,7 +26,6 @@ use crate::{
             past_pruning_points::PastPruningPointsStoreReader,
             pruning::PruningStoreReader,
             relations::RelationsStoreReader,
-            selected_chain::SelectedChainStore,
             statuses::StatusesStoreReader,
             tips::{TipsStore, TipsStoreReader},
             utxo_set::UtxoSetStoreReader,
@@ -133,6 +134,7 @@ pub struct Consensus {
 
     // Pruning lock
     pruning_lock: SessionLock,
+    quhash_import_lock: Arc<tokio::sync::Mutex<()>>,
 
     // Notification management
     notification_root: Arc<ConsensusNotificationRoot>,
@@ -325,6 +327,7 @@ impl Consensus {
             storage,
             services,
             pruning_lock,
+            quhash_import_lock: Default::default(),
             notification_root,
             counters,
             config,
@@ -332,8 +335,12 @@ impl Consensus {
             is_consensus_exiting,
         };
 
-        // Run database upgrades if any
-        this.run_database_upgrades();
+        // Fresh QuHash stores initialize these rows in the pruning-point
+        // batch. Existing candidate rows are checked before opening and must
+        // never be repaired by the legacy default-value upgrades.
+        if !this.config.uses_quhash() {
+            this.run_database_upgrades();
+        }
 
         this
     }
@@ -483,17 +490,19 @@ impl Consensus {
         // Serialize with ordinary pruning advancement and header tip publication.
         let mut pruning_point_write = self.pruning_point_store.write();
         let headers_tip_read = self.headers_selected_tip_store.read();
-        let (old_pruning_point, old_pp_index) = pruning_point_write.pruning_point_and_index().unwrap();
+        let storage = |error: kaspa_database::prelude::StoreError| ConsensusError::GeneralOwned(format!("pruning catch-up: {error}"));
+        let (old_pruning_point, old_pp_index) = pruning_point_write.pruning_point_and_index().map_err(storage)?;
         let pruning_manager = &self.services.pruning_point_manager;
-        if !pruning_manager.is_valid_pruning_point(new_pruning_point, headers_tip_read.get().unwrap().hash) {
+        if !pruning_manager.is_valid_pruning_point(new_pruning_point, headers_tip_read.get().map_err(storage)?.hash) {
             return Err(ConsensusError::General("pruning point does not coincide with the synced header selected tip"));
         }
         if !pruning_manager.is_valid_pruning_point(new_pruning_point, syncer_sink) {
             return Err(ConsensusError::General("pruning point does not coincide with the syncer's sink (virtual selected parent)"));
         }
         // Preserve the catch-up depth check against the headers as well as local GHOSTDAG data.
-        let candidate_score = self.get_header(new_pruning_point)?.blue_score;
-        let syncer_score = self.get_header(syncer_sink)?.blue_score;
+        let candidate = self.headers_store.get_header(new_pruning_point).map_err(storage)?;
+        let candidate_score = candidate.blue_score;
+        let syncer_score = self.headers_store.get_header(syncer_sink).map_err(storage)?.blue_score;
         if syncer_score.saturating_sub(candidate_score) < self.config.pruning_depth() {
             return Err(ConsensusError::General("declared pruning point is not of sufficient depth"));
         }
@@ -513,17 +522,21 @@ impl Consensus {
 
         let mut pruning_meta_write = self.pruning_meta_stores.write();
         let mut batch = WriteBatch::default();
-        let retention_period_root = pruning_point_write.retention_period_root().unwrap();
-        pruning_point_write.set_batch(&mut batch, new_pruning_point, new_pp_index).unwrap();
+        // Stage the placeholder on private store views. A failed write leaves
+        // the current point, tips, generation and last-known-good view intact.
+        let mut point = pruning_point_write.clone_with_new_cache();
+        let history = self.past_pruning_points_store.clone_with_new_cache(kaspa_database::prelude::CachePolicy::Empty);
+        let retention_period_root = point.retention_period_root().map_err(storage)?;
+        point.set_batch(&mut batch, new_pruning_point, new_pp_index).map_err(storage)?;
         for (i, &past_pp) in pruning_points_to_add.iter().rev().enumerate() {
-            self.past_pruning_points_store.insert_batch(&mut batch, old_pp_index + i as u64 + 1, past_pp).unwrap();
+            history.insert_batch(&mut batch, old_pp_index + i as u64 + 1, past_pp).map_err(storage)?;
         }
 
         // For archival nodes, keep the retention root in place
         if !self.config.is_archival {
             let adjusted_retention_period_root =
                 self.pruning_processor.advance_retention_period_root(retention_period_root, new_pruning_point);
-            pruning_point_write.set_retention_period_root(&mut batch, adjusted_retention_period_root).unwrap();
+            point.set_retention_period_root(&mut batch, adjusted_retention_period_root).map_err(storage)?;
         }
 
         // Update virtual state based to the new pruning point
@@ -532,18 +545,30 @@ impl Consensus {
         let virtual_state = Arc::new(VirtualState {
             parents: virtual_parents.clone(),
             ghostdag_data: self.services.ghostdag_manager.ghostdag(&virtual_parents),
+            utxo_commitment: if self.config.uses_quhash() {
+                crate::model::stores::virtual_state::UtxoCommitment::QuHash(candidate.utxo_commitment)
+            } else {
+                Default::default()
+            },
             ..VirtualState::default()
         });
-        // Remove old body tips and insert pruning point as the current tip
-        self.body_tips_store.write().delete_all_tips(&mut batch).unwrap();
-        self.body_tips_store.write().init_batch(&mut batch, &virtual_parents).unwrap();
-        // Update selected_chain
-        self.selected_chain_store.write().init_with_pruning_point(&mut batch, new_pruning_point).unwrap();
-        // It is important to set this flag to false together with writing the batch, in case the node crashes suddenly before syncing of new utxo starts
-        pruning_meta_write.set_pruning_utxoset_stable_flag(&mut batch, false).unwrap();
-        // Store the currently bodyless anticone from the POV of the syncer, for trusted body validation at a later stage.
-        pruning_meta_write.set_body_missing_anticone(&mut batch, anticone).unwrap();
-        self.virtual_stores.write().state.commit_batch(batch, virtual_state).unwrap();
+        let mut tips_write = self.body_tips_store.write();
+        let mut tips = tips_write.clone_with_new_cache();
+        tips.delete_all_tips(&mut batch).map_err(storage)?;
+        tips.init_batch(&mut batch, &virtual_parents).map_err(storage)?;
+        let mut virtual_stores = self.virtual_stores.write();
+        let selected_chain = self.selected_chain_store.write();
+        selected_chain.stage_init_with_pruning_point(&mut batch, new_pruning_point).map_err(storage)?;
+        pruning_meta_write.stage_import(&mut batch, &anticone).map_err(storage)?;
+        virtual_stores
+            .state
+            .commit_batch_after(batch, virtual_state, || {
+                *pruning_point_write = point;
+                *tips_write = tips;
+                selected_chain.invalidate_cache();
+                pruning_meta_write.import_committed(anticone);
+            })
+            .map_err(storage)?;
         drop(pruning_meta_write);
         drop(headers_tip_read);
         drop(pruning_point_write);
@@ -633,7 +658,19 @@ impl ConsensusApi for Consensus {
         tx_selector: Box<dyn TemplateTransactionSelector>,
         build_mode: TemplateBuildMode,
     ) -> Result<BlockTemplate, RuleError> {
-        self.virtual_processor.build_block_template(miner_data, tx_selector, build_mode)
+        if !self.config.uses_quhash() {
+            return self.virtual_processor.build_block_template(miner_data, tx_selector, build_mode);
+        }
+        let generation = self.utxo_set_generation();
+        if self.is_consensus_in_transitional_ibd_state() {
+            return Err(RuleError::PruningImportInProgress);
+        }
+        let template = self.virtual_processor.build_block_template(miner_data, tx_selector, build_mode)?;
+        let meta = self.pruning_meta_stores.read();
+        if meta.utxo_set_generation() != generation || meta.is_in_transitional_ibd_state() {
+            return Err(RuleError::PruningImportInProgress);
+        }
+        Ok(template)
     }
 
     fn validate_and_insert_block(&self, block: Block) -> BlockValidationFutures {
@@ -1160,15 +1197,15 @@ impl ConsensusApi for Consensus {
         self.lkg_virtual_state.load().parents.len()
     }
 
-    fn get_virtual_utxos(
+    fn try_get_virtual_utxos(
         &self,
         from_outpoint: Option<TransactionOutpoint>,
         chunk_size: usize,
         skip_first: bool,
-    ) -> Vec<(TransactionOutpoint, UtxoEntry)> {
+    ) -> ConsensusResult<Vec<(TransactionOutpoint, UtxoEntry)>> {
         let virtual_stores = self.virtual_stores.read();
         let iter = virtual_stores.utxo_set.seek_iterator(from_outpoint, chunk_size, skip_first);
-        iter.map(|item| item.unwrap()).collect()
+        iter.map(|item| item.map_err(|err| ConsensusError::GeneralOwned(format!("virtual UTXO page: {err}")))).collect()
     }
 
     fn get_tips(&self) -> Vec<Hash> {
@@ -1186,20 +1223,24 @@ impl ConsensusApi for Consensus {
         chunk_size: usize,
         skip_first: bool,
     ) -> ConsensusResult<Vec<(TransactionOutpoint, UtxoEntry)>> {
-        if self.pruning_point_store.read().pruning_point().unwrap() != expected_pruning_point {
+        let storage = |error: kaspa_database::prelude::StoreError| ConsensusError::GeneralOwned(format!("pruning UTXOs: {error}"));
+        // Hold the two read guards in point-before-metadata order while copying
+        // a single page. Never expose partially installed candidate records.
+        let point = self.pruning_point_store.read();
+        if point.pruning_point().map_err(storage)? != expected_pruning_point {
             return Err(ConsensusError::UnexpectedPruningPoint);
         }
-        let pruning_meta_read = self.pruning_meta_stores.read();
-        let iter = pruning_meta_read.utxo_set.seek_iterator(from_outpoint, chunk_size, skip_first);
-        let utxos = iter.map(|item| item.unwrap()).collect();
-        drop(pruning_meta_read);
-
-        // We recheck the expected pruning point in case it was switched just before the utxo set read.
-        // NOTE: we rely on order of operations by pruning processor. See extended comment therein.
-        if self.pruning_point_store.read().pruning_point().unwrap() != expected_pruning_point {
+        let meta = self.pruning_meta_stores.read();
+        if self.config.uses_quhash()
+            && (!meta.try_stable().map_err(storage)? || meta.utxoset_position().map_err(storage)? != expected_pruning_point)
+        {
             return Err(ConsensusError::UnexpectedPruningPoint);
         }
-
+        let utxos = meta
+            .utxo_set
+            .seek_iterator(from_outpoint, chunk_size, skip_first)
+            .map(|row| row.map_err(|err| ConsensusError::GeneralOwned(format!("pruning UTXO page: {err}"))))
+            .collect::<ConsensusResult<Vec<_>>>()?;
         Ok(utxos)
     }
 
@@ -1220,11 +1261,21 @@ impl ConsensusApi for Consensus {
     }
 
     fn apply_pruning_proof(&self, proof: PruningPointProof, trusted_set: &[TrustedBlock]) -> PruningImportResult<()> {
+        let _lease = quhash_import::lock_for_update(self)?;
         self.services.pruning_proof_manager.apply_proof(proof, trusted_set)
     }
 
     fn import_pruning_points(&self, pruning_points: PruningPointsList) -> PruningImportResult<()> {
+        let _lease = quhash_import::lock_for_update(self)?;
         self.services.pruning_proof_manager.import_pruning_points(&pruning_points)
+    }
+
+    fn quhash_import_progress(&self) -> PruningImportResult<Option<kaspa_consensus_core::api::QuHashImportProgress>> {
+        quhash_import::progress(self)
+    }
+
+    fn open_quhash_import(&self, pruning_point: Hash) -> PruningImportResult<Box<dyn kaspa_consensus_core::api::QuHashImport>> {
+        quhash_import::open(self, pruning_point)
     }
 
     fn append_imported_pruning_point_utxos(
@@ -1234,6 +1285,9 @@ impl ConsensusApi for Consensus {
     ) -> PruningImportResult<()> {
         let mut pruning_meta_write = self.pruning_meta_stores.write();
 
+        if self.config.uses_quhash() {
+            return Err(PruningImportError::InvalidQuHash("MuHash UTXO import disabled on QuHash"));
+        }
         // Reject duplicates before writing or changing the authenticated multiset.
         // The set is bounded by the incoming chunk; prior chunks are checked in the DB.
         validate_pruning_point_utxo_chunk(utxoset_chunk.iter().map(|(outpoint, _)| *outpoint), |outpoint| {
@@ -1274,6 +1328,28 @@ impl ConsensusApi for Consensus {
             .pruning_point_manager
             .are_pruning_points_in_valid_chain(synced_pruning_point, synced_pp_index, syncer_virtual_selected_parent)
             .map_err(|e| ConsensusError::GeneralOwned(format!("past pruning points do not form a valid chain: {}", e)))
+    }
+
+    fn stream_pruning_point_quhash(
+        &self,
+        expected_pruning_point: Hash,
+        start_frame: u64,
+        end_frame: u64,
+        mode: kaspa_consensus_core::api::QuHashExportMode,
+        send_metadata: &mut dyn FnMut([u8; kaspa_quhash::wire::METADATA_SIZE]) -> ConsensusResult<()>,
+        send_chunk: &mut dyn FnMut(Vec<u8>) -> ConsensusResult<()>,
+    ) -> ConsensusResult<()> {
+        self.export_quhash(expected_pruning_point, start_frame, end_frame, mode, send_metadata, send_chunk)
+    }
+
+    fn stream_pruning_point_utxo_range(
+        &self,
+        expected_pruning_point: Hash,
+        start_outpoint_prefix: Hash,
+        end_outpoint_prefix: Option<Hash>,
+        consume: &mut kaspa_consensus_core::api::QuHashUtxoRangeConsumer<'_>,
+    ) -> ConsensusResult<()> {
+        self.export_utxo_range(expected_pruning_point, start_outpoint_prefix, end_outpoint_prefix, consume)
     }
 
     fn is_chain_ancestor_of(&self, low: Hash, high: Hash) -> ConsensusResult<bool> {
@@ -1549,6 +1625,10 @@ impl ConsensusApi for Consensus {
     /// The utxo stable flag guarantees that a full utxoset is never mistaken for
     /// an incomplete or partially deleted one.
     fn clear_pruning_utxo_set(&self) {
+        if self.config.uses_quhash() {
+            // Only an authenticated QuHash cursor may clear candidate state.
+            return;
+        }
         let mut pruning_meta_write = self.pruning_meta_stores.write();
         let mut batch = rocksdb::WriteBatch::default();
         // Currently under the conditions in which this function is called, this flag should already be false.
@@ -1562,6 +1642,12 @@ impl ConsensusApi for Consensus {
     /// During pruning catchup, we need to manually update the pruning point and
     /// make sure that consensus looks "as if" it has just moved to a new pruning point.
     fn intrusive_pruning_point_update(&self, new_pruning_point: Hash, syncer_sink: Hash) -> ConsensusResult<()> {
+        let _lease = self.quhash_import_lock.try_lock().map_err(|_| ConsensusError::General("QuHash import in progress"))?;
+        if self.config.uses_quhash()
+            && quhash_import::has_checkpoint(&self.db).map_err(|err| ConsensusError::GeneralOwned(err.to_string()))?
+        {
+            return Err(ConsensusError::General("resume the current QuHash import before changing pruning point"));
+        }
         let _point_guard = self
             .pruning_processor
             .try_lock_pruning_point_update()
@@ -1570,6 +1656,17 @@ impl ConsensusApi for Consensus {
     }
 
     fn set_pruning_utxoset_stable_flag(&self, val: bool) {
+        // A new staging instance starts unstable. Only the importer may raise
+        // the flag, or change it once checkpointed work exists.
+        let _lease = if self.config.uses_quhash() {
+            let Ok(lease) = self.quhash_import_lock.try_lock() else { return };
+            if val || !matches!(quhash_import::has_checkpoint(&self.db), Ok(false)) {
+                return;
+            }
+            Some(lease)
+        } else {
+            None
+        };
         let mut pruning_meta_write = self.pruning_meta_stores.write();
         let mut batch = rocksdb::WriteBatch::default();
 

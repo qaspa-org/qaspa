@@ -45,6 +45,10 @@ pub struct Config {
     #[arg(long, env = "TARGET_BPS")]
     pub target_bps: Option<f64>,
 
+    /// Stop solo mining before solving a template at or beyond this DAA score.
+    #[arg(long)]
+    pub stop_at_daa: Option<u64>,
+
     /// Extra data to include in mined blocks (solo mode); with --bridge-node-oracle, the Bridge's coinbase tag
     #[arg(long, env = "EXTRA_DATA", default_value = "miner-agent")]
     pub extra_data: String,
@@ -88,6 +92,7 @@ impl Config {
     }
 
     pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(self.stop_at_daa.is_none() || self.mining_mode == MiningMode::Solo, "--stop-at-daa requires solo mode");
         anyhow::ensure!(self.threads > 0, "THREADS must be at least 1");
         if let Some(bps) = self.target_bps {
             anyhow::ensure!(bps.is_finite() && bps > 0.0, "TARGET_BPS must be finite and greater than zero");
@@ -126,6 +131,17 @@ mod tests {
             "127.0.0.1",
         ])
         .unwrap()
+    }
+
+    #[test]
+    fn daa_checkpoint_is_solo_only() {
+        let mut config = config();
+        config.stop_at_daa = Some(1000);
+        config.validate().unwrap();
+        for mode in [MiningMode::Bridge, MiningMode::Pool] {
+            config.mining_mode = mode;
+            assert!(config.validate().unwrap_err().to_string().contains("requires solo mode"));
+        }
     }
 
     #[test]

@@ -74,9 +74,11 @@ class HandoffTest(unittest.TestCase):
         h3 = Path(root)
         data = json.dumps(self.receipt).encode()
         (h3 / "h3-receipt.json").write_bytes(data)
-        datadir = h3 / "node-data" / "qaspa-pq-devnet-1" / "datadir"
+        datadir = h3 / "node-data" / ("qaspa-" + self.receipt["network"]) / "datadir"
         (datadir / "consensus").mkdir(parents=True)
-        marker = f"chain-id={'01' * 32}\ngenesis-hash={'02' * 32}\npayment-version={payment_version}\n"
+        marker = f"chain-id={self.receipt['chain_id']}\ngenesis-hash={self.receipt['genesis_hash']}\npayment-version={payment_version}\n"
+        if self.receipt["network"] == "pq-testnet-3":
+            marker += "state-commitment=quhash-v1\ndb-version=6\n"
         (datadir / "pq-profile").write_text(marker)
         (datadir / "consensus" / "000001.sst").write_bytes(b"rows")
         files = sorted(p for p in (h3 / "node-data").rglob("*") if p.is_file())
@@ -108,6 +110,38 @@ class HandoffTest(unittest.TestCase):
             other["genesis_hash"] = "09" * 32
             with self.assertRaisesRegex(ValueError, "profile marker"):
                 verify_snapshot(h3, data, other)
+
+    def test_qualification_pins_source_identity_maturity_and_marker(self):
+        self.genesis = json.loads(Path(__file__).with_name("pq_testnet3.json").read_bytes())
+        self.receipt.update(network="pq-testnet-3", chain_id=self.genesis["chain_id"],
+                            genesis_hash=self.genesis["genesis_hash"], admission_version=3, suite=2)
+        self.receipt["reward"].update(coinbase_maturity_daa_blocks="1000", maturity_daa_score="1002")
+        self.h2.update(network="pq-testnet-3", suite=2, payout_address=self.genesis["addresses"][1]["address"])
+        self.h2["batch"]["keys"] = {"receive": 4, "change": 4, "payout": 1}
+        self.h2["backup"]["bytes"] = 900
+        self.h2["wallet_handoff"].update(source_commit="12" * 20, transcript_sha256="99" * 32, cli_sha256="88" * 32)
+        self.receipt["wallet"].update(payout_address=self.h2["payout_address"], wallet_source_commit="12" * 20)
+        self.assertEqual(self.convert(self.receipt)["maturity"]["coinbase_maturity_daa"], 1000)
+        self.test_reject_mutated_receipt()
+        for field, wrong in (("network", "pq-devnet-1"), ("genesis_hash", "03" * 32), ("admission_version", 2), ("suite", 1)):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.convert(dict(self.receipt, **{field: wrong}))
+        with self.assertRaisesRegex(ValueError, "H2 source"):
+            validate(self.receipt, self.h2, self.genesis, "55" * 20)
+        with self.assertRaisesRegex(ValueError, "public H2"):
+            self.h2["backup"]["password"] = "must not be shared"
+            self.convert(self.receipt)
+        for version in (2, 3):
+            with tempfile.TemporaryDirectory() as root:
+                h3, data, datadir = self.snapshot(root, payment_version=version)
+                if version == 2:
+                    with self.assertRaisesRegex(ValueError, "profile marker"):
+                        verify_snapshot(h3, data, self.receipt)
+                else:
+                    verify_snapshot(h3, data, self.receipt)
+                    (datadir / "extra").symlink_to(datadir / "pq-profile")
+                    with self.assertRaisesRegex(ValueError, "files differ"):
+                        verify_snapshot(h3, data, self.receipt)
 
     def test_endpoints_require_explicit_ports(self):
         self.assertEqual(endpoint("127.0.0.1:16110", False), "127.0.0.1:16110")

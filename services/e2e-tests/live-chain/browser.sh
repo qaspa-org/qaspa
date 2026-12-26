@@ -1,13 +1,53 @@
 # Socket server, explorer builds and the Playwright live-chain suite, shared by run.sh and integrated.sh.
 # Source after procs.sh (spawn, stop_pids) and after setting: services, work, pids (array), PYTHON, MINER_BIN, API_PORT, SOCKET_PORT, indexer_env (array).
 
-# start_socket_server <node rpc port>: the existing socket image on loopback; sets socket_container
+# Optional native Linux path. Use the hash-locked socket venv's gunicorn, the same workers and explicit
+# identity as Docker. Retain the process-group token; keep unrelated database, wallet and RPC env out.
+socket_pid=""
+if [[ -n "${LIVE_NATIVE_SOCKET_BIN:-}" ]]; then
+    [[ "$(uname -s)" == Linux && "$LIVE_NATIVE_SOCKET_BIN" == /* && -f "$LIVE_NATIVE_SOCKET_BIN" && -x "$LIVE_NATIVE_SOCKET_BIN" ]] ||
+        { echo "LIVE_NATIVE_SOCKET_BIN requires an absolute Linux socket venv gunicorn path" >&2; exit 2; }
+fi
+
+native_socket() {
+    cd "$services/socket" || return 1
+    exec env -i PATH="$PATH" LIVE_CHAIN_OWNER="$LIVE_CHAIN_OWNER" PYTHONDONTWRITEBYTECODE=1 \
+        KASPAD_HOST_1="127.0.0.1:$1" EXPECTED_GENESIS_HASH="$EXPECTED_GENESIS_HASH" \
+        ADDRESS_PROFILE="$LIVE_PROFILE" EXPECTED_NETWORK_NAME="$EXPECTED_NETWORK_NAME" \
+        "$LIVE_NATIVE_SOCKET_BIN" -b "127.0.0.1:$SOCKET_PORT" -w 1 -k uvicorn.workers.UvicornWorker main:app --timeout 120
+}
+
+# start_socket_server <node rpc port>: loopback only. The native server is owned by procs.sh for cleanup.
 start_socket_server() {
+    if [[ -n "${LIVE_NATIVE_SOCKET_BIN:-}" ]]; then
+        spawn native_socket "$1" >>"$work/socket-server.log" 2>&1
+        socket_pid=$!
+        pids+=("$socket_pid")
+        return
+    fi
     docker build -q -t qaspa-socket-live:dev "$services/socket" >/dev/null
-    # Share host loopback with the node. Enable host networking when using Docker Desktop.
     socket_container=$(docker run -d --rm --network host --no-healthcheck \
-        -e KASPAD_HOST_1="127.0.0.1:$1" -e EXPECTED_GENESIS_HASH="$EXPECTED_GENESIS_HASH" qaspa-socket-live:dev \
+        -e KASPAD_HOST_1="127.0.0.1:$1" -e EXPECTED_GENESIS_HASH="$EXPECTED_GENESIS_HASH" \
+        -e ADDRESS_PROFILE="$LIVE_PROFILE" -e EXPECTED_NETWORK_NAME="$EXPECTED_NETWORK_NAME" qaspa-socket-live:dev \
         gunicorn -b "127.0.0.1:$SOCKET_PORT" -w 1 -k uvicorn.workers.UvicornWorker main:app --timeout 120)
+}
+
+stop_socket_server() {
+    if [[ -n "$socket_pid" ]]; then
+        stop_pids "$socket_pid"
+        socket_pid=""
+    else
+        docker rm -f "$socket_container" >/dev/null
+        socket_container=""
+    fi
+}
+
+socket_diagnostics() {
+    if [[ -n "$socket_container" ]]; then
+        docker logs "$socket_container" 2>&1 | tail -20
+    else
+        tail -20 "$work/socket-server.log"
+    fi
 }
 
 # start_explorer <port> <api_port>: production build (the API URL is baked in at build time), then react-router-serve
@@ -35,7 +75,7 @@ browser_tests() {
         LIVE_OUTAGE_SHOTS_DIR="${LIVE_OUTAGE_SHOTS_DIR:-}" \
         PLAYWRIGHT_JSON_OUTPUT_FILE="$work/browser-$phase.json" \
         npx playwright test tests/e2e/live-chain.spec.ts --workers=1 --retries=0 --forbid-only --reporter=line,json "$@") \
-        || { docker logs "$socket_container" 2>&1 | tail -20; tail -20 "$work/indexer.log"; curl -sS "http://127.0.0.1:$API_PORT/ready" || true; return 1; }
+        || { socket_diagnostics; tail -20 "$work/indexer.log"; curl -sS "http://127.0.0.1:$API_PORT/ready" || true; return 1; }
 }
 
 # miner_after_baseline <node rpc port>: (spawned) waits for the live browser's initial balance, then mines

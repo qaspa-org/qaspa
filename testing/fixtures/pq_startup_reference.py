@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Independent pq-testnet-2 bootstrap target/DAA reference (Python standard library only).
+"""Independent Testnet bootstrap target/DAA reference (Python standard library only).
 
 This computes arithmetic, not a measured kHeavyHash benchmark or a public performance promise.
 The owner supplied 6 MH/s as a conservative lower estimate for ONE shared CPU host; multiple
 node/miner processes on that host do not multiply it. No production Rust arithmetic is called.
 """
+import argparse
+from pathlib import Path
 from decimal import Decimal, localcontext
 from fractions import Fraction
 import json
@@ -69,7 +71,14 @@ def daa_bits(count, spacing_ms, stall_ms=0):
     return compact_from_target(min(target, MAX_TARGET))
 
 
-def report():
+def report(profile="pq-testnet-2"):
+    if profile == "pq-testnet-3":
+        fixture = json.loads(Path(__file__).with_name("pq_testnet3.json").read_bytes())
+        require(fixture["profile"] == profile and fixture["bits"] == START_BITS, "wrong qualification genesis")
+        genesis = fixture["genesis_hash"]
+    else:
+        require(profile == "pq-testnet-2", "unknown profile")
+        genesis = "b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4"
     requested_target = HASH_SPACE * TARGET_BPS // OWNER_HOST_HASHES_PER_SECOND - 1
     bits = compact_from_target(requested_target)
     require(bits == START_BITS, "fixed bootstrap compact vector changed")
@@ -95,8 +104,8 @@ def report():
                                 nominal_6000_blocks_seconds=decimal(seconds_per_block * 6_000, 3),
                                 nominal_1000_daa_seconds=decimal(seconds_per_block * 1_000, 3)))
     return dict(
-        schema="qaspa.pq-testnet-startup-reference.v1", profile="pq-testnet-2",
-        genesis_hash="b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4",
+        schema="qaspa.pq-testnet-startup-reference.v1", profile=profile,
+        genesis_hash=genesis,
         owner_input=dict(shared_host_hashes_per_second=OWNER_HOST_HASHES_PER_SECOND, nominal_bps=TARGET_BPS,
                         status="conservative owner estimate; not measured full-PoW throughput",
                         accounting="one physical/shared CPU host; do not multiply by 2-3 processes"),
@@ -117,4 +126,6 @@ def report():
 
 
 if __name__ == "__main__":
-    print(json.dumps(report(), indent=2, sort_keys=True))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--profile", choices=("pq-testnet-2", "pq-testnet-3"), default="pq-testnet-2")
+    print(json.dumps(report(parser.parse_args().profile), indent=2, sort_keys=True))

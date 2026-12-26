@@ -31,6 +31,8 @@ sha3.workspace = true
 zeroize.workspace = true
 
 # Kaspa dependencies
+# The workspace edge enables address WASM defaults. This adapter only needs metadata.
+kaspa-addresses = { path = "../addresses", version = "1.1.0", default-features = false }
 kaspa-hashes.workspace = true
 
 [dev-dependencies]

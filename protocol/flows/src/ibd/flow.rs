@@ -42,6 +42,19 @@ use tokio::time::{Instant as TokioInstant, sleep};
 use super::{HeadersChunk, IBD_BATCH_SIZE, PruningPointUtxosetChunkStream, progress::ProgressReporter};
 type BlockBody = Vec<Transaction>;
 
+async fn resumed_point(consensus: &ConsensusProxy) -> Result<Option<Hash>, ProtocolError> {
+    let session = consensus.clone();
+    Ok(spawn_blocking(move || session.resumed_quhash_import())
+        .await
+        .map_err(|err| ProtocolError::OtherOwned(format!("checkpoint worker failed: {err}")))??)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PruningSync {
+    MuHash,
+    QuHash,
+}
+
 /// Flow for managing IBD - Initial Block Download
 pub struct IbdFlow {
     pub(super) ctx: FlowContext,
@@ -49,6 +62,7 @@ pub struct IbdFlow {
     pub(super) incoming_route: IncomingRoute,
     pub(super) body_only_ibd_permitted: bool,
     header_format: HeaderFormat,
+    pruning_sync: PruningSync,
 
     // Receives relay blocks from relay flow which are out of orphan resolution range and hence trigger IBD
     relay_receiver: JobReceiver<Block>,
@@ -79,15 +93,16 @@ struct QueueChunkOutput {
 // TODO: define a peer banning strategy
 
 impl IbdFlow {
-    pub fn new(
+    pub(crate) fn new(
         ctx: FlowContext,
         router: Arc<Router>,
         incoming_route: IncomingRoute,
         relay_receiver: JobReceiver<Block>,
         body_only_ibd_permitted: bool,
         header_format: HeaderFormat,
+        pruning_sync: PruningSync,
     ) -> Self {
-        Self { ctx, router, incoming_route, relay_receiver, body_only_ibd_permitted, header_format }
+        Self { ctx, router, incoming_route, relay_receiver, body_only_ibd_permitted, header_format, pruning_sync }
     }
 
     async fn start_impl(&mut self) -> Result<(), ProtocolError> {
@@ -155,13 +170,13 @@ impl IbdFlow {
             }
             IbdType::DownloadHeadersProof => {
                 drop(session); // Avoid holding the previous consensus throughout the staging IBD
-                let staging = self.ctx.consensus_manager.new_staging_consensus();
-                match self.ibd_with_headers_proof(&staging, negotiation_output.syncer_virtual_selected_parent, &relay_block).await {
+                let staging = self.ctx.consensus_manager.try_new_staging_consensus().map_err(ProtocolError::OtherOwned)?;
+                match self.ibd_with_headers_proof(&staging, &negotiation_output, &relay_block).await {
                     Ok(()) => {
-                        if let Err(err) = spawn_blocking(|| staging.commit()).await {
-                            warn!("staging.commit join error: {err}");
-                            return Err(ProtocolError::OtherOwned(format!("staging.commit join error: {err}")));
-                        }
+                        spawn_blocking(move || staging.commit())
+                            .await
+                            .map_err(|err| ProtocolError::OtherOwned(format!("staging commit worker failed: {err}")))?
+                            .map_err(ProtocolError::OtherOwned)?;
                         info!(
                             "Header download stage of IBD with headers proof completed successfully from {}. Committed staging consensus.",
                             self.router
@@ -281,7 +296,15 @@ impl IbdFlow {
                             Ok(IbdType::PruningCatchUp { highest_known_syncer_chain_hash })
                         }
                     }
-                    (SyncerSkew::Leading, false) => Ok(IbdType::PruningCatchUp { highest_known_syncer_chain_hash }),
+                    (SyncerSkew::Leading, false) => {
+                        // Never replace an interrupted checkpoint in place. If no peer
+                        // can still serve it, only a fresh proof in isolated staging
+                        // may supersede it, with the usual work and finality checks.
+                        if self.pruning_sync == PruningSync::QuHash && resumed_point(consensus).await?.is_some() {
+                            return self.require_headers_proof(consensus, relay_header).await;
+                        }
+                        Ok(IbdType::PruningCatchUp { highest_known_syncer_chain_hash })
+                    }
                 };
             }
 
@@ -295,6 +318,10 @@ impl IbdFlow {
             return Err(ProtocolError::Other("peer is in a finality conflict with the local pruning point"));
         }
 
+        self.require_headers_proof(consensus, relay_header).await
+    }
+
+    async fn require_headers_proof(&self, consensus: &ConsensusProxy, relay_header: &Header) -> Result<IbdType, ProtocolError> {
         let hst_header = consensus.async_get_header(consensus.async_get_headers_selected_tip().await).await?;
         let pruning_depth = self.ctx.config.pruning_depth();
         if relay_header.blue_score >= hst_header.blue_score + pruning_depth && relay_header.blue_work > hst_header.blue_work {
@@ -344,7 +371,7 @@ impl IbdFlow {
     async fn ibd_with_headers_proof(
         &mut self,
         staging: &StagingConsensus,
-        syncer_virtual_selected_parent: Hash,
+        negotiation: &ChainNegotiationOutput,
         relay_block: &Block,
     ) -> Result<(), ProtocolError> {
         info!("Starting IBD with headers proof with peer {}", self.router);
@@ -352,6 +379,10 @@ impl IbdFlow {
         let staging_session = staging.session().await;
 
         let pruning_point = self.sync_and_validate_pruning_proof(&staging_session, relay_block).await?;
+        if self.pruning_sync == PruningSync::QuHash && pruning_point != negotiation.syncer_pruning_point {
+            return Err(kaspa_consensus_core::errors::consensus::ConsensusError::UnexpectedPruningPoint.into());
+        }
+        let syncer_virtual_selected_parent = negotiation.syncer_virtual_selected_parent;
         self.sync_headers(&staging_session, syncer_virtual_selected_parent, pruning_point, relay_block).await?;
         staging_session.async_validate_pruning_points(syncer_virtual_selected_parent).await?;
         self.validate_staging_timestamps(&self.ctx.consensus().session().await, &staging_session).await?;
@@ -455,6 +486,22 @@ impl IbdFlow {
         // Create a topologically ordered vector of  trusted blocks - the pruning point and its anticone,
         // and their daa windows headers
         let mut trusted_set = pkg.build_trusted_subdag(entries)?;
+
+        // A retained checkpoint already has a verified proof and trusted
+        // bodies. Revalidate the peer proof/finality above and the selected
+        // history/timestamps below, without overwriting the retained instance.
+        if self.pruning_sync == PruningSync::QuHash {
+            if let Some(point) = resumed_point(staging).await? {
+                if point != proof_pruning_point
+                    || staging.async_pruning_point().await != point
+                    || !staging.async_is_pruning_point_anticone_fully_synced().await
+                    || !staging.async_pruning_point_headers().await.iter().map(|h| h.hash).eq(pruning_points.iter().map(|h| h.hash))
+                {
+                    return Err(ProtocolError::Other("retained checkpoint disagrees with verified pruning history"));
+                }
+                return Ok(point);
+            }
+        }
 
         if self.ctx.config.enable_sanity_checks {
             let con = self.ctx.consensus().unguarded_session_blocking();
@@ -579,6 +626,12 @@ impl IbdFlow {
     }
 
     async fn sync_new_utxo_set(&mut self, consensus: &ConsensusProxy, pruning_point: Hash) -> Result<(), ProtocolError> {
+        if (self.pruning_sync == PruningSync::QuHash) != self.ctx.config.uses_quhash() {
+            return Err(ProtocolError::Other("pruning sync and local profile disagree"));
+        }
+        if self.pruning_sync == PruningSync::QuHash {
+            return self.sync_pruning_point_quhash(consensus, pruning_point).await;
+        }
         // A better solution could be to create a copy of the old utxo state for some sort of fallback rather than delete it.
         consensus.async_clear_pruning_utxo_set().await; // this deletes the old pruning utxoset and also sets the pruning utxo as invalidated
         self.sync_pruning_point_utxoset(consensus, pruning_point).await?;
@@ -586,7 +639,10 @@ impl IbdFlow {
         // Keep virtual processing and monetary RPCs unready throughout the index's chunked
         // read. A pruning read session alone does not exclude concurrent virtual updates.
         let consensus_manager = self.ctx.consensus_manager.clone();
-        spawn_blocking(move || consensus_manager.invoke_consensus_reset_handlers()).await.unwrap();
+        spawn_blocking(move || consensus_manager.invoke_consensus_reset_handlers())
+            .await
+            .map_err(|err| ProtocolError::OtherOwned(format!("index reset worker failed: {err}")))?
+            .map_err(ProtocolError::OtherOwned)?;
         // Publish readiness only after every synchronous reset handler has completed.
         consensus.async_set_pruning_utxoset_stable().await;
         self.ctx.on_pruning_point_utxoset_override();

@@ -139,9 +139,9 @@ mod tests {
                 let key = &decoded.payment_keys.keys()[0];
                 assert_eq!(
                     (key.material, key.version, key.suite),
-                    (format.payment_material_kind, format.payment_material_version, format.payment_suite)
+                    (format.payment_material_kind, format.payment_material_version, format.write_suite_by_profile["pq-devnet-1"])
                 );
-                assert_eq!(key.reconstruct()?.seed().len(), format.payment_seed_bytes);
+                assert_eq!(key.reconstruct(&decoded.payment_keys.batch(key.batch)?.chain)?.seed().len(), format.payment_seed_bytes);
                 assert_eq!(decoded.payment_keys.operations()[0].full_hash(), payload.payment_keys.operations()[0].full_hash());
             }
         }

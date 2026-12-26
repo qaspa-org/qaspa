@@ -10,6 +10,7 @@ from grpc._channel import _MultiThreadedRendezvous
 
 from . import messages_pb2_grpc
 from .messages_pb2 import KaspadMessage
+from .profiles import trusted_profile
 
 _logger = logging.getLogger(__name__)
 
@@ -33,8 +34,6 @@ def _to_dict(message):
 # The node network name of the pq-devnet-1 pilot (getBlockDagInfo); another profile is passed explicitly.
 DEFAULT_NETWORK = "kaspa-devnet"
 
-# The node admission contract this Socket release serves (2: bounded signed native payload); any other is refused.
-PQ_ADMISSION_CONTRACT = 2
 
 class KaspadCommunicationError(Exception): pass
 
@@ -158,14 +157,19 @@ class KaspadThread(object):
 
         try:
             # The node's reported PQ identity, not the Genesis block: a non-archival node prunes that block (#131).
-            # The chain id must be present; this service is configured with the Genesis only, and the indexer and
-            # preflight compare the chain id with the bundle profile.
+            expected = trusted_profile(network, genesis)
+            if expected is None:
+                raise KaspadCommunicationError("unsupported configured stream identity")
             await send("getServerInfoRequest")
             server = await response("getServerInfoResponse")
             if not server.get("pqChainId") or not server.get("genesisHash") or not server.get("pqPaymentVersion"):
                 raise KaspadCommunicationError("node reports no PQ chain identity")
-            if str(server["genesisHash"]).lower() != genesis or int(server["pqPaymentVersion"]) != PQ_ADMISSION_CONTRACT:
-                raise KaspadCommunicationError("wrong genesis on block stream")
+            if (server["genesisHash"].lower() != genesis or server["pqChainId"].lower() != expected.chain
+                    or server.get("networkId") != network.removeprefix("kaspa-")
+                    or server["pqPaymentVersion"] != expected.admission
+                    or server.get("hasStealthSupport") or server.get("hasMldsaMaster")
+                    or server.get("mldsaMasterEnabled") or "mldsaMasterActivationDaa" in server):
+                raise KaspadCommunicationError("wrong PQ identity on block stream")
             await send("getBlockDagInfoRequest")
             if (await response("getBlockDagInfoResponse")).get("networkName") != network:
                 raise KaspadCommunicationError("wrong network on block stream")

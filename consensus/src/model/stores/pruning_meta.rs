@@ -67,6 +67,37 @@ impl PruningMetaStores {
         Ok(())
     }
 
+    pub(crate) fn stage_import(&self, batch: &mut WriteBatch, missing: &[Hash]) -> StoreResult<()> {
+        self.utxoset_stable_flag_access.write_without_cache(BatchDbWriter::new(batch), &false)?;
+        self.body_missing_anticone_blocks.write_without_cache(BatchDbWriter::new(batch), &missing.to_vec())
+    }
+
+    pub(crate) fn import_committed(&mut self, missing: Vec<Hash>) {
+        self.utxoset_stable_flag_access.cache_committed(false);
+        self.body_missing_anticone_blocks.cache_committed(missing);
+        self.utxo_set_generation = next_utxo_set_generation();
+    }
+
+    /// Couple a durable position or stability transition to its data batch.
+    /// The metadata write guard must be held until cache publication.
+    pub(crate) fn commit_position(&mut self, db: &DB, mut batch: WriteBatch, point: Hash) -> StoreResult<()> {
+        self.utxoset_position_access.write_without_cache(BatchDbWriter::new(&mut batch), &point)?;
+        db.write(batch)?;
+        self.utxoset_position_access.cache_committed(point);
+        Ok(())
+    }
+
+    pub(crate) fn publish_import(&mut self, db: &DB, mut batch: WriteBatch) -> StoreResult<()> {
+        self.utxoset_stable_flag_access.write_without_cache(BatchDbWriter::new(&mut batch), &true)?;
+        db.write(batch)?;
+        self.utxoset_stable_flag_access.cache_committed(true);
+        Ok(())
+    }
+
+    pub(crate) fn try_stable(&self) -> StoreResult<bool> {
+        self.utxoset_stable_flag_access.read()
+    }
+
     pub fn utxo_set_generation(&self) -> u64 {
         self.utxo_set_generation
     }

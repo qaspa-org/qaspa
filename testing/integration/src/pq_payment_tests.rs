@@ -2,6 +2,9 @@
 //! mempool relay and accepted UTXOs. Mining also checks a third node's
 //! persisted payment state. No wallet storage/H3 claim.
 
+pub(crate) mod load;
+pub(crate) mod testnet3;
+
 use crate::common::daemon::{ClientManager, Daemon};
 use crate::profile_evidence;
 use kaspa_addresses::{Address, Prefix, Version};
@@ -22,7 +25,7 @@ use kaspa_consensus_core::{
 use kaspa_consensusmanager::ConsensusManager;
 use kaspa_grpc_client::GrpcClient;
 use kaspa_hashes::Hash;
-use kaspa_mldsa::{PaymentKey, payment_commitment};
+use kaspa_mldsa::{PaymentKey, payment_commitment_for_suite};
 use kaspa_notify::scope::UtxosChangedScope;
 use kaspa_rpc_core::{RpcBlockColor, RpcRawBlock, RpcTransactionOutpoint, RpcUtxosByAddressesEntry, api::rpc::RpcApi};
 use kaspa_txscript::{pay_to_address_script, pq_signature_script, script_class::ScriptClass};
@@ -74,13 +77,16 @@ fn address(key: &PaymentKey) -> Address {
 }
 
 fn address_for_profile(profile: PqProfile, key: &PaymentKey) -> Address {
-    Address::try_new(profile.prefix(), Version::PubKeyMLDSAHash, &payment_commitment(key.public_key().as_bytes()).unwrap()).unwrap()
+    assert_eq!(profile.payment_suite(), key.suite());
+    let commitment = payment_commitment_for_suite(profile.payment_suite(), key.public_key().as_bytes()).unwrap();
+    Address::try_new(profile.prefix(), Version::PubKeyMLDSAHash, &commitment).unwrap()
 }
 
 fn profile_args(profile: PqProfile) -> Args {
     Args {
         pq_devnet: profile == PqProfile::Devnet1,
         pq_testnet: profile == PqProfile::Testnet2,
+        pq_testnet_3: profile == PqProfile::Testnet3,
         utxoindex: true,
         unsafe_rpc: true,
         enable_unsynced_mining: true,
@@ -107,6 +113,16 @@ async fn mine(client: &GrpcClient, peer: &GrpcClient, payout: &Address, expected
 }
 
 async fn mine_payments(client: &GrpcClient, peer: &GrpcClient, payout: &Address, expected_transactions: &[Hash]) -> Hash {
+    mine_payments_with_pool(client, peer, payout, expected_transactions, None).await
+}
+
+async fn mine_payments_with_pool(
+    client: &GrpcClient,
+    peer: &GrpcClient,
+    payout: &Address,
+    expected_transactions: &[Hash],
+    pool: Option<Arc<rayon::ThreadPool>>,
+) -> Hash {
     // A block template is not a mined block. Solve the actual kHeavyHash target
     // and submit through the ordinary RPC/consensus boundary with PoW enabled.
     let mut block = tokio::time::timeout(Duration::from_secs(20), async {
@@ -132,8 +148,12 @@ async fn mine_payments(client: &GrpcClient, peer: &GrpcClient, payout: &Address,
         );
     }
     let header = Header::try_from(&block.header).unwrap();
-    let state = kaspa_pow::State::new(&header);
-    block.header.nonce = (0..1_000_000).find(|nonce| state.check_pow(*nonce).0).expect("controlled easy-PoW target was not solved");
+    block.header.nonce = if let Some(pool) = pool {
+        tokio::task::spawn_blocking(move || load::solve(&header, &pool, Instant::now() + Duration::from_secs(120))).await.unwrap()
+    } else {
+        let state = kaspa_pow::State::new(&header);
+        (0..1_000_000).find(|nonce| state.check_pow(*nonce).0).expect("controlled easy-PoW target was not solved")
+    };
     let solved = Header::try_from(&block.header).unwrap();
     assert!(kaspa_pow::State::new(&solved).check_pow(solved.nonce).0);
     let hash = solved.hash;
@@ -243,6 +263,7 @@ async fn verify_public_payment_history(client: &GrpcClient, start: Hash, contain
     let block = client.get_block(containing_block, true).await.unwrap();
     let observed =
         block.transactions.into_iter().map(|tx| Transaction::try_from(tx).unwrap()).find(|tx| tx.id() == expected.id()).unwrap();
+    assert_eq!(&observed, expected);
     assert_eq!(kaspa_consensus_core::hashing::tx::hash(&observed), kaspa_consensus_core::hashing::tx::hash(expected));
     let history = client.get_virtual_chain_from_block(start, true, None).await.unwrap();
     assert!(history.removed_chain_block_hashes.is_empty());
@@ -575,19 +596,32 @@ async fn pq_testnet_payment_maturity_peer_reopen_and_spend() {
     // Keep the future owned until timeout unwinding so the existing daemon guard
     // retains failed fixture directories. No changed consensus rules or synthetic clock.
     const BUDGET: Duration = Duration::from_secs(60 * 60);
-    let mut qualification = Box::pin(run_public_payment_qualification(Instant::now() + BUDGET));
+    let mut qualification = Box::pin(run_public_payment_qualification(PqProfile::Testnet2, Instant::now() + BUDGET));
     tokio::time::timeout(BUDGET, qualification.as_mut()).await.expect("public-profile qualification exceeded one hour");
 }
 
-async fn run_public_payment_qualification(deadline: Instant) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "private Testnet3 real PoW, 1000 DAA and retained payment state, run in release mode"]
+async fn pq_testnet3_payment_maturity_peer_reopen_and_spend() {
+    const BUDGET: Duration = Duration::from_secs(60 * 60);
+    let mut qualification = Box::pin(run_public_payment_qualification(PqProfile::Testnet3, Instant::now() + BUDGET));
+    tokio::time::timeout(BUDGET, qualification.as_mut()).await.expect("Testnet3 payment qualification exceeded one hour");
+}
+
+async fn run_public_payment_qualification(profile: PqProfile, deadline: Instant) {
     const FEE: u64 = 100_000;
     kaspa_alloc::init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("warn");
     let started = Instant::now();
-    let profile = PqProfile::Testnet2;
     let params = profile.params();
-    assert_eq!(params.genesis.hash.to_string(), "b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4");
-    assert_eq!(params.genesis.timestamp, 1_797_724_800_000);
+    let candidate = profile == PqProfile::Testnet3;
+    if candidate {
+        testnet3::verify_profile(&params);
+    } else {
+        assert_eq!(profile, PqProfile::Testnet2);
+        assert_eq!(params.genesis.hash.to_string(), "b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4");
+        assert_eq!(params.genesis.timestamp, 1_797_724_800_000);
+    }
     assert_eq!(params.genesis.bits, 0x1e1b_f647);
     assert_eq!(params.target_time_per_block(), 100);
     assert_eq!(params.coinbase_maturity(), 1_000);
@@ -604,13 +638,17 @@ async fn run_public_payment_qualification(deadline: Instant) {
     let mut peer = isolated_daemon(args);
     let client = node.start().await;
     let peer_client = peer.start().await;
-    let miner = PaymentKey::generate().unwrap();
-    let recipient = PaymentKey::generate().unwrap();
+    let (backup, miner, recipient) = if candidate {
+        let (backup, miner, recipient) = testnet3::Backup::covered_keys();
+        (Some(backup), miner, recipient)
+    } else {
+        (None, PaymentKey::generate().unwrap(), PaymentKey::generate().unwrap())
+    };
     let miner_address = address_for_profile(profile, &miner);
     let recipient_address = address_for_profile(profile, &recipient);
     let addresses = [miner_address.clone(), recipient_address.clone()];
     let miner_signer = PqPaymentSigner::new(chain, vec![miner]).unwrap();
-    let recipient_signer = PqPaymentSigner::new(chain, vec![recipient]).unwrap();
+    let original_recipient = (!candidate).then_some(recipient);
     for rpc in [&client, &peer_client] {
         let info = rpc.get_server_info().await.unwrap();
         info.verify_pq_identity(Hash::from_bytes(chain), params.genesis.hash).unwrap();
@@ -663,19 +701,19 @@ async fn run_public_payment_qualification(deadline: Instant) {
     let total = funding.utxo_entry.amount;
     let payment_value = total / 2;
     let payment = |value| {
-        miner_signer
-            .try_sign(
-                unsigned_payment(
-                    std::slice::from_ref(&funding),
-                    vec![
-                        TransactionOutput::new(value, pay_to_address_script(&recipient_address).unwrap()),
-                        TransactionOutput::new(total - value - FEE, pay_to_address_script(&miner_address).unwrap()),
-                    ],
-                    &params,
-                ),
-                std::slice::from_ref(&miner_address),
-            )
-            .unwrap()
+        let mut unsigned = unsigned_payment(
+            std::slice::from_ref(&funding),
+            vec![
+                TransactionOutput::new(value, pay_to_address_script(&recipient_address).unwrap()),
+                TransactionOutput::new(total - value - FEE, pay_to_address_script(&miner_address).unwrap()),
+            ],
+            &params,
+        );
+        if candidate {
+            unsigned.tx.payload = (0..17_528).map(|i| i as u8).collect();
+            unsigned.tx.finalize();
+        }
+        miner_signer.try_sign(unsigned, std::slice::from_ref(&miner_address)).unwrap()
     };
     // Distinct output values keep rejection caching from masking the later boundary acceptance.
     let immature = payment(payment_value + 1);
@@ -701,6 +739,9 @@ async fn run_public_payment_qualification(deadline: Instant) {
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(client.submit_transaction((&signed.tx).into(), false).await.unwrap(), payment_id);
     wait_for_mempool_ids(&[&client, &peer_client], &[payment_id]).await;
+    if candidate {
+        testnet3::check_relay([&client, &peer_client], &signed, FEE).await;
+    }
     // The peer mines the payment it learned through real relay, not through a copied RPC submission.
     let containing_block = mine_public_payment_block(&peer_client, &client, &miner_address, Some(payment_id), &mut mining).await;
     sink = mine_public_payment_block(&peer_client, &client, &miner_address, None, &mut mining).await;
@@ -719,6 +760,16 @@ async fn run_public_payment_qualification(deadline: Instant) {
     );
     wait_for_mempool_ids(&[&client, &peer_client], &[]).await;
 
+    let mut matrix_history = Vec::new();
+    let checkpoint = if let Some(backup) = backup.as_ref() {
+        testnet3::check_outputs([&client, &peer_client], &checkpoint, &addresses, &signed.tx).await;
+        let matrix = testnet3::Matrix { nodes: [&client, &peer_client], addresses: &addresses, signer: &miner_signer, backup };
+        (sink, matrix_history) = matrix.run(sink, change, &mut mining).await;
+        capture_payment_checkpoint(&client, sink, &addresses).await
+    } else {
+        checkpoint
+    };
+
     let directory = peer.args.read().appdir.clone();
     peer_client.disconnect().await.unwrap();
     drop(peer_client);
@@ -733,6 +784,15 @@ async fn run_public_payment_qualification(deadline: Instant) {
         verify_public_payment_history(&peer_client, boundary_sink, containing_block, &signed.tx).await,
         payment_accepting_block
     );
+    for (tx, containing, accepting) in &matrix_history {
+        assert_eq!(verify_public_payment_history(&peer_client, boundary_sink, *containing, tx).await, *accepting);
+    }
+    let recipient = match backup.as_ref() {
+        Some(backup) => backup.restored_key(kaspa_wallet_core::storage::KeyRole::Receive),
+        None => original_recipient.unwrap(),
+    };
+    assert_eq!(address_for_profile(profile, &recipient), recipient_address);
+    let recipient_signer = PqPaymentSigner::new(chain, vec![recipient]).unwrap();
     peer_client.add_peer(format!("127.0.0.1:{}", node.p2p_port).try_into().unwrap(), false).await.unwrap();
     eventually(
         || async {
@@ -743,30 +803,37 @@ async fn run_public_payment_qualification(deadline: Instant) {
         "reopened public-profile peer did not become connected and ready",
     )
     .await;
+    let spend_fee = if candidate { 8290 } else { FEE };
     let spend = recipient_signer
         .try_sign(
             unsigned_payment(
                 std::slice::from_ref(&received),
-                vec![TransactionOutput::new(payment_value - FEE, pay_to_address_script(&miner_address).unwrap())],
+                vec![TransactionOutput::new(payment_value - spend_fee, pay_to_address_script(&miner_address).unwrap())],
                 &params,
             ),
             std::slice::from_ref(&recipient_address),
         )
         .unwrap();
     let spend_id = spend.tx.id();
-    assert_eq!(MassCalculator::new(&params).assess_pq_transaction(&spend.as_verifiable()).unwrap().fee, FEE);
+    assert_eq!(MassCalculator::new(&params).assess_pq_transaction(&spend.as_verifiable()).unwrap().fee, spend_fee);
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(peer_client.submit_transaction((&spend.tx).into(), false).await.unwrap(), spend_id);
     wait_for_mempool_ids(&[&client, &peer_client], &[spend_id]).await;
+    if candidate {
+        testnet3::check_relay([&client, &peer_client], &spend, spend_fee).await;
+    }
     let spend_block = mine_public_payment_block(&client, &peer_client, &miner_address, Some(spend_id), &mut mining).await;
     sink = mine_public_payment_block(&client, &peer_client, &miner_address, None, &mut mining).await;
     let returned = wait_for_utxo(&client, &miner_address, spend_id).await;
-    assert_eq!(returned.utxo_entry.amount, payment_value - FEE);
+    assert_eq!(returned.utxo_entry.amount, payment_value - spend_fee);
     assert!(!returned.utxo_entry.is_coinbase);
     let final_checkpoint = capture_payment_checkpoint(&client, sink, &addresses).await;
     assert!(final_checkpoint.1.iter().all(|entry| entry.outpoint != received.outpoint));
     assert!(final_checkpoint.1.iter().all(|entry| entry.outpoint != funding.outpoint));
     verify_payment_checkpoint(&peer_client, sink, &addresses, &final_checkpoint).await;
+    if candidate {
+        testnet3::check_outputs([&client, &peer_client], &final_checkpoint, &addresses, &spend.tx).await;
+    }
     let spend_accepting_block = verify_public_payment_history(&client, boundary_sink, spend_block, &spend.tx).await;
     assert_eq!(verify_public_payment_history(&peer_client, boundary_sink, spend_block, &spend.tx).await, spend_accepting_block);
     for rpc in [&client, &peer_client] {
@@ -807,6 +874,38 @@ async fn run_public_payment_qualification(deadline: Instant) {
         "real_mined_blocks": mining.blocks, "observed_nonce_checks": mining.nonce_checks,
         "observed_pow_search_ms": mining.search_elapsed.as_millis(), "elapsed_ms": started.elapsed().as_millis()
     });
+    if candidate {
+        matrix_history.insert(0, (signed.tx, containing_block, payment_accepting_block));
+        matrix_history.push((spend.tx, spend_block, spend_accepting_block));
+        assert_eq!(matrix_history.len(), 4);
+        report["schema"] = serde_json::json!("qaspa.pq-testnet3-payment-qualification.v1");
+        report["state_commitment"] = profile_evidence::effective_profile(&params)["state_commitment"]["scheme"].clone();
+        report["suite"] = serde_json::json!(2);
+        report["admission_version"] = serde_json::json!(3);
+        report["qualification_limit"] = serde_json::json!(
+            "private loopback Testnet3, encrypted disposable batch, no public deployment or durable CLI wallet claim"
+        );
+        report["reward_and_maturity"].as_object_mut().unwrap().remove("fee_per_payment_atoms");
+        report["reward_and_maturity"]["reward_outpoint"] = serde_json::json!(funding.outpoint);
+        report["reward_and_maturity"]["originating_block"] = serde_json::json!(first_block.to_string());
+        report["reward_and_maturity"]["reward_block"] = serde_json::json!(reward_block.to_string());
+        report["accepted_payments"] = serde_json::json!(
+            matrix_history
+                .iter()
+                .map(|(tx, containing, accepting)| serde_json::json!({
+                    "id": tx.id().to_string(), "full_hash": kaspa_consensus_core::hashing::tx::hash(tx).to_string(),
+                    "inputs": tx.inputs.len(), "outputs": tx.outputs.len(), "payload_bytes": tx.payload.len(),
+                    "containing_block": containing.to_string(), "accepting_block": accepting.to_string(),
+                }))
+                .collect::<Vec<_>>()
+        );
+        eprintln!("PQ_TESTNET3_PAYMENT_REPORT {report}");
+        eprintln!(
+            "PQ_TESTNET3_PAYMENT_E2E PASS: profile=pq-testnet-3 maturity_daa=1000 payments=4 reopened=true blocks={}",
+            mining.blocks
+        );
+        return;
+    }
     eprintln!("PQ_TESTNET_PAYMENT_REPORT {report}");
     eprintln!("PQ_TESTNET_PAYMENT_E2E PASS: profile=pq-testnet-2 maturity_daa=1000 payments=2 reopened=true blocks={}", mining.blocks);
 }
@@ -1139,6 +1238,16 @@ const SUSTAINED_DRAIN: Duration = Duration::from_secs(120);
 const SUSTAINED_FEE: u64 = 100_000;
 
 struct SustainedPayment {
+    sequence: usize,
+    preparation: Duration,
+    scheduled: Instant,
+    acknowledged_at: Option<Instant>,
+    peer_seen_at: Option<Instant>,
+    accepting_block: Option<Hash>,
+    source_accepted_at: Option<Instant>,
+    peer_accepted_at: Option<Instant>,
+    serialized_size: u64,
+    witness_bytes: usize,
     transaction_hash: Hash,
     spent: Vec<RpcTransactionOutpoint>,
     outputs: Vec<TransactionOutput>,
@@ -1162,7 +1271,13 @@ struct SustainedLedger {
 /// block uses the unchanged profile, real PoW and both ordinary validators.
 /// Only this separately timed setup has historical timestamps; live mining
 /// below uses the unmodified RPC template clock.
-async fn seed_sustained_funding(profile: PqProfile, node: &Daemon, peer: &Daemon, payout: &Address) -> (Hash, u64) {
+async fn seed_sustained_funding(
+    profile: PqProfile,
+    node: &Daemon,
+    peer: &Daemon,
+    payout: &Address,
+    pool: Option<Arc<rayon::ThreadPool>>,
+) -> (Hash, u64) {
     struct EmptySelector;
     impl TemplateTransactionSelector for EmptySelector {
         fn select_transactions(&mut self) -> Vec<Transaction> {
@@ -1189,9 +1304,10 @@ async fn seed_sustained_funding(profile: PqProfile, node: &Daemon, peer: &Daemon
         let source = managers[0].consensus().unguarded_session_blocking();
         let peer = managers[1].consensus().unguarded_session_blocking();
         let started = Instant::now();
+        let deadline = started + Duration::from_secs(if profile.uses_quhash() { 4 * 60 * 60 } else { 45 * 60 });
         let mut sink = params.genesis.hash;
         for height in 1..=blocks {
-            assert!(started.elapsed() < Duration::from_secs(45 * 60), "historical funding exceeded its setup budget");
+            assert!(Instant::now() < deadline, "historical funding exceeded its setup budget");
             let mut block = source
                 .build_block_template(MinerData::new(payout.clone(), vec![]), Box::new(EmptySelector), TemplateBuildMode::Standard)
                 .unwrap()
@@ -1201,8 +1317,12 @@ async fn seed_sustained_funding(profile: PqProfile, node: &Daemon, peer: &Daemon
             assert_eq!(block.transactions.len(), 1);
             assert!(block.transactions[0].is_coinbase());
             block.header.timestamp = params.genesis.timestamp + height * params.target_time_per_block();
-            let pow = kaspa_pow::State::new(&block.header);
-            block.header.nonce = (0..1_000_000).find(|nonce| pow.check_pow(*nonce).0).expect("real funding PoW was not solved");
+            block.header.nonce = if let Some(pool) = &pool {
+                load::solve(&block.header, pool, deadline)
+            } else {
+                let pow = kaspa_pow::State::new(&block.header);
+                (0..1_000_000).find(|nonce| pow.check_pow(*nonce).0).expect("real funding PoW was not solved")
+            };
             block.header.finalize();
             assert!(kaspa_pow::State::new(&block.header).check_pow(block.header.nonce).0);
             sink = block.header.hash;
@@ -1212,7 +1332,7 @@ async fn seed_sustained_funding(profile: PqProfile, node: &Daemon, peer: &Daemon
             let (source_result, peer_result) = futures::executor::block_on(async { futures::join!(source_task, peer_task) });
             assert_eq!(source_result.unwrap(), BlockStatus::StatusUTXOValid);
             assert_eq!(peer_result.unwrap(), BlockStatus::StatusUTXOValid);
-            if height % 10_000 == 0 || height == blocks {
+            if height % 10_000 == 0 || height == blocks || (profile.uses_quhash() && (height == 100 || height % 1000 == 0)) {
                 eprintln!(
                     "PQ_SUSTAINED_FUNDING blocks={height} elapsed_ms={} profile={}",
                     started.elapsed().as_millis(),
@@ -1276,15 +1396,32 @@ async fn pq_muhash_sustained_payment_resource_qualification() {
     assert_eq!(std::env::consts::OS, "linux");
     kaspa_alloc::init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("warn");
-    let mut qualification = Box::pin(run_sustained_payment_resource_qualification());
+    let mut qualification = Box::pin(run_sustained_payment_resource_qualification(PqProfile::Devnet1));
     tokio::time::timeout(Duration::from_secs(2 * 60 * 60), qualification.as_mut())
         .await
         .expect("sustained PQ qualification exceeded its declared total budget");
 }
 
-async fn run_sustained_payment_resource_qualification() {
-    let profile = PqProfile::Devnet1;
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Testnet3 44,202 real funding blocks followed by the complete 60-minute workload"]
+async fn pq_testnet3_sustained_payment_resource_qualification() {
+    kaspa_alloc::init_allocator_with_default_settings();
+    kaspa_core::log::try_init_logger("warn");
+    let mut qualification = Box::pin(run_sustained_payment_resource_qualification(PqProfile::Testnet3));
+    tokio::time::timeout(Duration::from_secs(330 * 60), qualification.as_mut())
+        .await
+        .expect("Testnet3 funding and sustained qualification exceeded five and a half hours");
+}
+
+async fn run_sustained_payment_resource_qualification(profile: PqProfile) {
     let params = profile.params();
+    let candidate = profile == PqProfile::Testnet3;
+    let pool = candidate.then(|| {
+        testnet3::verify_profile(&params);
+        let threads = std::thread::available_parallelism().unwrap().get().min(4);
+        eprintln!("PQ_TESTNET3_LOAD_HOST threads={threads} {}", load::observe_host());
+        Arc::new(rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap())
+    });
     let chain = params.pq_chain_id.unwrap();
     assert_eq!(params.target_time_per_block(), SUSTAINED_PERIOD.as_millis() as u64);
     eprintln!("PQ_EFFECTIVE_PROFILE {}", profile_evidence::effective_profile(&params));
@@ -1294,17 +1431,23 @@ async fn run_sustained_payment_resource_qualification() {
     let client = node.start().await;
     let peer_client = peer.start().await;
     for rpc in [&client, &peer_client] {
-        rpc.get_server_info().await.unwrap().verify_pq_identity(Hash::from_bytes(chain), params.genesis.hash).unwrap();
+        let info = rpc.get_server_info().await.unwrap();
+        info.verify_pq_identity(Hash::from_bytes(chain), params.genesis.hash).unwrap();
+        assert!(info.has_utxo_index);
+        assert_eq!(rpc.get_block_dag_info().await.unwrap().sink, params.genesis.hash);
     }
     let directories = [node.args.read().appdir.clone().unwrap(), peer.args.read().appdir.clone().unwrap()];
     let empty_bytes = directories.each_ref().map(|path| workload_directory_bytes(Path::new(path)));
-    let miner = PaymentKey::generate().unwrap();
+    let miner = PaymentKey::generate_for_suite(profile.payment_suite()).unwrap();
     let miner_address = address_for_profile(profile, &miner);
-    let recipient_address = address_for_profile(profile, &PaymentKey::generate().unwrap());
+    let recipient_address = address_for_profile(profile, &PaymentKey::generate_for_suite(profile.payment_suite()).unwrap());
     let addresses = [miner_address.clone(), recipient_address.clone()];
     let signer = PqPaymentSigner::new(chain, vec![miner]).unwrap();
     let setup_started = Instant::now();
-    let (historical_funding_sink, funding_blocks) = seed_sustained_funding(profile, &node, &peer, &miner_address).await;
+    if candidate {
+        load::sample_storage([&client, &peer_client], &directories, setup_started).await;
+    }
+    let (historical_funding_sink, funding_blocks) = seed_sustained_funding(profile, &node, &peer, &miner_address, pool.clone()).await;
     peer_client.add_peer(format!("127.0.0.1:{}", node.p2p_port).try_into().unwrap(), false).await.unwrap();
     eventually(
         || async {
@@ -1325,7 +1468,7 @@ async fn run_sustained_payment_resource_qualification() {
             break;
         }
         assert!(warmup_blocks < 32, "real-clock setup did not make both connected nodes ready");
-        funding_sink = mine(&peer_client, &client, &miner_address, None).await;
+        funding_sink = load::mine(&peer_client, &client, &miner_address, None, &pool).await;
         warmup_blocks += 1;
         tokio::time::sleep(SUSTAINED_PERIOD).await;
     }
@@ -1342,6 +1485,9 @@ async fn run_sustained_payment_resource_qualification() {
     assert_eq!(funding.len(), SUSTAINED_INPUTS);
     assert_eq!(funding.iter().map(|entry| entry.outpoint).collect::<HashSet<_>>().len(), SUSTAINED_INPUTS);
     wait_for_mempool_ids(&[&client, &peer_client], &[]).await;
+    if candidate {
+        load::plan(&funding, &addresses, &params);
+    }
     let prepared_bytes = directories.each_ref().map(|path| workload_directory_bytes(Path::new(path)));
     let setup_elapsed_ms = setup_started.elapsed().as_millis();
     let system = client.get_system_info().await.unwrap();
@@ -1370,26 +1516,11 @@ async fn run_sustained_payment_resource_qualification() {
         let mut preparation_ms = Vec::with_capacity(SUSTAINED_PAYMENTS);
         for sequence in 0..SUSTAINED_PAYMENTS {
             let prepared_at = Instant::now();
-            let inputs = if sequence % 5 == 4 { 2 } else { 1 };
+            let inputs = load::inputs_for(sequence);
             let coins = &funding[funding_cursor..funding_cursor + inputs];
             funding_cursor += inputs;
             let amount = coins.iter().map(|entry| entry.utxo_entry.amount).sum::<u64>();
-            let signed = signer
-                .try_sign(
-                    unsigned_payment(
-                        coins,
-                        vec![
-                            TransactionOutput::new(amount / 2, pay_to_address_script(&recipient_address).unwrap()),
-                            TransactionOutput::new(
-                                amount - amount / 2 - SUSTAINED_FEE,
-                                pay_to_address_script(&miner_address).unwrap(),
-                            ),
-                        ],
-                        &params,
-                    ),
-                    &[],
-                )
-                .unwrap();
+            let signed = signer.try_sign(load::unsigned(coins, &addresses, &params), &[]).unwrap();
             let assessment = MassCalculator::new(&params).assess_pq_transaction(&signed.as_verifiable()).unwrap();
             assert_eq!(assessment.fee, SUSTAINED_FEE);
             assert!(assessment.minimum_relay_fee <= SUSTAINED_FEE);
@@ -1404,7 +1535,8 @@ async fn run_sustained_payment_resource_qualification() {
             });
             assert_eq!(*shapes.entry(inputs).or_insert_with(|| shape.clone()), shape);
             counts[inputs - 1] += 1;
-            preparation_ms.push(prepared_at.elapsed().as_millis());
+            let preparation = prepared_at.elapsed();
+            preparation_ms.push(preparation.as_millis());
             let scheduled = started + SUSTAINED_PERIOD * sequence as u32;
             tokio::time::sleep_until(scheduled.into()).await;
             let submitted_at = Instant::now();
@@ -1417,6 +1549,16 @@ async fn run_sustained_payment_resource_qualification() {
             {
                 let mut state = ledger.lock();
                 let record = SustainedPayment {
+                    sequence,
+                    preparation,
+                    scheduled,
+                    acknowledged_at: None,
+                    peer_seen_at: None,
+                    accepting_block: None,
+                    source_accepted_at: None,
+                    peer_accepted_at: None,
+                    serialized_size: bincode::serialized_size(&signed.tx).unwrap(),
+                    witness_bytes: signed.tx.inputs.iter().map(|input| input.signature_script.len()).sum(),
                     transaction_hash: kaspa_consensus_core::hashing::tx::hash(&signed.tx),
                     spent: coins.iter().map(|coin| coin.outpoint).collect(),
                     outputs: signed.tx.outputs.clone(),
@@ -1433,7 +1575,9 @@ async fn run_sustained_payment_resource_qualification() {
             // failed workload, not a request to retry or replace a payment.
             assert_eq!(client.submit_transaction((&signed.tx).into(), false).await.unwrap(), id);
             submit_ack_ms.push(submitted_at.elapsed().as_millis());
-            ledger.lock().submitted += 1;
+            let mut state = ledger.lock();
+            state.payments.get_mut(&id).unwrap().acknowledged_at = Some(Instant::now());
+            state.submitted += 1;
         }
         assert_eq!(funding_cursor, SUSTAINED_INPUTS);
         assert_eq!(counts, [28_800, 7_200]);
@@ -1469,15 +1613,15 @@ async fn run_sustained_payment_resource_qualification() {
             let block_started = Instant::now();
             // The receiver is the miner: a transaction must cross the normal
             // P2P relay before it can enter this node's ordinary template.
-            let sink = mine(&peer_client, &client, &miner_address, None).await;
+            let sink = load::mine(&peer_client, &client, &miner_address, None, &pool).await;
             let actual = peer_client.get_block(sink, true).await.unwrap();
             let header = Header::try_from(&actual.header).unwrap();
             assert_eq!(header.direct_parents(), &[cursor], "the declared single-miner workload must remain a linear DAG");
             let transactions = actual.transactions.into_iter().map(|tx| Transaction::try_from(tx).unwrap()).collect::<Vec<_>>();
-            let (left, right) = tokio::join!(
-                client.get_virtual_chain_from_block(cursor, true, None),
-                peer_client.get_virtual_chain_from_block(cursor, true, None)
-            );
+            let ((left, source_at), (right, peer_at)) =
+                tokio::join!(async { (client.get_virtual_chain_from_block(cursor, true, None).await, Instant::now()) }, async {
+                    (peer_client.get_virtual_chain_from_block(cursor, true, None).await, Instant::now())
+                });
             previous_ids.sort_unstable();
             for page in [left.unwrap(), right.unwrap()] {
                 assert!(page.removed_chain_block_hashes.is_empty());
@@ -1489,13 +1633,16 @@ async fn run_sustained_payment_resource_qualification() {
                 ids.sort_unstable();
                 assert_eq!(ids, previous_ids, "both nodes must accept every exact transaction from the previous real block");
             }
-            let observed_at = Instant::now();
+            let observed_at = source_at.max(peer_at);
             let mut accepted_fees = 0u64;
             {
                 let mut state = ledger.lock();
                 for id in &previous_ids {
                     if let Some(payment) = state.payments.get_mut(id) {
                         assert_eq!(payment.containing_block, Some(cursor));
+                        payment.accepting_block = Some(sink);
+                        payment.source_accepted_at = Some(source_at);
+                        payment.peer_accepted_at = Some(peer_at);
                         assert!(payment.accepted_at.replace(observed_at).is_none(), "payment accepted more than once");
                         accepted_fees += payment.input_atoms - payment.outputs.iter().map(|output| output.value).sum::<u64>();
                         state.accepted += 1;
@@ -1504,6 +1651,7 @@ async fn run_sustained_payment_resource_qualification() {
                 for transaction in transactions.iter().skip(1) {
                     let payment = state.payments.get_mut(&transaction.id()).expect("template contained an unaccounted payment");
                     assert_eq!(kaspa_consensus_core::hashing::tx::hash(transaction), payment.transaction_hash);
+                    payment.peer_seen_at.get_or_insert(observed_at);
                     assert!(payment.containing_block.replace(sink).is_none(), "payment included more than once");
                 }
             }
@@ -1543,6 +1691,7 @@ async fn run_sustained_payment_resource_qualification() {
         let mut cadence = tokio::time::interval_at(started.into(), Duration::from_secs(1));
         cadence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut samples = 0u64;
+        let mut missed = 0u64;
         let mut rss_peak = 0;
         let mut swap_peak = 0;
         let mut queue_peaks = [0u64; 2];
@@ -1564,7 +1713,11 @@ async fn run_sustained_payment_resource_qualification() {
                 assert_eq!(metrics.connection_metrics.as_ref().unwrap().active_peers, 1);
                 queue_peaks[index] = queue_peaks[index].max(metrics.consensus_metrics.as_ref().unwrap().network_mempool_size);
             }
+            missed = missed.max(started.elapsed().as_secs().saturating_sub(samples));
             samples += 1;
+            if candidate && started.elapsed() >= next_log {
+                load::sample_storage([&client, &peer_client], &directories, started).await;
+            }
             let state = ledger.lock();
             if started.elapsed() >= next_log || state.mining_done {
                 eprintln!(
@@ -1582,18 +1735,29 @@ async fn run_sustained_payment_resource_qualification() {
                 break;
             }
         }
-        (samples, rss_peak, swap_peak, queue_peaks, cpu_peak_raw)
+        (samples, rss_peak, swap_peak, queue_peaks, cpu_peak_raw, missed)
     };
-    let (produced, mined, sampled) = tokio::join!(producer, miner, sampler);
+    let peer_observer = async {
+        if candidate {
+            load::observe_peer(&peer_client, &ledger).await;
+        }
+    };
+    let (produced, mined, sampled, ()) = tokio::join!(producer, miner, sampler, peer_observer);
     let (shape_counts, shapes, mut arrival_lateness_ms, mut submit_ack_ms, mut preparation_ms) = produced;
     let (sink, block_count, subsidy_atoms, redistributed_fee_atoms, reward_outputs, maximum_block_cycle_ms, mining_finished) = mined;
-    let (sample_count, rss_peak, swap_peak, queue_peaks, cpu_peak_raw) = sampled;
+    let (sample_count, rss_peak, swap_peak, queue_peaks, cpu_peak_raw, missed_samples) = sampled;
     let state = ledger.into_inner();
     assert_eq!(state.payments.len(), SUSTAINED_PAYMENTS);
     assert_eq!(state.submitted, SUSTAINED_PAYMENTS);
     assert_eq!(state.accepted, SUSTAINED_PAYMENTS);
     wait_for_mempool_ids(&[&client, &peer_client], &[]).await;
     let drain_ms = state.arrivals_done.unwrap().elapsed().as_millis();
+    if candidate {
+        assert_eq!(state.payments.values().map(|p| p.witness_bytes).sum::<usize>(), 312_163_200);
+        for (id, payment) in &state.payments {
+            load::record(*id, payment, started);
+        }
+    }
     let after = capture_payment_checkpoint(&client, sink, &addresses).await;
     verify_payment_checkpoint(&peer_client, sink, &addresses, &after).await;
     let after_by_point = after.1.iter().map(|entry| (entry.outpoint, entry)).collect::<HashMap<_, _>>();
@@ -1672,6 +1836,15 @@ async fn run_sustained_payment_resource_qualification() {
 
     // Reopen the receiving/mining node with its actual on-disk state, before
     // reconnecting it. A fresh normal spend must work without a new snapshot.
+    let pruning_point = client.get_block_dag_info().await.unwrap().pruning_point_hash;
+    let next_root = if candidate {
+        assert_eq!(peer_client.get_block_dag_info().await.unwrap().pruning_point_hash, pruning_point);
+        let root = load::next_template(&client, &addresses, sink).await;
+        assert_eq!(load::next_template(&peer_client, &addresses, sink).await, root);
+        Some(root)
+    } else {
+        None
+    };
     let directory = peer.args.read().appdir.clone();
     peer_client.disconnect().await.unwrap();
     drop(peer_client);
@@ -1681,12 +1854,39 @@ async fn run_sustained_payment_resource_qualification() {
     peer_client.get_server_info().await.unwrap().verify_pq_identity(Hash::from_bytes(chain), params.genesis.hash).unwrap();
     assert!(peer_client.get_connected_peer_info().await.unwrap().peer_info.is_empty());
     verify_payment_checkpoint(&peer_client, sink, &addresses, &after).await;
+    let client = if let Some(root) = next_root {
+        assert_eq!(load::next_template(&peer_client, &addresses, sink).await, root);
+        client.disconnect().await.unwrap();
+        drop(client);
+        node = node.reopen(32);
+        assert_eq!(node.args.read().appdir.as_ref(), Some(&directories[0]));
+        let client = node.start().await;
+        client.get_server_info().await.unwrap().verify_pq_identity(Hash::from_bytes(chain), params.genesis.hash).unwrap();
+        assert!(client.get_connected_peer_info().await.unwrap().peer_info.is_empty());
+        verify_payment_checkpoint(&client, sink, &addresses, &after).await;
+        assert_eq!(load::next_template(&client, &addresses, sink).await, root);
+        client
+    } else {
+        client
+    };
     peer_client.add_peer(format!("127.0.0.1:{}", node.p2p_port).try_into().unwrap(), false).await.unwrap();
     eventually(
         || async { peer_client.get_connected_peer_info().await.unwrap().peer_info.len() == 1 },
         "postload peer did not reconnect",
     )
     .await;
+    if candidate {
+        // Reopening both databases and replaying the ledger may age out the tip.
+        // Refresh with actual work outside the measured and reconciled window.
+        if !client.get_server_info().await.unwrap().is_synced || !peer_client.get_server_info().await.unwrap().is_synced {
+            load::mine(&peer_client, &client, &miner_address, None, &pool).await;
+        }
+        eventually(
+            || async { client.get_server_info().await.unwrap().is_synced && peer_client.get_server_info().await.unwrap().is_synced },
+            "reopened workload nodes did not regain readiness",
+        )
+        .await;
+    }
     let first_id = *state.payments.keys().min().unwrap();
     let change = *after_by_point.get(&RpcTransactionOutpoint { transaction_id: first_id, index: 1 }).unwrap();
     let resumed = signer
@@ -1706,8 +1906,13 @@ async fn run_sustained_payment_resource_qualification() {
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(client.submit_transaction((&resumed.tx).into(), false).await.unwrap(), resumed_id);
     wait_for_mempool_ids(&[&client, &peer_client], &[resumed_id]).await;
-    mine(&peer_client, &client, &miner_address, Some(resumed_id)).await;
-    let recovery_sink = mine(&peer_client, &client, &miner_address, None).await;
+    let recovery_block = load::mine(&peer_client, &client, &miner_address, Some(resumed_id), &pool).await;
+    let recovery_sink = load::mine(&peer_client, &client, &miner_address, None, &pool).await;
+    if candidate {
+        for node in [&client, &peer_client] {
+            assert_eq!(verify_public_payment_history(node, sink, recovery_block, &resumed.tx).await, recovery_sink);
+        }
+    }
     let recovered = capture_payment_checkpoint(&client, recovery_sink, &addresses).await;
     verify_payment_checkpoint(&peer_client, recovery_sink, &addresses, &recovered).await;
     wait_for_mempool_ids(&[&client, &peer_client], &[]).await;
@@ -1818,13 +2023,35 @@ async fn run_sustained_payment_resource_qualification() {
     report["qualification_limit"] = serde_json::json!(
         "approved target is separate from actual host/placement; this controlled local profile is not public Testnet, WAN topology, hardware certification, durable-wallet throughput, or a cryptographic proof"
     );
-    eprintln!("PQ_SUSTAINED_RESOURCE_REPORT {report}");
+    if candidate {
+        report["schema"] = serde_json::json!("qaspa.pq-testnet3-sustained-workload.v1");
+        report["effective_profile"] = profile_evidence::effective_profile(&params);
+        report["host_after"] = load::observe_host();
+        report["wire"] = serde_json::json!({
+            "witness_bytes": state.payments.values().map(|p| p.witness_bytes).sum::<usize>(),
+            "bincode_bytes": state.payments.values().map(|p| p.serialized_size).sum::<u64>(),
+            "scope": "Bincode serialization of submitted transactions. Actual gRPC and P2P include framing and control, see bandwidth deltas."
+        });
+        report["pruning_point"] = serde_json::json!(pruning_point.to_string());
+        report["sampling"] = serde_json::json!({
+            "process_interval_ms": 1000, "missed_whole_intervals": missed_samples, "host_storage_pruning_interval_ms": 60000,
+            "memory_scope": "co-located processes, host memory and visible cgroup events. Host OOM and per-daemon peaks need operator evidence."
+        });
+        report["reopened_nodes"] = serde_json::json!(2);
+        report["next_template_root"] = serde_json::json!(next_root.unwrap().to_string());
+        report["peer_seen_scope"] =
+            serde_json::json!("First observed in 100ms peer mempool samples or decoded peer block. Upper bound on first receipt.");
+        eprintln!("PQ_TESTNET3_SUSTAINED_RESOURCE_REPORT {report}");
+    } else {
+        eprintln!("PQ_SUSTAINED_RESOURCE_REPORT {report}");
+    }
     assert!(
         engineering_envelope_met,
         "sustained run completed but missed its declared engineering envelope; inspect retained observations"
     );
+    let marker = if candidate { "PQ_TESTNET3_SUSTAINED_WORKLOAD" } else { "PQ_MUHASH_SUSTAINED_WORKLOAD" };
     eprintln!(
-        "PQ_MUHASH_SUSTAINED_WORKLOAD PASS: submitted={} accepted={} inputs={} arrivals_s=3600 shape_1in2out=28800 shape_2in2out=7200 p95_ms={p95} drain_ms={drain_ms} reopened=true profile={} public_hardware_qualification=false",
+        "{marker} PASS: submitted={} accepted={} inputs={} arrivals_s=3600 shape_1in2out=28800 shape_2in2out=7200 p95_ms={p95} drain_ms={drain_ms} reopened=true profile={} public_hardware_qualification=false",
         state.submitted,
         state.accepted,
         consumed.len(),

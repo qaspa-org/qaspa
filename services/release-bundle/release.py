@@ -31,17 +31,25 @@ TARGET, PLATFORM = "x86_64-unknown-linux-gnu", {"os": "linux", "arch": "x86_64"}
 SUPPORTED_FEATURES = frozenset()  # default features only; kaspad refuses devnet-prealloc on the PQ profile
 # No public Qaspa profile exists yet (P0-03/G1): every bundle is a controlled development candidate.
 RELEASE_CLASS = "development"
+PILOT = "pq-devnet-1"
+QUALIFICATION = "pq-testnet-3"
+# Bundle entry points are deliberately narrower than the wallet's readable profiles.
+NODE_FLAGS = {PILOT: "--pq-devnet", QUALIFICATION: "--pq-testnet-3"}
+WRITE_SUITES = {PILOT: 1, "pq-testnet-2": 1, QUALIFICATION: 2}
+
 MIGRATIONS = "services/api/db/migrations"
 LOCKFILES = ("Cargo.lock", "services/api/go.sum", "services/explorer/package-lock.json",
              "services/explorer/shared/live-ui/kgi/package-lock.json",
              "services/indexer/requirements.txt", "services/indexer/rust/Cargo.lock",
              "services/socket/Pipfile.lock", "services/socket/requirements.txt")
 PROTOCOL = {"spec": "docs/protocol/PQ_PAYMENT_V1.md", "corpus": "testing/fixtures/pq_payment_v1.json",
-            "corpus_schema": "testing/fixtures/pq_payment_v1.schema.json"}
+            "corpus_schema": "testing/fixtures/pq_payment_v1.schema.json",
+            "qualification_corpus": "testing/fixtures/pq_payment_87.json"}
 PROFILE_SOURCES = ("testing/fixtures/pq_genesis_reference.py", "consensus/core/src/config/genesis.rs",
                    "consensus/core/src/config/params.rs", "kaspad/src/daemon.rs", "kaspad/src/args.rs",
                    "kaspad/src/profile_report.rs", "kaspad/src/profile_report/effective.rs",
-                   "crypto/muhash/src/lib.rs")
+                   "crypto/muhash/src/lib.rs", "testing/fixtures/pq_testnet3_reference.py",
+                   "testing/fixtures/pq_testnet3.json", "crypto/addresses/src/payment_contract.rs")
 FORMAT_SOURCES = ("wallet/core/src/storage/local/wallet.rs", "wallet/core/src/storage/local/payload.rs",
                   "wallet/core/src/storage/payment_keys.rs", "crypto/mldsa/src/payment.rs",
                   "consensus/src/consensus/factory.rs", "cli/src/main.rs", "wallet/keys/src/pq_payment_derivation.rs")
@@ -75,18 +83,19 @@ EXPLORER_BUILD = ("services/explorer/build/server/index.js", "services/explorer/
 # Endpoints baked into the release Explorer build: the documented single-host controlled topology (RUNBOOK.md).
 EXPLORER_ENV = {"VITE_API_BASE": "http://127.0.0.1:8080", "VITE_SOCKET_URL": "http://127.0.0.1:8081"}
 CONFIG_INPUTS = (  # names only; values, and secrets in particular, are never recorded
-    ("ADDRESS_PROFILE", "api,indexer", False), ("EXPECTED_GENESIS_HASH", "api,indexer", False),
+    ("ADDRESS_PROFILE", "api,indexer,socket", False), ("EXPECTED_GENESIS_HASH", "api,indexer,socket", False),
+    ("EXPECTED_NETWORK_NAME", "socket", False),
     ("ENABLE_STEALTH_INDEXING", "indexer", False),
-    ("DATABASE_URL", "api,indexer", True), ("SQL_URI", "indexer,socket", True),
+    ("DATABASE_URL", "api,indexer", True), ("SQL_URI", "indexer", True),
     ("KASPAD_HOST_1", "indexer,socket", False), ("KASPAD_RPC_ADDRESS", "api", False),
     ("KASPAD_ENABLED", "api", False), ("HOST", "api", False), ("PORT", "api", False),
     ("CORS_ALLOWED_ORIGINS", "api", False), ("RATE_LIMIT_ENABLED", "api", False),
     ("VITE_API_BASE", "explorer build", False), ("VITE_SOCKET_URL", "explorer build", False),
-    ("kaspad --pq-devnet --utxoindex --appdir --rpclisten --listen", "node", False),
+    ("kaspad {selector} --utxoindex --appdir --rpclisten --listen", "node", False),
 )
 LIMITATIONS = (
-    "Controlled pq-devnet-1 development/demo candidate only; no public Testnet/Mainnet or H6 claim",
-    "Chain identity is the provisional pq-devnet-1 Genesis; independent P0-03/G1 launch identity is not qualified",
+    "Controlled {profile} development/demo candidate only; no public Testnet/Mainnet or H6 claim",
+    "Chain identity is the provisional {profile} Genesis; independent P0-03/G1 launch identity is not qualified",
     "Native Linux x86_64 (glibc) with default Cargo features only",
     "Byte-for-byte rebuild reproducibility is not demonstrated; Go VCS stamps and npm build metadata may vary",
     "The indexer writer is the bundled Rust executable services/bin/qaspa-indexer (nested workspace"
@@ -104,8 +113,7 @@ LIMITATIONS = (
     " prove binary reproducibility, or authorize an upgrade of a different profile",
     "Wallet capacity is finite; retaining and reading old data does not guarantee that an older writer can"
     " create another payment. Only the separately recorded installed A-to-B exercise qualifies continuation",
-    "The 24-word PQ root (pq root ...) is frozen for Testnet only (derivation version 1, 2,048 slots) and is"
-    " for test networks only; keys of existing random-key wallets are not derived from any root",
+    "Only the historical suite supports PQ roots. Testnet3 uses covered random-key batches only.",
 )
 _LINE = re.compile(r"([0-9a-f]{64})  (\S.*)")
 
@@ -175,10 +183,17 @@ def source_identity(repo):
     return git(repo, "rev-parse", "HEAD"), git(repo, "rev-parse", "HEAD^{tree}")
 
 
-def genesis_from_source(repo):
-    out = subprocess.run([sys.executable, "-B", "testing/fixtures/pq_genesis_reference.py"], cwd=repo,
-                         check=True, capture_output=True, text=True).stdout
-    return json.loads(out)
+def genesis_from_source(repo, profile=PILOT):
+    require(profile in NODE_FLAGS, "unsupported bundle profile")
+    reference = (["testing/fixtures/pq_testnet3_reference.py"] if profile == QUALIFICATION
+                 else ["testing/fixtures/pq_genesis_reference.py", "--profile", profile])
+    out = subprocess.run([sys.executable, "-B", *reference], cwd=repo, check=True, capture_output=True, text=True).stdout
+    genesis = json.loads(out)
+    require(genesis["profile"] == profile, "genesis reference returned a different profile")
+    if profile == QUALIFICATION:
+        require(genesis == json.loads((Path(repo) / "testing/fixtures/pq_testnet3.json").read_text()),
+                "qualification genesis reference disagrees with the reviewed vectors")
+    return genesis
 
 
 def data_dir_from_source(repo, profile):
@@ -314,6 +329,13 @@ def storage_from_source(root):
         return int(matches[0].replace("_", ""))
 
     wallet, payload, keys, payment, node, _, derivation = FORMAT_SOURCES
+    # The suite and material tags are closed match arms in the address contract.
+    contract = (root / "crypto/addresses/src/payment_contract.rs").read_text()
+    def tags(method):
+        body = re.search(rf"pub const fn {method}\(self\) -> u8 \{{(.*?)\n    \}}", contract, re.S)
+        require(body, f"payment contract method not found: {method}")
+        return [int(x) for x in re.findall(r"=> (\d+),", body[1])]
+    require(tags("suite_byte") == [1, 2] and tags("material_version") == [1], "unsupported payment contract tags")
     container = constant(wallet, "STORAGE_VERSION")
     payload_version = constant(payload, "STORAGE_VERSION")
     return {
@@ -322,8 +344,8 @@ def storage_from_source(root):
             "payload_read_max": payload_version, "payload_write": payload_version,
             "pq_payload_read_min": constant(payload, "FIRST_PAYMENT_KEYS_VERSION"),
             "payment_material_kind": constant(keys, "MATERIAL_ML_DSA_SEED"),
-            "payment_material_version": constant(payment, "PAYMENT_SEED_VERSION"),
-            "payment_suite": constant(payment, "PAYMENT_SUITE"),
+            "payment_material_version": 1, "payment_suites": [1, 2],
+            "write_suite_by_profile": dict(WRITE_SUITES), "root_payment_suite": 1,
             "payment_seed_bytes": constant(payment, "PAYMENT_SEED_LEN"),
             "root_derivation_version": constant(derivation, "PQ_ROOT_DERIVATION_VERSION"),
             "root_slot_count": constant(derivation, "PQ_ROOT_SLOT_COUNT"),
@@ -337,10 +359,10 @@ def storage_from_source(root):
     }
 
 
-def capture_compiled_reports(bundle):
+def capture_compiled_reports(bundle, profile=PILOT):
     """Run only the builder's newly built, normal executables. Offline `verify` never executes bundled code."""
     commands = {
-        "node_profile": [str(bundle / "built-cli/kaspad"), "--pq-devnet", "--print-pq-profile"],
+        "node_profile": [str(bundle / "built-cli/kaspad"), NODE_FLAGS[profile], "--print-pq-profile"],
         "wallet_format": [str(bundle / "built-cli/kaspa-cli"), "--print-pq-wallet-format"],
     }
     reports = {}
@@ -354,19 +376,42 @@ def capture_compiled_reports(bundle):
 def check_compiled_reports(reports, genesis, source_storage=None):
     node, wallet = reports["node_profile"], reports["wallet_format"]
     require(node.get("schema") == "qaspa.pq-effective-profile.v1"
-            and wallet.get("schema") == "qaspa.pq-wallet-format.v1", "unsupported compiled report schema")
+            and wallet.get("schema") == "qaspa.pq-wallet-format.v2", "unsupported compiled report schema")
     identity = node["identity"]
     require((identity["profile_name"], identity["chain_id"], identity["genesis"]["hash"])
             == (genesis["profile"], genesis["chain_id"], genesis["genesis_hash"]),
             "compiled node profile differs from Genesis/Chain ID")
     require(identity["genesis"]["spendable_outputs"] == 0, "funded genesis is outside this bundle")
-    require(type(identity.get("admission_contract_version")) is int and identity["admission_contract_version"] >= 1,
-            "compiled node profile has no admission contract version")
+    name = genesis["profile"]
+    require(name in NODE_FLAGS, "unsupported bundle profile")
+    candidate = name == QUALIFICATION
+    require(identity["admission_contract_version"] == (3 if candidate else 2)
+            and identity["network_id"] == ("testnet-3" if candidate else "devnet")
+            and identity["address_hrp"] == ("qaspa-qual3" if candidate else "qaspa-dev1")
+            and identity["release_class"] == "local-qualification", "compiled node profile contract mismatch")
+    auth, state, timing = node["authorization"], node["state_commitment"], node["timing_and_consensus"]
+    require(type(auth["suite"]) is int and auth["suite"] == WRITE_SUITES[name]
+            and auth["signature_script_bytes"] == (7226 if candidate else 3739)
+            and timing["coinbase_maturity_daa_score"] == ("1000" if candidate else "10")
+            and timing["skip_proof_of_work"] is False
+            and state["scheme"] == ("quhash-v1" if candidate else "muhash3072-blake2b256")
+            and state["serialized_version"] == (1 if candidate else None), "compiled payment or state contract mismatch")
+    if candidate:
+        require(identity["genesis"]["utxo_commitment"] == genesis["utxo_commitment"]
+                and identity["p2p_network_name"] == genesis["network_name"]
+                and genesis["selector"] == NODE_FLAGS[name] and node["node_storage"]["format"] == "quhash-v1",
+                "qualification node storage or identity differs from anchor")
     require(node["build_features"] == {"devnet_prealloc": False, "heap": False,
                                         "semaphore_trace": False, "debug_assertions": False},
             "compiled executable has unsupported build features")
     formats, capacity = wallet["format"], wallet["capacity"]
-    require(all(type(v) is int and v >= 0 for v in formats.values()), "invalid compiled wallet format number")
+    suites, writers = formats["payment_suites"], formats["write_suite_by_profile"]
+    require(suites == [1, 2] and all(type(v) is int for v in suites)
+            and writers == WRITE_SUITES and all(type(v) is int for v in writers.values())
+            and formats["root_payment_suite"] == 1
+            and all(type(v) is int for v in [*suites, *writers.values()]), "unsupported wallet payment suites")
+    require(all(type(v) is int and v >= 0 for k, v in formats.items()
+                if k not in {"payment_suites", "write_suite_by_profile"}), "invalid compiled wallet format number")
     require(all(type(v) is int and v > 0 for v in capacity.values()), "invalid compiled wallet capacity")
     require(formats["container_write"] <= formats["container_read_max"]
             and formats["pq_payload_read_min"] <= formats["payload_write"] <= formats["payload_read_max"],
@@ -423,7 +468,8 @@ def check_inventory(manifest):
             f"unexpected {sorted(set(listed) - expected)}")
 
 
-def generate(repo, bundle):
+def generate(repo, bundle, profile=PILOT):
+    require(profile in NODE_FLAGS, "unsupported bundle profile")
     repo, bundle = Path(repo).resolve(), Path(bundle).resolve()
     commit, tree = source_identity(repo)
     (bundle / "source.txt").write_text(commit + "\n")
@@ -445,9 +491,9 @@ def generate(repo, bundle):
         [p for p in EXPLORER_RUNTIME if p not in LOCKFILES]
     write_sums(bundle / "source-inputs.sha256", repo, tracked)
     inputs = read_sums(bundle / "source-inputs.sha256")
-    genesis = genesis_from_source(repo)
+    genesis = genesis_from_source(repo, profile)
     (bundle / "genesis.json").write_text(json.dumps(genesis, indent=2, sort_keys=True) + "\n")
-    reports = capture_compiled_reports(bundle)
+    reports = capture_compiled_reports(bundle, profile)
     formats, capacity, node_storage = check_compiled_reports(reports, genesis, storage_from_source(repo))
     require(node_storage["data_directory_name"] == data_dir_from_source(repo, genesis["profile"]),
             "compiled node data directory differs from source")
@@ -455,7 +501,7 @@ def generate(repo, bundle):
         (bundle / path).write_text(json.dumps(reports[key], indent=2, sort_keys=True) + "\n")
     # The PQ wallet commands exist only when the commit contains the Wallet module (master after #37).
     wallet_pq = (repo / "cli/src/modules/pq.rs").is_file()
-    limitations = list(LIMITATIONS) + [
+    limitations = [line.format(profile=profile) for line in LIMITATIONS] + [
         "kaspa-cli includes the PQ wallet (`pq` commands) from this commit" if wallet_pq else
         "kaspa-cli of this commit has no `pq` wallet module (Services-only commit); PQ payments need a Wallet build"]
     (bundle / "artifact-scope.txt").write_text("\n".join(limitations) + "\n")
@@ -485,7 +531,9 @@ def generate(repo, bundle):
         "protocol": {k: {"path": p, "sha256": inputs[p]} for k, p in PROTOCOL.items()},
         "profile": {"name": genesis["profile"], "chain_id": genesis["chain_id"], "genesis_hash": genesis["genesis_hash"],
                     "admission_contract": reports["node_profile"]["identity"]["admission_contract_version"],
-                    "node_flag": "--pq-devnet", "data_dir": node_storage["data_directory_name"],
+                    "node_flag": NODE_FLAGS[profile],
+                    "network": "kaspa-" + reports["node_profile"]["identity"]["network_id"],
+                    "payment_suite": WRITE_SUITES[profile], "data_dir": node_storage["data_directory_name"],
                     "digest": profile_digest(genesis, inputs)},
         "db_schema": schema_from_source(repo, repo / MIGRATIONS),
         "compiled_contracts": {key: {"path": path, "sha256": sha256(bundle / path)}
@@ -493,7 +541,7 @@ def generate(repo, bundle):
         "wallet_formats": formats, "wallet_capacity": capacity, "node_storage": node_storage,
         "platform": PLATFORM,
         "components": components,
-        "config_inputs": [{"name": n, "components": c, "secret": s} for n, c, s in CONFIG_INPUTS],
+        "config_inputs": [{"name": n.format(selector=NODE_FLAGS[profile]), "components": c, "secret": s} for n, c, s in CONFIG_INPUTS],
         "wallet_pq": wallet_pq,
         "limitations": limitations,
     }
@@ -519,7 +567,7 @@ def require_explorer_build(files):
                 f"Explorer build does not target {name}={url}: rebuild it with the build command's environment")
 
 
-def verify(bundle, repo=None, expect_commit=None):
+def verify(bundle, repo=None, expect_commit=None, expect_profile=None):
     """Accept only the exact sealed bundle; with --repo also recompute every source-derived value."""
     bundle = Path(bundle)
     sums = read_sums(bundle / SEAL)
@@ -546,6 +594,11 @@ def verify(bundle, repo=None, expect_commit=None):
     genesis, profile = json.loads((bundle / "genesis.json").read_text()), manifest["profile"]
     require((genesis["profile"], genesis["chain_id"], genesis["genesis_hash"])
             == (profile["name"], profile["chain_id"], profile["genesis_hash"]), "Genesis/Chain ID disagrees with manifest")
+    name = profile["name"]
+    require(name in NODE_FLAGS and profile["node_flag"] == NODE_FLAGS[name]
+            and (expect_profile is None or name == expect_profile), "unsupported or mismatched profile selector")
+    require(profile["payment_suite"] == WRITE_SUITES[name] and profile["network"] ==
+            ("kaspa-testnet-3" if name == QUALIFICATION else "kaspa-devnet"), "manifest profile contract mismatch")
     require(profile_digest(genesis, inputs) == profile["digest"], "profile digest mismatch")
     require(set(manifest["compiled_contracts"]) == set(COMPILED_REPORTS), "compiled contract set differs")
     reports = {}
@@ -598,7 +651,7 @@ def verify(bundle, repo=None, expect_commit=None):
         for path, digest in inputs.items():
             require(sha256(repo / path) == digest, f"source input differs from bundle: {path}")
         require(git(repo, "rev-parse", "HEAD^{tree}") == source["tree"], "source tree mismatch")
-        require(genesis_from_source(repo) == genesis, "Genesis/Chain ID differs from the canonical source")
+        require(genesis_from_source(repo, name) == genesis, "Genesis/Chain ID differs from the canonical source")
         check_compiled_reports(reports, genesis, storage_from_source(repo))
         require(profile["data_dir"] == data_dir_from_source(repo, genesis["profile"]),
                 "node data directory differs from source")
@@ -650,8 +703,9 @@ def source_date_epoch(repo):
     return git(repo, "log", "-1", "--format=%ct", "HEAD")
 
 
-def build(repo, bundle):
+def build(repo, bundle, profile=PILOT):
     """Run the existing locked build commands from a clean checkout and stage their outputs."""
+    require(profile in NODE_FLAGS, "unsupported bundle profile")
     repo, bundle = Path(repo).resolve(), Path(bundle).resolve()
     source_identity(repo)
     pin = re.search(r"dtolnay/rust-toolchain@(\S+)", (repo / ".github/workflows/services-live-chain.yml").read_text())
@@ -691,7 +745,7 @@ def build(repo, bundle):
         elif name == "explorer":
             shutil.copytree(source, bundle / path / "build")
     (bundle / "toolchain.txt").write_text("".join(versions) + f"indexer: {indexer_rustc}")
-    return generate(repo, bundle)
+    return generate(repo, bundle, profile)
 
 
 def main():
@@ -700,21 +754,25 @@ def main():
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--repo", type=Path)
     parser.add_argument("--expect-commit")
+    parser.add_argument("--profile", choices=tuple(NODE_FLAGS), help="build/generate selection or expected verify/compare profile")
     parser.add_argument("--other", type=Path, help="compare: the independent rebuild")
     parser.add_argument("--explained", action="append", default=[], help="compare: GLOB=REASON for a known difference")
     args = parser.parse_args()
     try:
         if args.command == "compare":
             require(args.other, "--other is required")
+            if args.profile:
+                verify(args.bundle, expect_profile=args.profile)
+                verify(args.other, expect_profile=args.profile)
             print("\n".join(compare(args.bundle, args.other, args.explained)))
         elif args.command == "verify":
-            m = verify(args.bundle, args.repo, args.expect_commit)
+            m = verify(args.bundle, args.repo, args.expect_commit, args.profile)
             scope = "source recomputed" if args.repo else "source NOT recomputed (no --repo)"
             print(f"RELEASE_BUNDLE=VERIFIED {m['source']['commit']} profile {m['profile']['name']} "
                   f"digest {m['profile']['digest']}; {scope}")
         else:
             require(args.repo, "--repo is required")
-            m = (build if args.command == "build" else generate)(args.repo, args.bundle)
+            m = (build if args.command == "build" else generate)(args.repo, args.bundle, args.profile or PILOT)
             print(f"RELEASE_BUNDLE=GENERATED {m['source']['commit']} ({len(m['components'])} components)")
     except (Rejected, OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         parser.exit(1, f"RELEASE_BUNDLE=REJECTED {exc}\n")

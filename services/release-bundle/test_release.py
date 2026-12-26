@@ -73,7 +73,11 @@ class Fixture(unittest.TestCase):
         self.compiled_reports = {
             "node_profile": {
                 "schema": "qaspa.pq-effective-profile.v1", "scope": "synthetic verifier fixture",
-                "identity": {"profile_name": genesis["profile"], "chain_id": genesis["chain_id"], "admission_contract_version": 2,
+                "authorization": {"suite": 1, "signature_script_bytes": 3739},
+                "state_commitment": {"scheme": "muhash3072-blake2b256", "serialized_version": None},
+                "timing_and_consensus": {"coinbase_maturity_daa_score": "10", "skip_proof_of_work": False},
+                "identity": {"network_id": "devnet", "address_hrp": "qaspa-dev1", "release_class": "local-qualification",
+                             "profile_name": genesis["profile"], "chain_id": genesis["chain_id"], "admission_contract_version": 2,
                              "genesis": {"hash": genesis["genesis_hash"], "spendable_outputs": 0}},
                 "build_features": {"devnet_prealloc": False, "heap": False,
                                    "semaphore_trace": False, "debug_assertions": False},
@@ -81,7 +85,7 @@ class Fixture(unittest.TestCase):
                                  "data_directory_name": "qaspa-" + genesis["profile"],
                                  "policy": "synthetic fixture, no native migration exercised"},
             },
-            "wallet_format": {"schema": "qaspa.pq-wallet-format.v1", "scope": "synthetic verifier fixture",
+            "wallet_format": {"schema": "qaspa.pq-wallet-format.v2", "scope": "synthetic verifier fixture",
                               "format": storage["wallet_formats"], "capacity": storage["wallet_capacity"]},
         }
         capture = patch.object(release, "capture_compiled_reports", return_value=self.compiled_reports)
@@ -166,6 +170,29 @@ class GenerateTest(Fixture):
         self.assertEqual(m["wallet_formats"], release.storage_from_source(self.repo)["wallet_formats"])
         self.assertEqual(m["wallet_capacity"], release.storage_from_source(self.repo)["wallet_capacity"])
         self.assertEqual(m["node_storage"]["write_version"], release.storage_from_source(self.repo)["node_write_version"])
+
+    def test_qualification_requires_its_own_reports_and_selector(self):
+        name = "pq-testnet-3"
+        with self.assertRaisesRegex(release.Rejected, "compiled node profile differs"):
+            release.generate(self.repo, self.bundle, name)
+        node = self.compiled_reports["node_profile"]
+        anchor = release.genesis_from_source(self.repo, name)
+        node["identity"].update(profile_name=name, chain_id=anchor["chain_id"], admission_contract_version=3,
+                                network_id="testnet-3", address_hrp="qaspa-qual3", p2p_network_name=anchor["network_name"])
+        node["identity"]["genesis"].update(hash=anchor["genesis_hash"], utxo_commitment=anchor["utxo_commitment"])
+        node["node_storage"].update(data_directory_name="qaspa-pq-testnet-3", format="quhash-v1")
+        node["state_commitment"].update(scheme="quhash-v1", serialized_version=1)
+        node["authorization"].update(suite=2, signature_script_bytes=7226)
+        node["timing_and_consensus"].update(coinbase_maturity_daa_score="1000")
+        release.generate(self.repo, self.bundle, name)
+        profile = release.verify(self.bundle, self.repo, expect_profile=name)["profile"]
+        self.assertEqual((profile["node_flag"], profile["network"], profile["payment_suite"]),
+                         ("--pq-testnet-3", "kaspa-testnet-3", 2))
+        with self.assertRaisesRegex(release.Rejected, "selector"):
+            release.verify(self.bundle, expect_profile="pq-devnet-1")
+        self.compiled_reports["wallet_format"]["format"]["write_suite_by_profile"][name] = 1
+        with self.assertRaisesRegex(release.Rejected, "unsupported wallet payment suites"):
+            release.generate(self.repo, self.bundle, name)
 
     def test_dirty_checkout_is_refused(self):
         (self.repo / "Cargo.lock").write_text("changed\n")

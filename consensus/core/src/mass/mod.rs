@@ -1,10 +1,41 @@
 use crate::{
     config::params::Params,
-    constants::TRANSIENT_BYTE_TO_MASS_FACTOR,
+    constants::{MAX_SOMPI, PQ_PAYMENT_MAX_INPUTS, TRANSIENT_BYTE_TO_MASS_FACTOR},
     subnets::SUBNETWORK_ID_SIZE,
     tx::{ScriptPublicKey, Transaction, TransactionInput, TransactionOutput, UtxoEntry, VerifiableTransaction},
 };
+use kaspa_addresses::PaymentSuite;
 use kaspa_hashes::HASH_SIZE;
+
+/// Independent limit for each standard relay mass dimension. This is not a
+/// consensus transaction or block limit.
+pub const MAXIMUM_STANDARD_TRANSACTION_MASS: u64 = 100_000;
+
+const fn pq_input_size(suite: PaymentSuite) -> u64 {
+    outpoint_estimated_serialized_size() + 8 + suite.witness_len() as u64 + 8
+}
+
+/// Conservative selection ceiling using input bytes alone. Payload, outputs,
+/// fee, storage and the final signed masses still require separate validation.
+pub fn pq_standard_max_inputs(suite: PaymentSuite) -> usize {
+    let by_transient = MAXIMUM_STANDARD_TRANSACTION_MASS / TRANSIENT_BYTE_TO_MASS_FACTOR / pq_input_size(suite);
+    PQ_PAYMENT_MAX_INPUTS.min(by_transient as usize)
+}
+
+/// Compact-output policy for a future spend on the selected profile.
+/// Callers first check eligibility of the output class.
+pub fn is_pq_dust(output: &TransactionOutput, suite: PaymentSuite, relay_fee: u64) -> bool {
+    let size = transaction_output_estimated_serialized_size(output) + pq_input_size(suite);
+    u128::from(output.value) * 1_000 < 3 * u128::from(size) * u128::from(relay_fee)
+}
+
+/// Relay uses compute mass, unlike fee-rate ordering, which uses the maximum
+/// of all mass dimensions. Preserve integer floor and the nonzero-rate minimum.
+pub fn minimum_relay_fee(compute_mass: u64, relay_fee: u64) -> u64 {
+    let fee = u128::from(compute_mass) * u128::from(relay_fee) / 1_000;
+    let fee = if fee == 0 { u128::from(relay_fee) } else { fee };
+    fee.min(u128::from(MAX_SOMPI)) as u64
+}
 
 // transaction_estimated_serialized_size is the estimated size of a transaction in some
 // serialization. This has to be deterministic, but not necessarily accurate, since

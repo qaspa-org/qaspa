@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -277,7 +278,7 @@ func readLandingSnapshot(ctx context.Context, pool *pgxpool.Pool, genesis, netwo
 	rows.Close()
 	if err := rows.Err(); err != nil { return nil, err }
 	if len(blocks) == 0 { return nil, errors.New("empty index") }
-	snapshot := &landingSnapshot{Network:"qaspa-devnet", Genesis:genesis, ObservedAt:now, Blocks:blocks}
+	snapshot := &landingSnapshot{Network:"qaspa-" + strings.TrimPrefix(network, "kaspa-"), Genesis:genesis, ObservedAt:now, Blocks:blocks}
 	// Reuse the count only while its sampled chain remains continuous.
 	continuous := false
 	var oldCount uint64

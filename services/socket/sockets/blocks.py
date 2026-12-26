@@ -9,6 +9,7 @@ from collections import deque
 from server import kaspad_client, sio
 from kaspad.dag_observation import dag_observation
 from kaspad.KaspadThread import DEFAULT_NETWORK
+from kaspad.profiles import PROFILES, trusted_profile
 from sockets.stealth import update_stealth_stats
 from sockets.activity import node_activity
 
@@ -58,6 +59,11 @@ async def config():
     network = os.getenv("EXPECTED_NETWORK_NAME", DEFAULT_NETWORK).strip()
     if not NETWORK_NAME.fullmatch(network):
         raise RuntimeError("invalid expected network name for block stream")
+    name = os.getenv("ADDRESS_PROFILE", "").strip()
+    candidate = PROFILES["pq-testnet-3"]
+    if name or network == candidate.network or genesis == candidate.genesis:
+        if not name or name not in PROFILES or trusted_profile(network, genesis) != PROFILES[name]:
+            raise RuntimeError("expected profile, network and genesis must match for block stream")
     session = uuid.uuid4().hex
     async def on_new_block(e):
         if "notifyBlockAddedResponse" in e:

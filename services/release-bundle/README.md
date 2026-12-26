@@ -1,7 +1,8 @@
 # Stage B release bundle (G9.1–G9.5, G9.8, G9.9; P3-06/P3-07)
 
-Controlled `pq-devnet-1` development/demo candidate only. This prepares and checks a bundle; it does not
-authorize a public Testnet/Mainnet release.
+The default bundle runs the controlled `pq-devnet-1` pilot. For private qualification, pass
+`--profile pq-testnet-3` to `release.py build` or `generate` and require the same profile on `verify` and
+`compare`. Use a fresh home and database for that chain. Neither profile authorizes a public release.
 
 | File | Purpose |
 |---|---|
@@ -11,7 +12,7 @@ authorize a public Testnet/Mainnet release.
 | `release.py compare` | Independent rebuild check: identity fields equal, every differing file explained |
 | `preflight.py` | G9.3 configuration preflight; fails before any wallet/DB mutation or readiness claim |
 | `RUNBOOK.md`, `ops.sh` | G9.4 install order and G9.9 operator runbook; `<!-- step -->` blocks are executable |
-| `services.env.example` | Service configuration without secrets (`configure` fills the database URL) |
+| `services.env.example`, `qualification.env.example` | Service configuration without secrets (`configure` fills the database URL) |
 | `rehearse.sh` | G9.5/G9.8 clean-install rehearsal: runs the runbook steps literally and measures |
 | `EVIDENCE.md` | Coverage map of G9.5–G9.7 and the recorded CI evidence/measurements |
 
@@ -23,13 +24,15 @@ authorize a public Testnet/Mainnet release.
 rejects the bundle. `release-manifest.json` (`qaspa.services.release-bundle.v2`) binds these values; it is
 not a version registry:
 
-- Chain identity and Genesis: `testing/fixtures/pq_genesis_reference.py` (Core's genesis source).
-  The normal built `kaspad --pq-devnet --print-pq-profile` emits `compiled-node-profile.json`, including its
+- Chain identity and Genesis come from `testing/fixtures/pq_genesis_reference.py` for the pilot and
+  `testing/fixtures/pq_testnet3_reference.py` for qualification. The builder runs
+  `kaspad --pq-devnet --print-pq-profile` or `kaspad --pq-testnet-3 --print-pq-profile` to capture
+  `compiled-node-profile.json`, including its
   immutable identity, effective timing/DAA/maturity, authorization, resource parameters, selected state commitment,
   actual default build features, node DB write version and directory name. The builder compares its identity to
   the independent genesis reference. The profile digest also binds the source paths in `PROFILE_SOURCES`.
 - `compiled-wallet-format.json` comes from the normal built `kaspa-cli --print-pq-wallet-format`, without
-  opening a wallet. It records actual reader/writer versions, supported payment-seed material and finite admission
+  opening a wallet. The v2 report records reader/writer versions, readable suites, profile-specific writes and finite admission
   limits. `wallet_formats`, `wallet_capacity` and `node_storage` in the manifest must agree with these sealed reports;
   source verification also checks the numeric owners in `FORMAT_SOURCES`. A readable file is not proof of safe
   old-writer continuation, wallet lifetime, or node/SQL downgrade compatibility.
@@ -71,6 +74,7 @@ which runs exactly:
 ```bash
 cargo build --release --locked -p kaspad -p kaspa-cli -p miner-agent -p kaspa-stratum-bridge \
   --bin kaspad --bin kaspa-cli --bin miner-agent --bin stratum-bridge   # Mining/Wallet/Services workflows
+(cd services/indexer/rust && cargo build --release --locked -p simply-kaspa-indexer)
 make -C services/api build                                              # services-api.yml
 (cd services/explorer && npm ci && npm run build)                       # services-explorer.yml
 ```

@@ -41,6 +41,7 @@ use kaspa_core::{debug, info, trace, warn};
 use kaspa_database::prelude::{BatchDbWriter, DB, MemoryWriter, StoreResultExt};
 use kaspa_hashes::Hash;
 use kaspa_muhash::MuHash;
+use kaspa_quhash_store::{ActiveFrameStore, BlockQueueStore, FrameDataStore};
 use kaspa_utils::iter::IterExtensions;
 use parking_lot::{Mutex, MutexGuard, RwLockUpgradableReadGuard};
 use rocksdb::WriteBatch;
@@ -80,6 +81,9 @@ pub struct PruningProcessor {
     pruning_lock: SessionLock,
     // Keeps the pruning point fixed even when the worker yields the pruning lock.
     pruning_point_update: Mutex<()>,
+    // A failed or interrupted scan must run again even if the last position
+    // batch succeeded. A restart also checks the persisted boundary once.
+    verify_boundary: AtomicBool,
 
     // Config
     config: Arc<Config>,
@@ -116,6 +120,7 @@ impl PruningProcessor {
             parents_manager: services.parents_manager.clone(),
             pruning_lock,
             pruning_point_update: Mutex::new(()),
+            verify_boundary: AtomicBool::new(true),
             config,
             is_consensus_exiting,
         }
@@ -146,10 +151,10 @@ impl PruningProcessor {
         let retention_checkpoint = pruning_point_read.retention_checkpoint().unwrap();
         let retention_period_root = pruning_point_read.retention_period_root().unwrap();
         let pruning_meta_read = self.pruning_meta_stores.read();
-        let pruning_utxoset_position = pruning_meta_read.utxoset_position().unwrap();
         if pruning_meta_read.is_in_transitional_ibd_state() {
             return false;
         }
+        let pruning_utxoset_position = pruning_meta_read.utxoset_position().unwrap();
         drop(pruning_meta_read);
         drop(pruning_point_read);
 
@@ -160,6 +165,9 @@ impl PruningProcessor {
                 debug!("Pruning point UTXO advancement deferred");
                 return false;
             }
+        }
+        if self.config.uses_quhash() && self.verify_boundary.load(Ordering::Relaxed) && !self.verify_quhash_boundary(pruning_point) {
+            return false;
         }
         if !self.confirm_pruning_depth_below_virtual(pruning_point) {
             return false;
@@ -249,9 +257,22 @@ impl PruningProcessor {
 
             let utxo_diff = self.utxo_diffs_store.get(chain_block).expect("chain blocks have utxo state");
             let mut batch = WriteBatch::default();
-            pruning_meta_write.utxo_set.write_diff_batch(&mut batch, utxo_diff.as_ref()).unwrap();
-            pruning_meta_write.set_utxoset_position(&mut batch, chain_block).unwrap();
-            self.db.write(batch).unwrap();
+            if self.config.uses_quhash() {
+                self.verify_boundary.store(true, Ordering::Relaxed);
+                if let Err(error) = pruning_meta_write
+                    .utxo_set
+                    .stage_write_diff_batch(&mut batch, utxo_diff.as_ref())
+                    .and_then(|_| pruning_meta_write.commit_position(&self.db, batch, chain_block))
+                {
+                    warn!("Failed to advance pruning UTXOs to {chain_block}: {error}");
+                    return false;
+                }
+                pruning_meta_write.utxo_set.invalidate_cache();
+            } else {
+                pruning_meta_write.utxo_set.write_diff_batch(&mut batch, utxo_diff.as_ref()).unwrap();
+                pruning_meta_write.set_utxoset_position(&mut batch, chain_block).unwrap();
+                self.db.write(batch).unwrap();
+            }
             drop(pruning_meta_write);
             if (index + 1).is_multiple_of(10_000) || chain_block == new_pruning_point {
                 info!(
@@ -264,10 +285,35 @@ impl PruningProcessor {
             }
         }
 
+        if self.config.uses_quhash() {
+            return self.verify_quhash_boundary(new_pruning_point);
+        }
         if self.config.enable_sanity_checks {
             info!("Performing a sanity check that the new UTXO set has the expected UTXO commitment");
             self.assert_utxo_commitment(new_pruning_point);
         }
+        true
+    }
+
+    fn verify_quhash_boundary(&self, point: Hash) -> bool {
+        use kaspa_database::prelude::CachePolicy;
+        let verify = || {
+            let cursor = kaspa_quhash_store::DbBlockQueueStore::new(self.db.clone(), CachePolicy::Empty)
+                .block_cursor(point)
+                .map_err(|e| e.to_string())?;
+            let header = self
+                .headers_store
+                .clone_with_new_cache(CachePolicy::Empty, CachePolicy::Empty)
+                .get_header(point)
+                .map_err(|e| e.to_string())?;
+            crate::consensus::quhash_import::reconcile(&self.db, cursor, header.utxo_commitment, &self.is_consensus_exiting, false)
+                .map_err(|e| e.to_string())
+        };
+        if let Err(error) = verify() {
+            warn!("Pruning deferred at {point}: {error}");
+            return false;
+        }
+        self.verify_boundary.store(false, Ordering::Relaxed);
         true
     }
 
@@ -281,6 +327,52 @@ impl PruningProcessor {
         }
         assert_eq!(multiset.finalize(), commitment, "Updated pruning point utxo set does not match the header utxo commitment");
         info!("Pruning point UTXO commitment was verified correctly (sanity test)");
+    }
+
+    /// Under the exclusive pruning guard, before editing body tips or chain indexes.
+    /// The local ordinal is outside the commitment. Check it against both persisted
+    /// boundary links before discarding any frame variants.
+    pub(crate) fn prune_quhash_history(&self, root: Hash) -> kaspa_database::prelude::StoreResult<()> {
+        use crate::model::stores::headers::DbHeadersStore;
+        use kaspa_database::prelude::{CachePolicy, StoreError};
+        use kaspa_quhash_store::{ActiveFrameStoreReader, DbActiveFrameStore, DbBlockQueueStore, DbFrameDataStore};
+
+        let cursors = DbBlockQueueStore::new(self.db.clone(), CachePolicy::Empty);
+        let Some(cursor) = cursors.block_cursor(root).optional()? else {
+            // A header-only catch-up root has no safe ordinal.
+            return Ok(());
+        };
+        let headers = DbHeadersStore::new(self.db.clone(), CachePolicy::Empty, CachePolicy::Empty);
+        let commitment = headers.get_header(root)?.utxo_commitment;
+        if cursor.frame_count > cursor.next_seq
+            || kaspa_quhash::wire::open_cursor(&kaspa_quhash::wire::encode_metadata(&cursor), commitment).is_none()
+        {
+            return Err(StoreError::DataInconsistency("invalid QuHash retention cursor".into()));
+        }
+        let first = cursor.first_seq();
+        if first == 0 || cursor.frame_count == 0 {
+            // An empty queue supplies no retained frame to authenticate the ordinal.
+            return Ok(());
+        }
+        let active = DbActiveFrameStore::new(self.db.clone(), CachePolicy::Empty);
+        let frames = DbFrameDataStore::new(self.db.clone(), CachePolicy::Empty);
+        let tail = active.active_tail(first)?;
+        let head = frames.frame(first, tail)?;
+        crate::consensus::quhash_import::verify_frame(&head, tail).map_err(|e| StoreError::DataInconsistency(e.to_string()))?;
+        if head.prev_tail() != cursor.head_hash
+            || cursor.skip >= head.events().len() as u64
+            || active.active_tail(cursor.next_seq - 1)? != cursor.tail_hash
+        {
+            return Err(StoreError::DataInconsistency("QuHash retention boundary mismatch".into()));
+        }
+        let mut batch = WriteBatch::default();
+        let mut active = self.active_frame_store.write();
+        active.prune_below(&mut batch, first)?;
+        self.frame_data_store.prune_below(&mut batch, first)?;
+        self.db.write(batch)?;
+        active.invalidate_cache();
+        self.frame_data_store.invalidate_cache();
+        Ok(())
     }
 
     fn prune(&self, new_pruning_point: Hash, retention_period_root: Hash) -> bool {
@@ -383,6 +475,12 @@ impl PruningProcessor {
         }
 
         prune_guard = self.pruning_lock.blocking_write();
+        if self.config.uses_quhash() {
+            if let Err(error) = self.prune_quhash_history(retention_period_root) {
+                warn!("Cannot prune QuHash history at {retention_period_root}: {error}");
+                return false;
+            }
+        }
         let mut lock_acquire_time = Instant::now();
         let mut reachability_read = self.reachability_store.upgradable_read();
 
@@ -423,10 +521,7 @@ impl PruningProcessor {
                 selected_chain_write.prune_below_point(BatchDbWriter::new(&mut batch), retention_period_root).unwrap();
             }
 
-            // Flush the batch to the DB
             self.db.write(batch).unwrap();
-
-            // Calling the drops explicitly after the batch is written in order to avoid possible errors.
             drop(selected_chain_write);
             drop(tips_write);
         }
@@ -475,7 +570,11 @@ impl PruningProcessor {
                 let mut statuses_write = self.statuses_store.write();
 
                 // Prune data related to block bodies and UTXO state
-                self.utxo_multisets_store.delete_batch(&mut batch, current).unwrap();
+                if self.config.uses_quhash() {
+                    self.block_queue_store.delete_batch(&mut batch, current).unwrap();
+                } else {
+                    self.utxo_multisets_store.delete_batch(&mut batch, current).unwrap();
+                }
                 self.utxo_diffs_store.delete_batch(&mut batch, current).unwrap();
                 self.acceptance_data_store.delete_batch(&mut batch, current).unwrap();
                 self.block_transactions_store.delete_batch(&mut batch, current).unwrap();
@@ -541,6 +640,9 @@ impl PruningProcessor {
 
                 // Flush the batch to the DB
                 self.db.write(batch).unwrap();
+                if self.config.uses_quhash() {
+                    self.block_queue_store.invalidate_cache();
+                }
 
                 // Calling the drops explicitly after the batch is written in order to avoid possible errors.
                 drop(reachability_write);

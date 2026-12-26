@@ -24,6 +24,8 @@ unset PYTHONOPTIMIZE
 : "${CLI_LINUX_BIN:?}" "${OBSERVER_PYTHON:?}" "${MINER_BIN:?}"
 here="$(cd "$(dirname "$0")" && pwd)"
 fail() { echo "FAIL: $*"; exit 1; }
+source "$here/lib.sh"
+wallet_select_handoff
 label=H4-REPLAY
 run=""
 # The required Mining commit, re-read at every check: PR #34's live head, or the fixed same-checkout commit.
@@ -39,7 +41,7 @@ if [ "${1:-}" = "--run" ]; then
         || fail "run $run is '$name' $status/$conclusion: only a successful Mining Network Baseline run qualifies H3"
     [ "$sha" = "$head" ] || fail "run $run is for $sha, but the required Mining commit is $head"
     art="$(mktemp -d)"
-    gh run download "$run" -R qaspa-org/qaspa -n "mining-network-$sha" -D "$art"
+    gh run download "$run" -R qaspa-org/qaspa -n "$MINING_ARTIFACT-$sha" -D "$art"
     [ "$(cat "$art/source.txt")" = "$sha" ] || fail "artifact source differs from successful run"
     label=H4
     echo "== H3 artifact of successful run $run at $sha in $art"
@@ -50,7 +52,15 @@ fi
 cd "$art"
 shasum -a 256 -c artifact-inputs.sha256 >/dev/null || fail "artifact-inputs.sha256"
 (cd h3 && shasum -a 256 -c receipt.sha256 >/dev/null && shasum -a 256 -c node-data.sha256 >/dev/null) || fail "h3 checksums"
-python3 h3/pq_mining_h3_handoff.py h3/h3-receipt.json --check || fail "Mining's offline H3 check"
+if [ "$WALLET_PROFILE" = pq-testnet-3 ]; then
+    [ "$(git -C "$here" rev-parse HEAD)" = "$(cat source.txt)" ] || fail "H3 is from another checkout"
+    [ "$(git -C "$here" rev-parse 'HEAD^{tree}')" = "$(cat source-tree.txt)" ] || fail "H3 source tree changed"
+    for file in pq_testnet3.json pq_mining_h3_handoff.py pq_payment_v1.py; do
+        cmp "$here/../../testing/fixtures/$file" "h3/$file" || fail "mismatched H3 verifier inputs"
+    done
+    python3 -B "$here/h2_projection.py" "$H2_DIR" "$(cat source.txt)" "$CLI_LINUX_BIN" --verify corpus/pq_mining_h2_payout.json
+fi
+python3 -B h3/pq_mining_h3_handoff.py h3/h3-receipt.json --check || fail "Mining's offline H3 check"
 echo "== artifact checksums and Mining's offline H3 check pass"
 
 if [ -n "${H4_OUTPUT_DIR:-}" ]; then
@@ -62,28 +72,61 @@ fi
 cp -a h3/node-data "$work/appdir"
 node="qaspa-wallet-h3node-$$"
 h4_work_pointer="$(mktemp)"
-trap 'rm -f "$h4_work_pointer"; docker rm -f "$node" >/dev/null 2>&1 || true' EXIT
+native_pids=()
+cleanup() {
+    rm -f "$h4_work_pointer"
+    if [[ "${WALLET_CLI_NATIVE:-0}" == 1 ]]; then
+        for pid in "${native_pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+        for pid in "${native_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+    else
+        docker rm -f "$node" >/dev/null 2>&1 || true
+    fi
+}
+trap cleanup EXIT
 GRPC_PORT=${H4_GRPC_PORT:-26110}; BORSH_PORT=${H4_BORSH_PORT:-27110}
-# Mining's binary was built on its CI runner; a current Debian base provides a new enough glibc and Python
-user_args=()
-if [[ "$(uname -s)" == Linux ]]; then
-    user_args=(--user "$(id -u):$(id -g)")
+if [[ "${WALLET_CLI_NATIVE:-0}" == 1 ]]; then
+    [[ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]] || fail "native H4 requires Linux x86_64"
+    p2p=${H4_P2P_PORT:-26111}
+    install -m 755 "$art/built-cli/kaspad" "$work/kaspad"
+    "$work/kaspad" "$WALLET_NODE_FLAG" --appdir="$work/appdir" --utxoindex --enable-unsynced-mining --nologfiles \
+        --disable-upnp --nodnsseed --rpclisten="127.0.0.1:$GRPC_PORT" --rpclisten-borsh="127.0.0.1:$BORSH_PORT" \
+        --listen="127.0.0.1:$p2p" >"$work/node.log" 2>&1 &
+    native_pids+=($!)
+    if [[ "$WALLET_PROFILE" = pq-testnet-3 ]]; then
+        companion_dir=$(mktemp -d)
+        "$work/kaspad" "$WALLET_NODE_FLAG" --appdir="$companion_dir" --nologfiles --disable-upnp --nodnsseed \
+            --rpclisten="127.0.0.1:$((GRPC_PORT + 2))" --listen="127.0.0.1:$((p2p + 2))" \
+            --connect="127.0.0.1:$p2p" >"$work/companion.log" 2>&1 &
+        native_pids+=($!)
+    fi
+else
+    # Mining's binary was built on its CI runner; a current Debian base provides a new enough glibc and Python
+    user_args=()
+    if [[ "$(uname -s)" == Linux ]]; then
+        user_args=(--user "$(id -u):$(id -g)")
+    fi
+    docker run -d --platform linux/amd64 --name "$node" -e WALLET_NODE_FLAG="$WALLET_NODE_FLAG" ${user_args[@]+"${user_args[@]}"} -v "$art:/art:ro" -v "$work:/work" -v "$here:/drv:ro" \
+        -p "127.0.0.1:$GRPC_PORT:26110" -p "127.0.0.1:$BORSH_PORT:27110" python:3.13-trixie bash -c '
+        cp /art/built-cli/kaspad /work/kaspad && chmod +x /work/kaspad
+        /work/kaspad "$WALLET_NODE_FLAG" --appdir /work/appdir --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
+            --rpclisten=127.0.0.1:16110 --rpclisten-borsh=127.0.0.1:17110 --listen=127.0.0.1:16111 >/work/node.log 2>&1 &
+        node_pid=$!
+        echo "$node_pid" >/work/node.pid
+        if [ "$WALLET_NODE_FLAG" = --pq-testnet-3 ]; then
+            /work/kaspad "$WALLET_NODE_FLAG" --appdir /tmp/companion --nologfiles --disable-upnp --nodnsseed \
+                --rpclisten=127.0.0.1:16112 --listen=127.0.0.1:16113 --connect=127.0.0.1:16111 >/work/companion.log 2>&1 &
+            peer_pid=$!
+        fi
+        QASPA_PROXY_LISTEN_HOST=0.0.0.0 python3 /drv/hold_proxy.py 26110 127.0.0.1:16110 1000000000000 /work/never-held &
+        QASPA_PROXY_LISTEN_HOST=0.0.0.0 python3 /drv/hold_proxy.py 27110 127.0.0.1:17110 1000000000000 /work/never-held &
+        wait "$node_pid" || exit $?
+        if [ -n "${peer_pid:-}" ]; then kill -INT "$peer_pid" && wait "$peer_pid"; fi' >/dev/null
 fi
-docker run -d --platform linux/amd64 --name "$node" ${user_args[@]+"${user_args[@]}"} -v "$art:/art:ro" -v "$work:/work" -v "$here:/drv:ro" \
-    -p "127.0.0.1:$GRPC_PORT:26110" -p "127.0.0.1:$BORSH_PORT:27110" python:3.13-trixie bash -c '
-    cp /art/built-cli/kaspad /work/kaspad && chmod +x /work/kaspad
-    /work/kaspad --pq-devnet --appdir /work/appdir --utxoindex --enable-unsynced-mining --nologfiles \
-        --rpclisten=127.0.0.1:16110 --rpclisten-borsh=127.0.0.1:17110 --listen=127.0.0.1:16111 >/work/node.log 2>&1 &
-    node_pid=$!
-    echo "$node_pid" >/work/node.pid
-    QASPA_PROXY_LISTEN_HOST=0.0.0.0 python3 /drv/hold_proxy.py 26110 127.0.0.1:16110 1000000000000 /work/never-held &
-    QASPA_PROXY_LISTEN_HOST=0.0.0.0 python3 /drv/hold_proxy.py 27110 127.0.0.1:17110 1000000000000 /work/never-held &
-    wait "$node_pid"' >/dev/null
 for _ in $(seq 120); do "$OBSERVER_PYTHON" "$here/observe.py" "127.0.0.1:$GRPC_PORT" dag >/dev/null 2>&1 && break; sleep 1; done
 "$OBSERVER_PYTHON" "$here/observe.py" "127.0.0.1:$GRPC_PORT" dag >/dev/null || { tail -20 "$work/node.log"; fail "the retained node did not start"; }
 echo "== retained H3 node resumed from a copy of its database (log $work/node.log)"
 
-python3 h3/pq_mining_h3_handoff.py h3/h3-receipt.json --grpc "127.0.0.1:$GRPC_PORT" \
+python3 -B h3/pq_mining_h3_handoff.py h3/h3-receipt.json --grpc "127.0.0.1:$GRPC_PORT" \
     --wrpc-borsh "ws://host.docker.internal:$BORSH_PORT" >"$work/h4-input.json" || fail "Mining's converter"
 cp h3/h3-receipt.json "$work/h3-receipt.original.json"
 if [ "$label" = H4 ]; then
@@ -99,22 +142,27 @@ p.write_text(json.dumps(data, indent=2) + "\n")
 PY
 fi
 
-OTHER=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$here"'/../../testing/fixtures/pq_payment_v1.json"))["keys"][5]["address"])')
 H4_LABEL="$label" H4_EXPECTED_MINING_HEAD="${sha:-}" H4_RECEIPT_OUT="$work/h4-receipt.json" H4_WORK_DIR_OUT="$h4_work_pointer" \
-    H4_MINER_BIN="$MINER_BIN" H4_MINER_PAYOUT="$OTHER" "$here/h4.sh" "$work/h4-input.json"
+    H4_MINER_BIN="$MINER_BIN" H4_MINER_PAYOUT="$OTHER" bash "$here/h4.sh" "$work/h4-input.json"
 if [ "$label" = H4 ]; then
     current_head="$(required_mining_head)"
     [ "$current_head" = "$sha" ] || fail "Mining HEAD changed while H4 was running: $sha -> $current_head"
 fi
 # the same disposable chain stays available for Services (H5): the node's database after H4 is kept, never reset
 # Stop the actual node via its handled SIGINT, not the shell hosting its background process.
-docker exec "$node" bash -c 'kill -INT "$(cat /work/node.pid)"'
-for _ in $(seq 120); do
-    [ "$(docker inspect -f '{{.State.Running}}' "$node")" = false ] && break
-    sleep 1
-done
-[ "$(docker inspect -f '{{.State.Running}}' "$node")" = false ] || fail "node did not close its database"
-[ "$(docker inspect -f '{{.State.ExitCode}}' "$node")" = 0 ] || fail "node did not exit cleanly"
+if [[ "${WALLET_CLI_NATIVE:-0}" == 1 ]]; then
+    for pid in "${native_pids[@]}"; do kill -TERM "$pid"; done
+    for pid in "${native_pids[@]}"; do wait "$pid" || fail "native node did not exit cleanly"; done
+    native_pids=()
+else
+    docker exec "$node" bash -c 'kill -INT "$(cat /work/node.pid)"'
+    for _ in $(seq 120); do
+        [ "$(docker inspect -f '{{.State.Running}}' "$node")" = false ] && break
+        sleep 1
+    done
+    [ "$(docker inspect -f '{{.State.Running}}' "$node")" = false ] || fail "node did not close its database"
+    [ "$(docker inspect -f '{{.State.ExitCode}}' "$node")" = 0 ] || fail "node did not exit cleanly"
+fi
 grep -Fq 'Kaspad has stopped' "$work/node.log" || fail "no graceful kaspad shutdown evidence"
 # Bind the public receipt, original H3 metadata, binary and closed node snapshot.
 python3 - "$work" <<'PY'

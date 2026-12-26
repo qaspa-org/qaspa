@@ -95,12 +95,23 @@ impl Miner {
     ) -> Self {
         let (schnorr_public_key, _) = pk.x_only_public_key();
         let script_pub_key_script = once(0x20).chain(schnorr_public_key.serialize()).chain(once(0xac)).collect_vec(); // TODO: Use script builder when available to create p2pk properly
-        let script_pub_key_script_vec = ScriptVec::from_slice(&script_pub_key_script);
+        let payout = ScriptPublicKey::new(0, ScriptVec::from_slice(&script_pub_key_script));
+        #[cfg(test)]
+        let payout = if params.uses_quhash() {
+            use kaspa_mldsa::{PaymentKey, payment_commitment_for_suite};
+            assert_eq!(target_txs_per_block, 0, "QuHash simulation only produces rewards");
+            let profile = params.validate_pq_profile().unwrap().unwrap();
+            let key = PaymentKey::from_seed_for_suite(profile.payment_suite(), &[42; 32]).unwrap();
+            let commitment = payment_commitment_for_suite(key.suite(), key.public_key().as_bytes()).unwrap();
+            kaspa_txscript::pay_to_pq_commitment(&commitment)
+        } else {
+            payout
+        };
         Self {
             id,
             consensus,
             params: params.clone(),
-            miner_data: MinerData::new(ScriptPublicKey::new(0, ScriptVec::from_slice(&script_pub_key_script_vec)), Vec::new()),
+            miner_data: MinerData::new(payout, Vec::new()),
             secret_key: sk,
             possible_unspent_outpoints: IndexSet::new(),
             dist: Exp::new(bps * hashrate).unwrap(),

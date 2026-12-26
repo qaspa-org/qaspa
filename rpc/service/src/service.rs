@@ -1506,7 +1506,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             && !session.async_is_consensus_in_transitional_ibd_state().await;
         let virtual_daa_score = session.get_virtual_daa_score();
         let params = &self.config.params;
-        let pq_profile = params.pq_chain_id.is_some();
+        let pq_payment_version =
+            params.validate_pq_profile().map_err(|err| RpcError::General(err.into()))?.map(|p| p.admission_version());
+        let pq_profile = pq_payment_version.is_some();
         let provider = { self.delegation_provider.lock().unwrap_or_else(|e| e.into_inner()).clone() };
         let has_mldsa_master = if pq_profile {
             false
@@ -1560,7 +1562,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             mldsa_master_activation_daa,
             pq_chain_id: params.pq_chain_id.map(RpcHash::from_bytes),
             genesis_hash: Some(params.genesis.hash),
-            pq_payment_version: params.pq_chain_id.map(|_| kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION),
+            pq_payment_version,
         })
     }
 

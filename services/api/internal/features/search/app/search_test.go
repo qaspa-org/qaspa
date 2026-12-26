@@ -461,7 +461,7 @@ func TestSearchUseCase_ConfiguredPQProfile(t *testing.T) {
 		}
 	}
 	// A future public proposal cannot be enabled by passing an arbitrary name.
-	uc := app.NewSearchUseCase(nil, nil, nil, "pq-testnet-3")
+	uc := app.NewSearchUseCase(nil, nil, nil, "pq-testnet-4")
 	_, err = uc.Execute(context.Background(), app.SearchInput{Query: vectors.Profiles[0].Addresses[0].Address})
 	assert.ErrorIs(t, err, domain.ErrInvalidQueryFormat)
 }

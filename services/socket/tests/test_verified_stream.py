@@ -4,14 +4,16 @@ from kaspad import messages_pb2_grpc
 from kaspad.messages_pb2 import KaspadMessage
 from kaspad.KaspadThread import KaspadThread, KaspadCommunicationError
 from kaspad.dag_observation import dag_observation
+from kaspad.profiles import PROFILES
 
-GENESIS = "a"*64
+GENESIS = "1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8"
 BLOCK = "b"*64
-CHAIN = "d"*64
+CHAIN = "3962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d"
 
 class FakeNode(messages_pb2_grpc.RPCServicer):
     """A node past its pruning depth: getBlock for Genesis fails, getServerInfo reports the configured identity."""
-    def __init__(self, genesis=GENESIS, network="kaspa-devnet", notification_first=False, identity=True, contract=2):
+    def __init__(self, genesis=GENESIS, network="kaspa-devnet", notification_first=False, identity=True, contract=2, chain=CHAIN):
+        self.chain = chain
         self.genesis, self.network = genesis, network
         self.identity, self.contract = identity, contract
         self.notification_first = notification_first
@@ -28,9 +30,9 @@ class FakeNode(messages_pb2_grpc.RPCServicer):
                 response.getBlockResponse.error.message = "some data is missing for block"
             elif kind == "getServerInfoRequest":
                 info = response.getServerInfoResponse
-                info.networkId = "devnet"
+                info.networkId = self.network.removeprefix("kaspa-")
                 if self.identity:
-                    info.pqChainId, info.genesisHash, info.pqPaymentVersion = CHAIN, self.genesis, self.contract
+                    info.pqChainId, info.genesisHash, info.pqPaymentVersion = self.chain, self.genesis, self.contract
             elif kind == "getBlockDagInfoRequest":
                 response.getBlockDagInfoResponse.networkName = self.network
             elif kind == "notifyBlockAddedRequest":
@@ -50,7 +52,7 @@ class FakeNode(messages_pb2_grpc.RPCServicer):
             yield response
 
 class VerifiedStreamTest(unittest.IsolatedAsyncioTestCase):
-    async def run_node(self, node, network="kaspa-devnet"):
+    async def run_node(self, node, network="kaspa-devnet", genesis=GENESIS):
         server = grpc.aio.server()
         messages_pb2_grpc.add_RPCServicer_to_server(node, server)
         port = server.add_insecure_port("127.0.0.1:0")
@@ -60,7 +62,7 @@ class VerifiedStreamTest(unittest.IsolatedAsyncioTestCase):
         async def collect(event):
             events.append(event)
         try:
-            await thread.notify_verified_devnet(GENESIS, collect, network=network)
+            await thread.notify_verified_devnet(genesis, collect, network=network)
         finally:
             await thread.channel.close()
             await server.stop(0)
@@ -80,7 +82,7 @@ class VerifiedStreamTest(unittest.IsolatedAsyncioTestCase):
         """Another Genesis, another network, another payment contract or no PQ identity at all is refused before the
         subscription; the pruned Genesis block is never asked for (#131)."""
         for node in (FakeNode(genesis="c"*64), FakeNode(network="kaspa-mainnet"), FakeNode(contract=1), FakeNode(contract=3),
-                     FakeNode(identity=False)):
+                     FakeNode(chain="d"*64), FakeNode(identity=False)):
             with self.assertRaises(KaspadCommunicationError):
                 await self.run_node(node)
             self.assertNotIn("notifyBlockAddedRequest", node.streams[0])
@@ -88,8 +90,15 @@ class VerifiedStreamTest(unittest.IsolatedAsyncioTestCase):
     async def test_the_configured_network_is_required(self):
         """Another profile's node (pq-testnet-2 reports kaspa-testnet-2) streams only when that network is expected;
         the pilot default still refuses it."""
-        events = await self.run_node(FakeNode(network="kaspa-testnet-2"), network="kaspa-testnet-2")
-        self.assertIn("notifyBlockAddedResponse", events[0])
+        for profile in ("pq-testnet-2", "pq-testnet-3"):
+            p = PROFILES[profile]
+            events = await self.run_node(FakeNode(p.genesis, p.network, contract=p.admission, chain=p.chain), p.network, p.genesis)
+            self.assertIn("notifyBlockAddedResponse", events[0])
+            for node in (FakeNode(p.genesis, p.network, contract=p.admission),
+                         FakeNode(p.genesis, p.network, contract=1, chain=p.chain)):
+                with self.assertRaises(KaspadCommunicationError):
+                    await self.run_node(node, p.network, p.genesis)
+                self.assertNotIn("notifyBlockAddedRequest", node.streams[0])
         node = FakeNode(network="kaspa-testnet-2")
         with self.assertRaises(KaspadCommunicationError):
             await self.run_node(node)

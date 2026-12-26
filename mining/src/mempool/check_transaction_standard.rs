@@ -2,13 +2,14 @@ use crate::mempool::{
     Mempool,
     errors::{NonStandardError, NonStandardResult},
 };
+use kaspa_addresses::PaymentSuite;
 use kaspa_consensus_core::{
-    constants::{MAX_SCRIPT_PUBLIC_KEY_VERSION, MAX_SOMPI},
-    mass,
+    constants::MAX_SCRIPT_PUBLIC_KEY_VERSION,
+    mass::{self, MAXIMUM_STANDARD_TRANSACTION_MASS},
     tx::{MutableTransaction, PopulatedTransaction, TransactionOutput},
 };
 use kaspa_consensus_core::{hashing::sighash::SigHashReusedValuesUnsync, mass::NonContextualMasses};
-use kaspa_txscript::{PQ_SIGNATURE_SCRIPT_SIZE, get_sig_op_count_upper_bound, is_unspendable, script_class::ScriptClass};
+use kaspa_txscript::{get_sig_op_count_upper_bound, is_unspendable, script_class::ScriptClass};
 
 /// MAX_STANDARD_P2SH_SIG_OPS is the maximum number of signature operations
 /// that are considered standard in a pay-to-script-hash script.
@@ -21,11 +22,11 @@ const MAX_STANDARD_P2SH_SIG_OPS: u8 = 15;
 /// element cap so post-quantum inputs remain relayable.
 const MAXIMUM_STANDARD_SIGNATURE_SCRIPT_SIZE: u64 = kaspa_txscript::MAX_SCRIPT_ELEMENT_SIZE as u64;
 
-/// MAXIMUM_STANDARD_TRANSACTION_MASS is the maximum mass allowed for transactions that
-/// are considered standard and will therefore be relayed and considered for mining.
-const MAXIMUM_STANDARD_TRANSACTION_MASS: u64 = 100_000;
-
 impl Mempool {
+    fn maximum_standard_signature_script_size(&self) -> u64 {
+        self.config.pq_payment_suite.map_or(MAXIMUM_STANDARD_SIGNATURE_SCRIPT_SIZE, |suite| suite.witness_len() as u64)
+    }
+
     pub(crate) fn check_transaction_standard_in_isolation(&self, transaction: &MutableTransaction) -> NonStandardResult<()> {
         let transaction_id = transaction.id();
 
@@ -61,7 +62,7 @@ impl Mempool {
             // Each transaction input signature script must not exceed the
             // maximum size allowed for a standard transaction.
             let signature_script_len = input.signature_script.len() as u64;
-            let maximum = if self.config.pq_only { PQ_SIGNATURE_SCRIPT_SIZE as u64 } else { MAXIMUM_STANDARD_SIGNATURE_SCRIPT_SIZE };
+            let maximum = self.maximum_standard_signature_script_size();
             if signature_script_len > maximum {
                 return Err(NonStandardError::RejectSignatureScriptSize(transaction_id, i, signature_script_len, maximum));
             }
@@ -74,7 +75,7 @@ impl Mempool {
             }
 
             let class = ScriptClass::from_script(&output.script_public_key);
-            if self.config.pq_only {
+            if self.config.pq_only() {
                 if class != ScriptClass::PubKeyMLDSAHash {
                     return Err(NonStandardError::RejectOutputScriptClass(transaction_id, i));
                 }
@@ -127,7 +128,12 @@ impl Mempool {
         // its size based on the script class. ML-DSA signatures are ~2424 bytes, so
         // their spend cost is much higher than Schnorr/ECDSA.
         let input_estimate = match class {
-            ScriptClass::PubKeyMLDSAHash => 36 + 8 + PQ_SIGNATURE_SCRIPT_SIZE as u64 + 8,
+            ScriptClass::PubKeyMLDSAHash => {
+                // The standalone legacy dust query predates profile selection.
+                // Non-PQ admission rejects compact outputs before this query.
+                let suite = self.config.pq_payment_suite.unwrap_or(PaymentSuite::Mldsa44);
+                return mass::is_pq_dust(transaction_output, suite, self.config.minimum_relay_transaction_fee);
+            }
             ScriptClass::PubKeyMLDSA => {
                 // 36 prevout + 1 script len + (2424 sig + 1 push opcode) + 4 sequence
                 // = 36 + 1 + 2425 + 4 = 2466 bytes
@@ -181,7 +187,7 @@ impl Mempool {
             // function.
             let entry = transaction.entries[i].as_ref().unwrap();
             let class = ScriptClass::from_script(&entry.script_public_key);
-            if self.config.pq_only {
+            if self.config.pq_only() {
                 if class != ScriptClass::PubKeyMLDSAHash {
                     return Err(NonStandardError::RejectInputScriptClass(transaction_id, i));
                 }
@@ -194,11 +200,7 @@ impl Mempool {
                 }
             }
 
-            let maximum = if class == ScriptClass::PubKeyMLDSAHash {
-                PQ_SIGNATURE_SCRIPT_SIZE as u64
-            } else {
-                MAXIMUM_STANDARD_SIGNATURE_SCRIPT_SIZE
-            };
+            let maximum = self.maximum_standard_signature_script_size();
             if input.signature_script.len() as u64 > maximum {
                 return Err(NonStandardError::RejectSignatureScriptSize(
                     transaction_id,
@@ -244,21 +246,7 @@ impl Mempool {
     /// minimum_required_transaction_relay_fee returns the minimum transaction fee required
     /// for a transaction with the passed mass to be accepted into the mempool and relayed.
     fn minimum_required_transaction_relay_fee(&self, mass: u64) -> u64 {
-        // Calculate the minimum fee for a transaction to be allowed into the
-        // mempool and relayed by scaling the base fee. MinimumRelayTransactionFee is in
-        // sompi/kg so multiply by mass (which is in grams) and divide by 1000 to get
-        // minimum sompis.
-        let mut minimum_fee = (mass * self.config.minimum_relay_transaction_fee) / 1000;
-
-        if minimum_fee == 0 {
-            minimum_fee = self.config.minimum_relay_transaction_fee;
-        }
-
-        // Set the minimum fee to the maximum possible value if the calculated
-        // fee is not in the valid range for monetary amounts.
-        minimum_fee = minimum_fee.min(MAX_SOMPI);
-
-        minimum_fee
+        mass::minimum_relay_fee(mass, self.config.minimum_relay_transaction_fee)
     }
 }
 
@@ -272,13 +260,14 @@ mod tests {
     use kaspa_addresses::{Address, Prefix, Version};
     use kaspa_consensus_core::{
         config::params::Params,
-        constants::{MAX_TX_IN_SEQUENCE_NUM, SOMPI_PER_KASPA, TX_VERSION},
+        constants::{MAX_SOMPI, MAX_TX_IN_SEQUENCE_NUM, SOMPI_PER_KASPA, TX_VERSION},
         mass::NonContextualMasses,
         network::NetworkType,
         subnets::SUBNETWORK_ID_NATIVE,
         tx::{ScriptPublicKey, ScriptVec, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput, UtxoEntry},
     };
     use kaspa_txscript::{
+        PQ_SIGNATURE_SCRIPT_SIZE,
         opcodes::codes::{OpReturn, OpTrue},
         pay_to_address_script,
         script_builder::ScriptBuilder,
@@ -286,10 +275,10 @@ mod tests {
     use smallvec::smallvec;
     use std::sync::Arc;
 
-    fn pq_policy_pool(pq_only: bool) -> Mempool {
+    fn pq_policy_pool(suite: Option<PaymentSuite>) -> Mempool {
         let params: Params = NetworkType::Devnet.into();
         let mut config = Config::build_default(params.target_time_per_block(), false, params.max_block_mass);
-        config.pq_only = pq_only;
+        config.pq_payment_suite = suite;
         config.stealth_only_inputs = false;
         config.stealth_only_outputs = false;
         Mempool::new(Arc::new(config), Arc::new(MiningCounters::default()))
@@ -319,7 +308,7 @@ mod tests {
     fn pq_relay_caps_remain_class_and_profile_specific() {
         let compact = ScriptPublicKey::from_vec(kaspa_txscript::PQ_SCRIPT_VERSION, vec![OpReturn; 32]);
         let legacy = pay_to_address_script(&Address::new(Prefix::Devnet, Version::PubKey, &[1; 32])).unwrap();
-        let pq = pq_policy_pool(true);
+        let pq = pq_policy_pool(Some(PaymentSuite::Mldsa44));
         let ordinary = pq_policy_candidate(PQ_SIGNATURE_SCRIPT_SIZE, compact.clone());
         // These assertions cover standardness, not signature validity.
         assert!(pq.check_transaction_standard_in_isolation(&ordinary).is_ok());
@@ -336,7 +325,7 @@ mod tests {
             pq.check_transaction_standard_in_isolation(&pq_policy_candidate(66, legacy.clone())),
             Err(NonStandardError::RejectOutputScriptClass(..))
         ));
-        let inherited = pq_policy_pool(false);
+        let inherited = pq_policy_pool(None);
         assert!(matches!(
             inherited.check_transaction_standard_in_isolation(&pq_policy_candidate(2501, legacy.clone())),
             Err(NonStandardError::RejectSignatureScriptSize(..))
@@ -353,11 +342,34 @@ mod tests {
 
     #[test]
     fn pq_dust_uses_the_full_compact_witness_cost() {
-        let mempool = pq_policy_pool(true);
+        let mempool = pq_policy_pool(Some(PaymentSuite::Mldsa44));
         // 18+32 output bytes and 52+3739 input bytes: exactly 11,523 sompi.
         let script = ScriptPublicKey::from_vec(kaspa_txscript::PQ_SCRIPT_VERSION, vec![OpReturn; 32]);
         assert!(mempool.is_transaction_output_dust(&TransactionOutput::new(11_522, script.clone())));
         assert!(!mempool.is_transaction_output_dust(&TransactionOutput::new(11_523, script)));
+    }
+
+    #[test]
+    fn pq_selected_relay_caps_and_dust_boundaries() {
+        let compact = ScriptPublicKey::from_vec(1, vec![OpReturn; 32]);
+        for (suite, cap, minimum, max_inputs) in [(PaymentSuite::Mldsa44, 3739, 11_523, 6), (PaymentSuite::Mldsa87, 7226, 21_984, 3)] {
+            let pool = pq_policy_pool(Some(suite));
+            assert_eq!(mass::pq_standard_max_inputs(suite), max_inputs);
+            for size in [cap - 1, cap, cap + 1] {
+                let tx = pq_policy_candidate(size, compact.clone());
+                let expected = if size > cap {
+                    Err(NonStandardError::RejectSignatureScriptSize(tx.id(), 0, size as u64, cap as u64))
+                } else {
+                    Ok(())
+                };
+                assert_eq!(pool.check_transaction_standard_in_isolation(&tx), expected);
+                assert_eq!(pool.check_transaction_standard_in_context(&tx), expected);
+            }
+            for value in [minimum - 1, minimum, u64::MAX] {
+                assert_eq!(pool.is_transaction_output_dust(&TransactionOutput::new(value, compact.clone())), value < minimum);
+            }
+        }
+        assert_eq!(mass::minimum_relay_fee(100_000, u64::MAX), MAX_SOMPI);
     }
 
     #[test]

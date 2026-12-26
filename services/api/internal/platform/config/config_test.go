@@ -21,6 +21,10 @@ func TestValidateAddressProfile(t *testing.T) {
 	if err := json.Unmarshal(raw, &vectors); err != nil || len(vectors.Profiles) != 2 {
 		t.Fatalf("profile vectors: %v", err)
 	}
+	vectors.Profiles = append(vectors.Profiles, struct {
+		Name        string `json:"profile"`
+		GenesisHash string `json:"genesis_hash"`
+	}{"pq-testnet-3", "af0a478802aa948613d3037749d34f143d0304bd5143fac4be950469de1007c5"})
 	for _, profile := range vectors.Profiles {
 		for _, expected := range vectors.Profiles {
 			cfg := ReadinessConfig{AddressProfile: profile.Name, ExpectedGenesisHash: expected.GenesisHash}
@@ -41,7 +45,7 @@ func TestValidateAddressProfile(t *testing.T) {
 			t.Fatalf("valid configured tuple rejected: %v", err)
 		}
 	}
-	if err := (ReadinessConfig{AddressProfile: "pq-testnet-3"}).ValidateAddressProfile(); err == nil {
+	if err := (ReadinessConfig{AddressProfile: "pq-testnet-4"}).ValidateAddressProfile(); err == nil {
 		t.Fatal("unknown profile accepted")
 	}
 	// Unconfigured generic deployments still use the existing /ready chain checks.

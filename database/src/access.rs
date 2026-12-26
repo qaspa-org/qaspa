@@ -1,9 +1,10 @@
 use crate::{cache::CachePolicy, db::DB, errors::StoreError};
 
 use super::prelude::{Cache, DbKey, DbWriter};
+use crate::codec::{DbDecode, DbEncode};
 use kaspa_utils::mem_size::MemSizeEstimator;
+use rocksdb::WriteBatch;
 use rocksdb::{Direction, IterateBounds, IteratorMode, ReadOptions};
-use serde::{Serialize, de::DeserializeOwned};
 use std::{collections::hash_map::RandomState, error::Error, hash::BuildHasher, sync::Arc};
 
 /// A concurrent DB store access with typed caching.
@@ -51,14 +52,14 @@ where
     pub fn read(&self, key: TKey) -> Result<TData, StoreError>
     where
         TKey: Clone + AsRef<[u8]> + ToString,
-        TData: DeserializeOwned, // We need `DeserializeOwned` since the slice coming from `db.get_pinned` has short lifetime
+        TData: DbDecode,
     {
         if let Some(data) = self.cache.get(&key) {
             Ok(data)
         } else {
             let db_key = DbKey::new(&self.prefix, key.clone());
             if let Some(slice) = self.db.get_pinned(&db_key)? {
-                let data: TData = bincode::deserialize(&slice)?;
+                let data = TData::decode(&slice)?;
                 self.cache.insert(key, data.clone());
                 Ok(data)
             } else {
@@ -87,21 +88,21 @@ where
     pub fn read_with_fallback<TFallbackDeser>(&self, fallback_prefix: &[u8], key: TKey) -> Result<TData, StoreError>
     where
         TKey: Clone + AsRef<[u8]> + ToString,
-        TData: DeserializeOwned,
-        TFallbackDeser: DeserializeOwned + Into<TData>,
+        TData: DbDecode,
+        TFallbackDeser: DbDecode + Into<TData>,
     {
         if let Some(data) = self.cache.get(&key) {
             Ok(data)
         } else {
             let db_key = DbKey::new(&self.prefix, key.clone());
             if let Some(slice) = self.db.get_pinned(&db_key)? {
-                let data: TData = bincode::deserialize(&slice)?;
+                let data = TData::decode(&slice)?;
                 self.cache.insert(key, data.clone());
                 Ok(data)
             } else {
                 let db_key = DbKey::new(fallback_prefix, key.clone());
                 if let Some(slice) = self.db.get_pinned(&db_key)? {
-                    let data: TFallbackDeser = bincode::deserialize(&slice)?;
+                    let data = TFallbackDeser::decode(&slice)?;
                     let data: TData = data.into();
                     self.cache.insert(key, data.clone());
                     Ok(data)
@@ -115,14 +116,14 @@ where
     pub fn iterator(&self) -> impl Iterator<Item = KeyDataResult<TData>> + '_
     where
         TKey: Clone + AsRef<[u8]>,
-        TData: DeserializeOwned, // We need `DeserializeOwned` since the slice coming from `db.get_pinned` has short lifetime
+        TData: DbDecode,
     {
         let prefix_key = DbKey::prefix_only(&self.prefix);
         let mut read_opts = ReadOptions::default();
         read_opts.set_iterate_range(rocksdb::PrefixRange(prefix_key.as_ref()));
         self.db.iterator_opt(IteratorMode::From(prefix_key.as_ref(), Direction::Forward), read_opts).map(move |iter_result| {
             match iter_result {
-                Ok((key, data_bytes)) => match bincode::deserialize(&data_bytes) {
+                Ok((key, data_bytes)) => match TData::decode(&data_bytes) {
                     Ok(data) => Ok((key[prefix_key.prefix_len()..].into(), data)),
                     Err(e) => Err(e.into()),
                 },
@@ -134,9 +135,9 @@ where
     pub fn write(&self, mut writer: impl DbWriter, key: TKey, data: TData) -> Result<(), StoreError>
     where
         TKey: Clone + AsRef<[u8]>,
-        TData: Serialize,
+        TData: DbEncode,
     {
-        let bin_data = bincode::serialize(&data)?;
+        let bin_data = data.encode()?;
         self.cache.insert(key.clone(), data);
         writer.put(DbKey::new(&self.prefix, key), bin_data)?;
         Ok(())
@@ -149,12 +150,12 @@ where
     ) -> Result<(), StoreError>
     where
         TKey: Clone + AsRef<[u8]>,
-        TData: Serialize,
+        TData: DbEncode,
     {
         let iter_clone = iter.clone();
         self.cache.insert_many(iter);
         for (key, data) in iter_clone {
-            let bin_data = bincode::serialize(&data)?;
+            let bin_data = data.encode()?;
             writer.put(DbKey::new(&self.prefix, key.clone()), bin_data)?;
         }
         Ok(())
@@ -168,15 +169,62 @@ where
     ) -> Result<(), StoreError>
     where
         TKey: Clone + AsRef<[u8]>,
-        TData: Serialize,
+        TData: DbEncode,
     {
         for (key, data) in iter {
-            let bin_data = bincode::serialize(&data)?;
+            let bin_data = data.encode()?;
             writer.put(DbKey::new(&self.prefix, key), bin_data)?;
         }
         // We must clear the cache in order to avoid invalidated entries
         self.cache.remove_all();
         Ok(())
+    }
+
+    /// Stage related rows under the caller's existing write guard. After a successful
+    /// DB write invalidate every affected cache before releasing the guard. Discarding
+    /// a batch or failing the write needs no rollback.
+    pub fn stage_write(&self, batch: &mut WriteBatch, key: TKey, data: TData) -> Result<(), StoreError>
+    where
+        TKey: AsRef<[u8]>,
+        TData: DbEncode,
+    {
+        batch.put(DbKey::new(&self.prefix, key), data.encode()?);
+        Ok(())
+    }
+
+    pub fn stage_delete(&self, batch: &mut WriteBatch, key: TKey) -> Result<(), StoreError>
+    where
+        TKey: AsRef<[u8]>,
+    {
+        batch.delete(DbKey::new(&self.prefix, key));
+        Ok(())
+    }
+
+    /// Bounds may be proper prefixes of a logical key, e.g. a frame ordinal.
+    pub fn stage_delete_range<K: AsRef<[u8]>>(&self, batch: &mut WriteBatch, range: std::ops::Range<K>) -> Result<(), StoreError> {
+        let from = DbKey::new(&self.prefix, &range.start);
+        let to = DbKey::new(&self.prefix, &range.end);
+        if from.as_ref() >= to.as_ref() {
+            return Err(StoreError::DataInconsistency("invalid deletion bounds".into()));
+        }
+        batch.delete_range(from, to);
+        Ok(())
+    }
+
+    pub fn stage_delete_all(&self, batch: &mut WriteBatch) -> Result<(), StoreError> {
+        let (Some(from), Some(to)) = rocksdb::PrefixRange(self.prefix.as_slice()).into_bounds() else {
+            return Err(StoreError::DataInconsistency("unbounded store prefix".into()));
+        };
+        batch.delete_range(from, to);
+        Ok(())
+    }
+
+    pub fn invalidate_key(&self, key: TKey) {
+        self.cache.remove(&key);
+    }
+
+    pub fn invalidate_cache(&self) {
+        self.cache.remove_all()
     }
 
     pub fn delete(&self, mut writer: impl DbWriter, key: TKey) -> Result<(), StoreError>
@@ -223,7 +271,7 @@ where
     ) -> impl Iterator<Item = KeyDataResult<TData>> + '_
     where
         TKey: Clone + AsRef<[u8]>,
-        TData: DeserializeOwned,
+        TData: DbDecode,
     {
         let db_key = bucket.map_or_else(
             move || DbKey::prefix_only(&self.prefix),
@@ -249,7 +297,7 @@ where
         }
 
         db_iterator.take(limit).map(move |item| match item {
-            Ok((key_bytes, value_bytes)) => match bincode::deserialize::<TData>(value_bytes.as_ref()) {
+            Ok((key_bytes, value_bytes)) => match TData::decode(value_bytes.as_ref()) {
                 Ok(value) => Ok((key_bytes[db_key.prefix_len()..].into(), value)),
                 Err(err) => Err(err.into()),
             },

@@ -8,6 +8,9 @@ on:
       - 'Cargo.*'
       - 'crypto/**'
       - 'consensus/**'
+      - 'database/**'
+      - 'protocol/**'
+      - 'indexes/**'
       - 'mining/**'
       - 'wallet/**'
       - 'kaspad/**'
@@ -20,6 +23,9 @@ on:
       - 'Cargo.*'
       - 'crypto/**'
       - 'consensus/**'
+      - 'database/**'
+      - 'protocol/**'
+      - 'indexes/**'
       - 'mining/**'
       - 'wallet/**'
       - 'kaspad/**'
@@ -60,7 +66,10 @@ jobs:
           set -euo pipefail
           mkdir -p evidence
           python3 -m pip install --disable-pip-version-check 'jsonschema==4.26.0'
+          python3 -B testing/fixtures/quhash_reference.py | tee evidence/quhash-reference.log
           python3 -B testing/fixtures/pq_payment_v1.py | tee evidence/reference.log
+          python3 -B testing/fixtures/pq_testnet3_reference.py --check | tee evidence/testnet3-reference.log
+          python3 -B testing/fixtures/pq_payment_87.py | tee evidence/payment-87-reference.log
           python3 -B testing/fixtures/pq_genesis_reference.py | tee evidence/genesis.log
           python3 - <<'PY' | tee evidence/schema.log
           import json
@@ -86,6 +95,8 @@ jobs:
               # Mining runs these explicitly from its hashed release binary in dedicated public-PoW/hour jobs.
               # Keep this debug contract job bounded and require all tests it selects to execute, with zero ignored.
               test_args+=(--skip pq_payment_tests::pq_testnet_payment_maturity_peer_reopen_and_spend)
+              test_args+=(--skip pq_payment_tests::pq_testnet3_payment_maturity_peer_reopen_and_spend)
+              test_args+=(--skip pq_payment_tests::pq_testnet3_sustained_payment_resource_qualification)
               test_args+=(--skip pq_payment_tests::pq_muhash_sustained_payment_resource_qualification)
             fi
             cargo test --locked "$@" -- "${test_args[@]}" 2>&1 | tee "evidence/$label.log"
@@ -97,6 +108,15 @@ jobs:
           assert all(int(f) == 0 and int(i) == 0 for _, f, i in results), 'failed or ignored qualification'
           PY
           }
+          check quhash -p kaspa-quhash --lib
+          check quhash-serial -p kaspa-quhash --no-default-features --features std --lib
+          check quhash-storage -p kaspa-quhash --all-features --lib
+          cargo check --locked -p kaspa-quhash --no-default-features
+          check quhash-record -p kaspa-consensus-core --lib quhash
+          check quhash-store -p kaspa-quhash-store --lib
+          check quhash-node -p kaspa-consensus --lib quhash
+          check quhash-wire -p kaspa-p2p-lib --lib quhash
+          check payment-87 -p kaspa-txscript --test pq_payment_87
           check crypto -p kaspa-mldsa --lib
           check crypto-corpus -p kaspa-mldsa --test pq_payment_corpus
           check addresses -p kaspa-addresses --lib
@@ -138,6 +158,8 @@ jobs:
           rustc --version | tee evidence/calibration-host.log
           lscpu >> evidence/calibration-host.log
           cargo run --locked --release -p kaspa-txscript --example pq_payment_calibration -- 20 2>&1 | tee evidence/calibration.log
+          cargo run --locked --release -p kaspa-txscript --example pq_payment_calibration -- 20 pq-testnet-3 2>&1 | tee evidence/calibration-87.log
+          grep -F '"kind":"PQ_TESTNET3_VM_CALIBRATION_PASS"' evidence/calibration-87.log
       - name: Preserve actual qualification output
         if: always()
         uses: actions/upload-artifact@v4

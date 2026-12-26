@@ -31,7 +31,7 @@ NODE_BORSH=$PILOT_NODE1_BORSH
 SERVICES=(indexer api socket explorer)
 # What preflight checks statically for node 1: profile flag, its dedicated appdir and loopback RPC. The node's full
 # command line is the C/N launcher's; preflight checks every configured node's identity live.
-PREFLIGHT_NODE=(--pq-devnet --appdir="$PILOT_NODE1_APPDIR" --rpclisten="$PILOT_NODE1_RPC"
+PREFLIGHT_NODE=("$NODE_FLAG" --appdir="$PILOT_NODE1_APPDIR" --rpclisten="$PILOT_NODE1_RPC"
     --rpclisten-borsh="$PILOT_NODE1_BORSH")
 
 die() { echo "pilot: $*" >&2; exit 1; }
@@ -237,9 +237,11 @@ cmd_start() {
     echo "== Socket.IO and Explorer"
     running socket && echo "socket already running (pid $(cat "$RUN/socket.pid"))" ||
         start_service socket "$B/services/socket" env -u SQL_URI -u DATABASE_URL KASPAD_HOST_1="$NODE_RPC" \
+            ADDRESS_PROFILE="${ADDRESS_PROFILE:?}" EXPECTED_GENESIS_HASH="${EXPECTED_GENESIS_HASH:?}" \
+            EXPECTED_NETWORK_NAME="${EXPECTED_NETWORK_NAME:-kaspa-devnet}" \
             "$QASPA_HOME/venv-socket/bin/gunicorn" -b "$SOCKET_HOST:$SOCKET_PORT" -w 1 \
             -k uvicorn.workers.UvicornWorker main:app --timeout 120
-    wait_until 60 "Socket.IO server" curl -fsS "http://$SOCKET_HOST:$SOCKET_PORT/docs"
+    wait_until 60 "Socket.IO server" curl -fsS "http://$SOCKET_HOST:$SOCKET_PORT/ready"
     running explorer && echo "explorer already running (pid $(cat "$RUN/explorer.pid"))" ||
         start_service explorer "$QASPA_HOME/explorer" env HOST="$EXPLORER_HOST" PORT="$EXPLORER_PORT" \
             "$QASPA_HOME/explorer/node_modules/.bin/react-router-serve" build/server/index.js

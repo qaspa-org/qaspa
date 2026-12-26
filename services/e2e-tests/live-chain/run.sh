@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Real-chain service check: a fresh pq-devnet-1 node mined with real PoW -> `api migrate` -> indexer -> compare
+# LIVE_PROFILE=pq-testnet-3 selects private qualification. The default is pq-devnet-1.
+# Real-chain service check: a fresh PQ node mined with real PoW -> `api migrate` -> indexer -> compare
 # PostgreSQL with the node at a paused checkpoint, then restart the indexer and compare again.
 #
 # Required:
@@ -9,13 +10,15 @@
 #   INDEXER_BIN               built Rust indexer (cargo build --release --locked -p simply-kaspa-indexer in
 #                             services/indexer/rust): the only indexer writer (the Python writer is deleted,
 #                             I6.5); the Python code under services/indexer is read-only probes.
+# On Linux LIVE_NATIVE_SOCKET_BIN=/absolute/path/to/socket-venv/bin/gunicorn runs the same loopback Socket.IO
+# worker without Docker (services/socket/requirements.txt with --require-hashes). PostgreSQL may be host-local.
 # Optional: MINE_SECONDS (default 40), RPC_PORT (default 26610), API_PORT (default 28080),
 #           PAYOUT_ADDRESS (default: corpus r1 key 0 address)
 #           PQ_PAY_BIN: built `pq_pay` example (cargo build --release -p kaspa-testing-integration --example pq_pay):
 #                       money phase, real PQ payment with change and a spend of the received output, signed by the
 #                       Core signer with public corpus test seeds (keys 0 -> 1 -> 2); needs the default PAYOUT_ADDRESS
 #           LIVE_H4_ARTIFACT: verified wallet-h4 artifact root (resume a COPY, use receipt-specific checks).
-#           RUN_BROWSER=1: also run the explorer in Chromium (needs Docker for the socket server, npm deps and
+#           RUN_BROWSER=1: also run the explorer in Chromium (needs Docker or LIVE_NATIVE_SOCKET_BIN for the socket server, npm deps and
 #                          `npx playwright install chromium` in services/explorer, or PW_CHANNEL=chrome); then the
 #                          node restart also checks Socket.IO, and one open explorer page goes through a node, an API
 #                          and a socket server restart (LIVE_OUTAGE_SHOTS_DIR: keep its screenshots there)
@@ -33,10 +36,10 @@ MINE_SECONDS=${MINE_SECONDS:-40}
 RPC_PORT=${RPC_PORT:-26610}
 P2P_PORT=$((RPC_PORT + 1))
 API_PORT=${API_PORT:-28080}
-# trusted pq-devnet-1 genesis, pinned by Core (consensus/core/src/config/genesis.rs test, docs/protocol/PQ_PAYMENT_V1.md)
-EXPECTED_GENESIS_HASH=1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8
+# shellcheck source=profile.sh
+source "$here/profile.sh"
 # public test vector, not a wallet: testing/fixtures/pq_payment_v1.json keys[0].address
-PAYOUT_ADDRESS=${PAYOUT_ADDRESS:-$(python3 -c "import json;print(json.load(open('$repo/testing/fixtures/pq_payment_v1.json'))['keys'][0]['address'])")}
+PAYOUT_ADDRESS=${PAYOUT_ADDRESS:-$(python3 -c "import json;print(json.load(open('$PAYMENT_CORPUS'))['keys'][0]['address'])")}
 
 # the query string is dropped first and every step uses the same URL, so the name checked is the database wiped
 DATABASE_URL=${DATABASE_URL%%\?*}
@@ -73,17 +76,37 @@ wait_for() { # timeout_seconds description command...
 }
 
 if [[ -n "${LIVE_H4_ARTIFACT:-}" ]]; then
+    if [[ "$LIVE_PROFILE" == pq-testnet-3 ]]; then
+        export SOURCE_SHA=${SOURCE_SHA:-$(git -C "$repo" rev-parse HEAD)}
+    fi
     artifact="$(cd "$LIVE_H4_ARTIFACT" && pwd)"
+    if [[ "$LIVE_PROFILE" == pq-testnet-3 ]]; then
+        python3 -B "$here/verify_qualification.py" h4 "$artifact"
+    fi
     # Require the Wallet-owned closed snapshot and original producer metadata, not a corpus rehearsal.
     (cd "$artifact" && shasum -a 256 -c h4-artifact.sha256 >/dev/null)
     h4_receipt="$artifact/h4-receipt.json"
     PAYOUT_ADDRESS=$("$PYTHON" - "$h4_receipt" <<'PY'
-import json,sys
+import hashlib, json, os, sys
+from pathlib import Path
+if not __debug__: raise SystemExit("H5 requires enabled assertions")
 receipt=json.load(open(sys.argv[1]))
 assert receipt["label"] == "H4", "stand-in is not H5"
-print(receipt["h3_receipt"]["payout_address"])
+h3=receipt["h3_receipt"]
+assert h3["identity"]["genesis"] == os.environ["EXPECTED_GENESIS_HASH"]
+assert h3["identity"]["chain_id"] == os.environ["EXPECTED_CHAIN_ID"]
+assert h3["maturity"]["coinbase_maturity_daa"] == int(os.environ["COINBASE_MATURITY"])
+assert h3["payout_address"].startswith(os.environ["ADDRESS_HRP"]+"1")
+original = Path(sys.argv[1]).with_name("h3-receipt.original.json").read_bytes()
+assert hashlib.sha256(original).hexdigest() == h3["source"]["h3_receipt_sha256"]
+if os.environ["LIVE_PROFILE"] == "pq-testnet-3":
+    assert receipt["wallet_commit"] == h3["source"]["mining_commit"] == os.environ["SOURCE_SHA"]
+print(h3["payout_address"])
 PY
     )
+    if [[ "$LIVE_PROFILE" == pq-testnet-3 ]]; then
+        cmp "$KASPAD_BIN" "$artifact/kaspad"
+    fi
     cp -a "$artifact/appdir" "$work/node"
     cp "$artifact/kaspad" "$work/kaspad"
     chmod +x "$work/kaspad"
@@ -91,9 +114,9 @@ PY
     echo "== H5: resume a copy of the Wallet-retained H3/H4 node"
 fi
 
-echo "== node: pq-devnet-1, rpc 127.0.0.1:$RPC_PORT, appdir $work/node"
+echo "== node: $LIVE_PROFILE, rpc 127.0.0.1:$RPC_PORT, appdir $work/node"
 start_node() { # (re)starts the node on its own appdir
-    spawn "$node_bin" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
+    spawn "$node_bin" "$NODE_FLAG" --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
         --appdir="$work/node" --rpclisten=127.0.0.1:$RPC_PORT --listen=127.0.0.1:$P2P_PORT \
         >>"$work/node.log" 2>&1
     node_pid=$!
@@ -101,10 +124,17 @@ start_node() { # (re)starts the node on its own appdir
     wait_for 60 "node rpc" bash -c "exec 3<>/dev/tcp/127.0.0.1/$RPC_PORT"
 }
 start_node
+if [[ "$LIVE_PROFILE" == pq-testnet-3 ]]; then
+    # Testnet readiness requires a connected peer. Keep it in the same process ownership boundary.
+    spawn "$node_bin" "$NODE_FLAG" --nologfiles --disable-upnp --nodnsseed --appdir="$work/companion" \
+        --rpclisten="127.0.0.1:$((RPC_PORT + 2))" --listen="127.0.0.1:$((P2P_PORT + 2))" \
+        --connect="127.0.0.1:$P2P_PORT" >>"$work/companion.log" 2>&1
+    pids+=($!)
+fi
 
 echo "== mining ${MINE_SECONDS}s to $PAYOUT_ADDRESS"
 spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads 2 \
-    --target-bps 1 --stats-port 0 >"$work/miner.log" 2>&1
+    --target-bps "$MINER_BPS" --stats-port 0 >"$work/miner.log" 2>&1
 miner=$!
 pids+=($miner)
 sleep "$MINE_SECONDS"
@@ -119,7 +149,7 @@ with engine.begin() as c: c.execute(text('DROP SCHEMA public CASCADE; CREATE SCH
     || { cat "$work/migrate.log"; exit 1; }
 
 indexer_env=(env KASPAD_HOST_1="127.0.0.1:$RPC_PORT" SQL_URI="$DATABASE_URL" ENABLE_STEALTH_INDEXING=false
-    ADDRESS_PROFILE=pq-devnet-1 EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH)
+    ADDRESS_PROFILE=$LIVE_PROFILE EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH)
 # the writer under test (see INDEXER_BIN above); it requires ADDRESS_PROFILE
 indexer_cmd=("$INDEXER_BIN" --log-no-color)
 # its operator markers (services/indexer/rust/indexer/src/markers.rs READY, STOPPED), matched as whole fixed strings
@@ -175,7 +205,7 @@ assert not d.get("error") and "simnet" in d["networkName"], d
 ')
 (cd "$services/api" && go build -o "$work/api" ./cmd/api)
 api_env=(env DATABASE_URL="$DATABASE_URL" HOST=127.0.0.1 KASPAD_ENABLED=true KASPAD_RPC_ADDRESS="127.0.0.1:$RPC_PORT"
-    RATE_LIMIT_ENABLED=false LOG_LEVEL=warn ADDRESS_PROFILE=pq-devnet-1)
+    RATE_LIMIT_ENABLED=false LOG_LEVEL=warn ADDRESS_PROFILE=$LIVE_PROFILE)
 start_api() { # the API under test, on API_PORT; its log is appended across restarts
     spawn "${api_env[@]}" PORT=$API_PORT EXPECTED_GENESIS_HASH=$EXPECTED_GENESIS_HASH "$work/api" >>"$work/api.log" 2>&1
     api_pid=$!
@@ -279,7 +309,7 @@ status=0
 # The Rust writer refuses this configuration before it reads the index: EXPECTED_GENESIS_HASH must be the genesis of
 # the trusted ADDRESS_PROFILE (settings.rs). Its stored-binding refusal (vars.rs verify_expected_genesis) is covered
 # by its PostgreSQL tests (startup.rs test_a_refused_start_mutates_nothing_before_the_binding_is_checked).
-genesis_refusal="Refusing to start: EXPECTED_GENESIS_HASH $wrong_genesis is not the genesis of profile pq-devnet-1 ($EXPECTED_GENESIS_HASH)"
+genesis_refusal="Refusing to start: EXPECTED_GENESIS_HASH $wrong_genesis is not the genesis of profile $LIVE_PROFILE ($EXPECTED_GENESIS_HASH)"
 # the whole message ends an ERROR line (literal match: it contains parentheses)
 awk -v m="ERROR] $genesis_refusal" 'substr($0, length($0) - length(m) + 1) == m { found = 1 } END { exit !found }' \
     "$work/indexer-genesis.log" \
@@ -437,9 +467,9 @@ PY
         || { echo "the indexer restarted instead of reconnecting" >&2; exit 1; }
     if [[ "${RUN_BROWSER:-}" == 1 ]]; then
         wait_for 120 "socket /ready after the node restart" curl -fsS "http://127.0.0.1:$SOCKET_PORT/ready" \
-            || { docker logs "$socket_container" 2>&1 | tail -20; exit 1; }
+            || { socket_diagnostics; exit 1; }
         wait_for 60 "new-block events to the subscribed client after the node restart" \
-            socket_events_reach $((socket_down_events + 20)) || { docker logs "$socket_container" 2>&1 | tail -20; exit 1; }
+            socket_events_reach $((socket_down_events + 20)) || { socket_diagnostics; exit 1; }
         [ "$(grep -c '"type":"connect"' "$work/socket-busy.jsonl")" = 1 ] \
             || { echo "the socket client had to reconnect: the server dropped it" >&2; exit 1; }
         echo "   socket server: subscribed again ($(curl -s "http://127.0.0.1:$SOCKET_PORT/ready")); the same client" \
@@ -480,18 +510,18 @@ live_money=""
 if [[ -z "$h4_receipt" && -n "${PQ_PAY_BIN:-}" ]]; then
     live_money="$money_json"
     echo "== money: PQ payment key0 -> key1 with change, key1 spends it -> key2; miner and indexer running"
-    corpus() { python3 -c "import json,sys;print(json.load(open('$repo/testing/fixtures/pq_payment_v1.json'))['keys'][$1]['$2'])"; }
+    corpus() { python3 -c "import json,sys;print(json.load(open('$PAYMENT_CORPUS'))['keys'][$1]['$2'])"; }
     [[ "$PAYOUT_ADDRESS" == "$(corpus 0 address)" ]] || { echo "money phase needs the corpus key-0 payout" >&2; exit 1; }
     spawn in_dir "$services/indexer" "${indexer_env[@]}" "${indexer_cmd[@]}" >>"$work/indexer.log" 2>&1
     live_indexer=$!
     pids+=($live_indexer)
     spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads 2 \
-        --target-bps 1 --stats-port 0 >>"$work/miner.log" 2>&1
+        --target-bps "$MINER_BPS" --stats-port 0 >>"$work/miner.log" 2>&1
     miner=$!
     pids+=($miner)
     pay() { # seed_key to_key amount: retried until the funding output is spendable in the node's UTXO view
-        for _ in $(seq 1 60); do
-            "$PQ_PAY_BIN" --rpc "grpc://127.0.0.1:$RPC_PORT" --seed "$(corpus "$1" test_only_seed_hex)" \
+        for _ in $(seq 1 "$((60 + 2 * COINBASE_MATURITY / MINER_BPS))"); do
+            "$PQ_PAY_BIN" --profile "$LIVE_PROFILE" --rpc "grpc://127.0.0.1:$RPC_PORT" --seed "$(corpus "$1" test_only_seed_hex)" \
                 --to "$(corpus "$2" address)" --amount "$3" 2>>"$work/pay.log" && return 0
             sleep 1
         done
@@ -518,7 +548,7 @@ if [[ -z "$h4_receipt" && -n "${PQ_PAY_BIN:-}" ]]; then
     echo "== reorg: node B forks from A before a spend, mines a heavier branch while disconnected, reconnects"
     b_rpc=$((RPC_PORT + 10))
     start_b() { # p2p_port [kaspad args]
-        spawn "$KASPAD_BIN" --pq-devnet --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
+        spawn "$KASPAD_BIN" "$NODE_FLAG" --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp --nodnsseed \
             --appdir="$work/nodeB" --rpclisten=127.0.0.1:$b_rpc --listen=127.0.0.1:$1 "${@:2}" >>"$work/nodeB.log" 2>&1
         node_b=$!
         pids+=($node_b)
@@ -526,7 +556,7 @@ if [[ -z "$h4_receipt" && -n "${PQ_PAY_BIN:-}" ]]; then
     }
     stop_b() { stop_pids "$node_b"; }
     mine_on() { # rpc_port seconds
-        spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$1" --payout-address "$PAYOUT_ADDRESS" --threads 2 --target-bps 1 \
+        spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$1" --payout-address "$PAYOUT_ADDRESS" --threads 2 --target-bps "$MINER_BPS" \
             --stats-port 0 >>"$work/miner.log" 2>&1
         local m=$!
         pids+=($m)
@@ -544,7 +574,7 @@ d = rpc('getBlockDagInfoRequest')['getBlockDagInfoResponse']; print(d['blockCoun
     start_b $((RPC_PORT + 11)) --connect=127.0.0.1:$P2P_PORT
     wait_for 120 "node B synced with A" same_dag
     stop_b
-    spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads 2 --target-bps 1 \
+    spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads 2 --target-bps "$MINER_BPS" \
         --stats-port 0 >>"$work/miner.log" 2>&1
     miner=$!
     pids+=($miner)
@@ -572,7 +602,7 @@ if [[ "${RUN_BROWSER:-}" == 1 ]]; then
     echo "== browser: socket server, two explorers, Chromium; mining resumes while the page is open"
     spawn in_dir "$services/indexer" "${indexer_env[@]}" "${indexer_cmd[@]}" >>"$work/indexer.log" 2>&1
     pids+=($!)
-    [ -n "$socket_container" ] || start_socket_server "$RPC_PORT"
+    [[ -n "$socket_container" || -n "$socket_pid" ]] || start_socket_server "$RPC_PORT"
     start_explorer 5174 "$API_PORT"
     start_explorer 5175 $((API_PORT + 1))
     wait_for 120 "explorer" curl -fsS http://127.0.0.1:5174/ || { cat "$work/explorer-5174.log"; exit 1; }
@@ -587,7 +617,7 @@ if [[ "${RUN_BROWSER:-}" == 1 ]]; then
         # pilot's pacing. They pay another public test address, so the watched balance is exact while blocks flow.
         BUSY_BPS=${BUSY_BPS:-10}
         echo "== browser: node, API and socket restarts under one open explorer page; two miners at target-bps $BUSY_BPS"
-        outage_payout=$(python3 -c "import json;print(json.load(open('$repo/testing/fixtures/pq_payment_v1.json'))['keys'][1]['address'])")
+        outage_payout=$(python3 -c "import json;print(json.load(open('$PAYMENT_CORPUS'))['keys'][1]['address'])")
         outage_miners=()
         start_outage_miners() {
             local i
@@ -604,8 +634,7 @@ if [[ "${RUN_BROWSER:-}" == 1 ]]; then
         outage_api_stop() { stop_pids "$api_pid"; }
         outage_api_start() { start_api && wait_for 30 "api after its restart" curl -fsS "http://127.0.0.1:$API_PORT/ping"; }
         outage_socket_restart() {
-            docker rm -f "$socket_container" >/dev/null
-            socket_container=""
+            stop_socket_server
             start_socket_server "$RPC_PORT"
             wait_for 60 "socket server after its restart" curl -fsS "http://127.0.0.1:$SOCKET_PORT/ready"
         }
@@ -644,7 +673,7 @@ PY_LANDING_CHECKPOINT
         landing_miner() {
             wait_for 180 "landing browser baseline" test -s "$work/start-landing-miner" || exit 1
             exec "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" \
-                --threads 2 --target-bps 1 --stats-port 0
+                --threads 2 --target-bps "$MINER_BPS" --stats-port 0
         }
         spawn landing_miner >>"$work/miner.log" 2>&1
         landing_miner=$!

@@ -534,7 +534,7 @@ impl BridgeMiner {
         let mut oracle = match &self.config.bridge_node_oracle {
             Some(url) => Some(NodeOracle {
                 url: url.clone(),
-                payout: self.config.payout_address.as_str().try_into()?,
+                payout: crate::payout::mining_payout(&self.config.payout_address)?,
                 extra_data: self.config.extra_data.as_bytes().to_vec(),
                 client: None,
             }),

@@ -15,42 +15,82 @@ use crate::v7::{
 pub(crate) mod request_block_bodies;
 use crate::{flow_context::FlowContext, flow_trait::Flow};
 
-use crate::ibd::IbdFlow;
+use crate::{
+    ibd::{IbdFlow, PruningSync},
+    quhash::RequestPruningPointQuHashFlow,
+};
 use kaspa_p2p_lib::{KaspadMessagePayloadType, Router, SharedIncomingRoute, convert::header::HeaderFormat};
 use kaspa_utils::channel;
 use request_block_bodies::HandleBlockBodyRequests;
 use std::sync::Arc;
 
 pub fn register(ctx: FlowContext, router: Arc<Router>, protocol_version: u32) -> Vec<Box<dyn Flow>> {
+    register_flows(ctx, router, HeaderFormat::from(protocol_version), PruningSync::MuHash)
+}
+
+pub(crate) fn register_quhash(ctx: FlowContext, router: Arc<Router>) -> Vec<Box<dyn Flow>> {
+    router.require_quhash();
+    register_flows(ctx, router, HeaderFormat::Compressed, PruningSync::QuHash)
+}
+
+fn register_flows(ctx: FlowContext, router: Arc<Router>, header_format: HeaderFormat, pruning: PruningSync) -> Vec<Box<dyn Flow>> {
     // IBD flow <-> invs flow communication uses a job channel in order to always
     // maintain at most a single pending job which can be updated
     let (ibd_sender, relay_receiver) = channel::job();
     let body_only_ibd_permitted = true;
-    let header_format = HeaderFormat::from(protocol_version);
+    let mut responses = vec![
+        KaspadMessagePayloadType::BlockHeaders,
+        KaspadMessagePayloadType::DoneHeaders,
+        KaspadMessagePayloadType::IbdBlockLocatorHighestHash,
+        KaspadMessagePayloadType::IbdBlockLocatorHighestHashNotFound,
+        KaspadMessagePayloadType::BlockWithTrustedDataV4,
+        KaspadMessagePayloadType::DoneBlocksWithTrustedData,
+        KaspadMessagePayloadType::IbdChainBlockLocator,
+        KaspadMessagePayloadType::IbdBlock,
+        KaspadMessagePayloadType::BlockBody,
+        KaspadMessagePayloadType::TrustedData,
+        KaspadMessagePayloadType::PruningPoints,
+        KaspadMessagePayloadType::PruningPointProof,
+        KaspadMessagePayloadType::UnexpectedPruningPoint,
+        KaspadMessagePayloadType::PruningPointUtxoSetChunk,
+        KaspadMessagePayloadType::DonePruningPointUtxoSetChunks,
+    ];
+    let responder: Box<dyn Flow> = match pruning {
+        PruningSync::MuHash => Box::new(RequestPruningPointUtxoSetFlow::new(
+            ctx.clone(),
+            router.clone(),
+            router.subscribe(vec![
+                KaspadMessagePayloadType::RequestPruningPointUtxoSet,
+                KaspadMessagePayloadType::RequestNextPruningPointUtxoSetChunk,
+            ]),
+        )),
+
+        PruningSync::QuHash => {
+            responses.extend([KaspadMessagePayloadType::QuHashMetadata, KaspadMessagePayloadType::QuHashChunk]);
+            Box::new(RequestPruningPointQuHashFlow::new(
+                ctx.clone(),
+                router.clone(),
+                router.subscribe_with_capacity(
+                    vec![
+                        KaspadMessagePayloadType::RequestPruningPointQuHash,
+                        KaspadMessagePayloadType::RequestNextPruningPointQuHashChunk,
+                        KaspadMessagePayloadType::RequestPruningPointUtxoRange,
+                        KaspadMessagePayloadType::RequestNextPruningPointUtxoSetChunk,
+                    ],
+                    2,
+                ),
+            ))
+        }
+    };
     let mut flows: Vec<Box<dyn Flow>> = vec![
         Box::new(IbdFlow::new(
             ctx.clone(),
             router.clone(),
-            router.subscribe(vec![
-                KaspadMessagePayloadType::BlockHeaders,
-                KaspadMessagePayloadType::DoneHeaders,
-                KaspadMessagePayloadType::IbdBlockLocatorHighestHash,
-                KaspadMessagePayloadType::IbdBlockLocatorHighestHashNotFound,
-                KaspadMessagePayloadType::BlockWithTrustedDataV4,
-                KaspadMessagePayloadType::DoneBlocksWithTrustedData,
-                KaspadMessagePayloadType::IbdChainBlockLocator,
-                KaspadMessagePayloadType::IbdBlock,
-                KaspadMessagePayloadType::BlockBody,
-                KaspadMessagePayloadType::TrustedData,
-                KaspadMessagePayloadType::PruningPoints,
-                KaspadMessagePayloadType::PruningPointProof,
-                KaspadMessagePayloadType::UnexpectedPruningPoint,
-                KaspadMessagePayloadType::PruningPointUtxoSetChunk,
-                KaspadMessagePayloadType::DonePruningPointUtxoSetChunks,
-            ]),
+            router.subscribe(responses),
             relay_receiver,
             body_only_ibd_permitted,
             header_format,
+            pruning,
         )),
         Box::new(HandleRelayBlockRequests::new(
             ctx.clone(),
@@ -86,14 +126,7 @@ pub fn register(ctx: FlowContext, router: Arc<Router>, protocol_version: u32) ->
             ]),
             header_format,
         )),
-        Box::new(RequestPruningPointUtxoSetFlow::new(
-            ctx.clone(),
-            router.clone(),
-            router.subscribe(vec![
-                KaspadMessagePayloadType::RequestPruningPointUtxoSet,
-                KaspadMessagePayloadType::RequestNextPruningPointUtxoSetChunk,
-            ]),
-        )),
+        responder,
         Box::new(HandleIbdBlockRequests::new(
             ctx.clone(),
             router.clone(),

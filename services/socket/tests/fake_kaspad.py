@@ -13,6 +13,8 @@ class FakeKaspad(messages_pb2_grpc.RPCServicer):
     def __init__(self, block_interval=0.02):
         self.block_interval = block_interval
         self.blocks_sent = 0
+        self.chain_id = "cd2d91a713fa299331623da3b2c29eacc9437796339e91306ea30b189d2bebce"
+        self.identity_checks = 0
         self.server = None
         self.port = 0
 
@@ -23,6 +25,18 @@ class FakeKaspad(messages_pb2_grpc.RPCServicer):
                 resp = KaspadMessage()
                 info = resp.getInfoResponse
                 info.isSynced, info.isUtxoIndexed, info.serverVersion, info.p2pId = True, True, "fake", "fake-p2p"
+                yield resp
+            elif kind == "getServerInfoRequest":
+                self.identity_checks += 1
+                resp = KaspadMessage()
+                server = resp.getServerInfoResponse
+                server.pqChainId = self.chain_id
+                server.genesisHash = "af0a478802aa948613d3037749d34f143d0304bd5143fac4be950469de1007c5"
+                server.pqPaymentVersion, server.networkId = 3, "testnet-3"
+                yield resp
+            elif kind == "getBlockDagInfoRequest":
+                resp = KaspadMessage()
+                resp.getBlockDagInfoResponse.networkName = "kaspa-testnet-3"
                 yield resp
             elif kind == "notifyBlockAddedRequest":
                 resp = KaspadMessage()

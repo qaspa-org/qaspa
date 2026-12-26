@@ -1,5 +1,6 @@
 """Exercise the real PTY driver and its child accounting without a wallet or node."""
 import json
+import os
 import runpy
 from pathlib import Path
 import subprocess
@@ -54,6 +55,10 @@ while True:
         for _ in range(128):
             print("shutdown " + "x" * 2048, flush=True)
         sys.exit(0)
+    if command.startswith("pq backup export "):
+        from pathlib import Path
+        destination = Path(command.split(" ", 3)[-1])
+        print(("ready" if (destination.parent / "cli.pid").is_file() else "ERROR path") + "\n$ ", end="", flush=True)
     if command == "probe":
         reply = "ERROR refused" if mode == "ignore_bad_reply" else "ready"
         print(reply + "\n$ ", end="", flush=True)
@@ -88,6 +93,22 @@ class CliSessionLifecycleTest(unittest.TestCase):
     def test_continuous_shutdown_output_is_drained_and_reaped(self):
         result, _, _ = self.run_fixture("normal")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_native_workspace_paths_and_pid_cleanup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cli = root / "fixture-cli"
+            cli.write_text(FAKE_CLI.format(python=sys.executable, mode="normal"))
+            cli.chmod(0o700)
+            script = root / "script.json"
+            command = "pq backup export /work/fixture.wallet"
+            script.write_text(json.dumps([[command, "^ready$"]]))
+            result = subprocess.run([sys.executable, str(DRIVER), str(cli), str(root / "home"), "pwd", str(script)],
+                                    env=dict(os.environ, QASPA_E2E_NATIVE_WORK=directory),
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(json.loads(result.stdout)["command"], command)
+            self.assertFalse((root / "cli.pid").exists())
 
     def test_nonzero_cli_exit_is_not_a_successful_session(self):
         result, _, _ = self.run_fixture("nonzero")

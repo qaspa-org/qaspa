@@ -128,7 +128,7 @@ func TestParsePQAddress_KnownProfileVectors(t *testing.T) {
 			if canonical, _, err := ParsePQAddressForProfile(sample.Address, ""); err != nil || canonical != sample.Address {
 				t.Fatalf("generic codec changed for %s: %v", sample.Address, err)
 			}
-			if _, _, err := ParsePQAddressForProfile(sample.Address, "pq-testnet-3"); !errors.Is(err, ErrInvalidPQAddress) {
+			if _, _, err := ParsePQAddressForProfile(sample.Address, "pq-testnet-4"); !errors.Is(err, ErrInvalidPQAddress) {
 				t.Fatalf("unsupported future profile accepted %s", sample.Address)
 			}
 		}
@@ -141,9 +141,52 @@ func TestParsePQAddress_KnownProfileVectors(t *testing.T) {
 }
 
 func TestKnownPQProfile_RejectsUnknownNames(t *testing.T) {
-	for _, name := range []string{"", "pq-testnet-3", "pq-devnet-2", "PQ-DEVNET-1"} {
+	for _, name := range []string{"", "pq-testnet-4", "pq-devnet-2", "PQ-DEVNET-1"} {
 		if _, _, known := KnownPQProfile(name); known {
 			t.Fatalf("unexpected known profile %q", name)
+		}
+	}
+}
+
+func TestQualificationProfileAgainstIndependentVector(t *testing.T) {
+	raw, err := os.ReadFile("../../../../../testing/fixtures/pq_testnet3.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Name      string `json:"profile"`
+		Genesis   string `json:"genesis_hash"`
+		Chain     string `json:"chain_id"`
+		NetworkID string `json:"network_id"`
+		Admission uint32 `json:"admission_version"`
+		HRP       string `json:"hrp"`
+		Addresses []struct {
+			Address    string `json:"address"`
+			Commitment string `json:"commitment_hex"`
+		} `json:"addresses"`
+		Reject []string `json:"reject"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	identity, ok := PQProfileForGenesis(v.Genesis)
+	if !ok || identity != (PQIdentity{v.Name, v.HRP, v.NetworkID, v.Chain, v.Genesis, v.Admission}) || len(v.Addresses) != 3 || len(v.Reject) == 0 {
+		t.Fatal("qualification profile disagrees with Core")
+	}
+	for _, sample := range v.Addresses {
+		got, commitment, err := ParsePQAddressForProfile(strings.ToUpper(sample.Address), v.Name)
+		if err != nil || got != sample.Address || !IsPQAddressCandidate(got) || hex.EncodeToString(commitment[:]) != sample.Commitment {
+			t.Fatalf("%q: %v", sample.Address, err)
+		}
+		for _, foreign := range []string{"pq-devnet-1", "pq-testnet-2"} {
+			if _, _, err := ParsePQAddressForProfile(got, foreign); err == nil {
+				t.Fatalf("foreign profile %q accepted %s", foreign, got)
+			}
+		}
+	}
+	for _, bad := range v.Reject {
+		if _, _, err := ParsePQAddress(bad); err == nil {
+			t.Fatalf("accepted invalid %q", bad)
 		}
 	}
 }

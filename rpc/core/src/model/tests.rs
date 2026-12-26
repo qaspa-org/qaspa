@@ -1254,14 +1254,14 @@ mod mockery {
         response.mldsa_master_activation_daa = None;
         response.pq_chain_id = params.pq_chain_id.map(Hash::from_bytes);
         response.genesis_hash = Some(params.genesis.hash);
-        response.pq_payment_version = Some(kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION);
+        response.pq_payment_version = Some(profile.admission_version());
         response
     }
 
     #[test]
     fn pq_identity_survives_json_and_wrpc_roundtrips() {
         use kaspa_consensus_core::config::params::PqProfile;
-        for profile in [PqProfile::Devnet1, PqProfile::Testnet2] {
+        for profile in [PqProfile::Devnet1, PqProfile::Testnet2, PqProfile::Testnet3] {
             let response = pq_server_info(profile);
             let chain = response.pq_chain_id.unwrap();
             let genesis = response.genesis_hash.unwrap();
@@ -1274,6 +1274,12 @@ mod mockery {
             decoded.verify_pq_identity(chain, genesis).unwrap();
             assert!(decoded.verify_pq_identity(Hash::from_bytes([0; 32]), genesis).is_err());
             assert!(decoded.verify_pq_identity(chain, Hash::from_bytes([0; 32])).is_err());
+            // An otherwise valid identity cannot be paired with the other payment contract.
+            let mut wrong_admission = decoded.clone();
+            let testnet3 = profile == PqProfile::Testnet3;
+            assert_eq!(decoded.pq_payment_version, Some(if testnet3 { 3 } else { 2 }));
+            wrong_admission.pq_payment_version = Some(if testnet3 { 2 } else { 3 });
+            assert!(wrong_admission.verify_pq_identity(chain, genesis).is_err());
             let mut wrong_network = decoded.clone();
             wrong_network.network_id =
                 if profile == PqProfile::Devnet1 { PqProfile::Testnet2.network_id() } else { PqProfile::Devnet1.network_id() };

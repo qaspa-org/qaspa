@@ -26,6 +26,7 @@ use kaspa_consensus_core::hashing::sighash::{
     SigHashReusedValues, SigHashReusedValuesUnsync, calc_ecdsa_signature_hash, calc_schnorr_signature_hash,
 };
 use kaspa_consensus_core::hashing::sighash_type::SigHashType;
+use kaspa_consensus_core::pq_payment::PqPaymentContext;
 use kaspa_consensus_core::tx::{PopulatedTransaction, ScriptPublicKey, TransactionInput, UtxoEntry, VerifiableTransaction};
 use kaspa_mldsa::{MlDsaLevel, PublicKey as MlDsaPublicKey, Signature as MlDsaSignature, verify as mldsa_verify};
 use kaspa_txscript_errors::TxScriptError;
@@ -109,7 +110,7 @@ pub struct TxScriptEngine<'a, T: VerifiableTransaction, Reused: SigHashReusedVal
     num_ops: i32,
     runtime_sig_op_counter: RuntimeSigOpCounter,
     opcode_execution_log_buffer: Option<&'a mut dyn Write>,
-    pq_chain_id: Option<[u8; 32]>,
+    pq_payment_context: Option<PqPaymentContext>,
     prevalidated_script_sizes: bool,
 }
 
@@ -274,15 +275,19 @@ impl<'a, T: VerifiableTransaction, Reused: SigHashReusedValues> TxScriptEngine<'
             num_ops: 0,
             runtime_sig_op_counter: RuntimeSigOpCounter::new(u8::MAX),
             opcode_execution_log_buffer: None,
-            pq_chain_id: None,
+            pq_payment_context: None,
             prevalidated_script_sizes: false,
         }
     }
 
-    /// Returns the number of signature operations used in script execution.
-    /// Set the trusted immutable PQ profile. No identity is learned from the witness.
-    pub fn with_pq_chain_id(mut self, chain_id: Option<[u8; 32]>) -> Self {
-        self.pq_chain_id = chain_id;
+    /// Original chain-only adapter. Some always enables ML-DSA-44.
+    pub fn with_pq_chain_id(self, chain_id: Option<[u8; 32]>) -> Self {
+        self.with_pq_payment_context(chain_id.map(PqPaymentContext::legacy_44))
+    }
+
+    /// Select the trusted profile before interpreting any witness or script.
+    pub fn with_pq_payment_context(mut self, context: Option<PqPaymentContext>) -> Self {
+        self.pq_payment_context = context;
         self
     }
 
@@ -305,6 +310,7 @@ impl<'a, T: VerifiableTransaction, Reused: SigHashReusedValues> TxScriptEngine<'
         Ok(())
     }
 
+    /// Returns the number of signature operations used in script execution.
     pub fn used_sig_ops(&self) -> u8 {
         self.runtime_sig_op_counter.used_sig_ops()
     }
@@ -354,7 +360,7 @@ impl<'a, T: VerifiableTransaction, Reused: SigHashReusedValues> TxScriptEngine<'
             num_ops: 0,
             runtime_sig_op_counter: RuntimeSigOpCounter::new(input.sig_op_count),
             opcode_execution_log_buffer: None,
-            pq_chain_id: None,
+            pq_payment_context: None,
             prevalidated_script_sizes: false,
         }
     }
@@ -371,7 +377,7 @@ impl<'a, T: VerifiableTransaction, Reused: SigHashReusedValues> TxScriptEngine<'
             // Runtime sig op counting is not needed for standalone scripts, only inputs have sig op count value
             runtime_sig_op_counter: RuntimeSigOpCounter::new(u8::MAX),
             opcode_execution_log_buffer: None,
-            pq_chain_id: None,
+            pq_payment_context: None,
             prevalidated_script_sizes: false,
         }
     }
@@ -463,8 +469,8 @@ impl<'a, T: VerifiableTransaction, Reused: SigHashReusedValues> TxScriptEngine<'
 
                 // The strict profile gate must precede all inherited version handling,
                 // including the forward-version success path.
-                if let Some(chain_id) = self.pq_chain_id {
-                    return self.execute_pq_spend(*tx, *idx, input, utxo_entry, chain_id);
+                if let Some(context) = self.pq_payment_context {
+                    return self.execute_pq_spend(*tx, *idx, input, utxo_entry, context);
                 }
 
                 // Native SegWit style Stealth validation - no opcodes, direct Schnorr verify
@@ -797,21 +803,28 @@ impl<'a, T: VerifiableTransaction, Reused: SigHashReusedValues> TxScriptEngine<'
         input_index: usize,
         input: &TransactionInput,
         entry: &UtxoEntry,
-        chain_id: [u8; 32],
+        context: PqPaymentContext,
     ) -> Result<(), TxScriptError> {
         let commitment = extract_pq_commitment(&entry.script_public_key)?;
         if input.sig_op_count != 1 {
             return Err(TxScriptError::PqPayment("payment requires exactly one signature operation".into()));
         }
-        let (signature, public_key) = parse_pq_signature_script(&input.signature_script)?;
-        let actual_commitment = kaspa_mldsa::payment_commitment(public_key).map_err(|_| TxScriptError::PubKeyFormat)?;
+        let suite = context.suite();
+        let (signature, public_key) = parse_pq_signature_script_for_suite(suite, &input.signature_script)?;
+        // Direct VM callers supply these references separately. Bind both to
+        // the same populated transaction used to encode the signing message.
+        if tx.tx().inputs.get(input_index) != Some(input) || tx.utxo(input_index) != Some(entry) {
+            return Err(TxScriptError::PqPayment("input or prevout disagrees with populated transaction".into()));
+        }
+        let actual_commitment =
+            kaspa_mldsa::payment_commitment_for_suite(suite, public_key).map_err(|_| TxScriptError::PubKeyFormat)?;
         if actual_commitment != commitment {
             return Err(TxScriptError::PqPayment("public key does not authorize this output".into()));
         }
-        let message = kaspa_consensus_core::hashing::sighash::pq_payment_signing_message(tx, input_index, chain_id)
+        let message = kaspa_consensus_core::hashing::sighash::pq_payment_signing_message_with_context(tx, input_index, context)
             .map_err(|err| TxScriptError::PqPayment(err.to_string()))?;
         self.runtime_sig_op_counter.consume_sig_op()?;
-        if !kaspa_mldsa::verify_payment(&message, signature, public_key) {
+        if !kaspa_mldsa::verify_payment_for_suite(suite, &message, signature, public_key) {
             return Err(TxScriptError::EvalFalse);
         }
         Ok(())

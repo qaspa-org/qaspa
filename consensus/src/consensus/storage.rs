@@ -14,6 +14,7 @@ use crate::{
         pruning::DbPruningStore,
         pruning_meta::PruningMetaStores,
         pruning_samples::DbPruningSamplesStore,
+        quhash::{ActiveFrameStore, BlockQueueStore, FrameDataStore},
         reachability::{DbReachabilityStore, ReachabilityData},
         relations::DbRelationsStore,
         selected_chain::DbSelectedChainStore,
@@ -28,8 +29,9 @@ use crate::{
 
 use super::cache_policy_builder::CachePolicyBuilder as PolicyBuilder;
 use kaspa_consensus_core::{BlockHashSet, blockstatus::BlockStatus};
-use kaspa_database::registry::DatabaseStorePrefixes;
+use kaspa_database::{prelude::CachePolicy, registry::DatabaseStorePrefixes};
 use kaspa_hashes::Hash;
+use kaspa_quhash::Event;
 use parking_lot::RwLock;
 use std::{ops::DerefMut, sync::Arc};
 
@@ -48,6 +50,10 @@ pub struct ConsensusStorage {
     pub pruning_meta_stores: Arc<RwLock<PruningMetaStores>>,
     pub virtual_stores: Arc<RwLock<VirtualStores>>,
     pub selected_chain_store: Arc<RwLock<DbSelectedChainStore>>,
+
+    pub active_frame_store: Arc<RwLock<ActiveFrameStore>>,
+    pub block_queue_store: Arc<BlockQueueStore>,
+    pub frame_data_store: Arc<FrameDataStore>,
 
     // Append-only stores
     pub ghostdag_store: Arc<DbGhostdagStore>,
@@ -75,6 +81,7 @@ pub struct ConsensusStorage {
 
 impl ConsensusStorage {
     pub fn new(db: Arc<DB>, config: Arc<Config>) -> Arc<Self> {
+        let quhash = config.params.uses_quhash();
         let scale_factor = config.ram_scale;
         let scaled = |s| (s as f64 * scale_factor) as usize;
 
@@ -219,10 +226,16 @@ impl ConsensusStorage {
         let block_window_cache_for_difficulty = Arc::new(BlockWindowCacheStore::new(difficulty_window_builder.build()));
         let block_window_cache_for_past_median_time = Arc::new(BlockWindowCacheStore::new(median_window_builder.build()));
 
+        let frame_data_builder = PolicyBuilder::new().bytes_budget(scaled(40_000_000)).unit_bytes(size_of::<Event>()).tracked_units();
+        let queue_cache = |builder: &PolicyBuilder| if quhash { builder.build() } else { CachePolicy::Empty };
+        let block_queue_store = Arc::new(BlockQueueStore::new(db.clone(), queue_cache(&block_data_builder)));
+        let frame_data_store = Arc::new(FrameDataStore::new(db.clone(), queue_cache(&frame_data_builder)));
+        let active_frame_store = Arc::new(RwLock::new(ActiveFrameStore::new(db.clone(), queue_cache(&header_data_builder))));
+
         // Virtual stores
         let lkg_virtual_state = LkgVirtualState::default();
         let virtual_stores =
-            Arc::new(RwLock::new(VirtualStores::new(db.clone(), lkg_virtual_state.clone(), utxo_set_builder.build())));
+            Arc::new(RwLock::new(VirtualStores::for_profile(db.clone(), lkg_virtual_state.clone(), utxo_set_builder.build(), quhash)));
 
         // Ensure that reachability stores are initialized
         reachability::init(reachability_store.write().deref_mut()).unwrap();
@@ -230,6 +243,9 @@ impl ConsensusStorage {
 
         Arc::new(Self {
             _db: db,
+            active_frame_store,
+            block_queue_store,
+            frame_data_store,
             statuses_store,
             relations_store,
             reachability_relations_store,

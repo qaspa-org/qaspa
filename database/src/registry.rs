@@ -62,6 +62,15 @@ pub enum DatabaseStorePrefixes {
     PruningUtxosetSyncFlag = 60,
     BodyMissingAnticone = 61,
 
+    // ---- QuHash v1. Only the new profile opens the separate quhash_spend_set family. ----
+    QuHashBlockQueue = 80,
+    QuHashFrameData = 81,
+    QuHashActiveFrame = 82,
+    QuHashImportIndex = 83,
+    QuHashImportCheckpoint = 84,
+    QuHashVirtualState = 85,
+    QuHashInstanceMarker = 86,
+
     // ---- Metadata ----
     MultiConsensusMetadata = 124,
     ConsensusEntries = 125,
@@ -110,6 +119,24 @@ impl IntoIterator for DatabaseStorePrefixes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quhash_prefixes_are_fixed_and_disjoint() {
+        use DatabaseStorePrefixes::*;
+        // repr(u8) rejects any duplicate discriminant, including collisions with older stores.
+        let prefixes = [
+            QuHashBlockQueue,
+            QuHashFrameData,
+            QuHashActiveFrame,
+            QuHashImportIndex,
+            QuHashImportCheckpoint,
+            QuHashVirtualState,
+            QuHashInstanceMarker,
+        ];
+        assert_eq!(prefixes.map(u8::from), [80, 81, 82, 83, 84, 85, 86]);
+        assert_eq!(u8::from(Separator), 255);
+        assert_eq!(u8::from(VirtualState), 28);
+    }
 
     #[test]
     fn test_as_ref() {

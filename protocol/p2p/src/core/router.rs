@@ -1,3 +1,4 @@
+use super::quhash::{Inbound, Outgoing};
 use crate::core::hub::HubEvent;
 use crate::pb::RejectMessage;
 use crate::pb::{KaspadMessage, kaspad_message::Payload as KaspadMessagePayload};
@@ -132,7 +133,9 @@ pub struct Router {
     routing_map_by_id: RwLock<HashMap<u32, MpscSender<KaspadMessage>>>,
 
     /// The outgoing route for sending messages to this peer
-    outgoing_route: MpscSender<KaspadMessage>,
+    outgoing_route: MpscSender<Outgoing>,
+    quhash: Mutex<Inbound>,
+    closing: tokio::sync::watch::Sender<bool>,
 
     /// A channel sender for internal event management. Used to send information from each router to a central hub object
     hub_sender: MpscSender<HubEvent>,
@@ -173,12 +176,12 @@ fn message_summary(msg: &KaspadMessage) -> impl Debug {
 }
 
 impl Router {
-    pub(crate) async fn new(
+    pub(super) async fn new(
         net_address: SocketAddr,
         is_outbound: bool,
         hub_sender: MpscSender<HubEvent>,
         mut incoming_stream: Streaming<KaspadMessage>,
-        outgoing_route: MpscSender<KaspadMessage>,
+        outgoing_route: MpscSender<Outgoing>,
     ) -> Arc<Self> {
         let (start_sender, start_receiver) = oneshot_channel();
         let (shutdown_sender, mut shutdown_receiver) = oneshot_channel();
@@ -191,6 +194,8 @@ impl Router {
             routing_map_by_type: RwLock::new(HashMap::new()),
             routing_map_by_id: RwLock::new(HashMap::new()),
             outgoing_route,
+            quhash: Mutex::default(),
+            closing: tokio::sync::watch::channel(false).0,
             hub_sender,
             mutable_state: Mutex::new(RouterMutableState::new(Some(start_sender), Some(shutdown_sender))),
         });
@@ -375,6 +380,7 @@ impl Router {
             return Err(ProtocolError::from_reject_message(reject.reason));
         }
 
+        self.quhash.lock().admit(&msg)?;
         let op = if msg.response_id != BLANK_ROUTE_ID {
             self.routing_map_by_id.read().get(&msg.response_id).cloned()
         } else {
@@ -400,10 +406,36 @@ impl Router {
         }
     }
 
+    pub fn require_quhash(&self) {
+        *self.quhash.lock() = Inbound::Idle;
+    }
+
+    pub async fn request_quhash(&self, msg: KaspadMessage) -> Result<(), ProtocolError> {
+        self.quhash.lock().grant(&msg)?;
+        self.enqueue(msg).await
+    }
+
+    pub fn finish_quhash_queue(&self, final_window_chunks: usize) -> Result<(), ProtocolError> {
+        self.quhash.lock().finish_queue(final_window_chunks)
+    }
+
+    /// Wait for actual dequeue while the producer owns the export reservation.
+    pub async fn send_quhash_reply(&self, msg: KaspadMessage) -> Result<(), ProtocolError> {
+        let mut closing = self.closing.subscribe();
+        if self.mutable_state.lock().shutdown_signal.is_none() {
+            return Err(ProtocolError::ConnectionClosed);
+        }
+        tokio::select! {
+            biased;
+            _ = closing.changed() => Err(ProtocolError::ConnectionClosed),
+            result = Outgoing::transfer(&self.outgoing_route,msg,self.to_string()) => result,
+        }
+    }
+
     /// Enqueues a locally-originated message to be sent to the network peer
     pub async fn enqueue(&self, msg: KaspadMessage) -> Result<(), ProtocolError> {
         assert!(msg.payload.is_some(), "Kaspad P2P message should always have a value");
-        match self.outgoing_route.try_send(msg) {
+        match self.outgoing_route.try_send(Outgoing::Ordinary(msg)) {
             Ok(_) => Ok(()),
             Err(TrySendError::Closed(_)) => Err(ProtocolError::ConnectionClosed),
             Err(TrySendError::Full(_)) => Err(ProtocolError::OutgoingRouteCapacityReached(self.to_string())),
@@ -454,6 +486,7 @@ impl Router {
             }
         }
 
+        let _ = self.closing.send(true);
         // Drop all flow senders
         self.routing_map_by_type.write().clear();
         self.routing_map_by_id.write().clear();

@@ -33,6 +33,20 @@ class StreamConfigTest(unittest.IsolatedAsyncioTestCase):
             call = await self.subscribe(network)
             self.assertEqual(call.await_args.kwargs, {"network": network})
 
+    async def test_qualification_cannot_fall_back_to_unverified_stream(self):
+        env = {"ADDRESS_PROFILE": "pq-testnet-3", "EXPECTED_NETWORK_NAME": "kaspa-testnet-3",
+               "EXPECTED_GENESIS_HASH": "af0a478802aa948613d3037749d34f143d0304bd5143fac4be950469de1007c5"}
+        client = mock.Mock(notify_verified_devnet=mock.AsyncMock(), notify=mock.AsyncMock())
+        with mock.patch.object(blocks, "kaspad_client", client), mock.patch.object(blocks.sio, "emit", mock.AsyncMock()):
+            for key in env:
+                with mock.patch.dict(os.environ, {**env, key: ""}), self.assertRaises(RuntimeError):
+                    await blocks.config()
+            client.notify.assert_not_called()
+            client.notify_verified_devnet.assert_not_called()
+            with mock.patch.dict(os.environ, env):
+                await blocks.config()
+            client.notify_verified_devnet.assert_awaited_once()
+
     async def test_a_malformed_network_name_is_refused_before_any_node(self):
         for network in ("", "devnet", "qaspa-dev1", "kaspa-devnet;x", "KASPA-DEVNET"):
             with self.assertRaisesRegex(RuntimeError, "invalid expected network name"):

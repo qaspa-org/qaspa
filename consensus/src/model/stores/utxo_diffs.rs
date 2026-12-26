@@ -39,6 +39,18 @@ impl DbUtxoDiffsStore {
         Self::new(Arc::clone(&self.db), cache_policy)
     }
 
+    pub fn stage_insert_batch(&self, batch: &mut WriteBatch, hash: Hash, utxo_diff: Arc<UtxoDiff>) -> Result<(), StoreError> {
+        if self.access.has(hash)? {
+            return Err(StoreError::HashAlreadyExists(hash));
+        }
+        self.access.stage_write(batch, hash, utxo_diff)?;
+        Ok(())
+    }
+
+    pub fn invalidate_cache(&self) {
+        self.access.invalidate_cache()
+    }
+
     pub fn insert_batch(&self, batch: &mut WriteBatch, hash: Hash, utxo_diff: Arc<UtxoDiff>) -> Result<(), StoreError> {
         if self.access.has(hash)? {
             return Err(StoreError::HashAlreadyExists(hash));

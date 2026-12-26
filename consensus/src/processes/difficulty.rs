@@ -471,7 +471,17 @@ mod tests {
 
     #[test]
     fn pq_testnet_startup_target_and_sampled_daa() {
-        let params = kaspa_consensus_core::config::params::pq_testnet_params();
+        check_testnet_daa(kaspa_consensus_core::config::params::pq_testnet_params());
+    }
+
+    #[test]
+    fn pq_testnet3_startup_target_and_sampled_daa() {
+        let params = kaspa_consensus_core::config::params::PqProfile::Testnet3.params();
+        assert_eq!(params.genesis.hash.to_string(), "af0a478802aa948613d3037749d34f143d0304bd5143fac4be950469de1007c5");
+        check_testnet_daa(params);
+    }
+
+    fn check_testnet_daa(params: kaspa_consensus_core::config::params::Params) {
         assert_eq!(params.genesis.bits, 0x1e1b_f647);
         assert_eq!(params.target_time_per_block(), 100);
         assert_eq!(params.coinbase_maturity(), 1_000);

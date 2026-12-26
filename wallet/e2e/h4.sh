@@ -24,6 +24,8 @@ unset PYTHONOPTIMIZE
 : "${CLI_LINUX_BIN:?}" "${OBSERVER_PYTHON:?}"
 receipt=$(cd "$(dirname "${1:?usage: h4.sh <h3-receipt.json>}")" && pwd)/$(basename "$1")
 here="$(cd "$(dirname "$0")" && pwd)"
+source "$here/lib.sh"
+wallet_select_handoff
 LABEL=${H4_LABEL:-H4-REPLAY}
 work="$(mktemp -d)"
 ctr="qaspa-wallet-h4-$$"
@@ -34,7 +36,7 @@ cleanup() {
         kill -CONT "$p" 2>/dev/null || true
         wait "$p" 2>/dev/null || true
     done
-    docker rm -f "$ctr" >/dev/null 2>&1 || true
+    stop_cli_container
 }
 trap cleanup EXIT
 field() { "$OBSERVER_PYTHON" -c 'import json,sys; d=json.load(open(sys.argv[1]))
@@ -43,11 +45,9 @@ print(d)' "$receipt" "$1"; }
 
 NODE_GRPC=$(field node.grpc)
 NODE_URL=$(field node.wrpc_borsh)
-PW=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$here"'/h2/wallet_h2_payout.json"))["backup"]["password"])')
-H2_PAYOUT=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$here"'/h2/wallet_h2_payout.json"))["payout_address"])')
+PW=$("$OBSERVER_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["backup"]["password"])' "$H2_DIR/wallet_h2_payout.json")
+H2_PAYOUT=$("$OBSERVER_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["payout_address"])' "$H2_DIR/wallet_h2_payout.json")
 BOB_PW=disposable-h4-bob-password
-# shellcheck source=lib.sh
-source "$here/lib.sh"
 dag() { observe dag | "$OBSERVER_PYTHON" -c 'import json,sys; print(json.load(sys.stdin)["virtual_daa"])'; }
 
 # wait_accepted <home> <password> <wallet> <operation> <label>: polls `pq status` (each poll is a fresh CLI process)
@@ -67,9 +67,9 @@ wait_accepted() {
 # wallet (newer rewards may arrive between the two queries on a live chain).
 consistent_with_node() {
     "$OBSERVER_PYTHON" - "$work/$1.out" "$here/observe.py" "$NODE_GRPC" <<'PY' || fail "wallet view of $1 differs from the node"
-import json, re, subprocess, sys
+import json, os, re, subprocess, sys
 out = "\n".join(json.loads(l)["output"] for l in open(sys.argv[1]))
-addresses = sorted(set(re.findall(r"(qaspa-dev1[0-9a-z]+) (?:fresh|retired|allocated to \S+)$", out, re.M)))
+addresses = sorted(set(re.findall(r"(" + re.escape(os.environ["WALLET_ADDRESS_PREFIX"]) + r"[0-9a-z]+) (?:fresh|retired|allocated to \S+)$", out, re.M)))
 node = json.loads(subprocess.check_output([sys.executable, sys.argv[2], sys.argv[3], "utxos", *addresses]))
 wallet = {f"{m[0]}:{m[1]}": (int(m[2]), int(m[3])) for m in re.findall(r"^utxo (\w+):(\d+) (\d+) \S+ daa=(\d+)", out, re.M)}
 virtual = int(re.search(r"virtual_daa=(\d+)", out).group(1))
@@ -84,7 +84,7 @@ PY
 echo "== $LABEL: work $work; node grpc $NODE_GRPC, wrpc $NODE_URL"
 [ "$(field payout_address)" = "$H2_PAYOUT" ] || fail "the H3 reward is not paid to the H2 payout address"
 if [ "$LABEL" = H4 ]; then
-    "$OBSERVER_PYTHON" - "$receipt" "$here/h2/wallet_h2_payout.json" "$here/h2/wallet_h2_payout.backup" <<'PY' || fail "H3/H2 provenance"
+    "$OBSERVER_PYTHON" - "$receipt" "$H2_DIR/wallet_h2_payout.json" "$H2_DIR/wallet_h2_payout.backup" <<'PY' || fail "H3/H2 provenance"
 import hashlib, json, re, sys
 from pathlib import Path
 h3, h2 = (json.loads(Path(p).read_text()) for p in sys.argv[1:3])
@@ -103,23 +103,29 @@ check(source["h2"]["backup_sha256"] == h2["backup"]["sha256"], "H2 backup digest
 check(hashlib.sha256(Path(sys.argv[3]).read_bytes()).hexdigest() == h2["backup"]["sha256"], "H2 backup bytes")
 PY
 fi
-CHAIN=3962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d
-GENESIS=1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8
 [ "$(field identity.chain_id)" = "$CHAIN" ] && [ "$(field identity.genesis)" = "$GENESIS" ] || fail "H3 names another chain"
-[ "$(observe genesis "$GENESIS")" = '{"found": true, "parentless": true}' ] || fail "the node does not hold the pq-devnet-1 genesis"
+[ "$(observe genesis "$GENESIS")" = '{"found": true, "parentless": true}' ] || fail "the node does not hold the $WALLET_PROFILE genesis"
 echo "   node genesis $GENESIS present and parentless (chain ID is committed in its payload); the CLI checks verify_pq_identity on every action"
 REWARD=$(field reward.outpoint); REWARD_AMOUNT=$(field reward.amount); REWARD_DAA=$(field reward.block_daa_score)
 MATURITY=$(field maturity.coinbase_maturity_daa)
-[ "$MATURITY" = 10 ] || fail "the receipt's maturity $MATURITY is not Core's pq-devnet-1 coinbase maturity (10)"
+[ "$MATURITY" = "$EXPECTED_MATURITY" ] || fail "the receipt's maturity $MATURITY is not Core's $WALLET_PROFILE maturity ($EXPECTED_MATURITY)"
 observe utxos "$H2_PAYOUT" | "$OBSERVER_PYTHON" -c 'import json,sys; u=json.load(sys.stdin); r=sys.argv[1]
 assert r in u and u[r][0]==int(sys.argv[2]) and u[r][1]==int(sys.argv[3]) and u[r][2], (r, u.get(r))' \
     "$REWARD" "$REWARD_AMOUNT" "$REWARD_DAA" || fail "the node does not hold the H3 reward (outpoint, amount, DAA score, coinbase)"
 echo "   H3 reward $REWARD = $REWARD_AMOUNT sompi (coinbase, daa $REWARD_DAA, maturity $MATURITY) is on the node"
 
-OTHER=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$here"'/../../testing/fixtures/pq_payment_v1.json"))["keys"][5]["address"])')
 synced() { [ "$(observe synced)" = '{"synced": true}' ]; }
 miner=""
-if [ -n "${H4_MINER_BIN:-}" ]; then
+mine_until_daa() {
+    local target=$1
+    timeout 1800 "${H4_MINER_BIN:?}" --node-url "grpc://$NODE_GRPC" --payout-address "$OTHER" \
+        --stop-at-daa "$target" --threads 2 --target-bps 10 --stats-port 0 >>"$work/miner.log" 2>&1
+    [ "$(dag)" -eq "$target" ] || fail "missed exact DAA checkpoint $target"
+}
+if [ "$WALLET_PROFILE" = pq-testnet-3 ]; then
+    [ "${H4_MINER_PAYOUT:?}" = "$OTHER" ] && [ "$OTHER" != "$H2_PAYOUT" ] || fail "wrong housekeeping payout"
+    mine_until_daa "$((REWARD_DAA + MATURITY - 1))"
+elif [ -n "${H4_MINER_BIN:-}" ]; then
     "$H4_MINER_BIN" --node-url "grpc://$NODE_GRPC" --payout-address "${H4_MINER_PAYOUT:?}" --threads 2 --target-bps 0.25 \
         --stats-port 0 >"$work/miner.log" 2>&1 &
     miner=$!; pids+=($miner)
@@ -131,10 +137,11 @@ synced || fail "the node is not synced (it needs new blocks: run Mining's miner,
 # then made only if the reward is still immature, and a reward that matures in between makes the run fail, never pass
 [ -n "$miner" ] && kill -STOP "$miner"
 start_cli_container
+cp "$H2_DIR/wallet_h2_payout.backup" "$work/offline/h2.backup"
 
 echo "== restore the H2 backup into a clean profile; the reward is discovered"
 SESSION_PW=$PW session w1 alice "$NODE_URL" \
-    "pq restore /drv/h2/wallet_h2_payout.backup" "restored h2-payout" "pq keys list" "batch 0" "pq balance" "^balance total="
+    "pq restore /work/offline/h2.backup" "restored h2-payout" "pq keys list" "batch 0" "pq balance" "^balance total="
 grep -q "^utxo $REWARD $REWARD_AMOUNT " <("$OBSERVER_PYTHON" -c 'import json,sys
 for l in open(sys.argv[1]): print(json.loads(l)["output"])' "$work/w1.out") || fail "the wallet does not list the H3 reward"
 consistent_with_node w1
@@ -154,6 +161,10 @@ if [ "$LABEL" = H4 ] && [[ "$PREMATURE" != refused* ]]; then
     fail "the genuine H3 reward became mature before the required premature-spend assertion"
 fi
 [ -n "$miner" ] && kill -CONT "$miner"
+if [ "$WALLET_PROFILE" = pq-testnet-3 ]; then
+    [ "$(dag)" -eq $((REWARD_DAA + MATURITY - 1)) ] || fail "premature attempt did not stay at M-1"
+    mine_until_daa "$((REWARD_DAA + MATURITY))"
+fi
 
 echo "== bob: a separate wallet with a covered receive address"
 SESSION_PW=$BOB_PW session b1 bob "$NODE_URL" "pq create bob" "created wallet" "pq keys generate 3 2 0" "batch 0 generated" \
@@ -161,10 +172,10 @@ SESSION_PW=$BOB_PW session b1 bob "$NODE_URL" "pq create bob" "created wallet" "
 SESSION_PW=$BOB_PW session b2 bob "$NODE_URL" "pq open bob" "opened bob" \
     "pq backup verify 0 /work/offline/bob-b0.wallet" "restores exactly" \
     "pq backup custody 0 $(grab b1 'sha256 ([0-9a-f]{64})') h4: separate directory" "batch 0 covered" \
-    "pq receive r1" "^(qaspa-dev1[0-9a-z]+)" "pq receive r2" "^(qaspa-dev1[0-9a-z]+)"
-BOB=$(grab b2 '^(qaspa-dev1[0-9a-z]+)')
-BOB2=$("$OBSERVER_PYTHON" -c 'import json,re,sys
-print([m for l in open(sys.argv[1]) for m in re.findall(r"^(qaspa-dev1[0-9a-z]+)$", json.loads(l)["output"], re.M)][-1])' "$work/b2.out")
+    "pq receive r1" "^(${WALLET_ADDRESS_PREFIX}[0-9a-z]+)" "pq receive r2" "^(${WALLET_ADDRESS_PREFIX}[0-9a-z]+)"
+BOB=$(grab b2 "^(${WALLET_ADDRESS_PREFIX}[0-9a-z]+)")
+BOB2=$("$OBSERVER_PYTHON" -c 'import json,os,re,sys
+print([m for l in open(sys.argv[1]) for m in re.findall(r"^(" + re.escape(os.environ["WALLET_ADDRESS_PREFIX"]) + r"[0-9a-z]+)$", json.loads(l)["output"], re.M)][-1])' "$work/b2.out")
 
 for _ in $(seq 120); do [ "$(dag)" -ge $((REWARD_DAA + MATURITY)) ] && break; sleep 5; done
 [ "$(dag)" -ge $((REWARD_DAA + MATURITY)) ] || fail "the chain did not reach the reward's maturity"
@@ -182,6 +193,15 @@ PAY1=$(( REWARD_AMOUNT / 4 ))
 SESSION_PW=$PW session w4 alice "$NODE_URL" "pq open h2-payout" "opened" "pq send $BOB $PAY1 1000000 from=$REWARD" "^operation $ID [a-z]"
 P1_ID=$(grab w4 "^operation ($ID) submitted"); P1=$(grab w4 'submitted: txid=(\w+)')
 [ "$(grab w4 'submitted: .* inputs=([0-9a-f:,]+)')" = "$REWARD" ] || fail "p1 does not spend exactly the H3 reward"
+if [ "$WALLET_PROFILE" = pq-testnet-3 ]; then
+    [ "$(dag)" -eq $((REWARD_DAA + MATURITY)) ] || fail "payment did not submit at M"
+    "$OBSERVER_PYTHON" -B "$here/h4_payment.py" "$NODE_GRPC" "$P1" \
+        "$(grab w4 'full_hash=([0-9a-f]+)')" "$(grab w4 'witness_sha256=([0-9a-f]+)')" \
+        "$REWARD" "$REWARD_AMOUNT" "$BOB" "$PAY1" >"$work/p1-mempool.json" || fail "node differs from original reward payment"
+    "$H4_MINER_BIN" --node-url "grpc://$NODE_GRPC" --payout-address "$OTHER" --threads 2 --target-bps 1 \
+        --stats-port 0 >>"$work/miner.log" 2>&1 &
+    miner=$!; pids+=($miner)
+fi
 wait_accepted alice "$PW" h2-payout "$P1_ID" w5
 P1_FEE=$(grab w5 'accepted .*: .* fee=(\d+)'); P1_CHANGE=$(grab w5 'accepted .*: .* change=(\d+)')
 [ $((PAY1 + P1_FEE + P1_CHANGE)) = "$REWARD_AMOUNT" ] || fail "p1 amounts do not add up to the reward"
@@ -192,8 +212,8 @@ assert u.get(sys.argv[1]+":0", [0])[0] == int(sys.argv[2]), u' "$P1" "$PAY1" || 
 echo "   H3 reward $REWARD spent by p1 $P1: bob $PAY1 + fee $P1_FEE + change $P1_CHANGE = $REWARD_AMOUNT, confirmed on the node"
 
 echo "== receive: bob pays alice back to a receive address allocated after B1"
-SESSION_PW=$PW session w6 alice "$NODE_URL" "pq open h2-payout" "opened" "pq receive h4" "^(qaspa-dev1[0-9a-z]+)"
-ALICE_R=$(grab w6 '^(qaspa-dev1[0-9a-z]+)')
+SESSION_PW=$PW session w6 alice "$NODE_URL" "pq open h2-payout" "opened" "pq receive h4" "^(${WALLET_ADDRESS_PREFIX}[0-9a-z]+)"
+ALICE_R=$(grab w6 "^(${WALLET_ADDRESS_PREFIX}[0-9a-z]+)")
 PAY2=$(( PAY1 / 2 ))
 SESSION_PW=$BOB_PW session b3 bob "$NODE_URL" "pq open bob" "opened bob" "pq send $ALICE_R $PAY2 1000000" "^operation $ID [a-z]"
 P2_ID=$(grab b3 "^operation ($ID) submitted"); P2=$(grab b3 'submitted: txid=(\w+)')
@@ -210,10 +230,10 @@ SESSION_PW=$PW session w7 alice2 "$NODE_URL" \
     "pq restore /work/offline/alice-b1.wallet" "restored h2-payout" "pq keys list" "batch 1" "pq balance" "^balance total=" \
     "pq resume $P1_ID" "no payment operation"
 "$OBSERVER_PYTHON" - "$work/w7.out" "$ALICE_R" "$P1" "$P1_CHANGE" "$P2" "$PAY2" <<'PY' || fail "B1 does not cover a later exposed key"
-import json, re, sys
+import json, os, re, sys
 out = "\n".join(json.loads(l)["output"] for l in open(sys.argv[1]))
 alice_r, p1, p1_change, p2, pay2 = sys.argv[2:]
-keys = set(re.findall(r"(qaspa-dev1[0-9a-z]+) (?:fresh|retired|allocated to \S+)$", out, re.M))
+keys = set(re.findall(r"(" + re.escape(os.environ["WALLET_ADDRESS_PREFIX"]) + r"[0-9a-z]+) (?:fresh|retired|allocated to \S+)$", out, re.M))
 assert alice_r in keys, "the receive address handed out after B1 is not in B1"
 utxos = {f"{m[0]}:{m[1]}": int(m[2]) for m in re.findall(r"^utxo (\w+):(\d+) (\d+) ", out, re.M)}
 assert utxos.get(f"{p1}:1") == int(p1_change), ("p1's change (a key allocated after B1) was not recovered", utxos.get(f"{p1}:1"))
@@ -241,7 +261,9 @@ assert {k: v[0] for k, v in u.items()} == {sys.argv[1]+":0": int(sys.argv[2])}, 
 
 # A virtual-only acceptance is not the closed prefix that Services indexes.
 selected_checkpoint() {
-    observe selected "$GENESIS" "${REWARD%:*}" "$P1" "$P2" "$P3" | "$OBSERVER_PYTHON" -c '
+    local mode=selected
+    if [ "$WALLET_PROFILE" = pq-testnet-3 ]; then mode=selected-context; fi
+    observe "$mode" "$GENESIS" "${REWARD%:*}" "$P1" "$P2" "$P3" | "$OBSERVER_PYTHON" -c '
 import json,sys
 r=json.load(sys.stdin)
 assert set(r["accepted"]) == set(sys.argv[1:]), r
@@ -278,7 +300,9 @@ json.dump({
     "label": "$LABEL", "h3_receipt": json.load(open("$receipt")),
     "wallet_commit": "$(git -C "$here" rev-parse HEAD)",
     "selected_checkpoint": json.load(open("$work/selected.json")),
-    "h2_fixture": "wallet/e2e/h2/wallet_h2_payout.json",
+    "h2_fixture": "$H2_REFERENCE",
+    **({"maturity_boundary": {"refused_at": $((REWARD_DAA + MATURITY - 1)), "submitted_at": $((REWARD_DAA + MATURITY)),
+                              "original": json.load(open("$work/p1-mempool.json"))}} if "$WALLET_PROFILE" == "pq-testnet-3" else {}),
     "reward": {"outpoint": "$REWARD", "amount": $REWARD_AMOUNT, "premature_spend": "$PREMATURE"},
     "pay_with_change": {"operation": "$P1_ID", "txid": "$P1", "to": "$BOB", "amount": $PAY1, "fee": $P1_FEE, "change": $P1_CHANGE},
     "receive_after_backup": {"txid": "$P2", "to": "$ALICE_R", "amount": $PAY2, "fee": $P2_FEE, "change": $P2_CHANGE},

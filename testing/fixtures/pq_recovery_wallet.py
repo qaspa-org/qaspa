@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test-only CLI join for MuHash recovery; encrypted data stays in a private temporary directory."""
+"""Test-only CLI join for isolated, profile-bound recovery; encrypted data stays in a private temporary directory."""
 import argparse
 import hashlib
 import json
@@ -14,7 +14,12 @@ import time
 from urllib.parse import urlsplit
 
 PASSWORD = "disposable-full-depth-wallet-only"
-ADDRESS = r"qaspa-dev1[0-9a-z]+"
+PROFILES = {
+    "pq-devnet-1": ("devnet", r"qaspa-dev1[0-9a-z]+", 1),
+    "pq-testnet-3": ("testnet-3", r"qaspa-qual31[0-9a-z]{59}", 2),
+}
+PROFILE = os.environ.get("QASPA_RECOVERY_PROFILE", "pq-devnet-1")
+NETWORK, ADDRESS, SUITE = PROFILES[PROFILE]
 OPERATION = re.compile(
     r"^operation (?P<id>[0-9a-f]{16}-[0-9]+) (?P<state>.+?): "
     r"txid=(?P<txid>[0-9a-f]{64}) to=(?P<recipient>\S+) amount=(?P<amount>[0-9]+) "
@@ -56,7 +61,7 @@ def session(work, label, home, endpoint, commands):
             assert time.monotonic() < deadline, "receiver wRPC listener did not become ready"
             time.sleep(0.1)
     script = work / f"{label}.json"
-    script.write_text(json.dumps([["network devnet", "Setting network id"],
+    script.write_text(json.dumps([[f"network {NETWORK}", "Setting network id"],
                                  [f"connect {endpoint}", "Connected to"], *commands]))
     try:
         completed = subprocess.run(
@@ -86,7 +91,9 @@ def prepare(args):
     assert re.fullmatch(r"[0-9a-f]{40}", source) and re.fullmatch(r"[0-9a-f]{40}", tree)
     cli = required_path("QASPA_RECOVERY_CLI_BIN")
     wallet_format = json.loads(subprocess.check_output([str(cli), "--print-pq-wallet-format"], text=True, timeout=30))
-    assert wallet_format["schema"] == "qaspa.pq-wallet-format.v1"
+    assert wallet_format["schema"] == "qaspa.pq-wallet-format.v2"
+    assert wallet_format["format"]["payment_suites"] == [1, 2]
+    assert wallet_format["format"]["write_suite_by_profile"][PROFILE] == SUITE
     assert wallet_format["format"]["container_write"] == 0 and wallet_format["format"]["payload_write"] == 4
     origin = work / "origin"
     assert not origin.exists()
@@ -113,7 +120,7 @@ def prepare(args):
     shutil.rmtree(origin)
     assert not origin.exists()
     return save(work, "prepare.json", {
-        "profile": "pq-devnet-1", "network_id": "devnet", "payout": payout,
+        "profile": PROFILE, "network_id": NETWORK, "payout": payout,
         "initial_backup_sha256": initial_hash, "initial_key_count": 5,
         "original_home_removed_before_reward": True, "wallet_format": wallet_format,
         "source": source, "source_tree": tree, "cli_sha256": digest(cli),
@@ -125,6 +132,7 @@ def prepare(args):
 def spend(args):
     work = args.work
     prepared = json.loads((work / "prepare.json").read_text())
+    assert (prepared["profile"], prepared["network_id"]) == (PROFILE, NETWORK)
     backup, restored = work / "offline/covering.wallet", work / "restored"
     assert digest(backup) == prepared["initial_backup_sha256"]
     assert not restored.exists(), "restore must use a genuinely fresh CLI home"
@@ -183,6 +191,7 @@ def spend(args):
 def accepted(args):
     work = args.work
     result = json.loads((work / "spend.json").read_text())
+    assert result["prepared"]["profile"] == PROFILE
     original = result["operation"]
     output = session(work, "accepted", work / "restored", args.endpoint, [
         ["pq open joined", "opened joined"],
@@ -196,6 +205,7 @@ def accepted(args):
         assert int(current[field]) == original[field]
     assert current["inputs"].split(",") == original["inputs"]
     assert args.node_full_hash == original["full_hash"]
+    assert len(bytes.fromhex(args.node_witness)) == (7226 if SUITE == 2 else 3739)
     assert hashlib.sha256(bytes.fromhex(args.node_witness)).hexdigest() == original["witness_sha256"]
     result["journal_reopened_after_submission"] = True
     result["accepted"] = True

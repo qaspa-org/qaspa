@@ -1,6 +1,6 @@
 # Stage B operator runbook (G9.4 install order, G9.9 operations)
 
-Controlled `pq-devnet-1` development/demo profile on one Linux x86_64 host. Not a public Testnet/Mainnet
+Controlled `pq-devnet-1` pilot or private `pq-testnet-3` qualification profile on one Linux x86_64 host. Not a public Testnet/Mainnet
 procedure. Every block marked `<!-- step: NAME -->` is executable as written; the clean-install CI job
 (`.github/workflows/services-release-bundle.yml`, `rehearse.sh`) runs those blocks literally, each in a fresh
 `bash -euo pipefail`. A human runs them in order in one shell started the same way, `bash --norc -euo pipefail`:
@@ -33,7 +33,7 @@ Obtained out of band (for example from the build job summary of the qualifying C
 | `QASPA_HOME` | an empty operator state directory, e.g. `/srv/qaspa` |
 | `QASPA_DATABASE_URL` | `postgresql://user:password@127.0.0.1:5432/qaspa`, an empty database owned by that role (secret); percent-encode `"`, `$`, `` ` `` and `\` (written literally into `services.env`). Connect to PostgreSQL directly or through a session-mode pooler, never a transaction-mode pooler (e.g. pgbouncer `pool_mode = transaction`): the indexer's single-writer lock is a session advisory lock. The indexer sets `lock_timeout=30s` and `idle_in_transaction_session_timeout=5min` on its own sessions, overriding any `options` in this URL; either timeout running out is logged and the unit retried, never an exit |
 | `QASPA_RESTORE_DATABASE_URL` | same server, a database name that does not exist yet; the role needs `CREATEDB` (secret) |
-| `MINER_PAYOUT_ADDRESS` | a `pq-devnet-1` address whose wallet you control (only for the demo mining step) |
+| `MINER_PAYOUT_ADDRESS` | a covered payout address from a verified backup for the selected profile (only for the demo mining step) |
 
 Host software (not in the bundle): Ubuntu 24.04 x86_64 (glibc), `curl`, `tar`, `sha256sum`, `setsid`, Python 3.11
 (indexer, preflight) and 3.10 (Socket.IO, its `Pipfile` pin) with `venv`, `gcc` and `libpq-dev` (Socket.IO builds
@@ -225,15 +225,20 @@ done
 
 ## 3. Configure node, RPC, PostgreSQL and services
 
-Node flags are `NODE_ARGS` in `ops.sh`; services read `$QASPA_HOME/services.env` (from `services.env.example`).
-Node gRPC/wRPC stay on loopback; only P2P, the API, Socket.IO and the Explorer may be exposed, and only through a
-reverse proxy you configure separately (not covered here).
+Build or generate a private qualification bundle with `release.py build --profile pq-testnet-3 --repo ROOT --bundle DIR`
+or the same selection on `generate`. Confirm with `release.py verify --profile pq-testnet-3 --repo ROOT --bundle DIR`.
+Omitting the build selection retains the pilot. Always use a fresh home and empty dedicated database for qualification.
+The sealed genesis selects `NODE_ARGS` and the pilot or qualification environment template. Testnet3 starts a second
+loopback peer for synchronization. Both nodes remain private. Its gRPC, Borsh and P2P ports are 26213, 27213 and 26413.
+The companion uses 26214 and 26414. Never use pilot data or root recovery on this profile.
+
+Keep every qualification listener on loopback. The unsynced-mining override below is for private startup only.
 
 <!-- step: configure -->
 ```bash
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
 umask 077
-env=$(with_database_url "$B/services/release-bundle/services.env.example" "$QASPA_DATABASE_URL") || exit 1
+env=$(with_database_url "$B/services/release-bundle/${ENV_TEMPLATE:?missing sealed genesis}" "$QASPA_DATABASE_URL") || exit 1
 printf '%s\n' "$env" >"$QASPA_HOME/services.env"
 chmod 600 "$QASPA_HOME/services.env"
 cp "$QASPA_HOME/services.env" "$BACKUPS/services.env.initial"
@@ -254,7 +259,13 @@ A wallet that talks to the node directly needs neither the indexer nor the Explo
 <!-- step: start-node -->
 ```bash
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+"$PY_INDEXER" -B "$B/services/release-bundle/preflight.py" --bundle "$B" --env "$QASPA_HOME/services.env" \
+    --allow-dev-override unsynced-mining --static-only -- "${NODE_ARGS[@]}"
 start_service kaspad "$QASPA_HOME" "$B/built-cli/kaspad" "${NODE_ARGS[@]}"
+if [[ "$BUNDLE_PROFILE" == pq-testnet-3 && $(service_state companion) != running ]]; then
+    start_service companion "$QASPA_HOME" "$B/built-cli/kaspad" "$NODE_FLAG" --utxoindex --disable-upnp --nodnsseed \
+        --appdir="$QASPA_HOME/companion" --rpclisten=127.0.0.1:26214 --listen=127.0.0.1:26414 --connect="$NODE_P2P"
+fi
 wait_until 120 "node gRPC on $NODE_RPC" node_dag
 node_dag
 ```
@@ -276,8 +287,10 @@ Demo only: produce blocks with real PoW. On a multi-node network the node syncs 
 <!-- step: mine -->
 ```bash
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
-timeout "${MINE_SECONDS:-60}" "$B/built-cli/miner-agent" --node-url "grpc://$NODE_RPC" \
-    --payout-address "$MINER_PAYOUT_ADDRESS" --threads 2 --target-bps 1 --stats-port 0 >>"$LOGS/miner.log" 2>&1 \
+mine_args=()
+if [[ -n "${MINE_STOP_DAA:-}" ]]; then mine_args+=(--stop-at-daa "$MINE_STOP_DAA"); fi
+timeout "${MINE_SECONDS:-60}" "$B/built-cli/miner-agent" "${mine_args[@]}" --node-url "grpc://$NODE_RPC" \
+    --payout-address "$MINER_PAYOUT_ADDRESS" --threads 2 --target-bps "$MINER_BPS" --stats-port 0 >>"$LOGS/miner.log" 2>&1 \
     || [ $? = 124 ]
 node_dag
 ```
@@ -342,10 +355,12 @@ echo "ready; cursor $cursor is the node sink; $(node_dag)"
 <!-- step: start-socket -->
 ```bash
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
+load_services_env
 start_service socket "$B/services/socket" env -u SQL_URI -u DATABASE_URL KASPAD_HOST_1="$NODE_RPC" \
+    ADDRESS_PROFILE="${ADDRESS_PROFILE:?}" EXPECTED_GENESIS_HASH="${EXPECTED_GENESIS_HASH:?}" EXPECTED_NETWORK_NAME="${EXPECTED_NETWORK_NAME:?}" \
     "$QASPA_HOME/venv-socket/bin/gunicorn" -b "$SOCKET_HOST:$SOCKET_PORT" -w 1 -k uvicorn.workers.UvicornWorker \
     main:app --timeout 120
-wait_until 60 "Socket.IO server" curl -fsS "http://$SOCKET_HOST:$SOCKET_PORT/docs"
+wait_until 60 "Socket.IO server" curl -fsS "http://$SOCKET_HOST:$SOCKET_PORT/ready"
 ```
 
 <!-- step: start-explorer -->
@@ -361,7 +376,8 @@ echo "Explorer on http://$EXPLORER_HOST:$EXPLORER_PORT/ (API $API_URL): open it 
 ### 4.4 Wallet, directly against the node
 
 The wallet CLI connects to the node's wRPC Borsh endpoint; the indexer, API and Explorer may be down. Run it
-interactively with your own wallet home (not under `$QASPA_HOME`):
+interactively with your own wallet home (outside `$QASPA_HOME`). For private qualification use
+`network testnet-3` and `connect ws://127.0.0.1:27213`. The example below uses the pilot.
 
 ```text
 $B/built-cli/kaspa-cli          # needs a terminal (TTY); with piped input it exits with "No such device or address"
@@ -385,7 +401,7 @@ alive (observed > 120 s in CI); it holds no state, so it alone is escalated to S
 ```bash
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
 stop_service explorer 15 kill
-for s in socket api indexer kaspad; do stop_service "$s" 120; done
+for s in socket api indexer companion kaspad; do stop_service "$s" 120; done
 ```
 
 ## 6. Back up PostgreSQL and configuration
@@ -477,8 +493,8 @@ To make the restored database the live one: stop `api` and `indexer`, replace `s
    the stored cursor.
 4. Restart `indexer`, then `api`, `socket`; run `check`.
 
-`start-node`, `wait-indexed`, `check`, `start-socket` and `resume-restored` do not read `services.env`: they use
-`NODE_RPC` from `ops.sh` (`127.0.0.1:16610`). Keep the replacement on that same loopback RPC port (stop the old node
+`wait-indexed`, `check` and `resume-restored` do not read `services.env`: they use
+`NODE_RPC` from `ops.sh` (`127.0.0.1:16610` on the pilot or `127.0.0.1:26213` on Testnet3). Keep the replacement on that same loopback RPC port (stop the old node
 first), or, if it must listen elsewhere, add `NODE_RPC=<host:port>` right after the `. ops.sh` line of each of those
 steps. Otherwise Socket.IO follows the old endpoint and `check` compares the cursor with a node that is gone.
 
