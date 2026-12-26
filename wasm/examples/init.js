@@ -33,9 +33,14 @@ if (values.help) {
 const network = values.network ?? positionals.find((positional) => positional.match(/^(testnet|mainnet|simnet|devnet)-\d+$/)) ?? null;
 
 if (fs.existsSync(path.join(__dirname, 'data', 'config.json'))) {
-    console.warn("Legacy examples/data/config.json may contain a recovery phrase. Remove it from the SDK tree before serving the web examples.");
+    console.warn("Legacy examples/data/config.json may contain a recovery phrase. Move it out of the SDK tree before serving the web examples.");
 }
 const exists = fs.existsSync(configFileName);
+if (!exists && !values.reset && fs.existsSync(path.join(__dirname, 'data', 'config.json'))) {
+    // It may be the only copy of the phrase, so do not replace it with a new wallet silently.
+    console.error(`To keep using that wallet, move the file to '${configFileName}'. To create a new wallet, run 'init --reset'.`);
+    process.exit(1);
+}
 if (!exists || values.reset) {
     createConfigFile();
     process.exit(0);
