@@ -392,6 +392,41 @@ async fn failed_link_and_revocation_can_be_retried() {
     assert!(wallet.delegation_store().active_for_account(&anchor, stealth.id()).is_none());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delegation_inventory_that_was_not_loaded_is_never_replaced() {
+    use crate::storage::delegation_store::DelegationStore;
+
+    let dir = tempfile::tempdir().unwrap();
+    let secret = Secret::from("delegation password");
+    let network_id = NetworkId::with_suffix(NetworkType::Testnet, 17);
+    let (wallet, stealth, anchor) = delegation_wallet(dir.path(), &secret, network_id).await;
+    let folder = wallet.store().location().unwrap().data_root().unwrap();
+    let sidecar =
+        |network: NetworkId| std::path::PathBuf::from(&folder).join("delegations").join(network.to_string()).join("delegations.dlgt");
+
+    // Password changes used to leave the inventory encrypted with the previous password; opening ignores that error.
+    DelegationStore::new().save_to_storage(&folder, network_id, &Secret::from("previous password")).await.unwrap();
+    let bytes = std::fs::read(sidecar(network_id)).unwrap();
+    wallet.link_stealth_to_master(&secret, *stealth.id(), anchor, 0, None).await.expect_err("unreadable inventory");
+    assert_eq!(std::fs::read(sidecar(network_id)).unwrap(), bytes);
+    std::fs::remove_file(sidecar(network_id)).unwrap();
+    let id = wallet.link_stealth_to_master(&secret, *stealth.id(), anchor, 0, None).await.expect("link");
+    // A different record that uses the nonce a new link would get.
+    let mut record = wallet.delegation_store().by_id(id).unwrap();
+    record.valid_until_daa = Some(7);
+    record.signature[0] ^= 1;
+    let stored = DelegationStore::new();
+    stored.upsert(record, None).unwrap();
+    stored.save_to_storage(&folder, network_id, &secret).await.unwrap();
+    let bytes = std::fs::read(sidecar(network_id)).unwrap();
+
+    // Another network was selected when the wallet was opened, so the inventory of this one is not in memory.
+    wallet.delegation_store().clear();
+    wallet.link_stealth_to_master(&secret, *stealth.id(), anchor, 0, None).await.expect_err("inventory of another network");
+    assert_eq!(std::fs::read(sidecar(network_id)).unwrap(), bytes);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn link_delegation_requires_current_daa_when_valid_for_is_set() {
     let store = Wallet::resident_store().expect("resident store");

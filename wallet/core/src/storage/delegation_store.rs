@@ -213,6 +213,30 @@ impl DelegationStore {
         self.by_id.iter().any(|entry| entry.record.account_id == *account_id)
     }
 
+    /// Fails unless every record stored on disk is also in memory. Opening a wallet ignores an inventory it cannot
+    /// read, and the network can change while a wallet is open: saving then would lose the history and its nonces.
+    pub(crate) async fn ensure_loaded(&self, wallet_folder: &str, network_id: NetworkId, wallet_secret: &Secret) -> Result<()> {
+        let path = Self::storage_path(wallet_folder, network_id);
+        // A directory has no records to lose; the write itself reports it.
+        #[cfg(not(target_arch = "wasm32"))]
+        if path.is_dir() {
+            return Ok(());
+        }
+        let stored = Self::new();
+        stored.load_from_storage(wallet_folder, network_id, wallet_secret).await.map_err(|err| {
+            Error::Custom(format!("the delegation inventory {} cannot be read and is not replaced: {err}", path.display()))
+        })?;
+        let loaded = stored.by_id.iter().all(|entry| {
+            let record = &entry.record;
+            self.find_by_anchor_account_nonce(&record.anchor, &record.account_id, record.nonce)
+                .is_some_and(|known| known.signature == record.signature)
+        });
+        if !loaded {
+            return Err(Error::Custom(format!("the delegation inventory {} is not loaded; reopen the wallet", path.display())));
+        }
+        Ok(())
+    }
+
     pub(crate) fn encrypted_snapshot(&self, wallet_secret: &Secret) -> Result<Vec<u8>> {
         let entries: Vec<StoredDelegation> = self
             .by_id

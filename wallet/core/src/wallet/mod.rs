@@ -797,6 +797,9 @@ impl Wallet {
 
     async fn commit_delegations(&self, wallet_secret: &Secret) -> Result<()> {
         if let Some(session) = self.local_store_session()? {
+            if let Some(folder) = session.location()?.data_root() {
+                self.delegation_store().ensure_loaded(&folder, self.network_id()?, wallet_secret).await?;
+            }
             let bytes = self.delegation_store().encrypted_snapshot(wallet_secret)?;
             return session.commit_delegations(wallet_secret, self.network_id()?, bytes).await;
         }
