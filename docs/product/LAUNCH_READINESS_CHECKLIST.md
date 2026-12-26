@@ -39,7 +39,7 @@ Current C/N source and successful #65 merge-source combined qualification eviden
 
 ## 2. Before a Public Testnet
 
-**20 December direction.** Use MuHash, ML-DSA-44 per input, covered random keys with measured limits and solo-first mining. Record the unresolved PQ state and snapshot assurance boundary. Keep T32 outside release builds and preserve the pilot. The [owner decisions](OPEN_DECISIONS.md#launch-decisions-of-20-december-2026) and [candidate evidence from #90](STATUS.md#testnet-evidence-from-pr-90) explain which results can be reused. The checkboxes below refer to the actual release candidate.
+**26 December direction.** Qualify [ML-DSA-87 per input and QuHash from a fresh genesis](execution/TESTNET_87_QUHASH.md), covered keys and solo-first mining. Preserve existing MuHash profiles. Keep T32 outside release builds. The checkboxes below apply to the new candidate.
 
 The [#90 merge receipt](STATUS.md#testnet-evidence-from-pr-90) covers candidate behavior. The sections below track what remains to ship and qualify on the public build. Use the [remaining work ledger](REMAINING_WORK_LEDGER.md) for the ownership split. Earlier estimates predate integration with the current node, admission contract and Services.
 
@@ -47,17 +47,18 @@ The [#90 merge receipt](STATUS.md#testnet-evidence-from-pr-90) covers candidate 
 
 ### Work remaining after PR 90
 
-**21 December 2026, source `10a601ebc`.** Use the existing MuHash genesis, profile separation, mature reward spend and recovery work. Solo software mining is sufficient for this stage. Pool integration, a faucet, signature groups, Mainnet emission and the 24-word wallet are outside the initial Public Testnet.
+**26 December 2026.** Reuse the profile separation, reward spend and recovery tests. The public candidate needs its own genesis and evidence. Solo software mining is sufficient for this stage. Pool integration, a faucet, signature groups, Mainnet emission and the 24-word wallet are outside the initial Public Testnet.
 
-- [ ] **Core, Wallet and Services · integrate [#93](PRELAUNCH_IMPLEMENTATION_PLAN.md#integrating-pr-93-after-pr-90).** Support bounded signed native payloads on the new candidate. Align node, bridge, wallet, RPC, API, Socket, indexer and release preflight on admission 2. Preserve signing v1 and the running admission-1 pilot. Record successful relay, acceptance, retrieval, restart and wrong-version rejection.
+- [ ] **Core and Network · QuHash.** Verify independent record/queue vectors, selected-parent and virtual replay, reorg, persisted state, interrupted install, index generation, pruning, both sync modes, restart, resource costs and a mature spend from the restored receiver. Document the bounded state and snapshot claim under D19/R21.
+- [ ] **Core, Wallet and Services · signed payload.** Requalify the integration in `41201dfa1` on the new profile. Compare signer, node, bridge, wallet, RPC, API, Socket, indexer and release preflight with the frozen candidate contract. Preserve the pilot. Record relay, acceptance, retrieval, restart and wrong-version rejection.
 - [ ] **Network · provide public bootstrap.** [PQ defaults](../../kaspad/src/args.rs) disable DNS and bind P2P locally. [Testnet seeders](../../consensus/core/src/config/params.rs) are empty. Publish working Qaspa-only seed endpoints. For explicit peers use the public listener and `--addpeer` with normal discovery. [`--connect`](../../kaspad/src/daemon.rs) suppresses it. A DNS-based release also needs a public-profile code change. Keep the pilot local and RPC private. Verify peer address handling and seed failure below.
-- [ ] **Services · package a reproducible Testnet installation.** The [builder](../../services/release-bundle/release.py), [startup](../../services/release-bundle/ops.sh) and [example environment](../../services/release-bundle/services.env.example) target the pilot. Select `--pq-testnet`, `pq-testnet-2`, its generated genesis, compiled reports, data paths, endpoints, Explorer URLs and matching manifest together. Preserve the pilot package. If shipping the [operator helper](../../operator/helper/src/settings.rs), update its [identity checks](../../operator/helper/src/observe.rs) and installed units too. A tested manual installation can precede that UI.
+- [ ] **Services · package a reproducible Testnet installation.** The [builder](../../services/release-bundle/release.py), [startup](../../services/release-bundle/ops.sh) and [example environment](../../services/release-bundle/services.env.example) target the pilot. Select the new reviewed profile and its generated genesis, compiled reports, data paths, endpoints, Explorer URLs and matching manifest together. Preserve the pilot package. If shipping the [operator helper](../../operator/helper/src/settings.rs), update its [identity checks](../../operator/helper/src/observe.rs) and installed units too. A tested manual installation can precede that UI.
 - [ ] **Network and Services · qualify the public configuration.** [Full-depth recovery](../../testing/integration/src/pq_recovery_tests.rs) currently runs on Devnet1. Supply equivalent public-profile evidence for pruning, fresh sync, restart, restore and spend. Run the [selected load](PRELAUNCH_IMPLEMENTATION_PLAN.md#72-owner-selected-operating-target-and-engineering-experiment-for-d18) and report the actual signer, CPU, RAM, disk, network and peer placement.
 
 ### Protocol and chain identity — G0/G1, D01–D05
 
 - [ ] Candidate protocol specification and shared corpus identify one exact output, address, signature, chain binding, serialization and version contract.
-- [ ] ML-DSA-44 signer/verifier and RNG failure behavior are qualified on supported targets; unsupported and reserved versions fail closed.
+- [ ] ML-DSA-87 signer/verifier and RNG failure behavior are qualified on supported targets; unsupported and reserved versions fail closed.
 - [ ] Genesis and Chain ID are independently reproducible from a versioned testnet manifest.
 - [ ] Wrong-chain peers, RPC endpoints, addresses and replay attempts are rejected as specified.
 - [ ] Consensus rejects unsupported monetary classes and classical fallback at the actual creation/spend/reward boundary, not only in wallet or mempool policy.

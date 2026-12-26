@@ -1,5 +1,7 @@
 # Qaspa Product Plan — Execution Map
 
+**26 December 2026 · First public Testnet.** Start with the [ML-DSA-87 and QuHash plan](execution/TESTNET_87_QUHASH.md) for the updated engineering sequence, measured source comparison, estimates and qualification. Keep the 44/MuHash profiles separate.
+
 **Planning snapshot:** 8 December 2026. Live implementation state is in [STATUS.md](STATUS.md); release gates are rolled up in [LAUNCH_READINESS_CHECKLIST.md](LAUNCH_READINESS_CHECKLIST.md); the residual LOC and acceptance ledger is [REMAINING_WORK_LEDGER.md](REMAINING_WORK_LEDGER.md).
 
 **Current priority map — 12 December 2026:** [Priorities, full-PQ assurance and evolution](PRIORITIES_AND_EVOLUTION.md) collects the next B/MVP, state-security, Mainnet and optional-privacy decisions in one place, with urgency, conditional LOC and the changes that become expensive after funds exist. It links the existing authorities below and does not create new packages or release gates. Cryptographic review follows the [owner-assigned internal review mode](DECISION_REGISTER.md#1b-owner-assigned-cryptographic-review).

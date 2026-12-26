@@ -1,5 +1,7 @@
 # Qaspa — Critical Risks, Failure Boundaries and Review Record
 
+**26 December 2026 · R04, R05, R20 and R21.** The [public target](execution/TESTNET_87_QUHASH.md) now couples 87 spending with a fresh QuHash genesis. Verify signer randomness, actual fragmentation and fee limits, queue ordering, durable state, reorganization, pruning, resumable import and independent recovery on that pair. Old MuHash measurements cover only the previous profiles. Neither the choice nor the donor release closes these risks.
+
 **Status:** Planning controls and required evidence. Implementation and runtime qualification remain open unless a future entry cites actual evidence. A risk addressed in prose is not a fixed implementation or a completed audit.
 
 **Parent:** [Execution map](README.md). **Decisions:** [D01–D19](DECISION_REGISTER.md). **Execution/owners:** [Team handoffs](TEAM_EXECUTION.md). **Tests:** [Qualification plan](QUALIFICATION_PLAN.md).
