@@ -1,9 +1,9 @@
 # Qaspa Explorer E2E Tests
 
-End-to-end тесты для Qaspa Explorer. Тесты проверяют полный цикл работы:
-майнинг блоков → индексация db-filler → доступ через REST API.
+End-to-end tests for Qaspa Explorer. The tests check the full cycle:
+block mining → indexing by db-filler → access through the REST API.
 
-## Требования
+## Requirements
 
 - Docker & Docker Compose
 - Python 3.11+
@@ -12,52 +12,52 @@ End-to-end тесты для Qaspa Explorer. Тесты проверяют по�
   (`services/indexer/rust`); it accepts only a pq-devnet-1 node, so the testnet stack's nodes must run `--pq-devnet`
   (today `testnet/compose/docker-compose.devnet.yml` runs `--devnet`; changing it is a C/N decision).
 
-## Структура
+## Structure
 
 ```
 explorer/
-├── docker-compose.e2e.yml    # Расширяет testnet compose
-├── pytest.ini                # Конфигурация pytest
+├── docker-compose.e2e.yml    # Extends the testnet compose
+├── pytest.ini                # pytest configuration
 ├── conftest.py               # Pytest fixtures
-├── requirements.txt          # Python зависимости
-├── Makefile                  # Команды запуска
+├── requirements.txt          # Python dependencies
+├── Makefile                  # Run commands
 ├── helpers/
-│   ├── api_client.py         # HTTP клиент REST API
-│   └── testnet_client.py     # Клиент testnet controller
+│   ├── api_client.py         # REST API HTTP client
+│   └── testnet_client.py     # Testnet controller client
 └── tests/
-    ├── test_api_endpoints.py     # Тесты API endpoints
-    ├── test_blocks_indexing.py   # Тесты индексации блоков
-    ├── test_transactions.py      # Тесты транзакций
-    └── test_data_consistency.py  # Тесты консистентности данных
+    ├── test_api_endpoints.py     # API endpoint tests
+    ├── test_blocks_indexing.py   # Block indexing tests
+    ├── test_transactions.py      # Transaction tests
+    └── test_data_consistency.py  # Data consistency tests
 ```
 
-## Быстрый старт
+## Quick start
 
 ```bash
-# Установить Python зависимости
+# Install Python dependencies
 make install
 
-# Запустить полный цикл тестов (up -> test -> down)
+# Run the full test cycle (up -> test -> down)
 make test
 ```
 
-## Команды
+## Commands
 
-| Команда | Описание |
+| Command | Description |
 |---------|----------|
-| `make install` | Установить Python зависимости |
-| `make up` | Запустить testnet + db-filler + rest-api |
-| `make down` | Остановить все сервисы |
-| `make test` | Полный цикл: up → test → down |
-| `make test-only` | Только тесты (окружение уже запущено) |
-| `make logs` | Показать логи всех сервисов |
-| `make logs-filler` | Логи db-filler |
-| `make logs-api` | Логи rest-api |
-| `make clean` | Полная очистка всех данных |
-| `make status` | Статус сервисов |
-| `make health` | Проверка здоровья сервисов |
+| `make install` | Install Python dependencies |
+| `make up` | Start testnet + db-filler + rest-api |
+| `make down` | Stop all services |
+| `make test` | Full cycle: up → test → down |
+| `make test-only` | Tests only (the environment is already running) |
+| `make logs` | Show the logs of all services |
+| `make logs-filler` | db-filler logs |
+| `make logs-api` | rest-api logs |
+| `make clean` | Delete all data |
+| `make status` | Status of the services |
+| `make health` | Health check of the services |
 
-## Архитектура
+## Architecture
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -99,10 +99,10 @@ make test
 └─────────────────────────────────────────────────────────────┘
 ```
 
-## Тесты
+## Tests
 
 ### test_api_endpoints.py
-Базовые тесты API endpoints:
+Basic API endpoint tests:
 - `test_ping` - GET /ping
 - `test_health` - GET /health
 - `test_blockdag_info` - GET /info/blockdag
@@ -112,31 +112,31 @@ make test
 - `test_transaction_search` - POST /transactions/search
 
 ### test_blocks_indexing.py
-Тесты индексации блоков:
-- `test_blocks_are_mined_and_indexed` - полный цикл майнинг → API
-- `test_block_daa_score_increases` - DAA score растёт
-- `test_blocks_have_required_fields` - все поля присутствуют
-- `test_continuous_block_production` - непрерывный майнинг (slow)
+Block indexing tests:
+- `test_blocks_are_mined_and_indexed` - full cycle mining → API
+- `test_block_daa_score_increases` - the DAA score grows
+- `test_blocks_have_required_fields` - all fields are present
+- `test_continuous_block_production` - continuous mining (slow)
 
 ### test_transactions.py
-Тесты транзакций:
-- `test_coinbase_transactions_indexed` - coinbase транзакции
-- `test_transaction_has_required_fields` - обязательные поля
-- `test_transaction_outputs_have_amounts` - суммы в outputs
-- `test_transaction_search_returns_matching` - поиск работает
+Transaction tests:
+- `test_coinbase_transactions_indexed` - coinbase transactions
+- `test_transaction_has_required_fields` - required fields
+- `test_transaction_outputs_have_amounts` - amounts in outputs
+- `test_transaction_search_returns_matching` - search works
 
 ### test_data_consistency.py
-Тесты консистентности данных:
-- `test_block_count_matches_db` - количество блоков API == DB
-- `test_transactions_linked_to_blocks` - транзакции привязаны к блокам
-- `test_no_duplicate_blocks` - нет дубликатов блоков
-- `test_no_duplicate_transactions` - нет дубликатов транзакций
+Data consistency tests:
+- `test_block_count_matches_db` - number of blocks in the API == DB
+- `test_transactions_linked_to_blocks` - transactions are linked to blocks
+- `test_no_duplicate_blocks` - no duplicate blocks
+- `test_no_duplicate_transactions` - no duplicate transactions
 
-## Конфигурация
+## Configuration
 
-Переменные окружения:
+Environment variables:
 
-| Переменная | Default | Описание |
+| Variable | Default | Description |
 |------------|---------|----------|
 | `API_URL` | `http://localhost:8080` | URL REST API |
 | `TESTNET_API` | `http://localhost:8081` | URL testnet controller |
@@ -144,37 +144,37 @@ make test
 
 ## Troubleshooting
 
-### Тесты падают с timeout
+### Tests fail with a timeout
 ```bash
-# Проверить что сервисы запущены
+# Check that the services are running
 make status
 
-# Проверить здоровье
+# Check their health
 make health
 
-# Посмотреть логи
+# Look at the logs
 make logs
 ```
 
-### db-filler не индексирует
+### db-filler does not index
 ```bash
-# Проверить логи db-filler
+# Check the db-filler logs
 make logs-filler
 
-# Проверить что kaspad доступен
+# Check that kaspad is reachable
 docker exec e2e_db_filler ping -c 1 172.28.0.10
 ```
 
-### REST API не отвечает
+### The REST API does not answer
 ```bash
-# Проверить логи API
+# Check the API logs
 make logs-api
 
-# Проверить здоровье PostgreSQL
+# Check the health of PostgreSQL
 docker exec -it postgres psql -U qaspa -d qaspa_testnet -c "SELECT 1"
 ```
 
-### Полный сброс
+### Full reset
 ```bash
 make clean
 make up

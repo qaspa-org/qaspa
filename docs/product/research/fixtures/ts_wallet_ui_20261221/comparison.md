@@ -1,124 +1,126 @@
-# Сравнительный журнал UI. От маленького примера до одинакового экрана
+# UI comparison journal. From a small example to an identical screen
 
-21 декабря 2026. Приложение к [истории выбора](../../QASPA_TS_WALLET_UNIVERSAL_UI_HISTORY_2026-12-21.md). Здесь сохранены сведения из нескольких самостоятельных опытов. Вопросы и причины смены решения вынесены в основную запись. Все экранные данные тестовые. «Прошло» в ячейке относится только к данному шагу.
+21 December 2026. Appendix to the [history of the choice](../../QASPA_TS_WALLET_UNIVERSAL_UI_HISTORY_2026-12-21.md). It preserves information from several independent experiments. The questions and the reasons for changing the decision are moved to the main record. All on-screen data is test data. "Passed" in a cell refers only to that step.
 
-## 1. Набор опыта и приоритет результатов
+## 1. Experiment set and priority of results
 
-| Обозначение | Реализация в опыте | Версии и уточнения |
+| Label | Implementation in the experiment | Versions and clarifications |
 | --- | --- | --- |
-| A1 | Собственный API поверх Base UI на web | 1.10.0. Отдельно штатный вариант и вариант с вынесенными правилами |
-| A2 | Тот же API поверх Ark UI / Zag | 5.40.3 / машины Select и Dialog 1.49.2. Отдельно вариант с отложенным монтажом |
-| B | React Native Reusables из официального registry Uniwind, RN Primitives | Uniwind 1.14.1, Select и Dialog 1.5.2, Radix Select 2.5.1 в проверенной web-зависимости. Источник registry от 21 декабря. Эксперимент с ARIA-патчем отдельно |
-| C | Tamagui | 3.3.3. В опытах со стандартной темой применялась конфигурация `@tamagui/config/v6`. Цифра 6 в пути не является версией самого пакета |
+| A1 | Own API on top of Base UI on web | 1.10.0. Separately the stock variant and the variant with extracted rules |
+| A2 | The same API on top of Ark UI / Zag | 5.40.3 / Select and Dialog machines 1.49.2. Separately a variant with deferred mounting |
+| B | React Native Reusables from the official Uniwind registry, RN Primitives | Uniwind 1.14.1, Select and Dialog 1.5.2, Radix Select 2.5.1 in the verified web dependency. Registry source of 21 December. The ARIA patch experiment separately |
+| C | Tamagui | 3.3.3. Experiments with the standard theme used the `@tamagui/config/v6` configuration. The digit 6 in the path is not the version of the package itself |
 
-Общая среда сравнения — Expo 58.1.4, React 19.3.0, RN 0.88.2, RNW 0.21.4, TypeScript 7.1.2, Chromium 161.0.8219.4, Playwright 1.66.1, axe 4.14.1, Electron 45.8.2, macOS arm64. Дополнительные проверки Linux x86_64 указаны отдельно. Проверки мобильных JS-экспортов и отдельные опыты с Expo Router не следует приравнивать к этому прогону.
+The common comparison environment is Expo 58.1.4, React 19.3.0, RN 0.88.2, RNW 0.21.4, TypeScript 7.1.2, Chromium 161.0.8219.4, Playwright 1.66.1, axe 4.14.1, Electron 45.8.2, macOS arm64. Additional Linux x86_64 checks are stated separately. Checks of mobile JS exports and separate experiments with Expo Router must not be equated with this run.
 
-Порядок интерпретации данных важнее даты. Для вопроса «какой вариант прошёл клавиатурную последовательность» есть одинаковый тест. Для вопроса «почему до JS виден ID» есть отдельный server export. Для «можно ли оформить контрол из собственного JSON» есть отдельный тест тем. Общий ответ «все проверки зелёные» ни у одного варианта получить нельзя.
+The order of data interpretation matters more than the date. For the question "which variant passed the keyboard sequence" there is an identical test. For the question "why is the ID visible before JS" there is a separate server export. For "can a control be styled from one's own JSON" there is a separate theme test. A general answer "all checks are green" cannot be obtained for any variant.
 
-## 2. Одинаковый экран и воспроизводимый сценарий
+## 2. Identical screen and reproducible scenario
 
-В одноразовых копиях Expo общий `Screen.tsx` подключался к четырём реализациям за Select и Dialog. Те же публичные props, 20 вариантов, отключённый Select, поле с ошибкой, обычный Dialog с вложенным Select, темы. Варианты библиотек оформлены не полностью одинаково. Это особенно важно при разборе контраста и доступного имени кнопок.
+In disposable Expo copies, a common `Screen.tsx` was wired to four implementations behind Select and Dialog. The same public props, 20 options, a disabled Select, a field with an error, a regular Dialog with a nested Select, themes. The library variants are not styled completely identically. This is especially important when analyzing contrast and the accessible name of buttons.
 
-1. Экспортировать production web SPA, вынести Expo reset в тот же внешний CSS. Для HTTP и локального `app://qaspa` включить политику с `script-src 'self'`, `style-src 'self'` и хешем пустого RNW-стиля. В Electron блокировать внешние HTTP(S), проверить прямое открытие `/compare` и reload. Не регистрировать системный обработчик схемы в тестовом приложении.
-2. Повторить при ширине и высоте 1280×800, 390×844 и 667×320. Зарегистрировать ошибки страницы и CSP до загрузки, проверить загрузку правил RNW, видимость и горизонтальное переполнение. Не скрывать состояние открытых порталов от axe.
-3. Найти элементы по ожидаемой роли и доступной метке. Проверить исходную подпись и disabled. Открыть список, дождаться перемещения фокуса, выбрать клавиатурой, проверить видимую метку и один callback. Снова открыть, отменить, проверить неизменность выбора.
-4. Открыть Dialog, проверить доступность и фокус, Tab и Shift+Tab, открыть вложенный Select, отменить сначала его, потом Dialog. Проверить возврат фокуса. Проверить темы. При досрочной остановке фиксировать непройденные шаги отдельно.
-5. Для диагностики изменять только одно условие. Смена локатора, версии адаптера, режима окна, патч зависимости или другая политика означают отдельный прогон. Отрицательный контроль должен обнаруживать намеренное удаление разрешения.
+1. Export a production web SPA, move the Expo reset into the same external CSS. For HTTP and local `app://qaspa`, enable a policy with `script-src 'self'`, `style-src 'self'` and the hash of the empty RNW style. In Electron, block external HTTP(S), check direct opening of `/compare` and reload. Do not register a system scheme handler in the test application.
+2. Repeat at width and height 1280×800, 390×844 and 667×320. Register page and CSP errors before loading, check loading of the RNW rules, visibility and horizontal overflow. Do not hide the state of open portals from axe.
+3. Find elements by the expected role and accessible label. Check the initial caption and disabled. Open the list, wait for focus to move, select with the keyboard, check the visible label and a single callback. Open again, cancel, check that the selection is unchanged.
+4. Open the Dialog, check accessibility and focus, Tab and Shift+Tab, open the nested Select, cancel it first, then the Dialog. Check focus return. Check themes. On an early stop, record the steps not passed separately.
+5. For diagnostics, change only one condition. A change of locator, adapter version, window mode, a dependency patch or a different policy means a separate run. The negative control must detect the deliberate removal of a permission.
 
-### Основные результаты
+### Main results
 
-| Проверка | A1 Base | A2 Ark | B Reusables | C Tamagui |
+| Check | A1 Base | A2 Ark | B Reusables | C Tamagui |
 | --- | --- | --- | --- | --- |
-| Маршрут и reload в Electron | Прошли | Прошли | Прошли | Прошли |
-| Ожидаемый combobox, disabled, значение | Прошли | Прошли | Роль button, остановка общего сценария | Прошли |
-| Выбор, отмена, callback, клавиатура web | Прошли | Прошли | По общей методике не достигнуты | Прошли на трёх размерах |
-| Dialog, вложенный список, два Escape, Tab и возврат фокуса в Chromium | Прошли | Прошли | Не достигнуты, отдельная диагностика ниже | Прошли на трёх размерах |
-| Та же последовательность в Electron | Прошла | Прошла | Не достигнута | Остановка на начальном фокусе Dialog на трёх размерах |
-| axe на web | 0 на старте и в Dialog. Открытый Select дал `region` | Аналогично A1 | В диагностике `aria-allowed-attr` и другие замечания | 0 на старте. В списке `region`, в Dialog `label-content-name-mismatch` у закрытия |
-| События `style-src-elem` на размер | 1 штатно, 0 после исправления | 0 | 1 до ранней остановки, 2 в отдельной проверке Dialog | 5 на web и 5 в Electron |
-| Что осталось | Аудит перенесённого CSS и порталов | Проблема SSR-позиции, порталы | Исправление роли, работа вложенного списка, полная последовательность | Фокус в Electron, происхождение CSS, доступное имя закрытия и порталы |
+| Route and reload in Electron | Passed | Passed | Passed | Passed |
+| Expected combobox, disabled, value | Passed | Passed | Role button, common scenario stopped | Passed |
+| Selection, cancel, callback, keyboard web | Passed | Passed | Not reached under the common method | Passed at three sizes |
+| Dialog, nested list, two Escapes, Tab and focus return in Chromium | Passed | Passed | Not reached, separate diagnostics below | Passed at three sizes |
+| The same sequence in Electron | Passed | Passed | Not reached | Stopped at the initial Dialog focus at three sizes |
+| axe on web | 0 at start and in the Dialog. The open Select gave `region` | Same as A1 | In diagnostics `aria-allowed-attr` and other findings | 0 at start. In the list `region`, in the Dialog `label-content-name-mismatch` on the close button |
+| `style-src-elem` events per size | 1 stock, 0 after the fix | 0 | 1 before the early stop, 2 in the separate Dialog check | 5 on web and 5 in Electron |
+| What remains | Audit of the moved CSS and portals | SSR position problem, portals | Role fix, nested list operation, full sequence | Focus in Electron, CSS origin, accessible name of the close button and portals |
 
-В сохранённых основных прогонах не зарегистрировали JS-ошибок страницы или внешних HTTP(S)-запросов Electron. При этом из-за CSP и/или замечаний axe общий результат не был успешным. Неполный счётчик B нельзя использовать как преимущество над C. Для A1/A2 на открытом Select отмечалась умеренная проблема `region` портала за пределами landmark. Видимость одной строки в окне не гарантирует доступность всех 20 вариантов.
+In the preserved main runs, no page JS errors or external Electron HTTP(S) requests were recorded. However, because of CSP and/or axe findings, the overall result was not successful. B's incomplete counter must not be used as an advantage over C. For A1/A2, on the open Select a moderate `region` problem of the portal outside a landmark was noted. Visibility of one row in the window does not guarantee accessibility of all 20 options.
 
-### Причина остановки C в Electron пока неизвестна
+### The reason C stops in Electron is still unknown
 
-При проверке `initial focus must be inside dialog` сначала находился открытый Dialog. После axe одна синхронная проверка `dialog.contains(document.activeElement)` вернула false. Нет временной последовательности `focusin`, проверки `document.hasFocus()` и подтверждения `BrowserWindow.isFocused()`. Имя лога с отметкой visible само по себе не доказывает активацию окна. В обёртке управляемый modal, Trigger, Portal, Overlay, Content, отдельный начальный фокус не настроен.
+During the `initial focus must be inside dialog` check, the open Dialog was found first. After axe, a single synchronous check `dialog.contains(document.activeElement)` returned false. There is no time sequence of `focusin`, no `document.hasFocus()` check and no confirmation of `BrowserWindow.isFocused()`. A log name marked visible does not by itself prove window activation. The wrapper has a controlled modal, Trigger, Portal, Overlay, Content; separate initial focus is not configured.
 
-После этой ошибки остальные проверки внутри шага с Dialog не выполнялись. Обработчик шага переходил к следующей проверке с потенциально открытым overlay. Последующий timeout темы нельзя считать независимым доказательством поломки тем. Отдельная диагностика завершилась выходом приложения без установления позиции фокуса. Необходимо измерить фактический узел и его изменение с момента открытия, повторить без предшествующего Select, затем проверить с корректно загруженными стилями. На web без этой остановки та же последовательность внутри диалога завершилась.
+After this error, the remaining checks inside the Dialog step were not performed. The step handler moved on to the next check with a potentially open overlay. The subsequent theme timeout cannot be considered independent evidence that themes are broken. A separate diagnostic ended with the application exiting without establishing the focus position. It is necessary to measure the actual node and its change from the moment of opening, repeat without the preceding Select, then check with correctly loaded styles. On web, without this stop, the same sequence inside the dialog completed.
 
-### Что повторить у B
+### What to repeat for B
 
-В рассматриваемом `@rn-primitives/select` 1.5.2 web Trigger отбрасывал входную роль и задавал `button` дочернему Pressable. Установленный Radix добавлял `aria-autocomplete="none"`. В сочетании это дало критическое `aria-allowed-attr`. В отдельной диагностике с локатором button один размер прошёл выбор, на двух последовательность не совпала с ожидаемой. В отдельном диалоге после клика по вложенному trigger тест не получил доступных option. Через 500 мс в DOM также не было listbox и option. Данных для разделения вклада обёртки, порталов и поставщика недостаточно.
+In the `@rn-primitives/select` 1.5.2 under consideration, the web Trigger dropped the incoming role and set `button` on the child Pressable. The installed Radix added `aria-autocomplete="none"`. Together this gave a critical `aria-allowed-attr`. In a separate diagnostic with a button locator, one size passed selection; on two, the sequence did not match the expected one. In a separate dialog, after clicking the nested trigger the test got no accessible options. After 500 ms there was also no listbox or option in the DOM. There is not enough data to separate the contributions of the wrapper, the portals and the vendor.
 
-На более простом стенде Linux проверялась экспериментальная замена роли в web-зависимости. `combobox` устранил это конкретное нарушение на трёх размерах и замечание `aria-input-field-name`. В открытом Select оставался `aria-hidden-focus`, в Dialog — `color-contrast`. Отмечались и проблемы landmarks. Клавиатурный выбор работал до и после. После новой offline-установки из прежнего lockfile вернулся исходный `button`. Для устойчивого решения потребуется поддерживаемое исправление, версионированный патч либо собственная реализация и проверка в одинаковом полном сценарии.
+On a simpler Linux bench, an experimental role replacement in the web dependency was checked. `combobox` removed this particular violation at three sizes and the `aria-input-field-name` finding. In the open Select `aria-hidden-focus` remained, in the Dialog `color-contrast`. Landmark problems were also noted. Keyboard selection worked before and after. After a new offline install from the previous lockfile, the original `button` returned. A durable solution will require a supported fix, a versioned patch or an own implementation, and a check in an identical full scenario.
 
-### Последующий повтор B с исправленной ролью на полном экране
+### A later repeat of B with the fixed role on the full screen
 
-На отдельной копии Linux x86_64 исправление роли проверили и на общем экране в Chromium и показанном окне Electron под Xvfb. На старте тест смог найти disabled combobox. Предыдущие нарушения роли и соответствия метки trigger исчезли в этом состоянии. В открытом списке оставались `aria-hidden-focus` и замечания к структуре документа. Для кнопки собственной обёртки зафиксированы замечания к контрасту.
+On a separate Linux x86_64 copy, the role fix was also checked on the common screen in Chromium and a shown Electron window under Xvfb. At start the test was able to find the disabled combobox. The previous role and trigger label match violations disappeared in this state. In the open list, `aria-hidden-focus` and document structure findings remained. Contrast findings were recorded for the button of the own wrapper.
 
-С исходной политикой зафиксировали от 4 до 6 событий стилей на размер. Разрешение двух известных точных хешей привело к нулю событий в проверке на всех трёх размерах web и Electron. При этом клавиатурная последовательность прошла на двух размерах из трёх на web и ни на одном в Electron. В обоих окружениях вложенный список не прошёл проверку. После изолированного открытия Dialog клик по вложенному trigger не дал доступного option за 5 секунд. Причина не локализована. Даже успешное исправление роли и стилей оставило существенную работу для B.
+With the original policy, 4 to 6 style events per size were recorded. Allowing two known exact hashes led to zero events in the check at all three sizes on web and Electron. At the same time, the keyboard sequence passed at two of three sizes on web and at none in Electron. In both environments the nested list failed the check. After opening the Dialog in isolation, clicking the nested trigger gave no accessible option within 5 seconds. The cause is not localized. Even a successful fix of the role and styles left substantial work for B.
 
-## 3. Почему ранние скриншоты и подсчёты отличались
+## 3. Why early screenshots and counts differed
 
-Первые варианты B/C в Chromium при 1280×800 и 390×844 включали простой выбор второго варианта и обычный неплатёжный диалог. После явного ожидания фокуса клавиатура работала у обоих, горизонтального переполнения и ошибок страницы не заметили. У C на закрытом диалоге axe не нашёл нарушений. У B осталась критическая ошибка роли. Первые замечания о заголовке, landmark и подписи выбранного значения потребовали исправлений самих примеров.
+The first B/C variants in Chromium at 1280×800 and 390×844 included a simple selection of the second option and a regular non-payment dialog. After an explicit wait for focus, the keyboard worked in both; no horizontal overflow or page errors were observed. For C, on the closed dialog axe found no violations. For B the critical role error remained. The first findings about the heading, landmark and selected value caption required fixes to the examples themselves.
 
-У B CLI 0.7.1 не завершил установку. Компоненты button, input, select и dialog получили напрямую из registry. Убрали устаревший `baseUrl`, добавили типы Uniwind, декларацию CSS и удалили неиспользуемое свойство `placeholderClassName` из копии Input. В копии стенда оставались зависимости Tamagui. У C потребовалось разрешить конфликт peer для Metro. При подготовке B/C для общего web-экрана понадобились `moduleSuffixes: [".web", ""]`, декларация CSS и `skipLibCheck`. Эти детали влияют на воспроизводимость и сравнение размера зависимостей.
+For B, CLI 0.7.1 did not complete the installation. The button, input, select and dialog components were taken directly from the registry. The deprecated `baseUrl` was removed, Uniwind types and a CSS declaration were added, and the unused `placeholderClassName` property was removed from the copy of Input. Tamagui dependencies remained in the bench copy. For C, a peer conflict for Metro had to be resolved. Preparing B/C for the common web screen required `moduleSuffixes: [".web", ""]`, a CSS declaration and `skipLibCheck`. These details affect reproducibility and the comparison of dependency size.
 
-### Политика стилей
+### Style policy
 
-- **Ранние B/C.** В том же изолированном Electron после выноса Expo reset и разрешения пустого RNW-стиля C получил 2 блокировки при загрузке, B получил 2 после Select и ещё 1 после Dialog. У C наблюдали `.t_unmounted` и `[data-select-viewport]`, у B — `[data-radix-select-viewport]` и `.with-scroll-bars-hidden`. Название селектора помогает локализовать источник, не устанавливая само по себе пакет и эффект.
-- **Повтор тех же экспортов.** Добавили только точные хеши фактического CSS. В C появились две таблицы на 182 и 2 правила. На всех трёх размерах у обоих работали выбор указателем и два цикла Dialog без новых CSP-событий. При намеренной замене разрешённого хеша в обоих случаях появилась ожидаемая блокировка, взаимодействия продолжали работать. Тест отрицательного контроля завершился успешно именно потому, что блокировка появилась. В нём не запускали axe.
-- **Граница переноса.** В CSS блокировки прокрутки возможно вычисляемое значение `padding-right`. Окружение, обновление или другая ширина полосы прокрутки могут изменить байты. Web SelectViewport Tamagui в этой версии создавал style при включённой прокрутке. Отключение прокрутки меняет UX. У Radix Viewport в изученном исходнике есть путь передачи nonce, использованная копия его не задавала. Обе идеи требуют отдельного прогона. Хеши ранних примеров нельзя механически применить к пяти событиям нового C.
-- **A1.** Блокировались 376 байт правил `.base-ui-disable-scrollbar` и `.base-ui-scroll-area-content`. Вариант `CSPProvider disableStyleElements` с внешним файлом этих правил сохранил проверенные действия. Проверяли также фактическую загрузку файла. При обновлении нужно сравнить исходные правила. Отключение инъекции само по себе их не поставляет.
-- **A2.** В стандартном SPA-профиле с пустым стилем было 323 RNW-правила. При удалении хеша пустого стиля появился `style-src-elem`, активных RNW-правил стало ноль. Пустой разрешённый элемент может изменяться через CSSOM. Это важное ограничение интерпретации.
-- **C, расширенный профиль.** Повторять с теми же контролами, темами, видимым Electron и фактическим CSS каждого из пяти событий. Не предполагать, что у пяти событий пять уникальных источников. Воспроизведение начального фокуса важно и при доставленном CSS, и при исходной политике.
+- **Early B/C.** In the same isolated Electron, after moving the Expo reset out and allowing the empty RNW style, C got 2 blocks at load, B got 2 after Select and 1 more after Dialog. In C, `.t_unmounted` and `[data-select-viewport]` were observed, in B `[data-radix-select-viewport]` and `.with-scroll-bars-hidden`. The selector name helps localize the source without by itself establishing the package and the effect.
+- **Repeat of the same exports.** Only exact hashes of the actual CSS were added. In C, two sheets with 182 and 2 rules appeared. At all three sizes, pointer selection and two Dialog cycles worked in both with no new CSP events. When the allowed hash was deliberately replaced, the expected block appeared in both cases and interactions kept working. The negative control test completed successfully precisely because the block appeared. axe was not run in it.
+- **Limit of carry-over.** The scroll lock CSS may contain a computed `padding-right` value. The environment, an update or a different scrollbar width may change the bytes. Tamagui's web SelectViewport in this version created a style when scrolling was enabled. Disabling scrolling changes the UX. Radix Viewport, in the studied source, has a path for passing a nonce; the copy used did not set it. Both ideas require a separate run. The hashes of the early examples cannot be mechanically applied to the five events of the new C.
+- **A1.** 376 bytes of `.base-ui-disable-scrollbar` and `.base-ui-scroll-area-content` rules were blocked. The `CSPProvider disableStyleElements` variant with an external file of these rules preserved the verified actions. The actual loading of the file was also checked. On update, the original rules need to be compared. Disabling injection by itself does not supply them.
+- **A2.** In the standard SPA profile with the empty style there were 323 RNW rules. When the empty style hash was removed, a `style-src-elem` appeared and there were zero active RNW rules. An empty allowed element can be modified through CSSOM. This is an important limitation on interpretation.
+- **C, extended profile.** Repeat with the same controls, themes, a visible Electron and the actual CSS of each of the five events. Do not assume that five events have five unique sources. Reproducing the initial focus matters both with delivered CSS and with the original policy.
 
-### Оценка веса только для A1/A2
+### Weight estimate for A1/A2 only
 
-Метрика — сумма размеров всех отдельно сжатых gzip JS- и CSS-файлов на диске, включая чанки, которые могли никогда не загрузиться. Контроль содержит экран с тем же CSS, но не реализует поведение Select/Dialog.
+The metric is the sum of the sizes of all separately gzip-compressed JS and CSS files on disk, including chunks that might never be loaded. The control contains a screen with the same CSS but does not implement the Select/Dialog behavior.
 
-| Вариант | JS, байты | CSS, байты | Разница JS с контролем |
+| Variant | JS, bytes | CSS, bytes | JS difference from control |
 | --- | ---: | ---: | ---: |
-| Контроль | 308 910 | 923 | 0 |
+| Control | 308 910 | 923 | 0 |
 | Base UI | 394 902 | 923 | +85 992 |
-| Base UI с вынесенным CSS | 395 432 | 1 096 | +86 522 |
+| Base UI with extracted CSS | 395 432 | 1 096 | +86 522 |
 | Ark UI | 383 140 | 923 | +74 230 |
 
-Это описание конкретной сборки. Ранжирование времени запуска, веса приложения или скорости отрисовки по такой таблице было бы ошибкой. Общего сравнения веса с B и C нет.
+This is a description of a specific build. Ranking startup time, application weight or rendering speed by such a table would be a mistake. There is no common weight comparison with B and C.
 
-## 4. Отдельный серверный профиль
+## 4. Separate server profile
 
-| Проверка | A1 Base | A2 Ark | C Tamagui |
+| Check | A1 Base | A2 Ark | C Tamagui |
 | --- | --- | --- | --- |
-| До JS | Оба тестовых запроса вернули выбранную метку, в исходной обёртке не находилось доступное имя | Для обоих запросов есть метка, доступное имя до JS находилось | В отдельном примере вместо QSP отображался `one` |
-| Уточнение адаптера | Явный `aria-label` восстановил поиск по имени, выбор и один callback | После JS исходное имя пропало. С явным именем поиск восстановлен, пункт оказался вне окна с y=−639. `lazyMount` и `unmountOnExit` это не исправили | `renderValue` восстановил QSP до и после JS, выбор Test token сработал |
-| Строгая политика в серверном опыте | 3 блокировки элементов стиля, 11 атрибутов, 1 элемента скрипта | 2, 11, 1 соответственно у адаптированного варианта | В отдельном режиме заблокированы inline-скрипт и стили. Кнопка без JS изменилась с 1280×38 до 62,6875×21 CSS px |
+| Before JS | Both test requests returned the selected label; no accessible name was found in the original wrapper | A label for both requests; the accessible name was found before JS | In a separate example `one` was displayed instead of QSP |
+| Adapter adjustment | An explicit `aria-label` restored lookup by name, selection and a single callback | After JS the original name disappeared. With an explicit name the lookup was restored; the item ended up outside the window with y=−639. `lazyMount` and `unmountOnExit` did not fix this | `renderValue` restored QSP before and after JS; selecting Test token worked |
+| Strict policy in the server experiment | 3 blocks of style elements, 11 attributes, 1 script element | 2, 11, 1 respectively for the adapted variant | In a separate mode, the inline script and styles are blocked. The button without JS changed from 1280×38 to 62.6875×21 CSS px |
 
-A1 и A2 проверялись на двух синтетических запросах. В обоих HTML был встроенный bootstrap Expo `globalThis.__EXPO_ROUTER_HYDRATE__=true`. Если он заблокирован, клик и отсутствие ошибок React не доказывают успешную гидратацию. Проверка C отличалась экраном и политикой, поэтому количества событий с A не сопоставлялись. Для B равноценный результат SSR не установлен. Подробности C см. в [отдельном опыте](tamagui-ssr.md).
+A1 and A2 were checked on two synthetic requests. Both HTMLs had the built-in Expo bootstrap `globalThis.__EXPO_ROUTER_HYDRATE__=true`. If it is blocked, a click and the absence of React errors do not prove successful hydration. The C check differed in screen and policy, so event counts were not matched against A. For B no equivalent SSR result has been established. For details on C see the [separate experiment](tamagui-ssr.md).
 
-Позиционирование A2 воспроизвели на Linux. В обходном варианте сервер и первый рендер клиента отдавали отключённую заглушку с публичной меткой, после монтирования появлялся действующий контрол. Выбор сработал один раз. Это цена в виде неактивного состояния до JS и возможной смены узла. Сохранился `region` на открытом списке. Строгая CSP всё ещё дала 2, 8 и 1 блокировку соответственно. Вариант в `single` прошёл клавиатурную последовательность в Chromium и показанном окне Electron под Xvfb, при скрытом окне наблюдались нарушения позиции и возврата фокуса. Результат другого адаптера под Xvfb не объясняет причину сбоя C на macOS.
+The A2 positioning was reproduced on Linux. In the workaround variant, the server and the client's first render returned a disabled placeholder with a public label; after mounting, a working control appeared. Selection fired once. The price is an inactive state before JS and a possible node replacement. `region` remained on the open list. Strict CSP still gave 2, 8 and 1 blocks respectively. The variant in `single` passed the keyboard sequence in Chromium and a shown Electron window under Xvfb; with a hidden window, position and focus return violations were observed. The result of another adapter under Xvfb does not explain the cause of C's failure on macOS.
 
-## 5. Телефоны
+## 5. Phones
 
-Первый iOS Metro-экспорт C обнаружил отсутствующий `react-native-safe-area-context`, хотя TypeScript прошёл. После добавления 5.11.1 оба стенда собрали iOS и Android JS. В первых примерах не было требуемой для выбранного сценария обвязки. Затем C получил `Adapt` и `Sheet`, B — `PortalHost`. Обе исправленные версии повторно прошли проверку типов и offline экспорт Metro на обе цели без Hermes bytecode. Повторный браузерный тест на двух размерах сохранил базовую интерактивность и замечание ARIA у B. Это были отдельные версии от ранней CSP-проверки.
+The first iOS Metro export of C revealed a missing `react-native-safe-area-context`, although TypeScript passed. After adding 5.11.1, both benches built iOS and Android JS. The first examples did not have the wiring required for the chosen scenario. Then C got `Adapt` and `Sheet`, B got `PortalHost`. Both fixed versions again passed type checking and an offline Metro export for both targets without Hermes bytecode. A repeated browser test at two sizes preserved basic interactivity and the ARIA finding for B. These were separate versions from the early CSP check.
 
-Проверка разрешения деклараций показала, что обычная и native-конфигурации C используют общий `types/index.d.ts`. У B цепочка шла через `dist/index.d.mts` к `dist/select.d.ts`, отдельный `select.web.d.ts` не выбирался. Типы не доказывают выбор нужного runtime-файла. Попытку iOS-старта прервала нехватка места при подготовке Expo Go. Нельзя считать ни подтверждённым запуск нового интерфейса, ни его отказ из-за самой библиотеки.
+The declaration resolution check showed that C's regular and native configurations use a common `types/index.d.ts`. For B the chain went through `dist/index.d.mts` to `dist/select.d.ts`; the separate `select.web.d.ts` was not selected. Types do not prove that the right runtime file is selected. An iOS start attempt was interrupted by lack of space while preparing Expo Go. Neither a launch of the new interface nor its failure due to the library itself can be considered confirmed.
 
-## 6. Происхождение результатов
+## 6. Origin of the results
 
-Это зафиксированный срез промежуточных материалов параллельного сравнения. Имена ниже идентифицируют источники на момент чтения. Они могут позднее появиться в ветке в иной редакции. Содержимое исходных журналов, сборок, store, локальные пути и другие рабочие файлы сюда не включены. SHA-256 позволяет сопоставить точные байты имеющейся копии и не заменяет исходники.
+This is a recorded snapshot of intermediate materials of the parallel comparison. The names below identify the sources at the time of reading. They may later appear in the branch in a different revision. The contents of the original logs, builds, store, local paths and other working files are not included here. SHA-256 allows matching the exact bytes of an existing copy and does not replace the sources.
 
-| Файл или результат | SHA-256 |
+| File or result | SHA-256 |
 | --- | --- |
 | `QASPA_TS_WALLET_UNIVERSAL_UI_DECISION_PREPARATION_2026-12-21.md` | `0e37fc7a7679f390af2ce2df1fb6202d850461dd32800d8ac46f1b8121b178a6` |
 | `QASPA_TS_WALLET_ARK_BASE_CSP_SSR_METHOD_2026-12-21.md` | `c74691de295ac8244ed7afde2ac36e1e077f6f1ad488167fd0b83a7a0924a926` |
-| Общий `ts_wallet_compare_check.mjs` | `38f8a4fceed4f6954fde31598136c3061a67550d4dceb2a196efb5ef8c78864d` |
-| B Linux с патчем, web / Electron с двумя хешами, по журналу сравнения | `f8dfa0f8674852cc346087cb127cc2ea220c10d1f0bcddce0efe783af0ca5f65` / `d760d15c202b2c23d76446fe086e0a9acfa5bd3a246cf93b0cca18b6951b48e8` |
+| Common `ts_wallet_compare_check.mjs` | `38f8a4fceed4f6954fde31598136c3061a67550d4dceb2a196efb5ef8c78864d` |
+| B Linux with patch, web / Electron with two hashes, per the comparison journal | `f8dfa0f8674852cc346087cb127cc2ea220c10d1f0bcddce0efe783af0ca5f65` / `d760d15c202b2c23d76446fe086e0a9acfa5bd3a246cf93b0cca18b6951b48e8` |
 | B web | `937b506af72353501961f079cea31295b8f4e5d804766cddc1f03571fee024fa` |
 | C web | `d8b7224bd3818208c331838352eeee48529338e2e8e33cdad2f8f889937c0106` |
 | B Electron | `2e92ba0feb8a26ba977c9e111dd06bc5521229bdc0e8d9d2727ea4d5f1eeb75c` |
-| C Electron с показанным окном | `0b298708742bd8d8fda49b619b2f72a59f605f86fa6cf0fdb3c80f7d19b36e3e` |
-| C после Adapt, iOS / Android JS | `498da68fb635b3a07fb0c66dc67c69071a054f5125f3598e1c050c9bba191694` / `ffc507d997952417c7da050718e5cb128751f85a0f48c9e97fa6e16e3d9501bd` |
-| B после PortalHost, iOS / Android JS | `4addf10b5c235b808125f49878325517268698d0c8038784dd901cad5c47b371` / `44c504192233af8aaab3679e7ffc24fbc7205bdd51d07a55a5293794636a0838` |
+| C Electron with a shown window | `0b298708742bd8d8fda49b619b2f72a59f605f86fa6cf0fdb3c80f7d19b36e3e` |
+| C after Adapt, iOS / Android JS | `498da68fb635b3a07fb0c66dc67c69071a054f5125f3598e1c050c9bba191694` / `ffc507d997952417c7da050718e5cb128751f85a0f48c9e97fa6e16e3d9501bd` |
+| B after PortalHost, iOS / Android JS | `4addf10b5c235b808125f49878325517268698d0c8038784dd901cad5c47b371` / `44c504192233af8aaab3679e7ffc24fbc7205bdd51d07a55a5293794636a0838` |
 
-Вернуться к [практической рекомендации и условиям пересмотра](../../QASPA_TS_WALLET_UNIVERSAL_UI_HISTORY_2026-12-21.md).
+The two hashes above of `QASPA_TS_WALLET_ARK_BASE_CSP_SSR_METHOD_2026-12-21.md` and `ts_wallet_compare_check.mjs` are of the files as they were used in the run, before their translation into English (commit `25c42893`).
+
+Return to the [practical recommendation and revisit conditions](../../QASPA_TS_WALLET_UNIVERSAL_UI_HISTORY_2026-12-21.md).

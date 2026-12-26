@@ -1,82 +1,82 @@
 # MLDSA Master Seed & Anchor API
 
-Документ фиксирует формат мастер-ключа, алгоритмы деривации и публичные API после реализации **Iteration 1**.
+This document fixes the master key format, the derivation algorithms and the public API after **Iteration 1**.
 
-## 1. Детерминированный мастер seed
+## 1. Deterministic master seed
 
-- Источник: `crypto/mldsa/src/master.rs`.
-- Формат seed: 48 байт (`MASTER_SEED_LEN`).
+- Source: `crypto/mldsa/src/master.rs`.
+- Seed format: 48 bytes (`MASTER_SEED_LEN`).
 - HKDF: `HKDF-SHA3-512`, info = `b"kaspa.mldsa.master"`.
-- Функции:
-  - `MasterSeed::from_slice(&[u8])` — валидация и zeroize.
-  - `derive_keypair_from_seed(seed: &[u8], level: MlDsaLevel)` — детерминированная генерация MLDSA ключа.
+- Functions:
+  - `MasterSeed::from_slice(&[u8])`: validation and zeroize.
+  - `derive_keypair_from_seed(seed: &[u8], level: MlDsaLevel)`: deterministic MLDSA key generation.
   - `derive_keypair_from_master_seed(master_seed: &MasterSeed, level: MlDsaLevel)`.
-- KAT: `master::tests::determinism_known_answer_level2` — фиксированные `seed` → SHA3-256(pk|sk) `652f...` / `9a2b...`.
+- KAT: `master::tests::determinism_known_answer_level2`: fixed `seed` → SHA3-256(pk|sk) `652f...` / `9a2b...`.
 
 ## 2. BIP39 → MLDSA
 
-- Реализация в `wallet/keys/src/keypair_mldsa.rs`.
-- Константы:
+- Implementation in `wallet/keys/src/keypair_mldsa.rs`.
+- Constants:
   - `BIP39_ROOT_SEED_LEN = 64`.
   - Salt: `b"kaspa.bip39->mldsa"`.
   - Info: `b"kaspa.account" || account_index.to_be_bytes()`.
 - API:
   - `MlDsaKeypair::from_bip39_root_seed(root_seed: &[u8], account_index: u32, level: MlDsaLevel) -> Result<(MlDsaKeypair, MasterAnchor)>`.
   - `MlDsaKeypair::from_master_seed(master_seed: &MasterSeed, level: MlDsaLevel) -> Result<(MlDsaKeypair, MasterAnchor)>`.
-  - `MlDsaKeypair::anchor()` — возвращает `MasterAnchor`.
-- Тест: `test_from_bip39_root_seed_deterministic` → anchor `0a816d89...a3f5`.
+  - `MlDsaKeypair::anchor()` returns `MasterAnchor`.
+- Test: `test_from_bip39_root_seed_deterministic` → anchor `0a816d89...a3f5`.
 
 ## 3. Master Anchor
 
-- Тип: `MasterAnchor([u8; 32])`, derive `Serialize/Deserialize`.
-- Расчёт: `BLAKE2b-256("mldsa-anchor" || master_pubkey_bytes)`.
-- Представление: hex (Debug/Display).
+- Type: `MasterAnchor([u8; 32])`, derives `Serialize/Deserialize`.
+- Calculation: `BLAKE2b-256("mldsa-anchor" || master_pubkey_bytes)`.
+- Representation: hex (Debug/Display).
 
-## 4. FFI (стабильный контракт для внешних клиентов)
+## 4. FFI (stable contract for external clients)
 
-- Файлы: `crypto/mldsa-ffi/src/lib.rs`, заголовок `crypto/mldsa-ffi/mldsa.h` (SemVer, crate-type = `cdylib`/`staticlib`).
-- Стабильные символы (поддерживаются во всех сборках Kasplex):
-  - `size_t kaspa_mldsa_master_seed_len(void)` — 48 байт.
+- Files: `crypto/mldsa-ffi/src/lib.rs`, header `crypto/mldsa-ffi/mldsa.h` (SemVer, crate-type = `cdylib`/`staticlib`).
+- Stable symbols (supported in all Kasplex builds):
+  - `size_t kaspa_mldsa_master_seed_len(void)`: 48 bytes.
   - `bool kaspa_mldsa_derive_keypair(const uint8_t* seed, size_t seed_len, uint8_t level, uint8_t* pk_out, size_t pk_len, uint8_t* sk_out, size_t sk_len)`.
   - `bool kaspa_mldsa_generate_keypair(uint8_t level, uint8_t* pk_out, size_t pk_len, uint8_t* sk_out, size_t sk_len)`.
   - `bool kaspa_mldsa_sign(const uint8_t* msg, size_t msg_len, const uint8_t* sk, size_t sk_len, uint8_t* sig_out, size_t sig_len)`.
   - `bool kaspa_mldsa_verify(const uint8_t* msg, size_t msg_len, const uint8_t* sig, size_t sig_len, const uint8_t* pk, size_t pk_len)`.
   - Size getters: `kaspa_mldsa_get_level{2,3,5}_{pubkey,secretkey,signature}_size()`.
-  - Утилита: `kaspa_mldsa_detect_level(size_t pubkey_len)` — определяет уровень по размеру.
-- Инварианты:
-  - Проверка длины буферов до копирования, возврат `false` при несоответствии.
-  - Уровень детектируется по размерам, внешние клиенты не хардкодят константы.
-  - Поддерживаются уровни 2/3/5; добавление новых уровней пойдёт через минорное обновление SemVer.
-- Smoke-поток для интеграторов (можно вынести в Go/C++ тест):
-  1. `kaspa_mldsa_master_seed_len` → аллоцировать seed.
+  - Utility: `kaspa_mldsa_detect_level(size_t pubkey_len)` determines the level from the size.
+- Invariants:
+  - Buffer lengths are checked before copying; a mismatch returns `false`.
+  - The level is detected from sizes; external clients do not hardcode constants.
+  - Levels 2/3/5 are supported; new levels will come with a minor SemVer update.
+- Smoke flow for integrators (can be moved into a Go/C++ test):
+  1. `kaspa_mldsa_master_seed_len` → allocate the seed.
   2. `kaspa_mldsa_derive_keypair(seed, level=2, ...)`.
-  3. `kaspa_mldsa_sign(message, sk)` → `kaspa_mldsa_verify(message, sig, pk)` возвращает `true`.
+  3. `kaspa_mldsa_sign(message, sk)` → `kaspa_mldsa_verify(message, sig, pk)` returns `true`.
 
-### 4.1. RPC для MasterAnchor/делегаций (внешние клиенты)
+### 4.1. RPC for MasterAnchor/delegations (external clients)
 
-- RPC сообщения (кошелёк, wrpc/grpc):
-  - `MasterAnchorListRequest/Response` → `anchors: Vec<MasterAnchorInfo { id: PrvKeyDataId, anchor: Option<String>, level: Option<u8>, is_encrypted: bool }>`; `anchor` может быть `null` для старых записей.
-  - RPC из Iter.4: `register_mldsa_anchor`, `list_mldsa_delegations(anchor_hex)`.
-- Требование к клиентам (relayer/syncer/desktop):
-  - Перед использованием методов проверять `get_server_info.rpc_api_revision` — нужная ревизия документируется в `KASPLEX_L2_COMPATIBILITY.md`.
-  - Не полагаться на внутренний формат `PrvKeyDataId`; использовать только публичные поля.
-  - Поддерживать `anchor == null` и gracefully деградировать до Schnorr.
-- Пример JSON (wrpc/HTTP):
+- RPC messages (wallet, wrpc/grpc):
+  - `MasterAnchorListRequest/Response` → `anchors: Vec<MasterAnchorInfo { id: PrvKeyDataId, anchor: Option<String>, level: Option<u8>, is_encrypted: bool }>`; `anchor` can be `null` for old records.
+  - RPC from Iter.4: `register_mldsa_anchor`, `list_mldsa_delegations(anchor_hex)`.
+- Requirements for clients (relayer/syncer/desktop):
+  - Before using the methods, check `get_server_info.rpc_api_revision`; the required revision is documented in `KASPLEX_L2_COMPATIBILITY.md`.
+  - Do not rely on the internal format of `PrvKeyDataId`; use only public fields.
+  - Support `anchor == null` and degrade gracefully to Schnorr.
+- JSON example (wrpc/HTTP):
   - `POST /rpc` body: `{"method":"masterAnchorList","params":{}}`
   - Response: `{"anchors":[{"id":"0001","anchor":"0a81...a3f5","level":2,"isEncrypted":true}]}`.
 
-### 4.2. REST обёртка над RPC (опционально для партнёров)
+### 4.2. REST wrapper over RPC (optional, for partners)
 
-- Эндпоинты (тонкий прокси, без логики):
+- Endpoints (a thin proxy, no logic):
   - `GET /api/mldsa/master-anchors` → `{ anchors: [{ id, anchor_hex, level, is_encrypted }] }`
   - `GET /api/mldsa/delegations?anchor=<hex>` → `{ anchor, delegations: [{ version, accountId, spendPubkey, scanPubkey, validFromDaa, validUntilDaa, nonce, signatureB64 }] }`
-- Семантика:
-  - Поля соответствуют Borsh структурам `DelegationRecord` (Iteration 4); подпись передаётся base64, payload — JSON-проекция Borsh.
-  - Любые дополнительные поля должны быть опциональными и не участвовать в валидации.
-- Ошибки: 400 при неверной длине буферов, 404 если anchor не найден, 503 если wallet-daemon недоступен.
-- REST отвечает теми же типами, что WASM/JS `IMasterAnchor*`, чтобы фронтенд не имел отдельного адаптера.
+- Semantics:
+  - The fields match the Borsh structures `DelegationRecord` (Iteration 4); the signature is sent as base64, the payload is a JSON projection of Borsh.
+  - Any extra fields must be optional and take no part in validation.
+- Errors: 400 for a wrong buffer length, 404 if the anchor is not found, 503 if the wallet daemon is unavailable.
+- REST answers with the same types as WASM/JS `IMasterAnchor*`, so the frontend needs no separate adapter.
 
-## 5. План используемого API
+## 5. API plan
 
 - `kaspa_mldsa`:
   - `MasterSeed`, `derive_keypair_from_seed`, `derive_keypair_from_master_seed`, `MASTER_SEED_LEN`.
@@ -88,83 +88,83 @@
   - `kaspa_mldsa_master_seed_len`.
   - `kaspa_mldsa_derive_keypair`.
 
-## 6. Использование в wallet/core (preview)
+## 6. Use in wallet/core (preview)
 
-- Для привязки MLDSA master к аккаунту необходимо:
-  1. Получить BIP39 seed (64 байта) из mnemonic.
-  2. Вызвать `MlDsaKeypair::from_bip39_root_seed(...)`.
-  3. Сохранить `MasterAnchor` и seed (в зашифрованном `PrvKeyData`).
-  4. Через FFI доступен тот же функционал для Go/JS (Kasplex relayer).
+- To bind an MLDSA master to an account:
+  1. Get the BIP39 seed (64 bytes) from the mnemonic.
+  2. Call `MlDsaKeypair::from_bip39_root_seed(...)`.
+  3. Save the `MasterAnchor` and the seed (in the encrypted `PrvKeyData`).
+  4. The same functionality is available to Go/JS through FFI (Kasplex relayer).
 
-## 7. Риски и проверки
+## 7. Risks and checks
 
-- Любое расхождение в root seed длине → явная ошибка (return `Error::custom` / `false`).
-- HKDF/anchor домены зафиксированы константами, нельзя менять без миграции.
-- Все API zeroize внутренние буферы через `MasterSeed`.
+- Any root seed length mismatch → an explicit error (return `Error::custom` / `false`).
+- The HKDF/anchor domains are fixed constants and must not change without a migration.
+- All APIs zeroize internal buffers through `MasterSeed`.
 
 ## 8. Secure storage & settings (Iteration 2)
 
-- **Формат**: `PrvKeyDataVariant::MlDsaMaster { level: u8, anchor: [u8;32], seed_cipher: Vec<u8> }` из `wallet/core/src/storage/keydata/data.rs`.
-- **Шифрование**: `seed_cipher` — результат `encrypt_xchacha20poly1305(master_seed, wallet_secret)`; расшифровка доступна только после ввода пароля (`MlDsaMasterPayload::decrypt_seed`).
-- **Zeroize**: `MlDsaMasterPayload`, `PrvKeyDataVariant` и `PrvKeyDataPayload` реализуют `Zeroize`/`ZeroizeOnDrop`, поэтому anchor/seed обнуляются при выгрузке из памяти.
-- **Settings**: `WalletSettings::EnableMldsaMaster` (по умолчанию `true`, файл `wallet/core/src/settings.rs`). Флаг позволяет отключить авто‑деривацию для тестовых окружений; CLI добавил команды `wallet master enable/disable`.
-- **Storage version**: `wallet/core/src/storage/local/payload.rs` переведён на `STORAGE_VERSION = 1`. При открытии старого кошелька master создаётся лениво после первого `unlock`.
+- **Format**: `PrvKeyDataVariant::MlDsaMaster { level: u8, anchor: [u8;32], seed_cipher: Vec<u8> }` from `wallet/core/src/storage/keydata/data.rs`.
+- **Encryption**: `seed_cipher` is the result of `encrypt_xchacha20poly1305(master_seed, wallet_secret)`; decryption is possible only after the password is entered (`MlDsaMasterPayload::decrypt_seed`).
+- **Zeroize**: `MlDsaMasterPayload`, `PrvKeyDataVariant` and `PrvKeyDataPayload` implement `Zeroize`/`ZeroizeOnDrop`, so the anchor/seed are zeroed when they leave memory.
+- **Settings**: `WalletSettings::EnableMldsaMaster` (default `true`, file `wallet/core/src/settings.rs`). The flag turns off automatic derivation for test environments; the CLI has the commands `wallet master enable/disable`.
+- **Storage version**: `wallet/core/src/storage/local/payload.rs` moved to `STORAGE_VERSION = 1`. When an old wallet is opened, the master is created lazily after the first `unlock`.
 
-## 9. Wallet API, события и CLI
+## 9. Wallet API, events and CLI
 
-- **API сообщения** (`wallet/core/src/api/message.rs`):
-  - `MasterAnchorListRequest/Response` → возвращает `Vec<MasterAnchorInfo>` (`id`, `anchor`, `level`, `isEncrypted`).
-  - `MasterSeedExportRequest/Response` → требует `walletSecret`, `masterId`, `confirmation` (строка `EXPORT`), выдаёт `seedHex`.
-- **События** (`wallet/core/src/events.rs`):
-  - `Events::MasterAnchorCreated { info }` — эмитится после успешной деривации и сохранения мастера.
-  - `Events::MasterSeedExported { master_id, anchor }` — фиксирует каждый экспорт seed.
-  - Оба события проброшены в `EventKind`.
+- **API messages** (`wallet/core/src/api/message.rs`):
+  - `MasterAnchorListRequest/Response` → returns `Vec<MasterAnchorInfo>` (`id`, `anchor`, `level`, `isEncrypted`).
+  - `MasterSeedExportRequest/Response` → needs `walletSecret`, `masterId`, `confirmation` (the string `EXPORT`), returns `seedHex`.
+- **Events** (`wallet/core/src/events.rs`):
+  - `Events::MasterAnchorCreated { info }`: emitted after the master is derived and saved successfully.
+  - `Events::MasterSeedExported { master_id, anchor }`: records every seed export.
+  - Both events are passed through to `EventKind`.
 - **WASM bindings** (`wallet/core/src/wasm/api/message.rs`, `.../wallet/wallet.rs`):
-  - `wallet.masterAnchors()` → возвращает `IMasterAnchorListResponse` без дополнительных аргументов (тот же payload, что печатает CLI `wallet master list`).
-  - `wallet.exportMasterAnchor({ walletSecret, masterId, confirmation: "EXPORT" })` → возвращает `IMasterSeedExportResponse { seedHex }` и эмитит `Events::MasterSeedExported`.
-  - TypeScript интерфейсы `IMasterAnchorInfo`, `IMasterAnchorListResponse`, `IMasterSeedExportRequest/Response` описаны в `wallet/core/src/wasm/api/message.rs`.
+  - `wallet.masterAnchors()` → returns `IMasterAnchorListResponse` without extra arguments (the same payload that the CLI command `wallet master list` prints).
+  - `wallet.exportMasterAnchor({ walletSecret, masterId, confirmation: "EXPORT" })` → returns `IMasterSeedExportResponse { seedHex }` and emits `Events::MasterSeedExported`.
+  - The TypeScript interfaces `IMasterAnchorInfo`, `IMasterAnchorListResponse`, `IMasterSeedExportRequest/Response` are described in `wallet/core/src/wasm/api/message.rs`.
 - **CLI UX** (`cli/src/modules/wallet.rs`):
-  - `wallet master list` — печатает таблицу `{id, anchor, level, cipher}` и предупреждает, если флаг выключен.
-  - `wallet master export <id> [--format plain|json|qr]` — требует пароль + ручное подтверждение `EXPORT`; `--format qr` генерирует ASCII QR (через `qrcode`).
-  - `wallet master verify-anchor <hex>` — сверяет локальные записи по anchor.
-  - `wallet master enable/disable` — переключают `WalletSettings::EnableMldsaMaster`.
+  - `wallet master list`: prints the table `{id, anchor, level, cipher}` and warns if the flag is off.
+  - `wallet master export <id> [--format plain|json|qr]`: needs the password + a manual `EXPORT` confirmation; `--format qr` generates an ASCII QR code (with `qrcode`).
+  - `wallet master verify-anchor <hex>`: checks local records by anchor.
+  - `wallet master enable/disable`: switch `WalletSettings::EnableMldsaMaster`.
 
 ## 10. Native / WASM bindings
 
 - **Native crate** (`wallet/native`):
-  - Добавлен `lib.rs` + модули `types.rs`, `runtime.rs`.
-  - C‑совместимая структура `KaspaMasterAnchorInfo` (`id`, `anchor`, `level`, `is_encrypted`, `has_anchor`).
-  - Экспортирована функция `kaspa_wallet_master_anchor_list(json_ptr, json_len, out_ptr, out_len, written)` — парсит JSON (`MasterAnchorListResponse`) и заполняет массив структур.
+  - Added `lib.rs` + the modules `types.rs`, `runtime.rs`.
+  - C-compatible structure `KaspaMasterAnchorInfo` (`id`, `anchor`, `level`, `is_encrypted`, `has_anchor`).
+  - Exported function `kaspa_wallet_master_anchor_list(json_ptr, json_len, out_ptr, out_len, written)`: parses JSON (`MasterAnchorListResponse`) and fills an array of structures.
 - **WASM**:
-  - JS API использует прямые методы `wallet.masterAnchors()` и `wallet.exportMasterAnchor(...)` (см. раздел 9). Объекты запроса/ответа соответствуют `IMaster*` интерфейсам.
+  - The JS API uses the direct methods `wallet.masterAnchors()` and `wallet.exportMasterAnchor(...)` (see section 9). The request/response objects match the `IMaster*` interfaces.
 
 ## 11. Testing
 
-- **Unit tests**: `wallet/core/src/storage/keydata/data.rs` содержит `test_mldsa_master_payload_encrypt_decrypt` и `test_mldsa_master_payload_borsh_roundtrip`.
-- **JS bridge tests**: `wallet/core/src/wasm/api/message.rs` проверяет roundtrip `master_anchor_list_response_js_roundtrip` и `master_seed_export_js_bridge`, гарантируя, что wasm-интерфейсы совпадают с CLI-потоками.
+- **Unit tests**: `wallet/core/src/storage/keydata/data.rs` contains `test_mldsa_master_payload_encrypt_decrypt` and `test_mldsa_master_payload_borsh_roundtrip`.
+- **JS bridge tests**: `wallet/core/src/wasm/api/message.rs` checks the roundtrips `master_anchor_list_response_js_roundtrip` and `master_seed_export_js_bridge`, which ensures that the wasm interfaces match the CLI flows.
 - **How to run**:
   ```bash
   cargo test -p kaspa-wallet-core storage::keydata::tests
   cargo test -p kaspa-wallet-core --features wasm32-sdk master_anchor_list_call
   ```
-- **CI**: `cargo check -p kaspa-wallet` гарантирует, что новый native crate и CLI собираются вместе.
+- **CI**: `cargo check -p kaspa-wallet` ensures that the new native crate and the CLI build together.
 
 ## 12. Master account runtime (Iteration 3)
 
-- Account kind `kaspa-mldsa-master` зарегистрирован в фабрике (`AccountKind::from_str("mldsa-master")`).
-- Payload v1 (`MldsaMasterAccountPayloadV1`): anchor, pubkey, level, created_at_daa, status (`Active/Rotated/Revoked`), delegations (зарезервировано).
-- Статусы и подпись:
-  - `MldsaMasterAccount::unlock_with_master_seed(seed, level)` проверяет anchor и кеширует ключ.
-  - `sign_message(domain, payload)` с domain separation (`anchor-export`, `delegation`, `custom:...`) и включением anchor в подписываемый префикс.
-  - `rotate_master_account(wallet_secret, account_id, level?, new_master_seed?)` обновляет anchor/pubkey, хранит новый seed cipher и эмитит `MasterAccountRotated`.
+- The account kind `kaspa-mldsa-master` is registered in the factory (`AccountKind::from_str("mldsa-master")`).
+- Payload v1 (`MldsaMasterAccountPayloadV1`): anchor, pubkey, level, created_at_daa, status (`Active/Rotated/Revoked`), delegations (reserved).
+- Statuses and signing:
+  - `MldsaMasterAccount::unlock_with_master_seed(seed, level)` checks the anchor and caches the key.
+  - `sign_message(domain, payload)` with domain separation (`anchor-export`, `delegation`, `custom:...`) and the anchor included in the signed prefix.
+  - `rotate_master_account(wallet_secret, account_id, level?, new_master_seed?)` updates the anchor/pubkey, stores the new seed cipher and emits `MasterAccountRotated`.
 - Wallet API / CLI / WASM:
   - `create_account_mldsa_master`, `list_master_accounts`, `get_master_by_anchor`.
-  - `attach_stealth_to_master` / `detach_stealth_from_master` (stealth payload v1 содержит `master_anchor`, `delegation_id`).
-  - CLI: `account create mldsa-master`, `account attach-stealth`, `account detach-stealth`; события транслируются через notify.
+  - `attach_stealth_to_master` / `detach_stealth_from_master` (stealth payload v1 contains `master_anchor`, `delegation_id`).
+  - CLI: `account create mldsa-master`, `account attach-stealth`, `account detach-stealth`; the events are forwarded through notify.
 
-## 13. Test-векторы MasterDelegation (Iteration 6)
+## 13. MasterDelegation test vectors (Iteration 6)
 
-- Генерируются и проверяются в `message::tests::master_delegation_test_vectors` (`wallet/core/src/message.rs`). Должны совпадать бит‑в‑бит в Rust/wasm/native.
+- Generated and checked in `message::tests::master_delegation_test_vectors` (`wallet/core/src/message.rs`). They must match bit for bit in Rust/wasm/native.
 - `request_id`: `ee063eeea59f670059874ca39d001523c22581e43f0184c92b265f1832937300`.
 - `delegation_request` (borsh hex):
   `01cb4b9f11e5d7663bc947ca831f9eb6b1c466bcbf5b818526b3e54c284731d6ab020200010000000102cb4b9f11e5d7663bc947ca831f9eb6b1c466bcbf5b818526b3e54c284731d6ab0000000000000000000000000000000000000000000000002a000000000000002222222222222222222222222222222222222222222222222222222222222222333333333333333333333333333333333333333333333333333333333333333340e20100000000000148e8010000000000070000000000000000fbb41d6700000000ee063eeea59f670059874ca39d001523c22581e43f0184c92b265f1832937300`
@@ -220,10 +220,10 @@
   }
   ```
 
-## 14. Инварианты Iteration 7 и связь с тестами
+## 14. Iteration 7 invariants and the related tests
 
-- Master state-machine: активный anchor меняется только через rotate, Revoked не возвращается в Active. Покрытие: `wallet/core/src/tests/delegation_unit.rs` (nonce/anchor проверки) + fuzz `wallet/core/fuzz/fuzz_targets/wallet_mldsa_master_state.rs`.
-- Делегации: подделанные подписи отклоняются, окно валидности соблюдается, истёкшие записи не выбираются. Покрытие: `wallet/core/src/tests/delegation_properties.rs` (proptest) + fuzz `wallet/core/fuzz/fuzz_targets/wallet_mldsa_delegation.rs`.
-- Стелс-миграции: payload v0 без master_anchor/delegation_id корректно читается как v1. Покрытие: `wallet/core/src/tests/stealth_payload_migration.rs`.
-- Nightly CI: `.github/workflows/mldsa-tests.yml` — джоб `wallet-core-fuzz` гоняет оба fuzz-таргета с `-max_total_time` 600/300 сек и появляется в summary как часть nightly/dispatch прогонов.
+- Master state machine: the active anchor changes only through rotate, Revoked does not return to Active. Coverage: `wallet/core/src/tests/delegation_unit.rs` (nonce/anchor checks) + fuzz `wallet/core/fuzz/fuzz_targets/wallet_mldsa_master_state.rs`.
+- Delegations: forged signatures are rejected, the validity window is respected, expired records are not selected. Coverage: `wallet/core/src/tests/delegation_properties.rs` (proptest) + fuzz `wallet/core/fuzz/fuzz_targets/wallet_mldsa_delegation.rs`.
+- Stealth migrations: payload v0 without master_anchor/delegation_id is read correctly as v1. Coverage: `wallet/core/src/tests/stealth_payload_migration.rs`.
+- Nightly CI: `.github/workflows/mldsa-tests.yml`: the job `wallet-core-fuzz` runs both fuzz targets with `-max_total_time` 600/300 s and appears in the summary of nightly/dispatch runs.
 

@@ -1,58 +1,58 @@
-# Этап 1: Репозитории и Remotes
+# Stage 1: Repositories and remotes
 
-## Цель
+## Goal
 
-Создать структуру репозиториев в `repos/`, настроить upstream remotes для форков, подготовить базовые конфиги.
+Create the repository structure in `repos/`, set up upstream remotes for the forks, prepare the basic configs.
 
 ---
 
-## Структура
+## Structure
 
 ```
 qaspa/
 ├── repos/
-│   ├── qaspa-explorer-ng/      # Форк lAmeR1/kaspa-explorer-ng
-│   ├── qaspa-db-filler/        # Форк lAmeR1/kaspa-db-filler
-│   ├── qaspa-socket-server/    # Форк lAmeR1/kaspa-socket-server
-│   └── qaspa-rest-api/         # Новый Go REST API
+│   ├── qaspa-explorer-ng/      # Fork of lAmeR1/kaspa-explorer-ng
+│   ├── qaspa-db-filler/        # Fork of lAmeR1/kaspa-db-filler
+│   ├── qaspa-socket-server/    # Fork of lAmeR1/kaspa-socket-server
+│   └── qaspa-rest-api/         # New Go REST API
 └── docs/
-    └── explorer/               # Эта документация
+    └── explorer/               # This documentation
 ```
 
 ---
 
-## Команды для создания
+## Commands
 
-### 1. Создать папку repos
+### 1. Create the repos folder
 
 ```bash
 cd /path/to/qaspa
 mkdir -p repos
 ```
 
-### 2. Форк kaspa-explorer-ng
+### 2. Fork kaspa-explorer-ng
 
 ```bash
 cd repos
 
-# Клонируем upstream
+# Clone upstream
 git clone https://github.com/lAmeR1/kaspa-explorer-ng.git qaspa-explorer-ng
 cd explorer
 
-# Настраиваем remotes
+# Set up remotes
 git remote rename origin upstream
-# Добавьте ваш fork remote (пример):
+# Add your fork remote (example):
 git remote add origin git@github.com:<your-org>/qaspa-explorer-ng.git
 
-# Создаём ветку для Qaspa (опционально)
+# Create a branch for Qaspa (optional)
 git checkout -b qaspa/main
-# Пушить имеет смысл только если remote настроен
+# Pushing makes sense only if the remote is set up
 # git push -u origin qaspa/main
 
 cd ..
 ```
 
-### 3. Форк kaspa-db-filler
+### 3. Fork kaspa-db-filler
 
 ```bash
 git clone https://github.com/lAmeR1/kaspa-db-filler.git qaspa-db-filler
@@ -67,7 +67,7 @@ git checkout -b qaspa/main
 cd ..
 ```
 
-### 4. Форк kaspa-socket-server
+### 4. Fork kaspa-socket-server
 
 ```bash
 git clone https://github.com/lAmeR1/kaspa-socket-server.git qaspa-socket-server
@@ -82,22 +82,22 @@ git checkout -b qaspa/main
 cd ..
 ```
 
-### 5. Создать новый qaspa-rest-api
+### 5. Create the new qaspa-rest-api
 
 ```bash
 mkdir qaspa-rest-api
 cd api
 
-# Инициализируем Go модуль
+# Initialise the Go module
 go mod init github.com/<your-org>/qaspa-rest-api
 
-# Создаём базовую структуру
+# Create the basic structure
 mkdir -p cmd/api
 mkdir -p internal/{platform,shared,features}
 mkdir -p db/migrations
 mkdir -p scripts
 
-# Инициализируем git
+# Initialise git
 git init
 git remote add origin git@github.com:<your-org>/qaspa-rest-api.git
 
@@ -106,7 +106,7 @@ cd ..
 
 ---
 
-## Структура qaspa-rest-api
+## qaspa-rest-api structure
 
 ```
 qaspa-rest-api/
@@ -164,7 +164,7 @@ qaspa-rest-api/
 
 ---
 
-## Базовые файлы для qaspa-rest-api
+## Basic files for qaspa-rest-api
 
 ### go.mod
 
@@ -266,22 +266,22 @@ ENTRYPOINT ["/api"]
 
 ---
 
-## .gitignore для repos/
+## .gitignore for repos/
 
-Добавить в корневой `.gitignore` проекта qaspa:
+Add to the root `.gitignore` of the qaspa project:
 
 ```gitignore
 # Explorer repos (managed separately)
 /repos/
 ```
 
-Или если хотим держать как submodules — настроить `.gitmodules`.
+Or, to keep them as submodules, set up `.gitmodules`.
 
 ---
 
-## README для каждого репо
+## README for each repository
 
-### qaspa-explorer-ng/README.md (добавить секцию)
+### qaspa-explorer-ng/README.md (add a section)
 
 ```markdown
 ## Qaspa Fork
@@ -315,19 +315,19 @@ npm run dev
 | VITE_API_BASE | REST API base URL | http://localhost:8080 |
 | VITE_SOCKET_URL | WebSocket server URL | http://localhost:8081 |
 
-Note: для Docker production-сборки (см. этап 8) переменные `VITE_*` должны быть доступны **на этапе `npm run build`** (через build args/ENV), иначе значения “впекаются” дефолтами.
+Note: for a Docker production build (see stage 8) the `VITE_*` variables must be available **during `npm run build`** (through build args/ENV), otherwise the default values are baked in.
 ```
 
 ---
 
-## Checklist готовности этапа
+## Stage completion checklist
 
-- [ ] Папка `repos/` создана
-- [ ] qaspa-explorer-ng склонирован, remotes настроены
-- [ ] qaspa-db-filler склонирован, remotes настроены
-- [ ] qaspa-socket-server склонирован, remotes настроены
-- [ ] qaspa-rest-api инициализирован с базовой структурой
-- [ ] Каждый репо имеет README с инструкцией запуска
-- [ ] .env.example файлы созданы
-- [ ] Makefile/scripts готовы для локальной разработки
+- [ ] The `repos/` folder is created
+- [ ] qaspa-explorer-ng cloned, remotes set up
+- [ ] qaspa-db-filler cloned, remotes set up
+- [ ] qaspa-socket-server cloned, remotes set up
+- [ ] qaspa-rest-api initialised with the basic structure
+- [ ] Every repository has a README with start instructions
+- [ ] .env.example files created
+- [ ] Makefile/scripts ready for local development
 

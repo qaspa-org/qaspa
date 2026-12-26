@@ -33,11 +33,11 @@
 ---
 
 ### ⏳ Phase 2 — MLDSA Master Root (Iteration 8)
-- [x] `mldsa_master_activation` задан для всех сетей (dev/sim/test/mainnet — always, `mldsa_master_activation_daa=0`).
-- [x] RPC `get_server_info` возвращает `mldsa_master_enabled` и `mldsa_master_activation_daa`, ревизия обновлена без смены версии.
-- [x] Кошелёк читает сетевой флаг, эмитит `MasterNetworkStatus/MasterNetworkMismatch` и координирует локальный флаг с сетевым.
-- [x] Rehearsal devnet/testnet проведён и задокументирован, rollback сценарий описан (см. TESTNET_DEPLOYMENT_GUIDE.md).
-- [x] Инвариант: при `mldsa_master_enabled=true` `has_stealth_support` тоже true; при некорректной активации (прошлое/слишком близко) RPC отключает master-флаг и логирует ошибку, требуется мониторинг согласованности флагов на публичных тестнет-нодах.
+- [x] `mldsa_master_activation` is set for all networks (dev/sim/test/mainnet: always, `mldsa_master_activation_daa=0`).
+- [x] RPC `get_server_info` returns `mldsa_master_enabled` and `mldsa_master_activation_daa`; the revision was raised without a version change.
+- [x] The wallet reads the network flag, emits `MasterNetworkStatus/MasterNetworkMismatch` and reconciles its local flag with the network flag.
+- [x] The devnet/testnet rehearsal was run and documented, and the rollback scenario is described (see TESTNET_DEPLOYMENT_GUIDE.md).
+- [x] Invariant: with `mldsa_master_enabled=true`, `has_stealth_support` is also true; on an invalid activation (in the past or too close) RPC turns the master flag off and logs an error. The flags on public testnet nodes must be monitored for consistency.
 
 ### ✅ Phase 2.4: Mass Optimization
 - ✅ mass_per_script_pub_key_byte: 10 → 2 (5× reduction)

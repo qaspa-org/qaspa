@@ -14,10 +14,10 @@ export function Dialog({ open, onOpenChange, triggerLabel, title, children }: Di
     <Modal transparent visible={open} onRequestClose={() => onOpenChange(false)}>
       <View style={styles.backdrop}><View accessibilityViewIsModal style={[styles.dialog, surface]}>
         <Text accessibilityRole="header" style={text}>{title}</Text>
-        <Text style={text}>Демонстрация интерфейса без платежей.</Text>
+        <Text style={text}>UI demo without payments.</Text>
         {children}
         <Pressable accessibilityRole="button" onPress={() => onOpenChange(false)} style={styles.button}>
-          <Text style={styles.text}>Закрыть</Text>
+          <Text style={styles.text}>Close</Text>
         </Pressable>
       </View></View>
     </Modal>

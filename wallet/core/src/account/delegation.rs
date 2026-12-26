@@ -159,9 +159,9 @@ impl BorshDeserialize for DelegationRecordV1 {
 pub fn delegation_message_hash(record: &DelegationRecordV1) -> Result<[u8; 32]> {
     let mut clone = record.clone();
     clone.signature.clear();
-    // `warned_at_daa` — локальная мета-информация (троттлинг уведомлений) и не должна
-    // влиять на подпись/валидацию делегации. Хэш всегда считается так, как будто
-    // `warned_at_daa` отсутствует.
+    // `warned_at_daa` is local metadata (notification throttling) and must not
+    // affect the signature or validation of the delegation. The hash is always computed as if
+    // `warned_at_daa` were absent.
     clone.warned_at_daa = None;
     let serialized = borsh::to_vec(&clone).map_err(|e| Error::Custom(format!("delegation borsh encode: {e}")))?;
 
@@ -204,15 +204,15 @@ pub fn verify_against_anchor(anchor: &MasterAnchor, master_pubkey: &[u8], record
     let sig = kaspa_mldsa::Signature::from_bytes(&record.signature, level)
         .map_err(|e| Error::Custom(format!("invalid delegation signature: {e}")))?;
 
-    // Основной путь: хэш по текущей версии записи, но с `warned_at_daa = None`.
+    // Main path: the hash for the current record version, but with `warned_at_daa = None`.
     let hash = delegation_message_hash(record)?;
     if verify(hash.as_slice(), &sig, &pubkey) {
         return Ok(true);
     }
 
-    // Совместимость: если в сторах оказалась запись, у которой `version` была повышена
-    // локально (например, чтобы попытаться сохранить `warned_at_daa`), подпись могла
-    // быть рассчитана на прежней версии. Пробуем повторно с version=1.
+    // Compatibility: if a stored record had its `version` raised
+    // locally (for example, to try to keep `warned_at_daa`), its signature may have
+    // been computed for the previous version. Try again with version=1.
     if record.version != 1 {
         let mut legacy = record.clone();
         legacy.version = 1;

@@ -1,35 +1,35 @@
-# Этап 7: Socket Server (qaspa-socket-server)
+# Stage 7: Socket server (qaspa-socket-server)
 
-## Цель
+## Goal
 
-Адаптировать форк `kaspa-socket-server` для Qaspa:
-- Подключение к qaspad через gRPC
-- Поддержка stealth outputs в событиях
-- Корректная обработка nullable адресов
+Adapt the `kaspa-socket-server` fork for Qaspa:
+- Connect to qaspad over gRPC
+- Support stealth outputs in events
+- Handle nullable addresses correctly
 
 ---
 
-## Важные оговорки
+## Important caveats
 
-- Ниже приведены **скелеты/псевдокод**. Реальные названия сервисов, методов и сообщений protobuf нужно брать из вашего форка `qaspa-socket-server` (или из `rpc/grpc/...` в этом монорепо).
-- Главная цель документа: какие события нужны фронту и какие поля должны быть в payload, а не 100% совпадение импорта/имён классов.
+- The code below is **skeletons/pseudocode**. Take the real names of services, methods and protobuf messages from your `qaspa-socket-server` fork (or from `rpc/grpc/...` in this monorepo).
+- The main purpose of this document is which events the frontend needs and which fields the payload must have, not a 100% match of imports and class names.
 
-## Совместимость с фронтом (критично)
+## Compatibility with the frontend (critical)
 
-В `qaspa-explorer-ng` socket.io клиент создаётся так:
-- `SOCKET_URL` + `path: "/ws/socket.io"` (см. `app/api/socket.ts`)
-- комнаты: `room="blocks"` и event: `"new-block"`
+`qaspa-explorer-ng` creates its socket.io client like this:
+- `SOCKET_URL` + `path: "/ws/socket.io"` (see `app/api/socket.ts`)
+- rooms: `room="blocks"` and event: `"new-block"`
 
-Значит сервер обязан:
-- слушать socket.io на **path `/ws/socket.io`**
-- поддерживать `socket.emit("join-room", <room>)` (см. `app/hooks/useSocketRoom.ts`)
-- эмитить событие `"new-block"` в комнату `"blocks"`
+So the server must:
+- listen for socket.io on **path `/ws/socket.io`**
+- support `socket.emit("join-room", <room>)` (see `app/hooks/useSocketRoom.ts`)
+- emit the event `"new-block"` to the room `"blocks"`
 
-Дополнительно (используется в UI для разовых запросов):
-- `socket.emit(<command>, "")` и ожидание ответа через `socket.on(<command>, handler)` (см. `app/hooks/useSocketCommand.ts`)
-  - серверу нужно либо отвечать тем же именем события, либо держать слой совместимости.
+Also (used by the UI for one-off requests):
+- `socket.emit(<command>, "")` and waiting for the answer with `socket.on(<command>, handler)` (see `app/hooks/useSocketCommand.ts`)
+  - the server must either answer with the same event name or keep a compatibility layer.
 
-## Архитектура
+## Architecture
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -52,9 +52,9 @@
 
 ---
 
-## Ключевые изменения
+## Key changes
 
-### 1. Конфигурация
+### 1. Configuration
 
 #### config.py
 
@@ -82,7 +82,7 @@ class Config:
         self.cors_origins = origins.split(',') if origins != '*' else ['*']
 ```
 
-### 2. Модели событий
+### 2. Event models
 
 #### models/events.py
 
@@ -101,7 +101,7 @@ class EventType(str, Enum):
 
 @dataclass
 class BlockAddedEvent:
-    """Событие нового блока"""
+    """New block event"""
     hash: str
     daa_score: int
     blue_score: int
@@ -130,7 +130,7 @@ class BlockAddedEvent:
 
 @dataclass
 class VirtualChainChangedEvent:
-    """Событие изменения virtual chain"""
+    """Virtual chain change event"""
     removed_chain_block_hashes: List[str]
     added_chain_block_hashes: List[str]
     accepted_transaction_ids: List[str]
@@ -145,7 +145,7 @@ class VirtualChainChangedEvent:
 
 @dataclass
 class TransactionAcceptedEvent:
-    """Событие принятой транзакции"""
+    """Accepted transaction event"""
     transaction_id: str
     accepting_block_hash: str
     accepting_block_blue_score: int
@@ -164,7 +164,7 @@ class TransactionAcceptedEvent:
 
 @dataclass  
 class StealthStatsEvent:
-    """Qaspa-specific: статистика stealth за период"""
+    """Qaspa-specific: stealth statistics for a period"""
     period_start_daa: int
     period_end_daa: int
     total_stealth_outputs: int
@@ -210,13 +210,13 @@ class GrpcListener:
         self._running = False
         
     async def connect(self):
-        """Подключение к qaspad"""
+        """Connect to qaspad"""
         self.channel = grpc.aio.insecure_channel(self.config.kaspad_host)
         self.stub = messages_pb2_grpc.RPCStub(self.channel)
         logger.info(f"Connected to qaspad at {self.config.kaspad_host}")
         
     async def disconnect(self):
-        """Отключение"""
+        """Disconnect"""
         self._running = False
         if self.channel:
             await self.channel.close()
@@ -225,7 +225,7 @@ class GrpcListener:
         self,
         callback: Callable[[BlockAddedEvent], Awaitable[None]]
     ):
-        """Подписка на новые блоки"""
+        """Subscribe to new blocks"""
         self._running = True
         
         request = messages_pb2.NotifyBlockAddedRequestMessage()
@@ -241,7 +241,7 @@ class GrpcListener:
                     notification = response.blockAddedNotification
                     block = notification.block
                     
-                    # Подсчитываем stealth outputs
+                    # Count stealth outputs
                     stealth_count = 0
                     total_amount = 0
                     
@@ -273,7 +273,7 @@ class GrpcListener:
         self,
         callback: Callable[[VirtualChainChangedEvent], Awaitable[None]]
     ):
-        """Подписка на изменения virtual chain"""
+        """Subscribe to virtual chain changes"""
         self._running = True
         
         try:
@@ -299,7 +299,7 @@ class GrpcListener:
             raise
             
     def _extract_miner_address(self, block) -> str | None:
-        """Извлекает адрес майнера из coinbase транзакции"""
+        """Extracts the miner address from the coinbase transaction"""
         if not block.transactions:
             return None
             
@@ -319,7 +319,7 @@ class GrpcListener:
         return None
         
     async def _block_added_request_stream(self) -> AsyncIterator:
-        """Генератор запросов для подписки на блоки"""
+        """Request generator for the block subscription"""
         request = messages_pb2.KaspadMessage()
         request.notifyBlockAddedRequest.CopyFrom(
             messages_pb2.NotifyBlockAddedRequestMessage()
@@ -332,7 +332,7 @@ class GrpcListener:
             # Send keepalive or wait
             
     async def _virtual_chain_request_stream(self) -> AsyncIterator:
-        """Генератор запросов для подписки на virtual chain"""
+        """Request generator for the virtual chain subscription"""
         request = messages_pb2.KaspadMessage()
         request.notifyVirtualChainChangedRequest.CopyFrom(
             messages_pb2.NotifyVirtualChainChangedRequestMessage(
@@ -457,7 +457,7 @@ async def leave(sid, data):
 # === Subscription Handlers ===
 
 async def run_block_subscription():
-    """Обработка новых блоков"""
+    """Handle new blocks"""
     async def on_block(event: BlockAddedEvent):
         # Emit to 'blocks' room
         await sio.emit(
@@ -482,7 +482,7 @@ async def run_block_subscription():
 
 
 async def run_virtual_chain_subscription():
-    """Обработка изменений virtual chain"""
+    """Handle virtual chain changes"""
     async def on_chain_changed(event: VirtualChainChangedEvent):
         await sio.emit(
             EventType.VIRTUAL_CHAIN_CHANGED.value,
@@ -505,7 +505,7 @@ async def run_virtual_chain_subscription():
 
 
 async def run_stealth_stats_emitter():
-    """Периодическая эмиссия статистики stealth"""
+    """Periodically emit stealth statistics"""
     global stealth_stats
     
     while True:
@@ -544,7 +544,7 @@ async def health():
 
 @app.get("/stats")
 async def stats():
-    """Текущая статистика подключений"""
+    """Current connection statistics"""
     return {
         "connected_clients": len(sio.manager.rooms.get('/', {}).get(None, set())),
         "rooms": {
@@ -566,9 +566,9 @@ if __name__ == "__main__":
     )
 ```
 
-### 5. Frontend клиент
+### 5. Frontend client
 
-#### app/api/socket.ts (обновлённый)
+#### app/api/socket.ts (updated)
 
 ```typescript
 import { io, Socket } from 'socket.io-client';
@@ -669,7 +669,7 @@ export function disconnectSocket(): void {
 }
 ```
 
-### 6. React Hook для realtime
+### 6. React hook for realtime
 
 #### app/hooks/useRealtimeBlocks.ts
 
@@ -766,7 +766,7 @@ protobuf==4.25.2
 
 ---
 
-## Тестирование
+## Testing
 
 ### Unit tests
 
@@ -849,17 +849,17 @@ async def test_join_room():
 
 ---
 
-## Checklist готовности этапа
+## Stage completion checklist
 
-- [ ] gRPC listener подключается к qaspad
-- [ ] Подписка на новые блоки работает
-- [ ] Подписка на virtual chain changed работает
-- [ ] Stealth output count включён в события блоков
-- [ ] Socket.IO сервер запускается
-- [ ] Rooms работают (blocks, stealth)
-- [ ] Frontend клиент обновлён
-- [ ] React hooks созданы
-- [ ] Health endpoint работает
-- [ ] Docker image собирается
-- [ ] Тесты написаны и проходят
+- [ ] The gRPC listener connects to qaspad
+- [ ] The new block subscription works
+- [ ] The virtual chain changed subscription works
+- [ ] Stealth output count included in block events
+- [ ] The Socket.IO server starts
+- [ ] Rooms work (blocks, stealth)
+- [ ] Frontend client updated
+- [ ] React hooks created
+- [ ] The health endpoint works
+- [ ] The Docker image builds
+- [ ] Tests written and passing
 

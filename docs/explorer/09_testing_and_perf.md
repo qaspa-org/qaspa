@@ -1,16 +1,16 @@
-# Этап 9: Testing и Performance
+# Stage 9: Testing and performance
 
-## Цель
+## Goal
 
-Обеспечить качество и производительность Qaspa Explorer через:
-- Unit tests для бизнес-логики
-- Integration tests с реальной БД
-- Contract tests для API
+Ensure the quality and performance of Qaspa Explorer through:
+- Unit tests for business logic
+- Integration tests with a real database
+- Contract tests for the API
 - Performance/load testing
 
 ---
 
-## Стратегия тестирования
+## Testing strategy
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -18,11 +18,11 @@
 ├─────────────────────────────────────────────────────────────────┤
 │                                                                  │
 │                        ┌─────────┐                               │
-│                        │   E2E   │  ← Минимум, критические paths │
+│                        │   E2E   │  ← Few, critical paths        │
 │                       ┌┴─────────┴┐                              │
 │                       │Integration│  ← DB, HTTP, gRPC            │
 │                      ┌┴───────────┴┐                             │
-│                      │    Unit     │  ← Много, быстро            │
+│                      │    Unit     │  ← Many, fast               │
 │                      └─────────────┘                             │
 │                                                                  │
 └─────────────────────────────────────────────────────────────────┘
@@ -32,7 +32,7 @@
 
 ## Unit Tests (Go REST API)
 
-### Структура тестов
+### Test structure
 
 ```
 internal/features/blocks/
@@ -49,7 +49,7 @@ internal/features/blocks/
         └── handler_test.go     # HTTP handler test
 ```
 
-### Пример: Use Case Unit Test
+### Example: use case unit test
 
 ```go
 // internal/features/blocks/app/get_block_test.go
@@ -166,7 +166,7 @@ func TestGetBlockUseCase_RepositoryError(t *testing.T) {
 }
 ```
 
-### Пример: Stealth Use Case Test
+### Example: stealth use case test
 
 ```go
 // internal/features/stealth/app/scan_outputs_test.go
@@ -657,7 +657,7 @@ func BenchmarkStealthRepository_ScanByViewTag(b *testing.B) {
 }
 ```
 
-### Load testing с k6
+### Load testing with k6
 
 ```javascript
 // tests/load/api_load_test.js
@@ -744,7 +744,7 @@ export default function () {
 }
 ```
 
-### Запуск load tests
+### Running the load tests
 
 ```bash
 # Install k6
@@ -764,7 +764,7 @@ k6 run --out json=results.json tests/load/api_load_test.js
 
 ---
 
-## Makefile команды для тестов
+## Makefile commands for tests
 
 ```makefile
 # Makefile
@@ -896,16 +896,16 @@ jobs:
 
 ---
 
-## Checklist готовности этапа
+## Stage completion checklist
 
-- [ ] Unit tests покрывают все use cases
-- [ ] Integration tests с testcontainers работают
-- [ ] Contract tests с golden files созданы
-- [ ] Benchmark tests написаны
-- [ ] Load tests с k6 подготовлены
-- [ ] CI/CD pipeline настроен
+- [ ] Unit tests cover all use cases
+- [ ] Integration tests with testcontainers work
+- [ ] Contract tests with golden files created
+- [ ] Benchmark tests written
+- [ ] Load tests with k6 prepared
+- [ ] CI/CD pipeline configured
 - [ ] Coverage > 70%
-- [ ] Performance targets определены
-- [ ] Все тесты проходят локально
-- [ ] Все тесты проходят в CI
+- [ ] Performance targets defined
+- [ ] All tests pass locally
+- [ ] All tests pass in CI
 

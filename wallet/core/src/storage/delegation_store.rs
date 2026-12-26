@@ -89,9 +89,9 @@ impl DelegationStore {
         let key = (record.anchor, record.account_id);
         let mut list = self.by_anchor_account.entry(key).or_default();
 
-        // Нельзя полагаться на `last()` как на "последний nonce":
-        // порядок `list` может быть нарушен после загрузки из стора (dashmap итерация/сериализация не гарантирует порядок).
-        // Поэтому проверяем против максимального nonce среди уже известных записей.
+        // `last()` cannot be relied on as "the latest nonce":
+        // the order of `list` may be broken after loading from the store (dashmap iteration/serialisation does not guarantee order).
+        // So check against the maximum nonce among the known records.
         let current_max = list.iter().filter_map(|id| self.by_id.get(id).map(|e| e.record.nonce)).max();
         if let Some(current) = current_max
             && record.nonce <= current
@@ -216,10 +216,10 @@ impl DelegationStore {
     pub async fn load_from_storage(&self, wallet_folder: &str, network_id: NetworkId, wallet_secret: &Secret) -> Result<usize> {
         let path = Self::storage_path(wallet_folder, network_id);
 
-        // `load_from_storage` должен отражать текущее состояние на диске.
-        // Поэтому всегда сбрасываем in-memory индексы перед загрузкой, иначе при повторных
-        // открытиях/перезагрузках кошелька можно получить дубликаты в `by_anchor_account`
-        // и смешивание данных разных кошельков.
+        // `load_from_storage` must reflect the current state on disk.
+        // So always reset the in-memory indexes before loading; otherwise repeated
+        // opens/reloads of a wallet can produce duplicates in `by_anchor_account`
+        // and mix the data of different wallets.
         self.by_id.clear();
         self.by_anchor_account.clear();
         self.request_index.clear();
@@ -293,7 +293,7 @@ mod tests {
         let mut rec5 = rec10.clone();
         rec5.nonce = 5;
 
-        // Имитация неконсистентного порядка (как после load из стора): last() != max(nonce)
+        // Simulates an inconsistent order (as after a load from the store): last() != max(nonce)
         store.by_id.insert(DelegationId(0), DelegationEntry::new(rec10.clone(), None));
         store.by_id.insert(DelegationId(1), DelegationEntry::new(rec5, None));
         store.by_anchor_account.entry((anchor, account_id)).or_default().extend([DelegationId(0), DelegationId(1)]);
@@ -338,7 +338,7 @@ mod tests {
 
         store.save_to_storage(&wallet_folder, network_id, &wallet_secret).await.expect("save");
 
-        // Повторная загрузка в тот же экземпляр не должна давать дубликаты.
+        // Loading again into the same instance must not produce duplicates.
         store.load_from_storage(&wallet_folder, network_id, &wallet_secret).await.expect("load 1");
         assert_eq!(store.by_anchor(&anchor).len(), 1);
 

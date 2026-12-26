@@ -9,8 +9,8 @@ export function Dialog({ open, onOpenChange, triggerLabel, title, children }: Di
     <Portal><ArkDialog.Backdrop className="ui-backdrop" /><ArkDialog.Positioner className="ui-dialog-positioner">
       <ArkDialog.Content className="ui-dialog">
         <ArkDialog.Title>{title}</ArkDialog.Title>
-        <ArkDialog.Description>Демонстрация интерфейса без платежей.</ArkDialog.Description>
-        {children}<ArkDialog.CloseTrigger className="ui-button">Закрыть</ArkDialog.CloseTrigger>
+        <ArkDialog.Description>UI demo without payments.</ArkDialog.Description>
+        {children}<ArkDialog.CloseTrigger className="ui-button">Close</ArkDialog.CloseTrigger>
       </ArkDialog.Content>
     </ArkDialog.Positioner></Portal>
   </ArkDialog.Root>;

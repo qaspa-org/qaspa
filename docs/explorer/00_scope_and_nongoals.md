@@ -1,38 +1,38 @@
-# Этап 0: Scope и Non-Goals
+# Stage 0: Scope and non-goals
 
-## Цель документа
+## Purpose of this document
 
-Зафиксировать границы проекта Qaspa Explorer, чтобы команда понимала что делаем, а что — нет.
+Fix the boundaries of the Qaspa Explorer project, so the team knows what we do and what we do not.
 
 ---
 
-## Scope (что делаем)
+## Scope (what we do)
 
-### Обязательно (MVP)
+### Required (MVP)
 
 1. **Block Explorer**
-   - Просмотр блока по hash
-   - Список последних блоков
-   - DAG-визуализация (если есть в upstream)
-   - Информация: daa_score, blue_score, timestamp, miner, transactions count
+   - View a block by hash
+   - List of the latest blocks
+   - DAG visualisation (if upstream has it)
+   - Information: daa_score, blue_score, timestamp, miner, transactions count
 
 2. **Transaction Explorer**
-   - Просмотр транзакции по txid
-   - Inputs/Outputs с resolve previous outpoints
-   - Статус: accepted/pending/rejected
-   - Поддержка stealth outputs (view_tag, ephemeral_pubkey, destination_pubkey)
+   - View a transaction by txid
+   - Inputs/outputs with previous outpoints resolved
+   - Status: accepted/pending/rejected
+   - Support for stealth outputs (view_tag, ephemeral_pubkey, destination_pubkey)
 
-3. **Address Explorer (для non-stealth)**
-   - Баланс адреса
-   - UTXO списком
-   - История транзакций (пагинация)
-   - Поддержка всех типов адресов: `PubKey`, `PubKeyECDSA`, `PubKeyMLDSA`, `ScriptHash`
+3. **Address Explorer (for non-stealth)**
+   - Address balance
+   - UTXO list
+   - Transaction history (paginated)
+   - Support for all address types: `PubKey`, `PubKeyECDSA`, `PubKeyMLDSA`, `ScriptHash`
 
 4. **Stealth Support**
-   - Отображение stealth outputs в блоке/транзакции
-   - View tags listing по блоку
-   - Scan endpoint для кошельков (по view_tag + from_daa)
-   - Корректная обработка `null` address для stealth outputs
+   - Show stealth outputs in a block or transaction
+   - List view tags of a block
+   - Scan endpoint for wallets (by view_tag + from_daa)
+   - Correct handling of a `null` address for stealth outputs
 
 5. **Network Info**
    - BlockDAG info (tip hashes, virtual info)
@@ -41,60 +41,60 @@
    - Health/ping endpoint
 
 6. **Realtime**
-   - WebSocket/Socket.io для new blocks
+   - WebSocket/Socket.io for new blocks
    - Virtual chain changed events
 
-### Желательно (Post-MVP)
+### Desirable (post-MVP)
 
 1. **MLDSA Anchors/Delegations**
-   - Страница со списком зарегистрированных anchors
-   - Delegations по anchor
-   - Требует: либо индексации, либо proxy к RPC
+   - Page listing registered anchors
+   - Delegations by anchor
+   - Requires either indexing or a proxy to RPC
 
 2. **Mempool**
-   - Текущие pending транзакции
-   - Статистика mempool
+   - Current pending transactions
+   - Mempool statistics
 
 3. **Rich Analytics**
-   - Графики TPS
+   - TPS charts
    - Distribution of transaction sizes
    - Stealth vs non-stealth ratio
 
 4. **Search**
-   - Поиск по txid, block hash, address
-   - Fuzzy search (если txid неполный)
+   - Search by txid, block hash, address
+   - Fuzzy search (if the txid is incomplete)
 
 ---
 
-## Non-Goals (что НЕ делаем)
+## Non-goals (what we do NOT do)
 
-1. **Wallet функционал**
-   - Никаких приватных ключей
-   - Никакого signing
-   - Никакого "connect wallet"
+1. **Wallet features**
+   - No private keys
+   - No signing
+   - No "connect wallet"
 
 2. **Stealth address tracking**
-   - Публичный explorer НЕ может показать "историю stealth адреса"
-   - Это приватная информация, требующая scan key
-   - UI должен явно объяснять это пользователю
+   - A public explorer CANNOT show the "history of a stealth address"
+   - This is private information that needs the scan key
+   - The UI must explain this to the user explicitly
 
-3. **Token/NFT explorer (Kasplex и т.п.)**
-   - Пока не в scope
-   - Можно добавить позже как отдельный модуль
+3. **Token/NFT explorer (Kasplex and similar)**
+   - Not in scope for now
+   - Can be added later as a separate module
 
 4. **Mining pool dashboard**
-   - Не наша задача
+   - Not our task
 
 5. **Mobile app**
-   - Только web (responsive)
+   - Web only (responsive)
 
 ---
 
-## Технические ограничения
+## Technical constraints
 
-### Производительность
+### Performance
 
-| Метрика | Цель |
+| Metric | Target |
 |---------|------|
 | GET /transactions/:id | < 100ms p95 |
 | GET /blocks/:hash | < 50ms p95 |
@@ -102,45 +102,45 @@
 | GET /addresses/:addr/full-transactions | < 200ms p95 |
 | Concurrent requests | 1000 RPS sustained |
 
-### Данные
+### Data
 
-- Храним **всю историю** (не pruned)
-- Индексируем только **accepted** транзакции (не orphaned)
-- Stealth outputs индексируем отдельно для быстрого scan
+- Keep the **whole history** (not pruned)
+- Index only **accepted** transactions (not orphaned)
+- Index stealth outputs separately for fast scanning
 
-### Совместимость
+### Compatibility
 
-- REST API **mostly compatible** с `api.kaspa.org`
-- Фронтенд работает с минимальными правками
-- Допускаем расширение полей (добавление nullable полей не ломает клиентов)
+- REST API **mostly compatible** with `api.kaspa.org`
+- The frontend works with minimal changes
+- Extending the fields is allowed (adding nullable fields does not break clients)
 
 ---
 
-## Принятые решения
+## Decisions made
 
-| Вопрос | Решение | Обоснование |
+| Question | Decision | Reason |
 |--------|---------|-------------|
-| REST vs GraphQL | REST | Совместимость с существующим фронтом |
-| БД | PostgreSQL | Проверено на kaspa-explorer, хорошо масштабируется |
-| Язык API | Go | Производительность, простота деплоя |
-| Схема БД | Новая | Нужна поддержка stealth/mldsa, старая схема не подходит |
-| Индексатор | Fork kaspa-db-filler | Не переписывать с нуля, адаптировать |
+| REST vs GraphQL | REST | Compatible with the existing frontend |
+| Database | PostgreSQL | Proven on kaspa-explorer, scales well |
+| API language | Go | Performance, simple deployment |
+| Database schema | New | Stealth/mldsa support is needed, the old schema does not fit |
+| Indexer | Fork of kaspa-db-filler | Adapt it instead of rewriting from scratch |
 
 ---
 
 ## Stakeholders
 
-- **Backend**: Go REST API, индексатор
+- **Backend**: Go REST API, indexer
 - **Frontend**: React (kaspa-explorer-ng fork)
-- **DevOps**: Docker Compose, возможно K8s позже
+- **DevOps**: Docker Compose, possibly K8s later
 - **QA**: Integration tests, contract tests
 
 ---
 
-## Checklist готовности этапа
+## Stage completion checklist
 
-- [ ] Документ согласован командой
-- [ ] Non-goals явно озвучены стейкхолдерам
-- [ ] Метрики производительности зафиксированы
-- [ ] Технические решения задокументированы
+- [ ] The team agreed on this document
+- [ ] Non-goals stated explicitly to stakeholders
+- [ ] Performance metrics fixed
+- [ ] Technical decisions documented
 

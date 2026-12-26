@@ -125,7 +125,7 @@ async fn anchor_corrected_even_if_payload_anchor_wrong() {
     drop(guard);
     let master = loaded.clone().downcast_arc::<MldsaMasterAccount>().expect("downcast master");
 
-    // Кошелёк должен держать консистентный anchor (не злоупотребляя содержимым payload)
+    // The wallet must keep a consistent anchor (without overusing the payload contents)
     assert_ne!(master.anchor().as_bytes(), &wrong_anchor);
     assert_eq!(master.anchor().as_bytes(), &anchor_bytes);
 }

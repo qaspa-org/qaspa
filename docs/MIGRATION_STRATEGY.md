@@ -9,27 +9,27 @@ QUBIC will support **all three signature types in parallel** to ensure smooth mi
 
 ## Phase 2: MLDSA Master Root Migration (Iteration 8)
 
-- **Форк-флаг:** `enable_mldsa_master` хранится в консенсусных `Params` как `mldsa_master_activation: ForkActivation`.
-- **Состояние сетей:** devnet/simnet/testnet/mainnet — `always` (активация `mldsa_master_activation = ForkActivation::always()`, `activation_daa=0`).
-- **RPC:** `GetServerInfo` теперь отдаёт `mldsa_master_enabled` и `mldsa_master_activation_daa`; `RPC_API_REVISION` повышен без смены `RPC_API_VERSION`.
-- **Клиент/кошелёк:** при создании/гидратации мастер-записей кошелёк читает сетевой статус, генерирует события `MasterNetworkStatus` и предупреждения `MasterNetworkMismatch`, не делает сетевые операции, если сеть ещё не активирована.
-- **Override:** `OverrideParams` позволяет задавать альтернативный DAA для rehearsal; запрещено мержить без зафиксированного testnet DAA.
-- **Guardrails testnet:** при сохранённой истории DAA должен быть в будущем с буфером `buffer_daa >= max(3 * expected_max_reorg_depth, DAA_сутки)`; при чистом запуске DAA задаётся явно (0 или буфер от генезиса).
-- **DoD Iteration 8:** флаг в Params, RPC отдаёт статус, кошелёк показывает статус/расхождения, тестнет DAA задокументирован, планы devnet/testnet rehearsal готовы, rollback через отключение RPC-эндпоинтов/локальных флагов.
+- **Fork flag:** `enable_mldsa_master` is stored in the consensus `Params` as `mldsa_master_activation: ForkActivation`.
+- **Network state:** devnet/simnet/testnet/mainnet are `always` (activation `mldsa_master_activation = ForkActivation::always()`, `activation_daa=0`).
+- **RPC:** `GetServerInfo` now returns `mldsa_master_enabled` and `mldsa_master_activation_daa`; `RPC_API_REVISION` was raised without changing `RPC_API_VERSION`.
+- **Client/wallet:** when creating or hydrating master records, the wallet reads the network status, emits `MasterNetworkStatus` events and `MasterNetworkMismatch` warnings, and makes no network operations if the network is not activated yet.
+- **Override:** `OverrideParams` allows another DAA for a rehearsal; merging without a fixed testnet DAA is forbidden.
+- **Testnet guardrails:** if history is kept, the DAA must be in the future with a buffer `buffer_daa >= max(3 * expected_max_reorg_depth, DAA_per_day)`; for a clean start the DAA is set explicitly (0 or a buffer from genesis).
+- **Iteration 8 definition of done:** flag in Params, RPC returns the status, the wallet shows the status and mismatches, the testnet DAA is documented, devnet/testnet rehearsal plans are ready, rollback by disabling RPC endpoints or local flags.
 
-### Роли и шаги
-- **Оператор ноды:** обновить бинарники, проверить `mldsa_master_activation` и RPC `getServerInfo`, обеспечить согласованность флага на всех публичных узлах, вести мониторинг.
-- **Разработчик/оператор кошелька:** читать `mldsa_master_enabled`/`activation_daa`, включать auto‑master только после активации, показывать предупреждения при расхождении, поддерживать rollback через локальный флаг.
-- **Пользователь:** обновить кошелёк, убедиться в наличии master/anchor после активации, сделать бэкап, при работе до активации — ожидать предупреждений и отсутствие сетевых мастер‑операций.
+### Roles and steps
+- **Node operator:** update the binaries, check `mldsa_master_activation` and RPC `getServerInfo`, keep the flag consistent on all public nodes, monitor.
+- **Wallet developer/operator:** read `mldsa_master_enabled`/`activation_daa`, enable the automatic master only after activation, show warnings on a mismatch, support rollback with the local flag.
+- **User:** update the wallet, make sure a master/anchor exists after activation, make a backup; before activation expect warnings and no network master operations.
 
-### Инварианты и мониторинг
-- Если `mldsa_master_enabled == true`, то `has_stealth_support` должен быть `true`; несоответствие логируется.
-- RPC `getServerInfo` на всех тестнет‑нодах должен возвращать одинаковое состояние флага; расхождение = стоп‑сигнал.
+### Invariants and monitoring
+- If `mldsa_master_enabled == true`, `has_stealth_support` must be `true`; a mismatch is logged.
+- RPC `getServerInfo` must return the same flag state on all testnet nodes; a mismatch is a stop signal.
 
 ### Rehearsal devnet/testnet
-1) Devnet: включён `always`; проверить `mldsa_master_enabled=true`, пройти сценарий master → stealth → tx → recovery.
-2) Testnet до активации: `enabled=false`, кошелёк только локальные master‑операции, предупреждение о несоответствии.
-3) Testnet после активации: `enabled=true`, повторить сценарий, записать результаты; зафиксировать DAA/время и найденные проблемы.
+1) Devnet: `always` is on; check `mldsa_master_enabled=true`, go through master → stealth → tx → recovery.
+2) Testnet before activation: `enabled=false`, the wallet does only local master operations and warns about the mismatch.
+3) Testnet after activation: `enabled=true`, repeat the scenario, record the results; note the DAA/time and the problems found.
 
 ## Technical Implementation
 

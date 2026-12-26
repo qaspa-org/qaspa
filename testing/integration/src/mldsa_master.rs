@@ -115,29 +115,29 @@ async fn test_mldsa_master_anchor_registration_rpc() {
     env.shutdown().await;
 }
 
-/// Сценарий A: восстановление master/stealth/делегаций через сид + on-chain данные.
+/// Scenario A: recover the master/stealth/delegations from the seed + on-chain data.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_mldsa_master_recovery_flow() {
     let env = StealthTestEnv::new().await;
     env.daemon.rpc_core_service().set_delegation_provider(Arc::new(WalletDelegationProvider { wallet: env.wallet.clone() }));
-    // обеспечиваем зрелые монеты майнера
+    // make sure the miner has mature coins
     env.mine_blocks(env.coinbase_maturity + 10).await;
 
-    // 1. Инициализация с детерминированными сид-фразами
+    // 1. Initialisation with deterministic seed phrases
     let master_phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     let stealth_phrase = "legal winner thank year wave sausage worth useful legal winner thank yellow";
     let master_secret = Secret::new(master_phrase.as_bytes().to_vec());
     let stealth_secret = Secret::new(stealth_phrase.as_bytes().to_vec());
     let master_level = MlDsaLevel::Level2;
 
-    // Создаём master-аккаунт и детерминированный стелс-аккаунт
+    // Create a master account and a deterministic stealth account
     let (master_anchor, master_account_id, master_seed_bytes) =
         create_master_with_secret_local(&env.wallet, &env.wallet_secret, &master_secret, master_level, "recovery-online").await;
     let stealth_account = create_stealth_with_secret(&env.wallet, &env.wallet_secret, &stealth_secret, "recovery-stealth", 0).await;
     stealth_account.unlock(&env.wallet_secret, None).await.expect("unlock stealth");
     stealth_account.clone().connect().await.expect("connect stealth");
 
-    // Разблокируем master для подписи делегации
+    // Unlock the master to sign the delegation
     let master_account = {
         let guard = env.wallet.guard();
         let guard = guard.lock().await;
@@ -155,7 +155,7 @@ async fn test_mldsa_master_recovery_flow() {
 
     attach_stealth_to_master(&env.wallet, &env.wallet_secret, stealth_account.id(), &master_account_id).await;
 
-    // Создаём делегацию с коротким окном
+    // Create a delegation with a short window
     let info = env.rpc_client.get_server_info().await.expect("server info");
     let valid_from = info.virtual_daa_score;
     let valid_until = valid_from + 5_000;
@@ -192,7 +192,7 @@ async fn test_mldsa_master_recovery_flow() {
         .map(|(_, rec)| rec)
         .expect("delegation record");
 
-    // Транзакция на стелс
+    // Transaction to the stealth account
     let send_amount = 2_000_000_000u64;
     let (_fund_tx, _fund_outpoint) = env.send_to_stealth(send_amount, stealth_account.stealth_address()).await;
     env.mine_blocks(105).await;
@@ -210,12 +210,12 @@ async fn test_mldsa_master_recovery_flow() {
     let before_ephemeral = stealth_account.ephemeral_keys().len();
     assert!(before_ephemeral > 0, "funding must produce ephemeral entries");
 
-    // 2. Создаём новый кошелёк на том же демоне и восстанавливаем из сид-ов
+    // 2. Create a new wallet on the same daemon and recover from the seeds
     let recovered_wallet_secret = Secret::new(b"recovery-wallet-secret-02".to_vec());
     let recovered_wallet = create_wallet_on_daemon(&env.daemon, recovered_wallet_secret.clone(), "recovery-wallet").await;
     env.daemon.rpc_core_service().set_delegation_provider(Arc::new(WalletDelegationProvider { wallet: recovered_wallet.clone() }));
 
-    // Импорт master-seed
+    // Import the master seed
     let mut seed_bytes = master_seed_bytes.clone();
     let seed_cipher = encrypt_xchacha20poly1305(&seed_bytes, &recovered_wallet_secret).expect("encrypt seed");
     seed_bytes.fill(0);
@@ -236,18 +236,18 @@ async fn test_mldsa_master_recovery_flow() {
         .await
         .expect("create master account");
 
-    // Восстанавливаем стелс-аккаунт
+    // Recover the stealth account
     let recovered_stealth =
         create_stealth_with_secret(&recovered_wallet, &recovered_wallet_secret, &stealth_secret, "recovery-stealth", 0).await;
     recovered_stealth.unlock(&recovered_wallet_secret, None).await.expect("unlock recovered stealth");
     recovered_stealth.clone().connect().await.expect("connect recovered stealth");
     attach_stealth_to_master(&recovered_wallet, &recovered_wallet_secret, recovered_stealth.id(), master_account.id()).await;
 
-    // Восстанавливаем делегацию вручную из сохранённой записи
+    // Recover the delegation by hand from the saved record
     let restored_id = recovered_wallet.delegation_store().upsert(saved_record.clone(), None).expect("restore delegation");
     recovered_stealth.set_delegation(master_anchor, Some(restored_id));
 
-    // Активируем аккаунты
+    // Activate the accounts
     let guard = recovered_wallet.guard();
     let guard = guard.lock().await;
     recovered_wallet
@@ -256,7 +256,7 @@ async fn test_mldsa_master_recovery_flow() {
         .expect("activate recovered accounts");
     drop(guard);
 
-    // Ждём восстановления баланса
+    // Wait until the balance is recovered
     wait_for(
         200,
         120,
@@ -277,14 +277,14 @@ async fn test_mldsa_master_recovery_flow() {
     env.shutdown().await;
 }
 
-/// Сценарий B: reorg + истечение делегации (две ноды, переключение цепи).
+/// Scenario B: reorg + delegation expiry (two nodes, chain switch).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_mldsa_master_reorg_and_expiry() {
-    // Поднимаем основное окружение (Node A)
+    // Start the main environment (Node A)
     let env = StealthTestEnv::new().await;
     env.daemon.rpc_core_service().set_delegation_provider(Arc::new(WalletDelegationProvider { wallet: env.wallet.clone() }));
 
-    // Запускаем вторую ноду (Node B) без подключения
+    // Start the second node (Node B) without connecting it
     let args = kaspad_lib::args::Args {
         simnet: true,
         unsafe_rpc: true,
@@ -296,7 +296,7 @@ async fn test_mldsa_master_reorg_and_expiry() {
     let mut daemon_b = Daemon::new_random_with_args(args, kaspa_utils::fd_budget::limit() / 2 - 128);
     let client_b = daemon_b.start().await;
 
-    // Подготовка master/stealth/делегации на Node A
+    // Prepare the master/stealth/delegation on Node A
     env.mine_blocks(env.coinbase_maturity + 6).await;
     let master_phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     let stealth_phrase = "legal winner thank year wave sausage worth useful legal winner thank yellow";
@@ -309,7 +309,7 @@ async fn test_mldsa_master_reorg_and_expiry() {
     stealth_account.unlock(&env.wallet_secret, None).await.expect("unlock stealth");
     stealth_account.clone().connect().await.expect("connect stealth");
 
-    // Разблокируем master перед созданием делегации
+    // Unlock the master before creating the delegation
     let master_account = {
         let guard = env.wallet.guard();
         let guard = guard.lock().await;
@@ -345,7 +345,7 @@ async fn test_mldsa_master_reorg_and_expiry() {
         .map(|(_, rec)| rec)
         .expect("delegation record stored");
 
-    // Фондируем стелс и убеждаемся, что делегация активна
+    // Fund the stealth account and make sure the delegation is active
     let send_amount = 1_000_000_000u64;
     let (_, outpoint) = env.send_to_stealth(send_amount, stealth_account.stealth_address()).await;
     env.mine_blocks(10).await;
@@ -360,12 +360,12 @@ async fn test_mldsa_master_reorg_and_expiry() {
     )
     .await;
 
-    // Node A майнит в окне валидности, Node B — за его пределами (форк)
+    // Node A mines inside the validity window, Node B outside it (fork)
     env.mine_blocks(10).await;
     let miner_b = env.miner.address();
     mine_blocks_on_client(&client_b, miner_b, valid_until.saturating_add(20)).await;
 
-    // Подключаем ноды для реорганизации (одно соединение, чтобы ограничить IBD)
+    // Connect the nodes for the reorganisation (one connection, to limit IBD)
     env.rpc_client.add_peer(format!("127.0.0.1:{}", daemon_b.p2p_port).try_into().unwrap(), true).await.expect("add peer A->B");
 
     wait_for(
@@ -387,7 +387,7 @@ async fn test_mldsa_master_reorg_and_expiry() {
     )
     .await;
 
-    // Поднимаем DAA выше окна делегации на общей цепи
+    // Raise the DAA above the delegation window on the common chain
     let daa_after_sync = env.rpc_client.get_server_info().await.expect("server info after sync").virtual_daa_score;
     let target_daa = valid_until.saturating_add(5);
     let extra = target_daa.saturating_sub(daa_after_sync).saturating_add(1);
@@ -395,7 +395,7 @@ async fn test_mldsa_master_reorg_and_expiry() {
         env.mine_blocks(extra).await;
     }
 
-    // Помечаем делегацию истекшей на основании актуального DAA (симулируем обработчик истечения)
+    // Mark the delegation as expired from the current DAA (simulates the expiry handler)
     let mut reorg_record_updated = reorg_record.clone();
     reorg_record_updated.nonce = reorg_record_updated.nonce.saturating_add(1);
     reorg_record_updated.status = DelegationStatus::Expired { expired_daa: target_daa };
@@ -403,14 +403,14 @@ async fn test_mldsa_master_reorg_and_expiry() {
     let _expired_id = env.wallet.delegation_store().upsert(reorg_record_updated, None).expect("expire delegation");
     stealth_account.set_delegation(master_anchor, None);
 
-    // Проверяем, что активной делегации больше нет и последняя помечена Expired
+    // Check that there is no active delegation any more and the last one is marked Expired
     let records = env.wallet.list_delegations_for_master(master_anchor).await.expect("delegations after reorg");
     let has_expired = records.iter().any(|(_, rec)| matches!(rec.status, DelegationStatus::Expired { .. }));
     assert!(has_expired, "delegation status did not expire after reorg");
     let active = env.wallet.delegation_store().active_for_account(&master_anchor, stealth_account.id());
     assert!(active.is_none(), "active delegation must be cleared after expiry");
 
-    // Попытка траты должна упасть — нет валидной делегации => нет новых change-адресов
+    // The spend attempt must fail: no valid delegation => no new change addresses
     let before_keys = stealth_account.ephemeral_keys().len();
     let spend_result = stealth_account
         .clone()
@@ -578,7 +578,7 @@ async fn test_mldsa_master_delegation_flow() {
     assert_eq!(parsed_id, delegation_id.0, "delegation id in TLV must match created delegation");
     assert!(summary.aggregate_fees > 0, "fee should be positive for delegated spend, got {}", summary.aggregate_fees);
 
-    // Дополнительная проверка: оффлайн VM верификация MLDSA spend без отправки в mempool
+    // Extra check: offline VM verification of the MLDSA spend without sending it to the mempool
     let mldsa_pair = kaspa_mldsa::generate_keypair(MlDsaLevel::Level2).unwrap();
     let mldsa_address = Address::new(Prefix::Simnet, Version::PubKeyMLDSA, mldsa_pair.public_key.as_bytes());
     let mldsa_spk = pay_to_address_script(&mldsa_address).expect("valid address");

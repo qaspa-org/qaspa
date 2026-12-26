@@ -425,9 +425,9 @@ fn select_delegation_from_records(
         return (None, None, Some(OrphanReason::NoDelegation));
     }
 
-    // Если самая свежая (по nonce) запись — revoked, то она перекрывает все предыдущие
-    // активные делегации: UTXO должны считаться orphaned (revoked), а не «валидными» по старым
-    // активным записям.
+    // If the newest record (by nonce) is revoked, it overrides all earlier
+    // active delegations: the UTXOs must count as orphaned (revoked), not as valid by old
+    // active records.
     if let Some((_id, latest)) = candidates.iter().max_by_key(|(_, r)| r.nonce)
         && matches!(latest.status, DelegationStatus::Revoked { .. })
     {
@@ -572,10 +572,10 @@ impl StealthAccount {
             orphan_overlay: Arc::new(DashMap::new()),
         };
 
-        // `delegation_id` — это локальный указатель на запись в DelegationStore.
-        // Он не должен блокировать загрузку аккаунта: store может быть пустым (best-effort load),
-        // запись может быть недоступна/устаревшей, или метаданные могли рассинхронизироваться.
-        // В таких случаях очищаем delegation_id и продолжаем.
+        // `delegation_id` is a local pointer to a record in DelegationStore.
+        // It must not block loading the account: the store may be empty (best-effort load),
+        // the record may be missing or outdated, or the metadata may be out of sync.
+        // In these cases clear delegation_id and continue.
         if let Some(id) = account.delegation_id() {
             let mut should_clear = false;
             let anchor_opt = account.master_anchor();
@@ -752,15 +752,15 @@ impl StealthAccount {
         settings
     }
 
-    /// Returns settings optionally пропуская фильтрацию orphan-UTXO.
-    /// По умолчанию (allow_orphans = false) orphan-выходы скрываются.
+    /// Returns settings, optionally skipping the orphan UTXO filter.
+    /// By default (allow_orphans = false) orphan outputs are hidden.
     pub fn apply_orphan_filter_with_override(&self, settings: GeneratorSettings, allow_orphans: bool) -> GeneratorSettings {
         if allow_orphans { settings } else { self.apply_orphan_filter(settings) }
     }
 
     fn select_delegation_for_utxo(&self, block_daa: u64) -> (Option<DelegationId>, Option<DelegationRecordV1>, Option<OrphanReason>) {
         let Some(anchor) = self.master_anchor() else {
-            // Обычный стелс-аккаунт без master: считаем UTXO валидным, не помечаем orphan.
+            // A regular stealth account without a master: treat the UTXO as valid, do not mark it orphan.
             return (None, None, None);
         };
 
@@ -769,8 +769,8 @@ impl StealthAccount {
             store.by_anchor(&anchor).into_iter().filter(|(_, rec)| rec.account_id == *self.id()).collect();
 
         if candidates.is_empty() {
-            // Нет записей по ожидаемому anchor: это либо отсутствие делегаций вовсе,
-            // либо делегации существуют, но под другим anchor (mismatch).
+            // No records for the expected anchor: either there are no delegations at all,
+            // or delegations exist but under another anchor (mismatch).
             if store.has_any_for_account(self.id()) {
                 return (None, None, Some(OrphanReason::AnchorMismatch));
             }
@@ -1730,12 +1730,12 @@ impl StealthUtxoHandler for StealthAccount {
             let records: Vec<(DelegationId, DelegationRecordV1)> =
                 store.by_anchor(&anchor).into_iter().filter(|(_, r)| r.account_id == *self.id()).collect();
 
-            // 1) Истечение по valid_until для активных записей (per-id).
+            // 1) Expiry by valid_until for active records (per-id).
             for (id, rec) in records.iter() {
                 if matches!(rec.status, DelegationStatus::Active)
                     && let Some(until) = rec.valid_until_daa
                 {
-                    // `valid_until_daa` включительно: делегация считается истёкшей только когда DAA > until.
+                    // `valid_until_daa` is inclusive: a delegation counts as expired only when DAA > until.
                     if current_daa_score > until
                         && self.mark_delegation_as_orphaned(*id, OrphanReason::DelegationExpired, current_daa_score)
                     {
@@ -1826,7 +1826,7 @@ impl StealthChangeCreator for StealthChangeCreatorImpl {
 // ============================================================================
 
 impl StealthAccount {
-    /// Отправка с опцией разрешить использование orphan-UTXO.
+    /// Send with an option to allow orphan UTXOs.
     pub async fn send_allowing_orphans(
         self: Arc<Self>,
         destination: PaymentDestination,
@@ -1887,7 +1887,7 @@ impl StealthAccount {
         Ok((generator.summary(), ids))
     }
 
-    /// Sweep с возможностью включать orphan-UTXO.
+    /// Sweep with an option to include orphan UTXOs.
     pub async fn sweep_allowing_orphans(
         self: Arc<Self>,
         wallet_secret: Secret,
@@ -2530,8 +2530,8 @@ mod tests {
         stealth.set_delegation(anchor, Some(DelegationId(42)));
         let storage = stealth.to_storage().expect("to_storage");
 
-        // DelegationStore пустой (best-effort load), но payload содержит delegation_id.
-        // Загрузка аккаунта не должна падать — delegation_id очищается.
+        // DelegationStore is empty (best-effort load), but the payload contains delegation_id.
+        // Loading the account must not fail; delegation_id is cleared.
         let loaded = StealthAccount::try_load(&wallet, &storage, None).await.expect("try_load must succeed");
         assert_eq!(loaded.master_anchor(), Some(anchor));
         assert!(loaded.delegation_id().is_none());

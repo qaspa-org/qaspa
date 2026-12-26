@@ -22,7 +22,7 @@ export function Select({ label, value, options, onChange, disabled, error }: Sel
             accessibilityRole="radio" accessibilityState={{ checked: item.value === value, disabled: !!item.disabled }}
             onPress={() => { onChange(item.value); setOpen(false); }} style={styles.item}>
             <Text style={text}>{item.label}</Text></Pressable>)}
-        </ScrollView><Pressable onPress={() => setOpen(false)}><Text style={text}>Отмена</Text></Pressable>
+        </ScrollView><Pressable onPress={() => setOpen(false)}><Text style={text}>Cancel</Text></Pressable>
       </View></View>
     </Modal>
   </View>;

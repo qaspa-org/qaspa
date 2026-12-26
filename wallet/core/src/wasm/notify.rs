@@ -471,7 +471,7 @@ declare! {
     IMasterAnchorCreatedEvent,
     r#"
     /**
-     * Эмитится после создания или получения мастера ML-DSA.
+     * Emitted after an ML-DSA master is created or obtained.
      *
      * @category Wallet Events
      */
@@ -486,7 +486,7 @@ declare! {
     IMasterSeedExportedEvent,
     r#"
     /**
-     * Эмитится при экспорте master seed.
+     * Emitted when the master seed is exported.
      *
      * @category Wallet Events
      */
@@ -502,7 +502,7 @@ declare! {
     IMasterAccountCreatedEvent,
     r#"
     /**
-     * Эмитится при создании master-аккаунта.
+     * Emitted when a master account is created.
      *
      * @category Wallet Events
      */
@@ -519,7 +519,7 @@ declare! {
     IMasterAccountRotatedEvent,
     r#"
     /**
-     * Эмитится при ротации master-аккаунта.
+     * Emitted when a master account is rotated.
      *
      * @category Wallet Events
      */
@@ -536,7 +536,7 @@ declare! {
     IMasterAccountRevokedEvent,
     r#"
     /**
-     * Эмитится при отзыве master-аккаунта.
+     * Emitted when a master account is revoked.
      *
      * @category Wallet Events
      */
@@ -552,7 +552,7 @@ declare! {
     IStealthAttachedToMasterEvent,
     r#"
     /**
-     * Эмитится при привязке stealth-аккаунта к master.
+     * Emitted when a stealth account is attached to a master.
      *
      * @category Wallet Events
      */
@@ -569,7 +569,7 @@ declare! {
     IStealthDetachedFromMasterEvent,
     r#"
     /**
-     * Эмитится при отвязке stealth-аккаунта от master.
+     * Emitted when a stealth account is detached from a master.
      *
      * @category Wallet Events
      */
@@ -584,7 +584,7 @@ declare! {
     IMasterDelegationExpiredEvent,
     r#"
     /**
-     * Эмитится при истечении делегации master.
+     * Emitted when a master delegation expires.
      *
      * @category Wallet Events
      */
@@ -602,7 +602,7 @@ declare! {
     IMasterDelegationExpiringSoonEvent,
     r#"
     /**
-     * Эмитится при приближении истечения делегации master.
+     * Emitted when a master delegation is about to expire.
      *
      * @category Wallet Events
      */
@@ -622,7 +622,7 @@ declare! {
     IMasterDelegationRevokedEvent,
     r#"
     /**
-     * Эмитится при отзыве делегации master.
+     * Emitted when a master delegation is revoked.
      *
      * @category Wallet Events
      */

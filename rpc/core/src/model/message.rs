@@ -1746,7 +1746,7 @@ pub struct RpcStealthOutputInfo {
     pub destination_pubkey: String,
     pub amount: u64,
     pub is_coinbase: bool,
-    /// Best-effort подсказка по якорю мастера
+    /// Best-effort master anchor hint
     pub anchor_hint: Option<String>,
 }
 

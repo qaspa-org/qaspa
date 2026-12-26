@@ -540,7 +540,7 @@ impl Wallet {
         ensure_request_versions(&request)?;
         ensure_response_versions(&response)?;
 
-        // Защита от подмены request между оффлайн-подписью и apply: пересчитываем checksum.
+        // Protection from replacing the request between offline signing and apply: recompute the checksum.
         let checksum = calc_request_id(&request)?;
         if checksum != request.request_id {
             return Err(Error::MasterDelegationInvalidChecksum {
@@ -598,8 +598,8 @@ impl Wallet {
         let mut skipped = 0usize;
         let mut missing_accounts = Vec::new();
 
-        // Сначала валидируем ответ целиком (полноту + сигнатуры) без изменения стора.
-        // Это защищает от частичного применения при ошибках и от "полных" ответов с битой подписью/полями.
+        // First validate the whole response (completeness + signatures) without changing the store.
+        // This prevents partial application on errors, and "complete" responses with a broken signature or fields.
         let mut validated_keys = HashSet::new();
         let mut validated_records = Vec::new();
 
@@ -654,9 +654,9 @@ impl Wallet {
             if let Some((existing_id, existing)) =
                 store.find_entry_by_anchor_account_nonce(&response.master_anchor, &record.account_id, record.nonce)
             {
-                // Делегации могут содержать локальные мета-поля (например, `warned_at_daa`)
-                // и/или получить локальный bump `version` при сохранении. Это не должно
-                // ломать идемпотентность apply для одного и того же (account_id, nonce).
+                // Delegations may contain local meta fields (for example, `warned_at_daa`)
+                // and/or get a local `version` bump when saved. This must not
+                // break the idempotency of apply for the same (account_id, nonce).
                 let mut existing_cmp = existing.clone();
                 existing_cmp.warned_at_daa = None;
                 existing_cmp.version = 1;
@@ -665,8 +665,8 @@ impl Wallet {
                 incoming_cmp.version = 1;
 
                 if existing_cmp == incoming_cmp {
-                    // Делегация уже сохранена в store, но аккаунт мог не успеть
-                    // обновить ссылку на неё (например, при частичном применении из‑за I/O ошибки).
+                    // The delegation is already saved in the store, but the account may not have
+                    // updated its link to it yet (for example, after a partial apply caused by an I/O error).
                     if let Some(account) = self.get_account_by_id(&record.account_id, &guard).await? {
                         let stealth_account = account.as_stealth_account()?;
                         if stealth_account.master_anchor() != Some(record.anchor)
@@ -2031,7 +2031,7 @@ impl Wallet {
             delegation_id.0
         );
 
-        // Очистить ссылку на делегацию в самом stealth-аккаунте, чтобы UI/метаданные не оставались активными.
+        // Clear the delegation link in the stealth account itself, so that the UI/metadata do not stay active.
         if let Some(account) = self.get_account_by_id(&record.account_id, &guard).await? {
             let stealth = account.as_stealth_account()?;
             stealth.set_delegation(record.anchor, None);
@@ -2439,7 +2439,7 @@ impl Wallet {
     }
 
     pub async fn start_metrics(&self) -> Result<()> {
-        // Всегда публикуем базовые метрики кошелька; при включённом master режиме добавляем и master-метрики.
+        // Always publish the basic wallet metrics; when master mode is on, add the master metrics too.
         self.utxo_processor().add_metrics_kinds(&[MetricsUpdateKind::WalletMetrics]);
         if self.is_mldsa_master_enabled() {
             self.utxo_processor().add_metrics_kinds(&[MetricsUpdateKind::MasterMetrics]);

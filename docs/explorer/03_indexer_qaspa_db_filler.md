@@ -1,22 +1,26 @@
-# Этап 3: Индексатор (qaspa-db-filler)
+# Stage 3: Indexer (qaspa-db-filler)
 
 > **Superseded (17 December 2026).** The Python `kaspa-db-filler` writer described here was replaced by the Rust
 > writer (`services/indexer/rust`, PR #98) and deleted in PR #108. This page is the original stage plan, kept for
 > history. For building and running the current writer, see `services/indexer/rust/README.md`; for operating it,
 > `services/release-bundle/RUNBOOK.md`; for Compose, `services/docker-compose.yml`.
 
-## Цель
+## Goal
 
-Адаптировать форк `kaspa-db-filler` под:
-- Новую схему PostgreSQL (см. `02_data_model_and_queries.md`)
-- Stealth outputs через RPC `get_block_view_tags`
-- MLDSA типы адресов
-- Сохранение поддержки публичных адресов
+Adapt the `kaspa-db-filler` fork to:
+- The new PostgreSQL schema (see `02_data_model_and_queries.md`)
+- Stealth outputs through RPC `get_block_view_tags`
+- MLDSA address types
+- Continued support for public addresses
 
 ---
 
-## Важные оговорки (чтобы не словить \"ложный компил\")\n+\n+- Примеры ниже — **скелеты**, их нужно подогнать под реальные protobuf-структуры и клиент, которые есть в вашем форке `qaspa-db-filler`.\n+- Критично: не используем зарезервированную колонку `index` в БД. Везде в схеме: `input_index` и `output_index`.\n+\n ---\n+\n ## Архитектура индексатора
-## Архитектура индексатора
+## Important caveats
+
+- The examples below are **skeletons**; adapt them to the real protobuf structures and client in your `qaspa-db-filler` fork.
+- Critical: do not use the reserved column name `index` in the database. The schema uses `input_index` and `output_index` everywhere.
+
+## Indexer architecture
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -46,9 +50,9 @@
 
 ---
 
-## Ключевые изменения в форке
+## Key changes in the fork
 
-### 1. Новые SQLAlchemy модели
+### 1. New SQLAlchemy models
 
 #### models/Block.py
 
@@ -177,7 +181,7 @@ class TxOutput(Base):
     script_version = Column(SmallInteger, default=0)
     script_type = Column(Enum(ScriptType), nullable=False)
     
-    # NULL для stealth и non_standard
+    # NULL for stealth and non_standard
     script_public_key_address = Column(String(128), index=True)
     
     # Spending
@@ -186,7 +190,7 @@ class TxOutput(Base):
     spending_input_index = Column(BigInteger)
 ```
 
-#### models/Stealth.py (новый файл)
+#### models/Stealth.py (new file)
 
 ```python
 from sqlalchemy import Column, String, BigInteger, Boolean, SmallInteger, TIMESTAMP
@@ -256,7 +260,7 @@ class AddressTx(Base):
 
 ### 2. Stealth Enricher
 
-Новый модуль для получения stealth данных через RPC:
+A new module that gets stealth data over RPC:
 
 #### stealth_enricher.py
 
@@ -271,8 +275,8 @@ logger = logging.getLogger(__name__)
 
 class StealthEnricher:
     """
-    Обогащает данные блока информацией о stealth outputs
-    через RPC get_block_view_tags.
+    Adds stealth output information to the block data
+    through RPC get_block_view_tags.
     """
     
     def __init__(self, kaspad_client: KaspadClient):
@@ -280,7 +284,7 @@ class StealthEnricher:
     
     async def get_stealth_outputs(self, block_hash: str) -> List[Dict]:
         """
-        Получает stealth outputs из блока через RPC.
+        Gets the stealth outputs of a block over RPC.
         
         Returns:
             List of stealth output info:
@@ -325,7 +329,7 @@ class StealthEnricher:
     
     def build_stealth_lookup(self, stealth_outputs: List[Dict]) -> Dict[tuple, Dict]:
         """
-        Создаёт lookup dict: (tx_id, output_index) -> stealth_info
+        Builds a lookup dict: (tx_id, output_index) -> stealth_info
         """
         lookup = {}
         for output in stealth_outputs:
@@ -336,7 +340,7 @@ class StealthEnricher:
 
 ---
 
-### 3. Обновлённый Block Processor
+### 3. Updated Block Processor
 
 #### block_processor.py
 
@@ -366,21 +370,21 @@ class BlockProcessor:
     
     async def process_block(self, block_data: Dict, is_chain_block: bool = False):
         """
-        Обрабатывает блок и все его транзакции.
+        Processes a block and all its transactions.
         """
         block_hash = block_data['verboseData']['hash']
         
-        # 1. Получаем stealth данные для блока
+        # 1. Get stealth data for the block
         stealth_outputs = await self.stealth_enricher.get_stealth_outputs(block_hash)
         stealth_lookup = self.stealth_enricher.build_stealth_lookup(stealth_outputs)
         
-        # 2. Сохраняем блок
+        # 2. Save the block
         block = self._save_block(block_data, is_chain_block)
         
-        # 3. Сохраняем parent hashes
+        # 3. Save parent hashes
         self._save_block_parents(block_hash, block_data)
         
-        # 4. Обрабатываем транзакции
+        # 4. Process transactions
         for tx_data in block_data.get('transactions', []):
             await self._process_transaction(
                 tx_data, 
@@ -449,7 +453,7 @@ class BlockProcessor:
         if not tx_id:
             return
         
-        # 1. Сохраняем транзакцию
+        # 1. Save the transaction
         tx = Transaction(
             transaction_id=tx_id,
             hash=verbose.get('hash', tx_id),
@@ -459,14 +463,14 @@ class BlockProcessor:
             gas=tx_data.get('gas', 0),
             payload=bytes.fromhex(tx_data.get('payload', '')) if tx_data.get('payload') else None,
             mass=tx_data.get('mass', verbose.get('computeMass', 0)),
-            is_accepted=True,  # Будет обновлено при virtual chain changed
+            is_accepted=True,  # Updated on virtual chain changed
             accepting_block_hash=block_hash,
             accepting_block_blue_score=block_daa_score,
             block_time=block_time,
         )
         self.session.merge(tx)
         
-        # 2. Связь tx <-> block
+        # 2. tx <-> block relation
         tx_block = TransactionBlock(
             transaction_id=tx_id,
             block_hash=block_hash
@@ -474,7 +478,7 @@ class BlockProcessor:
         self.session.merge(tx_block)
         
         # 3. Inputs
-        address_amounts: Dict[str, int] = {}  # для address_tx
+        address_amounts: Dict[str, int] = {}  # for address_tx
         
         for i, input_data in enumerate(tx_data.get('inputs', [])):
             prevout = input_data['previousOutpoint']
@@ -490,7 +494,7 @@ class BlockProcessor:
             )
             self.session.add(tx_input)
             
-            # Помечаем потраченный output
+            # Mark the spent output
             await self._mark_output_spent(
                 prevout['transactionId'],
                 prevout['index'],
@@ -502,13 +506,13 @@ class BlockProcessor:
         # 4. Outputs
         is_coinbase = tx_data['subnetworkId'] == '0000000000000000000000000000000000000001'
         
-        # В большинстве источников output index не приходит как поле, это позиция в массиве.
+        # In most sources the output index is not a field but the position in the array.
         for output_index, output in enumerate(tx_data.get('outputs', [])):
             spk = output['scriptPublicKey']
             script_bytes = bytes.fromhex(spk['scriptPublicKey'])
             script_version = spk.get('version', 0)
             
-            # Определяем тип скрипта и адрес
+            # Determine the script type and address
             script_type, address = self._parse_output_script(
                 script_bytes, 
                 script_version,
@@ -526,7 +530,7 @@ class BlockProcessor:
             )
             self.session.add(tx_output)
             
-            # Если это stealth output - сохраняем дополнительно
+            # If this is a stealth output, save the extra data
             stealth_key = (tx_id, output_index)
             if stealth_key in stealth_lookup:
                 stealth_info = stealth_lookup[stealth_key]
@@ -545,7 +549,7 @@ class BlockProcessor:
                 )
                 self.session.add(stealth_output)
             
-            # Если есть адрес - добавляем в UTXO и address_tx
+            # If there is an address, add to UTXO and address_tx
             if address:
                 utxo = Utxo(
                     transaction_id=tx_id,
@@ -559,12 +563,12 @@ class BlockProcessor:
                 )
                 self.session.add(utxo)
                 
-                # Накапливаем для address_tx
+                # Accumulate for address_tx
                 if address not in address_amounts:
                     address_amounts[address] = 0
                 address_amounts[address] += output['amount']
         
-        # 5. Сохраняем address_tx записи
+        # 5. Save address_tx records
         for address, amount in address_amounts.items():
             addr_tx = AddressTx(
                 address=address,
@@ -583,13 +587,13 @@ class BlockProcessor:
         verbose_data: Dict
     ) -> tuple[ScriptType, Optional[str]]:
         """
-        Парсит script и возвращает (тип, адрес или None).
+        Parses the script and returns (type, address or None).
         """
         # Stealth
         if script_version == SCRIPT_VERSION_STEALTH:
             return ScriptType.stealth, None
         
-        # Из verbose data если есть
+        # From verbose data if present
         address = verbose_data.get('scriptPublicKeyAddress')
         script_type_str = verbose_data.get('scriptPublicKeyType', 'non_standard')
         
@@ -618,7 +622,7 @@ class BlockProcessor:
         address_amounts: Dict[str, int]
     ):
         """
-        Помечает output как потраченный и удаляет из UTXO.
+        Marks an output as spent and deletes it from UTXO.
         """
         # Update tx_outputs
         self.session.execute(
@@ -672,7 +676,7 @@ class BlockProcessor:
 
 ---
 
-### 4. Конфигурация
+### 4. Configuration
 
 #### config.py
 
@@ -700,25 +704,25 @@ class Config:
 
 ---
 
-## Команды запуска
+## Start commands
 
-### Локально
+### Locally
 
 ```bash
 cd services/indexer
 
-# Установка зависимостей
+# Install dependencies
 pip install -r requirements.txt
 
-# Настройка окружения
+# Set up the environment
 cp .env.example .env
 # Edit .env
 
-# Запуск миграций (из qaspa-rest-api)
+# Run migrations (from qaspa-rest-api)
 cd ../api
 goose -dir db/migrations postgres "$DATABASE_URL" up
 
-# Запуск индексатора
+# Start the indexer
 cd ../indexer
 python main.py
 ```
@@ -739,7 +743,7 @@ CMD ["python", "main.py"]
 ```
 
 ```yaml
-# docker-compose.yml (часть)
+# docker-compose.yml (part)
 services:
   db-filler:
     build: ./services/indexer
@@ -755,7 +759,7 @@ services:
 
 ---
 
-## Тестирование индексатора
+## Testing the indexer
 
 ### Unit tests
 
@@ -832,14 +836,14 @@ async def test_process_block_with_stealth(test_db):
 
 ---
 
-## Checklist готовности этапа
+## Stage completion checklist
 
-- [ ] SQLAlchemy модели обновлены под новую схему
-- [ ] StealthEnricher реализован и протестирован
-- [ ] BlockProcessor обновлён для stealth outputs
-- [ ] UTXO и address_tx таблицы заполняются корректно
-- [ ] Unit tests написаны и проходят
-- [ ] Integration tests с реальной БД проходят
-- [ ] Индексатор успешно обрабатывает тестовые блоки
-- [ ] Документация обновлена
+- [ ] SQLAlchemy models updated for the new schema
+- [ ] StealthEnricher implemented and tested
+- [ ] BlockProcessor updated for stealth outputs
+- [ ] UTXO and address_tx tables filled correctly
+- [ ] Unit tests written and passing
+- [ ] Integration tests with a real database pass
+- [ ] The indexer processes test blocks successfully
+- [ ] Documentation updated
 

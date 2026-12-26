@@ -1,40 +1,40 @@
-# Архив проверок RN Web и режимов web-сборки
+# Archive of RN Web and web build mode checks
 
-21 декабря 2026. Исследовательские стенды с вымышленными данными. Это архив уже проведённых проверок, а не новое выполнение или решение о библиотеке. Снимок проверки раскладки: PR #133 `512e4f5d0`, master `d3bfb8c65`. Исходные артефакты отдельно не включены. Контрольные суммы ниже идентифицируют использованные файлы, а выдержки и результаты приведены здесь.
+21 December 2026. Research benches with fictitious data. This is an archive of checks already performed, not a new execution or a library decision. Snapshot of the layout check: PR #133 `512e4f5d0`, master `d3bfb8c65`. The source artifacts are not included separately. The checksums below identify the files used, and the excerpts and results are given here.
 
-## Раскладка и взаимодействие RN Web
+## RN Web layout and interaction
 
-Сохранённый web export спайка проверен изолированным Chromium 161.0.8219.4 и Playwright 1.66.1. Локальные файлы подставлялись для синтетического HTTPS-адреса. Остальные запросы блокировались, маршрутам приложения отдавался `index.html`. Тест задавал CSP без `unsafe-inline`, с хешем пустой строки для стилей. TypeScript 7.1.2 и Node 26.15.1 использовались для проверки теста. Демо-статус отправки выставлял таймер: кошелёк, сеть и подпись не участвовали.
+The preserved web export of the spike was checked with isolated Chromium 161.0.8219.4 and Playwright 1.66.1. Local files were substituted for a synthetic HTTPS address. Other requests were blocked; `index.html` was served to application routes. The test set a CSP without `unsafe-inline`, with the hash of an empty string for styles. TypeScript 7.1.2 and Node 26.15.1 were used to check the test. The demo send status was set by a timer: no wallet, network or signing was involved.
 
-| Размер, CSS px | Наблюдение |
+| Size, CSS px | Observation |
 | --- | --- |
-| 1280×800, 390×844, 320×568 | Tab, выбор Test token через Enter/стрелку и возврат фокуса работали. После ввода `1.5` появлялся демонстрационный статус. Settings, Back и reload `/send` работали. |
-| 667×320 | Навигация начиналась на y=269, кнопка занимала y=299–341 и оставалась частично видимой после прокрутки. |
-| 390×400 | Нижняя навигация y=349–400 перекрывала статус y=357–373. |
-| 1024×320 | Боковая навигация. Кнопка y=315–357, после прокрутки видны только 5 px. |
+| 1280×800, 390×844, 320×568 | Tab, selecting Test token via Enter/arrow and focus return worked. After entering `1.5`, a demo status appeared. Settings, Back and reload of `/send` worked. |
+| 667×320 | Navigation started at y=269, the button occupied y=299–341 and remained partially visible after scrolling. |
+| 390×400 | Bottom navigation y=349–400 overlapped the status y=357–373. |
+| 1024×320 | Side navigation. Button y=315–357, only 5 px visible after scrolling. |
 
-Во всех шести размерах найдены `nav`, `main`, `h1`, ссылки, поля и кнопки. Горизонтального переполнения не было, RNW-таблица содержала 332 правила. В журнале отсутствовали ошибки страницы и события нарушения CSP. Ввод `1,5` давал `Invalid amount`. У поля ошибки отсутствовали `aria-invalid`, `aria-describedby`, `aria-errormessage`, хотя текст ошибки имел роль `alert`. Общий тест завершился кодом 1 из-за этих находок и перекрытий. Это не проверка экранного диктора.
+At all six sizes, `nav`, `main`, `h1`, links, fields and buttons were found. There was no horizontal overflow, the RNW table contained 332 rules. The log had no page errors or CSP violation events. Entering `1,5` gave `Invalid amount`. The error field lacked `aria-invalid`, `aria-describedby`, `aria-errormessage`, although the error text had the `alert` role. The overall test exited with code 1 because of these findings and overlaps. This is not a screen reader check.
 
-Первоначальная команда проверки типов использовала установленные зависимости стенда: `node node_modules/typescript/bin/tsc --ignoreConfig --noEmit --strict --target es2023 --module nodenext --types node --skipLibCheck actual.mts`, затем `node actual.mts`. Для воспроизведения необходимы исходный тест, сохранённый export и совместимые зависимости. Здесь они не поставляются. Это один браузер и одна сборка: реальные заголовки сайта, Electron `app://`, WebKit, Gecko, мобильная клавиатура и дикторы не проверялись.
+The original type check command used the installed bench dependencies: `node node_modules/typescript/bin/tsc --ignoreConfig --noEmit --strict --target es2023 --module nodenext --types node --skipLibCheck actual.mts`, then `node actual.mts`. Reproduction requires the original test, the preserved export and compatible dependencies. They are not supplied here. This is one browser and one build: real site headers, Electron `app://`, WebKit, Gecko, a mobile keyboard and screen readers were not checked.
 
-## Изолированный SSR snapshot
+## Isolated SSR snapshot
 
-Диагностика `ssr-store-check.mjs` использовала React 19.3.0 и Node 26.15.1, контроллер и исходник сохранённого спайка. Она проверяла, что сохранённый вызов имеет два аргумента, затем сравнивала два варианта с помощью `renderToString`.
+The `ssr-store-check.mjs` diagnostic used React 19.3.0 and Node 26.15.1, the controller and source of the preserved spike. It checked that the preserved call has two arguments, then compared two variants using `renderToString`.
 
 ```tsx
-// Исходный путь
+// Original path
 React.useSyncExternalStore(c.subscribe, c.getState)
-// Диагностический вариант с публичным начальным состоянием
+// Diagnostic variant with a public initial state
 React.useSyncExternalStore(c.subscribe, c.getState, () => initialPublicState)
 ```
 
-Первый вариант ожидаемо выбрасывал ошибку о `getServerSnapshot`. Второй возвращал `<span>editing</span>`. Команда в исходном стенде: `node ssr-store-check.mjs <каталог-приложения-спайка>`. Этот изолированный React DOM-тест не проверяет Expo Router SSR, гидратацию, многопользовательскую изоляцию или приватное состояние.
+The first variant threw the expected error about `getServerSnapshot`. The second returned `<span>editing</span>`. The command on the original bench: `node ssr-store-check.mjs <spike-app-directory>`. This isolated React DOM test does not check Expo Router SSR, hydration, multi-user isolation or private state.
 
-## Три режима Expo web
+## Three Expo web modes
 
-Один набор маршрутов и один RN-компонент экспортировались с `WEB_OUTPUT=single`, `static`, `server`. Версии: Expo 58.1.4, Expo Router 58.1.1, expo-server 58.1.2, React 19.3.0, RN 0.88.2, RNW 0.21.4, TypeScript 7.1.2, Node 26.15.1, Playwright 1.66.1 и Chromium 161.0.8219.4. Типизация прошла.
+One set of routes and one RN component were exported with `WEB_OUTPUT=single`, `static`, `server`. Versions: Expo 58.1.4, Expo Router 58.1.1, expo-server 58.1.2, React 19.3.0, RN 0.88.2, RNW 0.21.4, TypeScript 7.1.2, Node 26.15.1, Playwright 1.66.1 and Chromium 161.0.8219.4. Type checking passed.
 
-Из конфигурации и маршрута сохранены выбор профиля и параметры статической генерации.
+The profile selection and static generation parameters are preserved from the configuration and the route.
 
 ```tsx
 const output = process.env.WEB_OUTPUT ?? 'single'
@@ -42,33 +42,33 @@ if (output !== 'single' && output !== 'static' && output !== 'server')
   throw new Error('WEB_OUTPUT must be single, static or server')
 // ExpoConfig: web: { bundler: 'metro', output }
 export async function generateStaticParams() { return [{ slug: 'blue' }] }
-// Экран передаёт slug в общий PublicCard; кнопка увеличивает счётчик.
+// The screen passes slug to the shared PublicCard; the button increments a counter.
 ```
 
-| Прямой запрос | single | static | server |
+| Direct request | single | static | server |
 | --- | --- | --- | --- |
-| `/catalog/blue` | 200, значение появляется после JS | 200, значение в исходном HTML | 200, значение в исходном HTML |
-| `/catalog/red` | 200, значение появляется после JS | 404 при прямой раздаче файлов | 200, значение в исходном HTML |
+| `/catalog/blue` | 200, the value appears after JS | 200, the value in the initial HTML | 200, the value in the initial HTML |
+| `/catalog/red` | 200, the value appears after JS | 404 when files are served directly | 200, the value in the initial HTML |
 
-При `single` проверочный сервер подставлял SPA-оболочку. При `static` искал конкретный файл без fallback. Expo также создал буквальный `catalog/[slug].html` с `Example item [slug]`, но не файл для red. При `server` использовался `expo-server/adapter/http`, ассеты обслуживались отдельно. Другие варианты хостинга не проверялись.
+With `single`, the check server substituted the SPA shell. With `static`, it looked for the specific file with no fallback. Expo also created a literal `catalog/[slug].html` with `Example item [slug]`, but no file for red. With `server`, `expo-server/adapter/http` was used and assets were served separately. Other hosting variants were not checked.
 
-Все пять ожидаемых HTTP 200 прошли прямое открытие, reload и изменение счётчика 0→1 в Chromium при 390×844, без зафиксированных ошибок страницы, консоли и гидратации. Команды исходного проекта: `sh build.sh`, затем `. ./run-env.sh` и `node check.mts`; `build.sh` запускал `tsc --noEmit` и для каждого режима `WEB_OUTPUT="$mode" expo export -p web --max-workers 2 --output-dir <каталог-режима>`. Требуются исходный стенд и его зависимости. Данный архив сам по себе не является исполняемым проектом. Проверка не включала сторонние UI-библиотеки, CSP, Electron, mobile, реальные API или кошелёк.
+All five expected HTTP 200 passed direct opening, reload and a counter change 0→1 in Chromium at 390×844, with no recorded page, console or hydration errors. The commands of the original project: `sh build.sh`, then `. ./run-env.sh` and `node check.mts`; `build.sh` ran `tsc --noEmit` and for each mode `WEB_OUTPUT="$mode" expo export -p web --max-workers 2 --output-dir <mode-directory>`. The original bench and its dependencies are required. This archive is not by itself an executable project. The check did not include third-party UI libraries, CSP, Electron, mobile, real APIs or a wallet.
 
-## SHA-256 исходных свидетельств
+## SHA-256 of the original evidence
 
-Имена ниже обозначают файлы исходного исследовательского набора, а не ссылки на вложенные файлы. Хеши вычислены по сохранённым исходным байтам.
+The names below denote files of the original research set, not links to attached files. The hashes are computed over the preserved original bytes.
 
-| Исходник | SHA-256 |
+| Source | SHA-256 |
 | --- | --- |
-| README.md раскладки | `ab92b1a8ab628f7ffc1faabf1d206303d816a488486ab0a097178d04be6f766c` |
+| layout README.md | `ab92b1a8ab628f7ffc1faabf1d206303d816a488486ab0a097178d04be6f766c` |
 | actual.mts | `1a72511cb3aeec4bd7c70ae15304d5ee4fefce4786fa9bf44b8c6bfec8bc1845` |
 | run.log | `7e010c25f9691e8c14804b3e97de630e93b12fa36fa1f555d1388d79a784a7ab` |
 | ssr-store-check.mjs | `059eae9c950458b2d050f9348d751a52226868dd8077113224a55a6418465a23` |
 | web-modes/README.md | `406b9cfc3b53aa3c68496d44b59726aa3d97110f54a8e49f0b37b89b9a1e9de3` |
 | web-modes/check.mts | `f26bcf73aebed6dfc38c0db325be8d124f98d70dfaab9b0c46c8a36bde1b5467` |
 | web-modes app.config.ts | `4c42a5362ba38f7c8f5d1cb16ce7c48ed138c3b01e34438e6ae5f2ea199578db` |
-| web-modes маршрут `[slug].tsx` | `3d277759d86a406f969277d7177efca346147db40785c228ff2d58aa936d7c60` |
+| web-modes route `[slug].tsx` | `3d277759d86a406f969277d7177efca346147db40785c228ff2d58aa936d7c60` |
 | web-modes PublicCard.tsx | `f64c283b8d01945a418498a57cab0605b52395fe941df5b0a4c897ce961175db` |
 | web-modes build.sh | `10c07c0108cee440d8093c69e6aea108f56f70166d6cea6b3f256f2825ac8b6e` |
 | web-modes logs/check.log | `8f5d7d62549f9caa19531416b2b8fa6011bf78f9d38768bd8366ccb27acb4802` |
-| Lockfile исходной оболочки по журналу сравнения | `3ef89dcebd3344494f01233359b73d63e1dd01cb41e85719bfd422af170bef67` |
+| Lockfile of the original shell per the comparison journal | `3ef89dcebd3344494f01233359b73d63e1dd01cb41e85719bfd422af170bef67` |

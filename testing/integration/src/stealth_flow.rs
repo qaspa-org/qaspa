@@ -698,7 +698,7 @@ async fn test_stealth_fallback_progress_events() {
         .expect("Fallback scan with progress timed out")
         .expect("Fallback scan with progress failed");
 
-    // Дожидаемся финальных прогресс-ивентов, пока канал не опустеет по таймауту.
+    // Wait for the final progress events until the channel is empty by timeout.
     let drain_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     while tokio::time::Instant::now() < drain_deadline {
         match tokio::time::timeout(Duration::from_millis(150), drain_channel.recv()).await {

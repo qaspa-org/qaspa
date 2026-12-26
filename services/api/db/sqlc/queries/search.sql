@@ -3,17 +3,17 @@
 -- =============================================================================
 
 -- name: ExistsByBlockHash :one
--- Проверяет существование блока по хешу (быстрый EXISTS запрос)
+-- Checks whether a block exists by hash (fast EXISTS query)
 SELECT EXISTS(SELECT 1 FROM blocks WHERE hash = $1) AS exists;
 
 -- name: ExistsByTransactionID :one
--- Проверяет существование транзакции по ID
+-- Checks whether a transaction exists by ID
 SELECT EXISTS(SELECT 1 FROM transactions WHERE transaction_id = $1) AS exists;
 
 -- name: HasAddressUTXO :one
--- Проверяет наличие UTXO у адреса
+-- Checks whether an address has UTXOs
 SELECT EXISTS(SELECT 1 FROM utxos WHERE address = $1 LIMIT 1) AS exists;
 
 -- name: HasAddressTransaction :one
--- Проверяет наличие транзакций у адреса
+-- Checks whether an address has transactions
 SELECT EXISTS(SELECT 1 FROM address_tx WHERE address = $1 LIMIT 1) AS exists;

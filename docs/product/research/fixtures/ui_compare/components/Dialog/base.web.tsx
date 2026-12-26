@@ -8,8 +8,8 @@ export function Dialog({ open, onOpenChange, triggerLabel, title, children }: Di
     <BaseDialog.Portal><BaseDialog.Backdrop className="ui-backdrop" />
       <BaseDialog.Popup className="ui-dialog">
         <BaseDialog.Title>{title}</BaseDialog.Title>
-        <BaseDialog.Description>Демонстрация интерфейса без платежей.</BaseDialog.Description>
-        {children}<BaseDialog.Close className="ui-button">Закрыть</BaseDialog.Close>
+        <BaseDialog.Description>UI demo without payments.</BaseDialog.Description>
+        {children}<BaseDialog.Close className="ui-button">Close</BaseDialog.Close>
       </BaseDialog.Popup>
     </BaseDialog.Portal>
   </BaseDialog.Root>;

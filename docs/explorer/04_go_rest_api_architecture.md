@@ -1,18 +1,18 @@
-# Этап 4: Go REST API Architecture
+# Stage 4: Go REST API architecture
 
-## Цель
+## Goal
 
-Спроектировать и реализовать Go REST API по принципам DDD, Clean Architecture, feature-based (vertical slices).
+Design and implement the Go REST API using DDD, Clean Architecture and feature-based vertical slices.
 
 ---
 
-## Принципы архитектуры
+## Architecture principles
 
 ### DDD (Domain-Driven Design)
 
-- **Domain Layer**: чистые бизнес-сущности без зависимостей от инфраструктуры
-- **Ubiquitous Language**: термины из предметной области (Block, Transaction, StealthOutput)
-- **Bounded Contexts**: каждая фича — изолированный контекст
+- **Domain Layer**: pure business entities without infrastructure dependencies
+- **Ubiquitous Language**: terms of the subject area (Block, Transaction, StealthOutput)
+- **Bounded Contexts**: every feature is an isolated context
 
 ### Clean Architecture
 
@@ -29,31 +29,31 @@
 │                      PostgreSQL Adapters                    │  ← Frameworks & Drivers
 └─────────────────────────────────────────────────────────────┘
 
-Зависимости направлены ВНУТРЬ (к Domain)
+Dependencies point INWARD (to Domain)
 ```
 
 ### Feature-based (Vertical Slices)
 
-Код группируется по фичам, не по типам файлов:
+Code is grouped by feature, not by file type:
 
 ```
 internal/features/
-├── blocks/           # Всё про блоки
+├── blocks/           # Everything about blocks
 │   ├── domain/
 │   ├── app/
 │   ├── adapters/
 │   └── transport/
-├── transactions/     # Всё про транзакции
-├── addresses/        # Балансы/UTXO/история
-├── stealth/          # Stealth-специфика
+├── transactions/     # Everything about transactions
+├── addresses/        # Balances/UTXO/history
+├── stealth/          # Stealth specifics
 ├── mldsa/            # MLDSA anchors/delegations
 ├── info/             # Network info
-└── search/           # Поиск
+└── search/           # Search
 ```
 
 ---
 
-## Структура проекта
+## Project structure
 
 ```
 services/api/
@@ -62,7 +62,7 @@ services/api/
 │       └── main.go                 # Composition Root
 │
 ├── internal/
-│   ├── platform/                   # Инфраструктурные пакеты
+│   ├── platform/                   # Infrastructure packages
 │   │   ├── config/
 │   │   │   └── config.go
 │   │   ├── httpserver/
@@ -220,22 +220,22 @@ services/api/
 
 ---
 
-## Технологический стек
+## Technology stack
 
-| Компонент | Технология | Обоснование |
+| Component | Technology | Reason |
 |-----------|------------|-------------|
-| HTTP Router | `chi` | Простой, идиоматичный, middleware-friendly |
-| Database | `pgxpool` | Высокая производительность, connection pooling |
-| SQL Generation | `sqlc` | Type-safe запросы, compile-time проверка |
-| Migrations | `goose` | Простота, SQL миграции |
-| Logging | `zap` | Структурированное логирование, производительность |
-| Config | `env` | Простота, 12-factor |
-| Metrics | `prometheus` | Стандарт индустрии |
-| Testing | `testify` + `testcontainers` | Удобство, реальная БД в тестах |
+| HTTP Router | `chi` | Simple, idiomatic, middleware-friendly |
+| Database | `pgxpool` | High performance, connection pooling |
+| SQL Generation | `sqlc` | Type-safe queries, compile-time checks |
+| Migrations | `goose` | Simple, SQL migrations |
+| Logging | `zap` | Structured logging, performance |
+| Config | `env` | Simple, 12-factor |
+| Metrics | `prometheus` | Industry standard |
+| Testing | `testify` + `testcontainers` | Convenient, a real database in tests |
 
 ---
 
-## Код: Основные компоненты
+## Code: main components
 
 ### cmd/api/main.go (Composition Root)
 
@@ -634,9 +634,9 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 var _ app.BlockRepository = (*Repository)(nil)
 
 func (r *Repository) GetByHash(ctx context.Context, hash types.BlockHash) (*domain.Block, error) {
-	// Примечание: доменные типы (Hash/time.Time) не сканируются напрямую из pgx.
-	// Сканы делаем в примитивы (string/int64), затем валидируем и маппим в domain.
-	// В реальной реализации предпочтительно использовать sqlc и отдельный mapper слой.
+	// Note: domain types (Hash/time.Time) are not scanned directly from pgx.
+	// Scan into primitives (string/int64), then validate and map to the domain.
+	// A real implementation should preferably use sqlc and a separate mapper layer.
 
 	row := r.pool.QueryRow(ctx, `
 		SELECT hash, version, daa_score, blue_score, blue_work, timestamp, is_chain_block
@@ -952,9 +952,9 @@ WHERE block_hash = $1;
 
 ---
 
-## Тестирование
+## Testing
 
-### Unit test пример
+### Unit test example
 
 ```go
 // internal/features/blocks/app/get_block_test.go
@@ -1033,20 +1033,20 @@ func TestGetBlockUseCase_Execute_NotFound(t *testing.T) {
 
 ---
 
-## Checklist готовности этапа
+## Stage completion checklist
 
-- [ ] Структура проекта создана
-- [ ] go.mod с зависимостями настроен
-- [ ] Platform пакеты реализованы (config, httpserver, db, logger)
-- [ ] Shared kernel реализован (types, pagination, errors)
-- [ ] Feature `blocks` полностью реализован (domain, app, adapters, transport)
-- [ ] Feature `transactions` полностью реализован
-- [ ] Feature `addresses` полностью реализован
-- [ ] Feature `stealth` полностью реализован
-- [ ] Feature `info` полностью реализован
-- [ ] sqlc генерация настроена
-- [ ] Unit tests написаны для use cases
-- [ ] Integration tests написаны для repositories
-- [ ] API работает локально
-- [ ] Makefile команды работают
+- [ ] Project structure created
+- [ ] go.mod with dependencies set up
+- [ ] Platform packages implemented (config, httpserver, db, logger)
+- [ ] Shared kernel implemented (types, pagination, errors)
+- [ ] Feature `blocks` fully implemented (domain, app, adapters, transport)
+- [ ] Feature `transactions` fully implemented
+- [ ] Feature `addresses` fully implemented
+- [ ] Feature `stealth` fully implemented
+- [ ] Feature `info` fully implemented
+- [ ] sqlc generation set up
+- [ ] Unit tests written for use cases
+- [ ] Integration tests written for repositories
+- [ ] The API works locally
+- [ ] Makefile commands work
 

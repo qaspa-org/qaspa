@@ -1,10 +1,10 @@
-# Изоляция ошибок деклараций
+# Isolating declaration errors
 
-Результаты и границы — [сводка](../../../QASPA_TS_WALLET_UI_QUALIFICATION_RESULTS_2026-12-21.md). Это не исправление шаблона. Снимок оригинального lock сохранён как `template-pnpm-lock.yaml`; сам шаблон и его файлы не изменять.
+Results and limits are in the [summary](../../../QASPA_TS_WALLET_UI_QUALIFICATION_RESULTS_2026-12-21.md). This is not a fix of the template. A snapshot of the original lock is preserved as `template-pnpm-lock.yaml`; do not change the template itself or its files.
 
-На Linux x86_64 использовались Node 26.12.1, pnpm 11.28.10. Получить официальную версию `npm pack expo-template-blank-typescript@58.0.40`, распаковать её в пустой `<scratch>/expo-clean`. Она лицензирована 0BSD. В каждом каталоге `profiles/` сохранены фактические `package.json` и отдельный lock. `profiles.ts` генерирует варианты из исходного `expo-clean`; исходный шаблон уже задаёт Expo 58.1.4, React 19.3.0, RN 0.88.2 и TS 6.0.3. `router` добавляет Router и его нужные peer-пакеты, `web` — React DOM и RN Web, `tamagui` — Tamagui и config, варианты `*-types` добавляют реальные `@types/react-dom`. `ts7` меняет только TypeScript. Их `probe.ts` добавляет явный импорт соответствующего слоя: подсчёты показывают ошибки всей получившейся комбинации, а не математическую разницу дефектов пакетов.
+On Linux x86_64, Node 26.12.1 and pnpm 11.28.10 were used. Get the official version with `npm pack expo-template-blank-typescript@58.0.40` and unpack it into an empty `<scratch>/expo-clean`. It is licensed 0BSD. Each `profiles/` directory preserves the actual `package.json` and a separate lock. `profiles.ts` generates variants from the original `expo-clean`; the original template already sets Expo 58.1.4, React 19.3.0, RN 0.88.2 and TS 6.0.3. `router` adds Router and its needed peer packages, `web` adds React DOM and RN Web, `tamagui` adds Tamagui and config, the `*-types` variants add the real `@types/react-dom`. `ts7` changes only TypeScript. Their `probe.ts` adds an explicit import of the corresponding layer: the counts show the errors of the whole resulting combination, not the mathematical difference of package defects.
 
-В каждой независимой папке выполнить первоначальную установку без lifecycle scripts, затем повторить frozen offline с отдельным store и сохранить lock:
+In each independent folder, perform the initial installation without lifecycle scripts, then repeat frozen offline with a separate store and preserve the lock:
 
 ```sh
 pnpm install --ignore-scripts --store-dir "$SPIKE_STORE"
@@ -14,4 +14,4 @@ pnpm exec tsc --noEmit --skipLibCheck false --lib ESNext,DOM --pretty false
 pnpm exec tsc --noEmit --pretty false
 ```
 
-Последний запуск использует `skipLibCheck` из Expo. Native-подобный `lib ESNext` — диагностический контроль, не свидетельство работающего нативного приложения. Ошибки и lockfile этих запусков находятся в `logs/` и `profiles/`. Для реального снимка шаблона сначала выполнить frozen install и `pnpm build`, затем команду из §9. Без предварительной сборки его внутренних пакетов наблюдаются четыре дополнительные ошибки их разрешения, сохранённые отдельно.
+The last run uses `skipLibCheck` from Expo. The native-like `lib ESNext` is a diagnostic control, not evidence of a working native application. The errors and lockfiles of these runs are in `logs/` and `profiles/`. For a real snapshot of the template, first perform a frozen install and `pnpm build`, then the command from §9. Without a preliminary build of its internal packages, four additional errors of resolving them are observed, preserved separately.
