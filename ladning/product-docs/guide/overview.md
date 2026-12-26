@@ -6,6 +6,7 @@ The goal is owner-controlled custody, fair launch and independently verifiable r
 
 ## Explore
 
+- [Run a node](/reference/generated/docs/guides/run-a-node), [create a wallet](/reference/generated/docs/guides/create-a-wallet) and [mine](/reference/generated/docs/guides/mine) on the test network.
 - [Network and launch](/guide/network): the distinction between a controlled DevNet and public networks.
 - [Node operator runbook](/reference/generated/operator/runbook): current operator procedures and limitations.
 - [Payment candidate](/reference/generated/docs/protocol/pq_payment_v1): the source specification and its current boundary.
