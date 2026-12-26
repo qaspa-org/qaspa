@@ -146,7 +146,22 @@ impl RpcApi for RpcCoreMock {
         _connection: Option<&DynRpcConnection>,
         _request: GetServerInfoRequest,
     ) -> RpcResult<GetServerInfoResponse> {
-        Err(RpcError::NotImplemented)
+        Ok(GetServerInfoResponse {
+            rpc_api_version: kaspa_rpc_core::api::ops::RPC_API_VERSION,
+            rpc_api_revision: kaspa_rpc_core::api::ops::RPC_API_REVISION,
+            server_version: "mock".to_string(),
+            network_id: NetworkId::with_suffix(NetworkType::Testnet, 17),
+            has_utxo_index: true,
+            is_synced: true,
+            virtual_daa_score: 0,
+            has_stealth_support: false,
+            has_mldsa_master: false,
+            mldsa_master_enabled: false,
+            mldsa_master_activation_daa: None,
+            pq_chain_id: None,
+            genesis_hash: None,
+            pq_payment_version: None,
+        })
     }
 
     async fn get_system_info_call(
