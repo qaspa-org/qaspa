@@ -29,39 +29,17 @@ spec:
 
           containers:
             - name: verify
-              image: amazon/aws-cli:latest
-              command: ["/bin/sh", "-c"]
-              args:
-                - |
-                  yum install -y gzip
-                  /scripts/verify-backup.sh
+              image: python:3.13-alpine
+              command: ["/bin/sh", "/scripts/verify-backup.sh"]
 
               env:
                 - name: BACKUP_DIR
                   value: "/backups"
-                - name: S3_BUCKET
-                  valueFrom:
-                    configMapKeyRef:
-                      name: backup-config
-                      key: S3_BUCKET
-                      optional: true
                 - name: ALERT_WEBHOOK
                   valueFrom:
                     secretKeyRef:
                       name: alerting-secrets
                       key: SLACK_WEBHOOK
-                      optional: true
-                - name: AWS_ACCESS_KEY_ID
-                  valueFrom:
-                    secretKeyRef:
-                      name: aws-credentials
-                      key: AWS_ACCESS_KEY_ID
-                      optional: true
-                - name: AWS_SECRET_ACCESS_KEY
-                  valueFrom:
-                    secretKeyRef:
-                      name: aws-credentials
-                      key: AWS_SECRET_ACCESS_KEY
                       optional: true
 
               volumeMounts:
