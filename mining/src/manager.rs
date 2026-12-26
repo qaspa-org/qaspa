@@ -380,9 +380,9 @@ impl MiningManager {
         // get validated and inserted into the mempool.
         while !incoming_transactions.is_empty() {
             // Since the consensus validation requires a slice of MutableTransaction, we destructure the vector of
-            // MempoolTransaction into 2 distinct vectors holding respectively the needed MutableTransaction and Priority.
-            let (mut transactions, priorities): (Vec<MutableTransaction>, Vec<Priority>) =
-                incoming_transactions.into_iter().map(|x| (x.mtx, x.priority)).unzip();
+            // MempoolTransaction into separate vectors for the transactions and their admission policies.
+            let (mut transactions, admission_policies): (Vec<_>, Vec<_>) =
+                incoming_transactions.into_iter().map(|x| (x.mtx, (x.priority, x.rbf_policy))).unzip();
 
             // no lock on mempool
             // We process the transactions by chunks of max block mass to prevent locking the virtual processor for too long.
@@ -403,11 +403,10 @@ impl MiningManager {
             let mut mempool = self.mempool.write();
             incoming_transactions = transactions
                 .into_iter()
-                .zip(priorities)
+                .zip(admission_policies)
                 .zip(validation_results)
-                .flat_map(|((transaction, priority), validation_result)| {
+                .flat_map(|((transaction, (priority, rbf_policy)), validation_result)| {
                     let orphan_id = transaction.id();
-                    let rbf_policy = Mempool::get_orphan_transaction_rbf_policy(priority);
                     match mempool.post_validate_and_insert_transaction(
                         consensus,
                         validation_result,
