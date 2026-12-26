@@ -236,7 +236,7 @@ pub async fn pskb_signer_for_address(
                         })
                         .collect()
                 })
-                .map_err(Error::from)
+                .map_err(|err| Error::from(err.to_string()))
         };
 
         let signed_pskt = sign(pskt)?;
