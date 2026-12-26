@@ -77,7 +77,11 @@ set_toml '^pq-testnet = true$' '';                             expect_fail "toml
 set_toml '^pq-testnet = true$' 'testnet = true\nnetsuffix = 10'; expect_fail "toml selects legacy testnet-10" "kaspad refused the configuration"
 set_toml '^archival = true' 'archval = true';                  expect_fail "unknown key in toml" "unknown field"
 
-set_toml '^nodnsseed = true$' 'nodnsseed = true\nunsaferpc = true'; expect_fail "unsaferpc" "sets unsaferpc"
+# The preflight must reject the parsed setting regardless of TOML key spelling.
+for key in 'unsaferpc' '"unsaferpc"' "'unsaferpc'" '"unsaferp\\u0063"'; do
+    set_toml '^nodnsseed = true$' "nodnsseed = true\n$key = true"
+    expect_fail "$key enabled" "unsafe RPC (unsaferpc): effective True, expected False"
+done
 set_toml '^nodnsseed = true$' 'nodnsseed = true\nyes = true';       expect_fail "yes" "sets yes"
 set_toml '^nodnsseed = true$' 'nodnsseed = true\nexternalip = "198.51.100.9:16411"'; expect_fail "externalip in toml" "comes only from EXTERNAL_IP"
 set_toml '^rpclisten-borsh = .*$' 'rpclisten-borsh = "127.0.0.1:17210"'; expect_fail "wRPC on container loopback" "rpclisten-borsh is '127.0.0.1:17210'"
