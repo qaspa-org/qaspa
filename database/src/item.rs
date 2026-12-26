@@ -30,11 +30,28 @@ impl<T> CachedDbItem<T> {
     where
         T: Clone + DeserializeOwned,
     {
+        self.read_with(|bytes| Ok(bincode::deserialize(bytes)?))
+    }
+
+    /// Read only the published view. A first write may already be on disk while
+    /// its related caches are still being invalidated under their write guards.
+    pub fn read_committed(&self) -> Result<T, StoreError>
+    where
+        T: Clone,
+    {
+        self.cached_item.read().clone().ok_or_else(|| StoreError::KeyNotFound(DbKey::prefix_only(&self.key)))
+    }
+
+    /// Validate a store-specific row format before publishing the decoded item.
+    pub fn read_with(&self, decode: impl FnOnce(&[u8]) -> Result<T, StoreError>) -> Result<T, StoreError>
+    where
+        T: Clone,
+    {
         if let Some(item) = self.cached_item.read().clone() {
             return Ok(item);
         }
         if let Some(slice) = self.db.get_pinned(&self.key)? {
-            let item: T = bincode::deserialize(&slice)?;
+            let item = decode(&slice)?;
             *self.cached_item.write() = Some(item.clone());
             Ok(item)
         } else {
@@ -67,6 +84,11 @@ impl<T> CachedDbItem<T> {
     /// Publishes an already committed value. This does not write to the database.
     pub fn cache_committed(&mut self, item: T) {
         *self.cached_item.write() = Some(item);
+    }
+
+    /// Drop this cached value after a caller-owned batch commits under its write lock.
+    pub fn invalidate_cache(&self) {
+        *self.cached_item.write() = None;
     }
 
     pub fn remove(&mut self, mut writer: impl DbWriter) -> Result<(), StoreError>
