@@ -329,7 +329,7 @@ impl UtxoProcessor {
         for address in addresses {
             match self.address_to_utxo_context(address) {
                 Some(owner) if owner.same_instance(utxo_context) => {}
-                Some(_) => return Err(Error::Custom(format!("Address {address} is already tracked by another UTXO context"))),
+                Some(_) => return Err(Error::AddressAlreadyTracked(address.to_string())),
                 None => new_addresses.push(address.clone()),
             }
         }
@@ -1446,6 +1446,44 @@ mod tests {
         connected?;
         assert_eq!(checks.load(Ordering::SeqCst), 1);
         processor.handle_disconnect().await?;
+        rpc.join().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn account_with_already_tracked_addresses_does_not_block_other_accounts() -> Result<()> {
+        use crate::encryption::EncryptionKind;
+        use crate::storage::PrvKeyData;
+        use crate::wallet::{Wallet, args::WalletCreateArgs};
+
+        let rpc = Arc::new(RpcCoreMock::new());
+        rpc.start();
+        let network = NetworkId::with_suffix(NetworkType::Testnet, 17);
+        let wallet = Arc::new(Wallet::try_with_rpc(Some(rpc.clone().into()), Wallet::resident_store()?, Some(network))?);
+        let secret = Secret::from("same-address accounts");
+        let args = WalletCreateArgs::new(Some("same-address".into()), None, EncryptionKind::XChaCha20Poly1305, None, true);
+        crate::api::traits::WalletApi::wallet_create(wallet.clone(), secret.clone(), args).await?;
+
+        // A keypair account ignores the ECDSA flag when it builds its address, so the first two accounts share one.
+        let mut ids = Vec::new();
+        for (byte, ecdsa) in [(1u8, false), (1, true), (2, false)] {
+            let key = secp256k1::SecretKey::from_slice(&[byte; 32])?;
+            let key_data = PrvKeyData::try_new_from_secret_key(key, None, EncryptionKind::XChaCha20Poly1305)?;
+            let key_id = key_data.id;
+            wallet.store().as_prv_key_data_store()?.store(&secret, key_data).await?;
+            ids.push(*wallet.create_account_keypair(&secret, None, key_id, None, ecdsa).await?.id());
+        }
+
+        let processor = wallet.utxo_processor();
+        processor.register_notification_listener().await?;
+        processor.mock_set_connected(true);
+        let guard = wallet.guard();
+        let guard = guard.lock().await;
+        wallet.activate_accounts(Some(&ids), &guard).await?;
+        let active = ids.iter().map(|id| wallet.active_accounts().get(id).is_some()).collect::<Vec<_>>();
+        assert_eq!(active, [true, false, true]);
+
+        processor.unregister_notification_listener().await?;
         rpc.join().await;
         Ok(())
     }

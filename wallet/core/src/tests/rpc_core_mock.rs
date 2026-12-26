@@ -361,7 +361,7 @@ impl RpcApi for RpcCoreMock {
         _connection: Option<&DynRpcConnection>,
         _request: GetUtxosByAddressesRequest,
     ) -> RpcResult<GetUtxosByAddressesResponse> {
-        Err(RpcError::NotImplemented)
+        Ok(GetUtxosByAddressesResponse::new(vec![]))
     }
 
     async fn get_utxos_by_script_version_call(

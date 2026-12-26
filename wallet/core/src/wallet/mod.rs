@@ -1106,7 +1106,7 @@ impl Wallet {
             self.inner.store.as_account_store()?.iter(None).await?.try_collect::<Vec<_>>().await?
         };
 
-        let ids = stored_accounts.iter().map(|(account, _)| *account.id()).collect::<Vec<_>>();
+        let mut ids = stored_accounts.iter().map(|(account, _)| *account.id()).collect::<Vec<_>>();
 
         for (account_storage, meta) in stored_accounts.into_iter() {
             if account_storage.kind.as_ref() == LEGACY_ACCOUNT_KIND {
@@ -1124,6 +1124,8 @@ impl Wallet {
             }
         }
 
+        // Do not report an account that was left inactive because of an address conflict.
+        ids.retain(|id| self.active_accounts().contains(id));
         self.notify(Events::AccountActivation { ids: ids.clone() }).await?;
 
         Ok(ids)
