@@ -11,11 +11,13 @@ use crate::storage::interface::{
 use crate::storage::local::Payload;
 use crate::storage::local::Storage;
 use crate::storage::local::cache::*;
+use crate::storage::local::sidecars::Rotation;
 use crate::storage::local::streams::*;
 use crate::storage::local::transaction::*;
 use crate::storage::local::wallet::WalletStorage;
 use slugify_rs::slugify;
 use std::path::PathBuf;
+use std::sync::Weak;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -126,6 +128,7 @@ pub(crate) struct LocalStoreInner {
     committed: AtomicU64,
     /// serializes every write of the wallet file, and close
     writer: AsyncMutex<()>,
+    sidecar_secret: Mutex<Weak<Mutex<Secret>>>,
     lock: Mutex<Option<ProfileLock>>,
     closed: AtomicBool,
     /// set when a write may or may not have replaced the file; no further writes until the profile is reopened
@@ -153,7 +156,9 @@ impl LocalStoreInner {
         let payload = Payload::default();
         let cache =
             Arc::new(RwLock::new(Cache::from_payload(wallet_title, args.user_hint, payload, wallet_secret, args.encryption_kind)?));
-        let transactions: Arc<dyn TransactionRecordStore> = if !is_web() {
+        let transactions: Arc<dyn TransactionRecordStore> = if store.is_resident() {
+            Arc::new(memory::TransactionStore::default())
+        } else if !is_web() {
             Arc::new(fsio::TransactionStore::new(folder, &filename))
         } else {
             Arc::new(indexdb::TransactionStore::new(&filename))
@@ -169,7 +174,7 @@ impl LocalStoreInner {
         let lock = if held.is_none() { Some(ProfileLock::try_acquire(storage.filename())?) } else { None };
 
         let wallet = WalletStorage::try_load(&storage).await?;
-        let mut cache = Cache::from_wallet(wallet, wallet_secret)?;
+        let mut cache = Cache::from_wallet(wallet.clone(), wallet_secret)?;
         let mut payment_keys = cache.payment_keys.decrypt::<PaymentKeyInventory>(wallet_secret)?;
         payment_keys.validate()?;
         // a recovery-mode copy opened in place of a wallet (not imported) may predate later issuance: watch the whole
@@ -178,6 +183,7 @@ impl LocalStoreInner {
             payment_keys.validate()?;
             cache.payment_keys.replace(payment_keys.encrypt(wallet_secret, cache.encryption_kind)?);
         }
+        Rotation::recover(&storage, &wallet).await?;
         let cache = Arc::new(RwLock::new(cache));
 
         let transactions: Arc<dyn TransactionRecordStore> = if !is_web() {
@@ -251,6 +257,7 @@ impl LocalStoreInner {
             revision: AtomicU64::new(0),
             committed: AtomicU64::new(0),
             writer: AsyncMutex::new(()),
+            sidecar_secret: Mutex::new(Weak::new()),
             lock: Mutex::new(lock),
             closed: AtomicBool::new(false),
             uncertain: AtomicBool::new(false),
@@ -258,7 +265,7 @@ impl LocalStoreInner {
     }
 
     /// Takes the writer. Fails once the profile is closed (a stale completion) or a write left the file uncertain.
-    async fn writer(&self) -> Result<AsyncMutexGuard<'_, ()>> {
+    pub(crate) async fn writer(&self) -> Result<AsyncMutexGuard<'_, ()>> {
         let guard = self.writer.lock().await;
         if self.closed.load(Ordering::SeqCst) {
             return Err(Error::WalletNotOpen);
@@ -267,6 +274,33 @@ impl LocalStoreInner {
             return Err(Error::WalletStorageUncertain("an earlier write was not acknowledged".to_string()));
         }
         Ok(guard)
+    }
+
+    // These helpers are used under the profile writer. The store keeps only a weak
+    // reference so that locking the last stealth account drops the password.
+    pub(crate) fn cache_sidecar_secret(&self, secret: &Secret) -> Arc<Mutex<Secret>> {
+        let mut cached = self.sidecar_secret.lock().unwrap();
+        if let Some(secret) = cached.upgrade() {
+            return secret;
+        }
+        let secret = Arc::new(Mutex::new(secret.clone()));
+        *cached = Arc::downgrade(&secret);
+        secret
+    }
+
+    pub(crate) fn owns_sidecar_secret(&self, secret: &Arc<Mutex<Secret>>) -> bool {
+        self.sidecar_secret.lock().unwrap().ptr_eq(&Arc::downgrade(secret))
+    }
+
+    pub(crate) fn authenticate_sidecar_secret(&self, secret: &Secret) -> Result<()> {
+        self.cache.read().unwrap().prv_key_data.decrypt::<PrvKeyDataMap>(secret)?;
+        Ok(())
+    }
+
+    fn refresh_sidecar_secret(&self, secret: &Secret) {
+        if let Some(cached) = self.sidecar_secret.lock().unwrap().upgrade() {
+            *cached.lock().unwrap() = secret.clone();
+        }
     }
 
     /// Writes `wallet` (the cache at `revision`) under the writer guard and records the outcome.
@@ -462,31 +496,71 @@ impl LocalStoreInner {
     }
 
     async fn change_secret(&self, old_secret: &Secret, new_secret: &Secret) -> Result<()> {
+        let _writer = self.writer().await?;
         match &*self.storage() {
             Store::Resident => {
-                let mut cache = self.cache.write().unwrap();
-                Self::rekey(&mut cache, old_secret, new_secret)?;
+                Self::rekey(&mut self.cache.write().unwrap(), old_secret, new_secret)?;
+                self.refresh_sidecar_secret(new_secret);
                 Ok(())
             }
             Store::Storage(storage) => {
-                let _writer = self.writer().await?;
+                self.authenticate_sidecar_secret(old_secret)?;
+                let mut rotation = Rotation::prepare(storage, old_secret, new_secret).await?;
                 let (wallet, revision, previous) = {
                     let mut cache = self.cache.write().unwrap();
                     let previous = Self::rekey(&mut cache, old_secret, new_secret)?;
-                    (cache.to_wallet(None, new_secret)?, self.revision.load(Ordering::SeqCst), previous)
+                    let wallet = match cache.to_wallet(None, new_secret) {
+                        Ok(wallet) => wallet,
+                        Err(err) => {
+                            cache.prv_key_data.replace(previous.0);
+                            cache.payment_keys.replace(previous.1);
+                            return Err(err);
+                        }
+                    };
+                    (wallet, self.revision.load(Ordering::SeqCst), previous)
                 };
-                let result = self.write(storage, wallet, revision).await;
-                if let Err(err) = &result
-                    && !matches!(err, Error::WalletStorageUncertain(_))
-                {
-                    // the file still holds the old password: keep memory consistent with it, unless key data changed
-                    // meanwhile, which only a reopen can reconcile
-                    let mut cache = self.cache.write().unwrap();
-                    if self.revision.load(Ordering::SeqCst) == revision {
-                        cache.prv_key_data.replace(previous.0);
-                        cache.payment_keys.replace(previous.1);
+                let result = async {
+                    if let Some(rotation) = &mut rotation {
+                        rotation.stage(storage, &wallet).await?;
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    let write_result = if rotation.is_some() {
+                        // Filesystem-backed WASM also needs an atomic switch of the main file.
+                        // Browser storage (no journal) uses its usual single-key update.
+                        super::sidecars::replace(storage.filename(), &borsh::to_vec(&wallet)?).await.map(|()| {
+                            self.committed.fetch_max(revision, Ordering::SeqCst);
+                        })
                     } else {
-                        self.uncertain.store(true, Ordering::SeqCst);
+                        self.write(storage, wallet, revision).await
+                    };
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let write_result = self.write(storage, wallet, revision).await;
+                    if let Err(err) = write_result {
+                        if rotation.is_some() && !matches!(err, Error::WalletStorageUncertain(_)) {
+                            Rotation::discard(storage).await.map_err(|err| Error::WalletStorageUncertain(err.to_string()))?;
+                        }
+                        return Err(err);
+                    }
+                    if let Some(rotation) = rotation {
+                        rotation.finish(storage).await.map_err(|err| Error::WalletStorageUncertain(err.to_string()))?;
+                    }
+                    Ok(())
+                }
+                .await;
+
+                match &result {
+                    Ok(()) => self.refresh_sidecar_secret(new_secret),
+                    Err(Error::WalletStorageUncertain(_)) => self.uncertain.store(true, Ordering::SeqCst),
+                    Err(_) => {
+                        // The files still use the old password. Restore the cache unless a concurrent
+                        // mutation makes the snapshot ambiguous, in which case require a reopen.
+                        let mut cache = self.cache.write().unwrap();
+                        if self.revision.load(Ordering::SeqCst) == revision {
+                            cache.prv_key_data.replace(previous.0);
+                            cache.payment_keys.replace(previous.1);
+                        } else {
+                            self.uncertain.store(true, Ordering::SeqCst);
+                        }
                     }
                 }
                 result
@@ -591,7 +665,7 @@ impl LocalStoreInner {
         WalletDescriptor { title: self.cache.read().unwrap().wallet_title.clone(), filename }
     }
 
-    fn location(&self) -> Result<StorageDescriptor> {
+    pub(crate) fn location(&self) -> Result<StorageDescriptor> {
         let store = self.storage();
         match &*store {
             Store::Resident => Ok(StorageDescriptor::Resident),
@@ -1043,6 +1117,33 @@ impl AddressBookStore for LocalStoreInner {
 mod tests {
     use super::*;
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn transaction_history_encryption_request_is_rejected_on_open_and_import() -> Result<()> {
+        futures::executor::block_on(async {
+            let dir = tempfile::tempdir()?;
+            let store = LocalStore::at_folder(dir.path().to_str().unwrap());
+            let secret = Secret::from("test-secret");
+            let kind = EncryptionKind::XChaCha20Poly1305;
+            let payload = Payload { encrypt_transactions: Some(kind), ..Payload::default() };
+            let wallet = WalletStorage::try_new(Some("protected".to_string()), None, &secret, kind, payload, vec![])?;
+            let bytes = borsh::to_vec(&wallet)?;
+            let path = dir.path().join("protected.wallet");
+
+            assert!(matches!(store.wallet_import(&secret, &bytes).await, Err(Error::TransactionHistoryEncryptionUnsupported)));
+            assert!(!path.exists(), "a refused import must not write a wallet");
+
+            std::fs::write(&path, &bytes)?;
+            assert!(matches!(
+                store.open(&secret, OpenArgs::new(Some("protected".to_string()))).await,
+                Err(Error::TransactionHistoryEncryptionUnsupported)
+            ));
+            assert!(matches!(store.as_transaction_record_store(), Err(Error::WalletNotOpen)));
+            assert_eq!(std::fs::read(path)?, bytes);
+            Ok(())
+        })
+    }
+
     #[test]
     fn invalid_calls_return_errors_instead_of_panicking() -> Result<()> {
         futures::executor::block_on(async {
@@ -1055,6 +1156,57 @@ mod tests {
             let err = store.close().await.expect_err("must fail when wallet is not open");
             assert!(matches!(err, Error::WalletNotOpen));
 
+            Ok(())
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn resident_transaction_history_stays_in_session() -> Result<()> {
+        futures::executor::block_on(async {
+            let dir = tempfile::tempdir()?;
+            let store = LocalStore::try_new(true)?;
+            *store.location.lock().unwrap() = Some(Arc::new(Location::new(dir.path().to_str().unwrap())));
+            let secret = Secret::from("test");
+            let args = || CreateArgs::new(None, None, EncryptionKind::XChaCha20Poly1305, None, false);
+
+            store.create(&secret, args()).await?;
+            assert_eq!(Interface::location(&store)?, StorageDescriptor::Resident);
+            let binding = Binding::Account(AccountId([1; 32].into()));
+            let network = NetworkId::new(NetworkType::Devnet);
+            let record = TransactionRecord {
+                id: [2; 32].into(),
+                unixtime_msec: Some(10),
+                value: 1,
+                binding: binding.clone(),
+                block_daa_score: 2,
+                network_id: network,
+                transaction_data: TransactionData::Incoming { utxo_entries: vec![], aggregate_input_value: 1 },
+                note: None,
+                metadata: None,
+            };
+            let history = store.as_transaction_record_store()?;
+            history.store(&[&record]).await?;
+            history.store_transaction_note(&binding, &network, record.id, Some("private note".into())).await?;
+            history.store_transaction_metadata(&binding, &network, record.id, Some("private metadata".into())).await?;
+            let page = history.load_range(&binding, &network, Some(vec![TransactionKind::Incoming]), 0..1).await?;
+            assert_eq!(page.total, 1);
+            assert_eq!(page.transactions[0].note.as_deref(), Some("private note"));
+            assert_eq!(page.transactions[0].metadata.as_deref(), Some("private metadata"));
+            let other_network = NetworkId::new(NetworkType::Simnet);
+            assert!(matches!(history.load_single(&binding, &other_network, &record.id).await, Err(Error::NoRecordsFound)));
+            let other_binding = Binding::Account(AccountId([3; 32].into()));
+            assert!(matches!(history.load_single(&other_binding, &network, &record.id).await, Err(Error::NoRecordsFound)));
+
+            drop(history);
+            store.close().await?;
+            assert!(dir.path().read_dir()?.next().is_none(), "resident history must create no files or directories");
+
+            store.create(&secret, args()).await?;
+            let history = store.as_transaction_record_store()?;
+            assert!(matches!(history.load_single(&binding, &network, &record.id).await, Err(Error::NoRecordsFound)));
+            assert_eq!(history.load_range(&binding, &network, None, 0..1).await?.total, 0);
+            store.close().await?;
             Ok(())
         })
     }
@@ -1298,6 +1450,93 @@ mod tests {
                 assert!(disk_keys(dir.path(), &pw("a")).await.is_err(), "the file is not rewritten with the old password");
                 assert_eq!(disk_keys(dir.path(), &pw("b")).await?, ids(&[1, 2]));
                 store.close().await?;
+                Ok(())
+            })
+        }
+
+        #[test]
+        fn password_rotation_rekeys_sidecars_and_the_open_session() -> Result<()> {
+            use kaspa_consensus_core::tx::TransactionOutpoint;
+            use kaspa_hashes::Hash;
+
+            futures::executor::block_on(async {
+                let dir = tempfile::tempdir().unwrap();
+                let store = create_a(dir.path()).await?;
+                let root = Interface::location(&store)?.data_root().unwrap();
+                let account_id = AccountId(Hash::from_bytes([1; 32]));
+                let active = NetworkId::with_suffix(NetworkType::Testnet, 11);
+                let inactive = NetworkId::new(NetworkType::Simnet);
+                let keys = EphemeralKeyStore::new(account_id);
+                let outpoint = TransactionOutpoint::new(Hash::from_bytes([2; 32]), 0);
+                let data = EphemeralKeyData::new([3; 32], [4; 32], [5; 33]);
+                keys.store(outpoint, data.clone(), 10, None, None).await?;
+                keys.save_to_storage(&root, inactive, &pw("a")).await?;
+                let delegations = DelegationStore::new();
+                delegations.save_to_storage(&root, active, &pw("a")).await?;
+
+                let inner = store.inner()?;
+                let cached = inner.cache_sidecar_secret(&pw("a"));
+
+                // A sidecar that cannot be authenticated prevents any rotation from being committed.
+                delegations.save_to_storage(&root, active, &pw("unrelated")).await?;
+                assert!(store.change_secret(&pw("a"), &pw("b")).await.is_err());
+                assert_eq!(cached.lock().unwrap().as_ref(), b"a");
+                assert_eq!(disk_keys(dir.path(), &pw("a")).await?, ids(&[1]));
+                let loaded = EphemeralKeyStore::new(account_id);
+                assert_eq!(loaded.load_from_storage(&root, inactive, &pw("a")).await?, 1);
+                delegations.save_to_storage(&root, active, &pw("a")).await?;
+
+                store.change_secret(&pw("a"), &pw("b")).await?;
+                assert!(inner.authenticate_sidecar_secret(&pw("a")).is_err());
+                assert!(loaded.load_from_storage(&root, inactive, &pw("a")).await.is_err());
+                assert_eq!(loaded.load_from_storage(&root, inactive, &pw("b")).await?, 1);
+                assert_eq!(loaded.get(&outpoint).await.unwrap().spending_secret, data.spending_secret);
+                assert!(delegations.load_from_storage(&root, active, &pw("a")).await.is_err());
+                delegations.load_from_storage(&root, active, &pw("b")).await?;
+
+                // An account that stayed unlocked saves with the replacement secret.
+                let next = TransactionOutpoint::new(Hash::from_bytes([6; 32]), 0);
+                keys.store(next, data, 11, None, None).await?;
+                let current = cached.lock().unwrap().clone();
+                keys.save_to_storage(&root, inactive, &current).await?;
+                assert!(loaded.load_from_storage(&root, inactive, &pw("a")).await.is_err());
+                assert_eq!(loaded.load_from_storage(&root, inactive, &pw("b")).await?, 2);
+                store.close().await?;
+                Ok(())
+            })
+        }
+
+        #[test]
+        fn password_rotation_recovers_on_either_side_of_main_commit() -> Result<()> {
+            futures::executor::block_on(async {
+                for main_committed in [false, true] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let store = create_a(dir.path()).await?;
+                    let root = Interface::location(&store)?.data_root().unwrap();
+                    let storage = Storage::try_new_with_folder(dir.path().to_str().unwrap(), &format!("{NAME}.wallet"))?;
+                    let network = NetworkId::new(NetworkType::Simnet);
+                    let delegations = DelegationStore::new();
+                    delegations.save_to_storage(&root, network, &pw("a")).await?;
+                    let inner = store.inner()?;
+                    let wallet = {
+                        let mut cache = inner.cache.write().unwrap();
+                        LocalStoreInner::rekey(&mut cache, &pw("a"), &pw("b"))?;
+                        cache.to_wallet(None, &pw("b"))?
+                    };
+                    let mut rotation = Rotation::prepare(&storage, &pw("a"), &pw("b")).await?.unwrap();
+                    rotation.stage(&storage, &wallet).await?;
+                    if main_committed {
+                        wallet.try_store(&storage).await?;
+                    }
+                    store.close().await?;
+
+                    let (current, retired) = if main_committed { (pw("b"), pw("a")) } else { (pw("a"), pw("b")) };
+                    let reopened = open(dir.path(), &current).await?;
+                    delegations.load_from_storage(&root, network, &current).await?;
+                    assert!(delegations.load_from_storage(&root, network, &retired).await.is_err());
+                    assert!(!dir.path().join(format!("{NAME}.wallet.sidecar-rotation")).exists());
+                    reopened.close().await?;
+                }
                 Ok(())
             })
         }

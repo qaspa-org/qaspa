@@ -14,8 +14,10 @@ use crate::imports::*;
 use crate::serializer::StorageHeader;
 use crate::storage::account::{AccountSettings, AccountStorable, AccountStorage};
 use crate::storage::delegation_store::DelegationStore;
-use crate::storage::ephemeral_keys::{EphemeralKeyData, EphemeralKeyStatus, EphemeralKeyStore, OrphanReason};
-use crate::storage::{AccountMetadata, PrvKeyDataId, Storable};
+use crate::storage::ephemeral_keys::{
+    EphemeralKeyData, EphemeralKeyStatus, EphemeralKeyStorageSecret, EphemeralKeyStore, OrphanReason,
+};
+use crate::storage::{AccountMetadata, PrvKeyData, PrvKeyDataId, Storable};
 use crate::tx::generator::stealth_change::{DynStealthChangeCreator, PendingStealthChange, StealthChangeCreator};
 use crate::tx::generator::stealth_signer::StealthSigner;
 use crate::tx::{Fees, GeneratorSettings, GeneratorSummary, PaymentDestination, RandomFeeSettings};
@@ -245,7 +247,7 @@ impl PendingEphemeralPersist {
 
     async fn try_flush(
         &mut self,
-        secret: Option<&Secret>,
+        secret: Option<&EphemeralKeyStorageSecret>,
         wallet_folder: Option<&str>,
         network_id: Option<NetworkId>,
         store: &EphemeralKeyStore,
@@ -255,7 +257,7 @@ impl PendingEphemeralPersist {
         }
 
         let Some(secret) = secret else {
-            return Err(Error::Custom("wallet secret unavailable".to_string()));
+            return Err(Error::Custom("stealth key storage secret unavailable".to_string()));
         };
 
         let Some(wallet_folder) = wallet_folder else {
@@ -266,7 +268,7 @@ impl PendingEphemeralPersist {
             return Ok(());
         };
 
-        store.save_to_storage(wallet_folder, network_id, secret).await?;
+        store.save_with_storage_secret(wallet_folder, network_id, secret).await?;
         self.queue.clear();
         self.dirty = false;
         Ok(())
@@ -370,10 +372,12 @@ pub struct StealthAccount {
 
     /// Unlocked keys (populated after unlock())
     unlocked_keys: Arc<AsyncRwLock<Option<UnlockedStealthKeys>>>,
-    wallet_secret_cache: Arc<AsyncRwLock<Option<Secret>>>,
+    wallet_secret_cache: Arc<AsyncRwLock<Option<Arc<Mutex<Secret>>>>>,
+    storage_secret_cache: Arc<AsyncRwLock<Option<EphemeralKeyStorageSecret>>>,
 
     /// Ephemeral key store for spending received UTXOs
-    ephemeral_keys: Arc<EphemeralKeyStore>,
+    ephemeral_keys: RwLock<Arc<EphemeralKeyStore>>,
+    sealed_ephemeral_keys: AsyncMutex<Option<Vec<u8>>>,
     pending_ephemeral_persist: Arc<AsyncMutex<PendingEphemeralPersist>>,
 
     /// DAA score when account was created
@@ -514,7 +518,7 @@ impl StealthAccount {
         let (id, storage_key) = make_account_hashes(crate::deterministic::from_stealth(&prv_key_data_id, &storable));
         let inner = Arc::new(Inner::new(wallet, id, storage_key, settings));
 
-        let ephemeral_keys = Arc::new(EphemeralKeyStore::new(id));
+        let ephemeral_keys = Arc::new(EphemeralKeyStore::new_revoked(id));
 
         Ok(Self {
             inner,
@@ -525,7 +529,9 @@ impl StealthAccount {
             stealth_address,
             unlocked_keys: Arc::new(AsyncRwLock::new(None)),
             wallet_secret_cache: Arc::new(AsyncRwLock::new(None)),
-            ephemeral_keys,
+            storage_secret_cache: Arc::new(AsyncRwLock::new(None)),
+            ephemeral_keys: RwLock::new(ephemeral_keys),
+            sealed_ephemeral_keys: AsyncMutex::new(None),
             pending_ephemeral_persist: Arc::new(AsyncMutex::new(PendingEphemeralPersist::new())),
             creation_daa_score,
             creation_daa_score_override: AtomicU64::new(CREATION_DAA_OVERRIDE_NONE),
@@ -552,7 +558,7 @@ impl StealthAccount {
         let stealth_address = StealthAddress { scan_pubkey, spend_pubkey };
 
         // Use storage.id directly since Inner.id is private
-        let ephemeral_keys = Arc::new(EphemeralKeyStore::new(storage.id));
+        let ephemeral_keys = Arc::new(EphemeralKeyStore::new_revoked(storage.id));
 
         let account = Self {
             inner,
@@ -563,7 +569,9 @@ impl StealthAccount {
             stealth_address,
             unlocked_keys: Arc::new(AsyncRwLock::new(None)),
             wallet_secret_cache: Arc::new(AsyncRwLock::new(None)),
-            ephemeral_keys,
+            storage_secret_cache: Arc::new(AsyncRwLock::new(None)),
+            ephemeral_keys: RwLock::new(ephemeral_keys),
+            sealed_ephemeral_keys: AsyncMutex::new(None),
             pending_ephemeral_persist: Arc::new(AsyncMutex::new(PendingEphemeralPersist::new())),
             creation_daa_score: payload.creation_daa_score,
             creation_daa_score_override: AtomicU64::new(CREATION_DAA_OVERRIDE_NONE),
@@ -642,6 +650,40 @@ impl StealthAccount {
     /// Must be called before scanning or claiming UTXOs.
     pub async fn unlock(&self, wallet_secret: &Secret, payment_secret: Option<&Secret>) -> Result<()> {
         let prv_key_data = self.prv_key_data(wallet_secret.clone()).await?;
+        self.unlock_with_key_data(wallet_secret, payment_secret, prv_key_data, false).await
+    }
+
+    pub(crate) async fn auto_unlock(&self, wallet_secret: &Secret) -> Result<()> {
+        let prv_key_data = self.prv_key_data(wallet_secret.clone()).await?;
+        if prv_key_data.payload.is_encrypted() {
+            return Ok(());
+        }
+        self.unlock_with_key_data(wallet_secret, None, prv_key_data, true).await
+    }
+
+    async fn unlock_with_key_data(
+        &self,
+        wallet_secret: &Secret,
+        payment_secret: Option<&Secret>,
+        _prv_key_data: PrvKeyData,
+        automatic: bool,
+    ) -> Result<()> {
+        let mut keys = self.unlocked_keys.write().await;
+        let session = self.wallet().local_store_session()?;
+        let (_writer, descriptor) = if let Some(session) = &session {
+            (Some(session.writer().await?), session.location())
+        } else {
+            (None, self.wallet().store().location())
+        };
+        let prv_key_data = if let Some(session) = &session {
+            let id = self.prv_key_data_id()?;
+            session.load_key_data(wallet_secret, id).await?.ok_or(Error::PrivateKeyNotFound(*id))?
+        } else {
+            self.prv_key_data(wallet_secret.clone()).await?
+        };
+        if automatic && prv_key_data.payload.is_encrypted() {
+            return Ok(());
+        }
         let payload = prv_key_data.payload.decrypt(payment_secret)?;
         let xprv = payload.get_xprv(payment_secret)?;
 
@@ -650,39 +692,81 @@ impl StealthAccount {
             return Err(Error::Custom("derived stealth keys do not match account public keys".to_string()));
         }
 
-        let mut keys = self.unlocked_keys.write().await;
+        let protected = prv_key_data.payload.is_encrypted();
+        let storage_secret = if protected {
+            let payment = payment_secret.ok_or_else(|| Error::Custom("payment secret required for stealth key storage".into()))?;
+            let scan_key = zeroize::Zeroizing::new(derivation.scan_secret.secret_bytes());
+            EphemeralKeyStorageSecret::protected(&scan_key, payment)
+        } else {
+            EphemeralKeyStorageSecret::Wallet(wallet_secret.clone())
+        };
+
+        if keys.is_some() {
+            return Ok(());
+        }
+
+        let _pending = self.pending_ephemeral_persist.lock().await;
+        let mut sealed = self.sealed_ephemeral_keys.lock().await;
+        let mut cached = self.storage_secret_cache.write().await;
+        let store = Arc::new(EphemeralKeyStore::new(*self.id()));
+        if let Some(snapshot) = sealed.as_ref() {
+            store.restore_snapshot(snapshot, &storage_secret)?;
+        } else if let Some((folder, network_id)) = descriptor.ok().and_then(|d| d.data_root()).zip(self.wallet().network_id().ok()) {
+            store.load_with_storage_secret(&folder, network_id, wallet_secret, &storage_secret).await?;
+        }
+
+        *self.ephemeral_keys.write().unwrap() = store;
+        *sealed = None;
+        *cached = Some(storage_secret);
+        *self.wallet_secret_cache.write().await = Some(match &session {
+            Some(session) => session.cache_sidecar_secret(wallet_secret),
+            None => Arc::new(Mutex::new(wallet_secret.clone())),
+        });
         *keys = Some(derivation.into_unlocked_keys());
-        let mut cached = self.wallet_secret_cache.write().await;
-        *cached = Some(wallet_secret.clone());
-
-        // Load ephemeral keys from storage
-        if let Ok(descriptor) = self.wallet().store().location()
-            && let Some(wallet_folder) = descriptor.data_root()
-            && let Ok(network_id) = self.wallet().network_id()
-        {
-            let _ = self.ephemeral_keys.load_from_storage(&wallet_folder, network_id, wallet_secret).await;
-        }
         self.rebuild_orphan_overlay_from_store();
-
         self.register_cached_stealth_outpoints();
-        if let Err(err) = self.flush_pending_ephemeral_keys().await {
-            log_warn!("Failed to flush pending stealth keys after unlock: {}", err);
-        }
-
         Ok(())
     }
 
-    /// Locks the account by clearing cached keys from memory.
-    pub async fn lock(&self) {
+    /// Locks the account and revokes all handles to this session's spending keys.
+    /// An error writing the encrypted snapshot leaves the account locked; call
+    /// lock again to retry the write.
+    pub async fn lock(&self) -> Result<()> {
         let mut keys = self.unlocked_keys.write().await;
-        // Keys will be zeroized on drop via UnlockedStealthKeys::drop()
-        *keys = None;
-        if let Err(err) = self.flush_pending_ephemeral_keys().await {
-            log_warn!("Failed to flush pending stealth keys before lock: {}", err);
+        let mut pending = self.pending_ephemeral_persist.lock().await;
+        let session = self.wallet().local_store_session()?;
+        let _writer = if let Some(session) = &session { Some(session.writer().await?) } else { None };
+        let mut sealed = self.sealed_ephemeral_keys.lock().await;
+        let mut cached = self.storage_secret_cache.write().await;
+        let store = self.ephemeral_keys();
+        let location = self.ephemeral_storage_location();
+        if let Some(EphemeralKeyStorageSecret::Wallet(secret)) = cached.as_mut() {
+            if let Some(shared) = self.wallet_secret_cache.read().await.as_ref() {
+                *secret = shared.lock().unwrap().clone();
+            }
         }
-        let mut cached = self.wallet_secret_cache.write().await;
+        if let Some(secret) = cached.as_ref() {
+            *sealed = store.revoke(secret, location.is_some()).await?;
+        }
+        *keys = None;
         *cached = None;
+        *self.wallet_secret_cache.write().await = None;
+        *pending = PendingEphemeralPersist::new();
         self.orphan_overlay.clear();
+
+        // Keep the ciphertext for resident wallets and allow a failed write to
+        // be retried by locking again. The old store stays revoked either way.
+        if let Some(snapshot) = sealed.as_ref()
+            && let Some((folder, network_id)) = location
+        {
+            store.write_snapshot(&folder, network_id, snapshot).await?;
+            *sealed = None;
+        }
+        Ok(())
+    }
+
+    fn ephemeral_storage_location(&self) -> Option<(String, NetworkId)> {
+        Some((self.wallet().store().location().ok()?.data_root()?, self.wallet().network_id().ok()?))
     }
 
     /// Returns true if the account is currently unlocked
@@ -698,8 +782,9 @@ impl StealthAccount {
         &self.stealth_address
     }
 
-    pub fn ephemeral_keys(&self) -> &Arc<EphemeralKeyStore> {
-        &self.ephemeral_keys
+    /// Returns a store for the current session. Reacquire it after unlocking.
+    pub fn ephemeral_keys(&self) -> Arc<EphemeralKeyStore> {
+        self.ephemeral_keys.read().unwrap().clone()
     }
 
     pub fn account_index(&self) -> u64 {
@@ -716,7 +801,7 @@ impl StealthAccount {
 
     fn rebuild_orphan_overlay_from_store(&self) {
         self.orphan_overlay.clear();
-        for entry in self.ephemeral_keys.entries() {
+        for entry in self.ephemeral_keys().entries() {
             if let EphemeralKeyStatus::Orphaned { reason } = entry.status {
                 self.orphan_overlay.insert(entry.outpoint, OrphanOverlayEntry { reason, first_marked_daa: entry.created_daa_score });
             }
@@ -782,7 +867,7 @@ impl StealthAccount {
 
     fn mark_delegation_as_orphaned(&self, delegation_id: DelegationId, reason: OrphanReason, current_daa: u64) -> bool {
         let mut changed = false;
-        for entry in self.ephemeral_keys.entries() {
+        for entry in self.ephemeral_keys().entries() {
             if entry.delegation_id == Some(delegation_id.0) {
                 match entry.status {
                     EphemeralKeyStatus::Expired => continue,
@@ -791,7 +876,7 @@ impl StealthAccount {
                 }
                 changed = true;
                 let reason_clone = reason.clone();
-                self.ephemeral_keys.set_status(entry.outpoint, EphemeralKeyStatus::Orphaned { reason: reason_clone.clone() });
+                self.ephemeral_keys().set_status(entry.outpoint, EphemeralKeyStatus::Orphaned { reason: reason_clone.clone() });
                 self.mark_orphan_overlay(entry.outpoint, reason_clone, current_daa);
             }
         }
@@ -888,35 +973,46 @@ impl StealthAccount {
 
     fn register_cached_stealth_outpoints(&self) {
         let processor = self.wallet().utxo_processor();
-        for outpoint in self.ephemeral_keys.outpoints() {
+        for outpoint in self.ephemeral_keys().outpoints() {
             processor.register_stealth_outpoint(outpoint, *self.id());
         }
     }
 
     async fn flush_pending_ephemeral_keys(&self) -> Result<()> {
-        let pending_dirty = {
-            let pending = self.pending_ephemeral_persist.lock().await;
-            pending.is_dirty()
-        };
-        let store_modified = self.ephemeral_keys.is_modified();
-        if !pending_dirty && !store_modified {
+        let mut pending = self.pending_ephemeral_persist.lock().await;
+        let store = self.ephemeral_keys();
+        if !pending.is_dirty() && !store.is_modified() {
             return Ok(());
         }
 
-        let secret = { self.wallet_secret_cache.read().await.clone() };
-        let wallet_folder = self.wallet().store().location().ok().and_then(|d| d.data_root());
+        let session = self.wallet().local_store_session()?;
+        let (_writer, descriptor) = if let Some(session) = &session {
+            (Some(session.writer().await?), session.location())
+        } else {
+            (None, self.wallet().store().location())
+        };
+        let mut cached = self.storage_secret_cache.write().await;
+        if let Some(EphemeralKeyStorageSecret::Wallet(secret)) = cached.as_mut() {
+            if let Some(shared) = self.wallet_secret_cache.read().await.as_ref() {
+                if session.as_ref().is_some_and(|session| !session.owns_sidecar_secret(shared)) {
+                    return Err(Error::WalletNotOpen);
+                }
+                *secret = shared.lock().unwrap().clone();
+            }
+        }
+        let secret = cached.as_ref();
+        let wallet_folder = descriptor.ok().and_then(|d| d.data_root());
         let network_id = self.wallet().network_id().ok();
 
-        if pending_dirty {
-            let mut pending = self.pending_ephemeral_persist.lock().await;
-            pending.try_flush(secret.as_ref(), wallet_folder.as_deref(), network_id, &self.ephemeral_keys).await?;
+        if pending.is_dirty() {
+            pending.try_flush(secret, wallet_folder.as_deref(), network_id, &store).await?;
             return Ok(());
         }
 
         // Best-effort flush for status-only changes (orphan/expired/mark_removed):
         // these do not go through `PendingEphemeralPersist::mark_dirty`, but still must be persisted,
         // otherwise lock/unlock (or crash) can silently lose the updated status.
-        let Some(secret) = secret.as_ref() else {
+        let Some(secret) = secret else {
             return Ok(());
         };
         let Some(wallet_folder) = wallet_folder.as_deref() else {
@@ -925,7 +1021,7 @@ impl StealthAccount {
         let Some(network_id) = network_id else {
             return Ok(());
         };
-        self.ephemeral_keys.save_to_storage(wallet_folder, network_id, secret).await?;
+        store.save_with_storage_secret(wallet_folder, network_id, secret).await?;
 
         Ok(())
     }
@@ -1240,7 +1336,11 @@ impl StealthAccount {
     }
 
     /// Internal method to check if UTXO belongs to this account and derive spending key
-    async fn try_claim_utxo_internal(&self, utxo: &RpcUtxosByAddressesEntry) -> Result<Option<EphemeralKeyData>> {
+    fn try_claim_utxo_internal(
+        &self,
+        utxo: &RpcUtxosByAddressesEntry,
+        keys: &UnlockedStealthKeys,
+    ) -> Result<Option<EphemeralKeyData>> {
         let script = &utxo.utxo_entry.script_public_key;
 
         // Check script version
@@ -1254,21 +1354,17 @@ impl StealthAccount {
             Err(_) => return Ok(None),
         };
 
-        // Get unlocked keys
-        let keys = self.unlocked_keys.read().await;
-        let keys_ref = keys.as_ref().ok_or(Error::AccountLocked)?;
-
         // Fast check: View Tag (1 byte comparison) - rejects 255/256 non-matching UTXOs instantly
-        if !check_view_tag(&ephemeral_output.ephemeral_pubkey, ephemeral_output.view_tag, &keys_ref.scan_secret) {
+        if !check_view_tag(&ephemeral_output.ephemeral_pubkey, ephemeral_output.view_tag, &keys.scan_secret) {
             return Ok(None);
         }
 
         // Full check: Compute and verify destination pubkey via ECDH
-        match scan_output(&ephemeral_output, &keys_ref.scan_secret, &self.spend_pubkey) {
+        match scan_output(&ephemeral_output, &keys.scan_secret, &self.spend_pubkey) {
             Ok(scan_result) => {
                 // Derive spending key: spend_secret + blinding_factor
-                let spending_secret = derive_spending_key(&keys_ref.spend_secret, &scan_result.blinding_factor)
-                    .map_err(|e| Error::Custom(e.to_string()))?;
+                let spending_secret =
+                    derive_spending_key(&keys.spend_secret, &scan_result.blinding_factor).map_err(|e| Error::Custom(e.to_string()))?;
 
                 // destination_pubkey comes from ephemeral_output, not scan_result
                 // Use new_xonly for 32-byte x-only pubkey
@@ -1290,6 +1386,7 @@ impl StealthAccount {
         pending: &PendingStealthChange,
         _wallet_secret: &Secret,
     ) -> Result<()> {
+        let store = self.ephemeral_keys();
         let outpoint = TransactionOutpoint::new(tx_id, pending.output_index as u32);
 
         // Use new_xonly for 32-byte x-only pubkey
@@ -1302,7 +1399,7 @@ impl StealthAccount {
         let daa_score = self.wallet().utxo_processor().current_daa_score().unwrap_or(0);
         let (anchor, delegation_id) = self.delegation_metadata().await?;
 
-        self.ephemeral_keys.store(outpoint, key_data, daa_score, anchor, delegation_id.map(|d| d.0)).await?;
+        store.store(outpoint, key_data, daa_score, anchor, delegation_id.map(|d| d.0)).await?;
 
         // Register in UtxoProcessor's outpoint index
         self.wallet().utxo_processor().register_stealth_outpoint(outpoint, *self.id());
@@ -1448,7 +1545,7 @@ impl Account for StealthAccount {
 
     /// Override stop to also lock the account
     async fn stop(self: Arc<Self>) -> Result<()> {
-        self.lock().await;
+        self.lock().await?;
         Account::utxo_context(&*self).clear().await?;
         self.disconnect().await?;
         Ok(())
@@ -1484,7 +1581,7 @@ impl Account for StealthAccount {
         let signer = Arc::new(Signer::new(self.clone().as_dyn_arc(), keydata, payment_secret));
 
         // Create stealth signer for stealth inputs
-        let stealth_signer = StealthSigner::new(self.ephemeral_keys.clone());
+        let stealth_signer = StealthSigner::new(self.ephemeral_keys());
 
         // Configure generator with stealth change creator
         let settings = GeneratorSettings::try_new_with_account(
@@ -1549,7 +1646,7 @@ impl Account for StealthAccount {
 
         let keydata = self.prv_key_data(wallet_secret.clone()).await?;
         let signer = Arc::new(Signer::new(self.clone().as_dyn_arc(), keydata, payment_secret));
-        let stealth_signer = StealthSigner::new(self.ephemeral_keys.clone());
+        let stealth_signer = StealthSigner::new(self.ephemeral_keys());
         let settings = GeneratorSettings::try_new_with_account(
             self.clone().as_dyn_arc(),
             PaymentDestination::Change,
@@ -1626,12 +1723,13 @@ impl Account for StealthAccount {
 #[async_trait]
 impl StealthUtxoHandler for StealthAccount {
     async fn try_claim_utxo(&self, utxo: &RpcUtxosByAddressesEntry) -> Option<UtxoContext> {
-        // Must be unlocked to claim
-        if !self.is_unlocked().await {
-            return None;
-        }
+        // Keep key derivation and the completed store entry in the same session
+        // so lock cannot snapshot an entry before its delegation status is set.
+        let keys = self.unlocked_keys.read().await;
+        let keys_ref = keys.as_ref()?;
+        let store = self.ephemeral_keys();
 
-        match self.try_claim_utxo_internal(utxo).await {
+        match self.try_claim_utxo_internal(utxo, keys_ref) {
             Ok(Some(key_data)) => {
                 let outpoint = TransactionOutpoint::new(utxo.outpoint.transaction_id, utxo.outpoint.index);
 
@@ -1644,10 +1742,8 @@ impl StealthUtxoHandler for StealthAccount {
                 let delegation_id = selected_id;
                 let valid_until = record.as_ref().and_then(|r| r.valid_until_daa.map(|u| u.saturating_add(safety_margin)));
 
-                if let Err(e) = self
-                    .ephemeral_keys
-                    .store_with_metadata(outpoint, key_data, block_daa, anchor, delegation_id.map(|d| d.0), valid_until)
-                    .await
+                if let Err(e) =
+                    store.store_with_metadata(outpoint, key_data, block_daa, anchor, delegation_id.map(|d| d.0), valid_until).await
                 {
                     log_error!("Failed to store ephemeral key: {}", e);
                     return None;
@@ -1678,7 +1774,7 @@ impl StealthUtxoHandler for StealthAccount {
                     }
                     None => EphemeralKeyStatus::Pending { added_daa_score: block_daa },
                 };
-                self.ephemeral_keys.set_status(outpoint, status);
+                store.set_status(outpoint, status);
 
                 self.wallet().utxo_processor().register_stealth_outpoint(outpoint, *self.id());
                 self.note_pending_ephemeral_key(outpoint).await;
@@ -1707,7 +1803,11 @@ impl StealthUtxoHandler for StealthAccount {
 
     async fn handle_utxo_removed(&self, outpoint: &TransactionOutpoint) -> Result<()> {
         let current_daa = self.wallet().utxo_processor().current_daa_score().unwrap_or(0);
-        self.ephemeral_keys.mark_removed(outpoint, current_daa).await?;
+        match self.ephemeral_keys().mark_removed(outpoint, current_daa).await {
+            Ok(()) => {}
+            Err(Error::AccountLocked) => return Ok(()),
+            Err(err) => return Err(err),
+        }
         self.orphan_overlay.remove(outpoint);
         if let Err(err) = self.flush_pending_ephemeral_keys().await {
             log_warn!("Failed to persist stealth keys after utxo removal: {}", err);
@@ -1716,13 +1816,13 @@ impl StealthUtxoHandler for StealthAccount {
     }
 
     fn ephemeral_key_store(&self) -> Option<Arc<EphemeralKeyStore>> {
-        Some(self.ephemeral_keys.clone())
+        Some(self.ephemeral_keys())
     }
 
     async fn on_daa_score_changed(&self, current_daa_score: u64) -> Result<()> {
-        self.ephemeral_keys.cleanup_expired(current_daa_score);
+        self.ephemeral_keys().cleanup_expired(current_daa_score);
 
-        let active: HashSet<_> = self.ephemeral_keys.outpoints().into_iter().collect();
+        let active: HashSet<_> = self.ephemeral_keys().outpoints().into_iter().collect();
         self.orphan_overlay.retain(|outpoint, _| active.contains(outpoint));
 
         if let Some(anchor) = self.master_anchor() {
@@ -1850,7 +1950,7 @@ impl StealthAccount {
 
         let keydata = self.prv_key_data(wallet_secret.clone()).await?;
         let signer = Arc::new(Signer::new(self.clone().as_dyn_arc(), keydata, payment_secret));
-        let stealth_signer = StealthSigner::new(self.ephemeral_keys.clone());
+        let stealth_signer = StealthSigner::new(self.ephemeral_keys());
 
         let settings = GeneratorSettings::try_new_with_account(
             self.clone().as_dyn_arc(),
@@ -1907,7 +2007,7 @@ impl StealthAccount {
 
         let keydata = self.prv_key_data(wallet_secret.clone()).await?;
         let signer = Arc::new(Signer::new(self.clone().as_dyn_arc(), keydata, payment_secret));
-        let stealth_signer = StealthSigner::new(self.ephemeral_keys.clone());
+        let stealth_signer = StealthSigner::new(self.ephemeral_keys());
         let settings = GeneratorSettings::try_new_with_account(
             self.clone().as_dyn_arc(),
             PaymentDestination::Change,
@@ -2217,24 +2317,40 @@ mod tests {
                 .await
                 .expect("create stealth");
 
+        *stealth.ephemeral_keys.write().unwrap() = Arc::new(EphemeralKeyStore::new(*stealth.id()));
+
         // Provide wallet secret for persistence flush.
         {
-            let mut cache = stealth.wallet_secret_cache.write().await;
-            *cache = Some(wallet_secret.clone());
+            let mut cache = stealth.storage_secret_cache.write().await;
+            *cache = Some(EphemeralKeyStorageSecret::Wallet(wallet_secret.clone()));
         }
 
         let outpoint = TransactionOutpoint::new(Hash::from_bytes([9u8; 32]), 0);
         let key_data = EphemeralKeyData::new_xonly([3u8; 32], [4u8; 32], [5u8; 32]);
 
         // Persist initial entry via the normal "pending" path.
-        stealth.ephemeral_keys.store(outpoint, key_data, 100, None, None).await.expect("store eph");
+        stealth.ephemeral_keys().store(outpoint, key_data, 100, None, None).await.expect("store eph");
         stealth.note_pending_ephemeral_key(outpoint).await;
 
         // Mutate status only (does not go through pending queue).
-        stealth.ephemeral_keys.set_status(outpoint, EphemeralKeyStatus::Orphaned { reason: OrphanReason::DelegationExpired });
+        stealth.ephemeral_keys().set_status(outpoint, EphemeralKeyStatus::Orphaned { reason: OrphanReason::DelegationExpired });
 
-        // Must still be persisted (otherwise lock/unlock can lose orphan status).
-        stealth.flush_pending_ephemeral_keys().await.expect("flush");
+        // Block disk writes and check that locking still revokes the retained
+        // provider, while a later retry can persist the encrypted snapshot.
+        let file = std::path::Path::new(&wallet_folder)
+            .join("stealth")
+            .join(network_id.to_string())
+            .join(format!("{}.keys", stealth.id().to_hex()));
+        std::fs::remove_file(&file).expect("remove initial snapshot");
+        std::fs::create_dir(&file).expect("block snapshot writes");
+        let retained = stealth.ephemeral_keys();
+        assert!(stealth.lock().await.is_err());
+        assert!(retained.get(&outpoint).await.is_none());
+        assert!(retained.entries().is_empty());
+        assert!(!stealth.is_unlocked().await);
+        std::fs::remove_dir(&file).expect("allow snapshot writes");
+        stealth.lock().await.expect("retry persisting sealed keys");
+        assert!(retained.load_from_storage(&wallet_folder, network_id, &wallet_secret).await.is_err());
 
         // Load from disk and verify status matches.
         let loaded = EphemeralKeyStore::new(*stealth.id());
@@ -2494,11 +2610,83 @@ mod tests {
         assert_eq!(pending.len(), 1);
 
         let wallet_secret = Secret::from("stealth-persist-test");
-        pending.try_flush(Some(&wallet_secret), Some(wallet_folder.as_str()), Some(network_id), &store).await.unwrap();
+        let storage_secret = EphemeralKeyStorageSecret::Wallet(wallet_secret);
+        pending.try_flush(Some(&storage_secret), Some(wallet_folder.as_str()), Some(network_id), &store).await.unwrap();
 
         assert!(!pending.is_dirty());
         assert_eq!(pending.len(), 0);
         assert!(EphemeralKeyStore::storage_exists(&wallet_folder, &account_id, network_id).await.unwrap());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn payment_protected_stealth_cache_migrates_and_persists_received_and_change_keys() -> Result<()> {
+        use crate::storage::local::interface::LocalStore;
+        use kaspa_bip32::{Language, Mnemonic};
+
+        let temp = tempdir()?;
+        let store = Arc::new(LocalStore::at_folder(temp.path().to_str().unwrap()));
+        let wallet_secret = Secret::from("wallet password");
+        let wrong_wallet_secret = Secret::from("wrong wallet password");
+        let payment_secret = Secret::from("payment passphrase");
+        let encryption_kind = EncryptionKind::XChaCha20Poly1305;
+        store.create(&wallet_secret, CreateArgs::new(None, Some("stealth".into()), encryption_kind, None, true)).await?;
+        let mnemonic = Mnemonic::new(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            Language::English,
+        )?;
+        let key_data = PrvKeyData::try_new_from_mnemonic(mnemonic, Some(&payment_secret), encryption_kind)?;
+        let key_id = key_data.id;
+        store.clone().as_prv_key_data_store()?.store(&wallet_secret, key_data).await?;
+        let network_id = NetworkId::with_suffix(NetworkType::Testnet, 17);
+        let wallet = Arc::new(crate::wallet::Wallet::try_with_rpc(None, store.clone(), Some(network_id))?);
+        let account =
+            wallet.create_account_stealth(&wallet_secret, key_id, Some(&payment_secret), None, Some(0)).await?.as_stealth_account()?;
+        let folder = Interface::location(store.as_ref())?.data_root().unwrap();
+
+        let outpoint = TransactionOutpoint::new(Hash::from_bytes([67u8; 32]), 1);
+        let legacy = EphemeralKeyStore::new(*account.id());
+        legacy.store(outpoint, EphemeralKeyData::new_xonly([1; 32], [2; 32], [3; 32]), 100, None, None).await?;
+        legacy.save_to_storage(&folder, network_id, &wallet_secret).await?;
+
+        account.auto_unlock(&wallet_secret).await?;
+        assert!(!account.is_unlocked().await);
+        assert!(account.unlock(&wallet_secret, Some(&Secret::from("wrong payment passphrase"))).await.is_err());
+        assert_eq!(legacy.load_from_storage(&folder, network_id, &wallet_secret).await?, 1);
+
+        account.unlock(&wallet_secret, Some(&payment_secret)).await?;
+        assert!(account.ephemeral_keys().contains(&outpoint));
+        assert!(legacy.load_from_storage(&folder, network_id, &wallet_secret).await.is_err());
+
+        let (output, pending_change) = account.create_change_creator().await?.create_change_output(1_000_000)?;
+        let received = TransactionOutpoint::new(Hash::from_bytes([68; 32]), 0);
+        let rpc_utxo = RpcUtxosByAddressesEntry {
+            address: None,
+            outpoint: received.into(),
+            utxo_entry: RpcUtxoEntry::new(output.value, output.script_public_key, 120, false),
+        };
+        assert!(account.try_claim_utxo(&rpc_utxo).await.is_some());
+        let change = TransactionOutpoint::new(Hash::from_bytes([69; 32]), 0);
+        account.finalize_stealth_change(change.transaction_id, &pending_change, &wallet_secret).await?;
+
+        let status = EphemeralKeyStatus::Confirmed { confirmed_daa_score: 200 };
+        account.ephemeral_keys().set_status(outpoint, status.clone());
+        account.flush_pending_ephemeral_keys().await?;
+        account.lock().await?;
+        account.ephemeral_keys().clear(); // Verify the next unlock needs to recover the disk snapshot.
+        assert!(account.unlock(&wrong_wallet_secret, Some(&payment_secret)).await.is_err());
+        assert!(account.unlock(&wallet_secret, None).await.is_err());
+        account.unlock(&wallet_secret, Some(&payment_secret)).await?;
+        assert_eq!(account.ephemeral_keys().status(&outpoint), Some(status));
+        assert_eq!(account.ephemeral_keys().get(&outpoint).await.unwrap().spending_secret_bytes(), Some([1; 32]));
+        for outpoint in [received, change] {
+            assert_eq!(
+                account.ephemeral_keys().get(&outpoint).await.unwrap().spending_secret_bytes(),
+                Some(pending_change.spending_secret.secret_bytes())
+            );
+        }
+        assert!(legacy.load_from_storage(&folder, network_id, &wallet_secret).await.is_err());
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2661,23 +2849,25 @@ mod tests {
         rec.signature = vec![0u8; MlDsaLevel::Level2.signature_len()];
         let delegation_id = wallet.delegation_store().upsert(rec, None).expect("upsert");
 
+        *stealth.ephemeral_keys.write().unwrap() = Arc::new(EphemeralKeyStore::new(*stealth.id()));
+
         // Seed one ephemeral entry tied to this delegation id
         let outpoint = TransactionOutpoint::new(Hash::from_bytes([1u8; 32]), 0);
         let key_data = EphemeralKeyData::new([1u8; 32], [2u8; 32], [3u8; 33]);
         stealth
-            .ephemeral_keys
+            .ephemeral_keys()
             .store_with_metadata(outpoint, key_data, 10, Some(anchor), Some(delegation_id.0), None)
             .await
             .expect("store eph");
 
         // At DAA == valid_until, delegation is still valid: must NOT orphan.
         stealth.on_daa_score_changed(valid_until).await.expect("daa changed");
-        assert!(matches!(stealth.ephemeral_keys.status(&outpoint), Some(EphemeralKeyStatus::Pending { .. })));
+        assert!(matches!(stealth.ephemeral_keys().status(&outpoint), Some(EphemeralKeyStatus::Pending { .. })));
 
         // At DAA == valid_until + 1, delegation expires: must orphan.
         stealth.on_daa_score_changed(valid_until + 1).await.expect("daa changed");
         assert!(matches!(
-            stealth.ephemeral_keys.status(&outpoint),
+            stealth.ephemeral_keys().status(&outpoint),
             Some(EphemeralKeyStatus::Orphaned { reason: OrphanReason::DelegationExpired })
         ));
     }
