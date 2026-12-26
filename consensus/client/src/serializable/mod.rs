@@ -33,9 +33,9 @@ const TS_TYPES: &'static str = r#"
  * @category Wallet SDK
  */
 export interface ISerializableUtxoEntry {
-    address?: Address;
+    address?: string | { prefix: string; payload: string; version?: string };
     amount: bigint;
-    scriptPublicKey: ScriptPublicKey;
+    scriptPublicKey: HexString | IScriptPublicKey;
     blockDaaScore: bigint;
     isCoinbase: boolean;
 }
@@ -63,7 +63,7 @@ export interface ISerializableTransactionInput {
  */
 export interface ISerializableTransactionOutput {
     value: bigint;
-    scriptPublicKey: IScriptPublicKey;
+    scriptPublicKey: HexString | IScriptPublicKey;
 }
 
 /**

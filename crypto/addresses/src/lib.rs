@@ -519,59 +519,7 @@ impl<'de> Deserialize<'de> for Address {
             type Value = Address;
 
             fn expecting(&self, formatter: &mut Formatter) -> fmt::Result {
-                write!(formatter, "string-type: string, str; bytes-type: slice of bytes, vec of bytes; map; number-type - pointer")
-            }
-
-            // TODO: see related comment in script_public_key.rs
-            #[cfg(all(feature = "wasm32-sdk", target_arch = "wasm32"))]
-            fn visit_i32<E>(self, v: i32) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                self.visit_u32(v as u32)
-            }
-
-            #[cfg(all(feature = "wasm32-sdk", target_arch = "wasm32"))]
-            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                self.visit_u32(v as u32)
-            }
-
-            #[cfg(all(feature = "wasm32-sdk", target_arch = "wasm32"))]
-            fn visit_f32<E>(self, v: f32) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                self.visit_u32(v as u32)
-            }
-
-            #[cfg(all(feature = "wasm32-sdk", target_arch = "wasm32"))]
-            fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                self.visit_u32(v as u32)
-            }
-
-            #[cfg(all(feature = "wasm32-sdk", target_arch = "wasm32"))]
-            fn visit_u32<E>(self, v: u32) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                use wasm_bindgen::convert::RefFromWasmAbi;
-
-                let instance_ref = unsafe { Self::Value::ref_from_abi(v) }; // TODO: add checks for safecast
-                Ok(instance_ref.clone())
-            }
-
-            #[cfg(all(feature = "wasm32-sdk", target_arch = "wasm32"))]
-            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                self.visit_u32(v as u32)
+                write!(formatter, "an address string, address bytes, or an address map")
             }
 
             fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
