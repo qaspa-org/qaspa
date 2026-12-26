@@ -7,7 +7,7 @@ use crate::result::Result;
 use argon2::Argon2;
 use chacha20poly1305::{
     Key, XChaCha20Poly1305,
-    aead::{AeadCore, AeadInPlace, KeyInit, OsRng},
+    aead::{AeadCore, AeadInPlace, KeyInit, OsRng, generic_array::typenum::Unsigned},
 };
 use sha2::{Digest, Sha256};
 use std::ops::{Deref, DerefMut};
@@ -262,11 +262,17 @@ fn plaintext_buffer(data: &[u8]) -> Vec<u8> {
 
 /// Decrypts the given data using `XChaCha20Poly1305` algorithm.
 pub fn decrypt_xchacha20poly1305(data: &[u8], secret: &Secret) -> Result<Secret> {
+    let nonce_len = <XChaCha20Poly1305 as AeadCore>::NonceSize::USIZE;
+    let tag_len = <XChaCha20Poly1305 as AeadCore>::TagSize::USIZE;
+    if data.len() < nonce_len + tag_len {
+        return Err(chacha20poly1305::Error.into());
+    }
+
     let private_key_bytes = argon2_sha256iv_hash(secret.as_ref(), 32)?;
     let key = Key::from_slice(private_key_bytes.as_ref());
     let cipher = XChaCha20Poly1305::new(key);
-    let nonce = &data[0..24];
-    let mut buffer = data[24..].to_vec();
+    let (nonce, ciphertext) = data.split_at(nonce_len);
+    let mut buffer = ciphertext.to_vec();
     cipher.decrypt_in_place(nonce.into(), &[], &mut buffer)?;
     Ok(Secret::new(buffer))
 }
@@ -311,18 +317,25 @@ mod tests {
     }
 
     #[test]
+    fn decrypt_rejects_incomplete_nonce_or_tag() {
+        let password = Secret::new(b"password".to_vec());
+        let truncated = [0u8; 39];
+        for len in [0, 23, 24, 39] {
+            assert!(matches!(decrypt_xchacha20poly1305(&truncated[..len], &password), Err(crate::error::Error::Chacha20poly1305(_))));
+        }
+    }
+
+    #[test]
     fn test_wallet_encrypt_decrypt() -> Result<()> {
         println!("testing encrypt/decrypt");
 
         let password = b"password";
-        let original = b"hello world".to_vec();
-        // println!("original: {}", original.to_hex());
         let password = Secret::new(password.to_vec());
-        let encrypted = encrypt_xchacha20poly1305(&original, &password).unwrap();
-        // println!("encrypted: {}", encrypted.to_hex());
-        let decrypted = decrypt_xchacha20poly1305(&encrypted, &password).unwrap();
-        // println!("decrypted: {}", decrypted.to_hex());
-        assert_eq!(decrypted.as_ref(), original);
+        for original in [&b""[..], &b"hello world"[..]] {
+            let encrypted = encrypt_xchacha20poly1305(original, &password)?;
+            let decrypted = decrypt_xchacha20poly1305(&encrypted, &password)?;
+            assert_eq!(decrypted.as_ref(), original);
+        }
 
         Ok(())
     }
