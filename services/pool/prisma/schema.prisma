@@ -62,6 +62,7 @@ model Miner {
   lastRewardAt       DateTime? @map("last_reward_at") @db.Timestamptz(6)
   payoutLocked       Boolean   @default(false) @map("payout_locked")
   payoutLockedAt     DateTime? @map("payout_locked_at") @db.Timestamptz(6)
+  payoutClaimToken   String?   @map("payout_claim_token") @db.Uuid
 
   @@index([lastShareAt], map: "idx_miners_balance_last_share")
   @@map("miners_balance")

@@ -4,6 +4,7 @@
  * CRUD operations for stealth miners and payouts using Prisma ORM.
  */
 
+import type { Miner } from '@prisma/client';
 import { prisma } from '../core/infrastructure';
 import type { StealthAddress, StealthPrefix } from './address';
 import { encodeStealthAddress } from './address';
@@ -185,29 +186,31 @@ export async function getStealthMinersWithBalance(
     orderBy: { balance: 'desc' },
   });
 
-  return miners
-    .filter((m): m is typeof m & { stealthScanPubkey: Buffer; stealthSpendPubkey: Buffer } =>
-      m.stealthScanPubkey !== null && m.stealthSpendPubkey !== null
-    )
-    .map((miner) => {
-      const scanPubkey = new Uint8Array(miner.stealthScanPubkey);
-      const spendPubkey = new Uint8Array(miner.stealthSpendPubkey);
-      return {
-        minerId: miner.minerId,
-        workerName: miner.workerName ?? '',
-        stealthAddress: {
-          prefix: stealthPrefix,
-          scanPubkey,
-          spendPubkey,
-          encoded: encodeStealthAddress(stealthPrefix, scanPubkey, spendPubkey),
-        },
-        balance: miner.balance,
-        totalPaid: miner.totalPaid,
-        totalEarned: miner.totalEarned,
-        firstSeenAt: miner.firstSeenAt,
-        lastShareAt: miner.lastShareAt,
-      };
-    });
+  return mapStealthMiners(miners);
+}
+
+function mapStealthMiners(miners: Miner[]): StealthMiner[] {
+  return miners.flatMap((miner) => {
+    if (miner.stealthScanPubkey === null || miner.stealthSpendPubkey === null) return [];
+
+    const scanPubkey = new Uint8Array(miner.stealthScanPubkey);
+    const spendPubkey = new Uint8Array(miner.stealthSpendPubkey);
+    return [{
+      minerId: miner.minerId,
+      workerName: miner.workerName ?? '',
+      stealthAddress: {
+        prefix: stealthPrefix,
+        scanPubkey,
+        spendPubkey,
+        encoded: encodeStealthAddress(stealthPrefix, scanPubkey, spendPubkey),
+      },
+      balance: miner.balance,
+      totalPaid: miner.totalPaid,
+      totalEarned: miner.totalEarned,
+      firstSeenAt: miner.firstSeenAt,
+      lastShareAt: miner.lastShareAt,
+    }];
+  });
 }
 
 /**
@@ -255,60 +258,50 @@ export async function batchUpdateMinerBalances(
 // =============================================================================
 
 /**
- * Lock miners for payout (prevents double payouts)
- * Returns list of successfully locked miner IDs
+ * Claim eligible miners and return the balance and identity from the same update.
  */
 export async function lockMinersForPayout(
-  minerIds: string[]
-): Promise<string[]> {
-  if (minerIds.length === 0) return [];
-
-  // Atomically lock only unlocked miners
-  await prisma.miner.updateMany({
+  minBalance: bigint,
+  claimToken: string
+): Promise<StealthMiner[]> {
+  const locked = await prisma.miner.updateManyAndReturn({
     where: {
-      minerId: { in: minerIds },
+      isStealth: true,
+      balance: { gte: minBalance },
+      stealthScanPubkey: { not: null },
+      stealthSpendPubkey: { not: null },
       payoutLocked: false,
     },
     data: {
       payoutLocked: true,
       payoutLockedAt: new Date(),
+      payoutClaimToken: claimToken,
     },
   });
 
-  // Return IDs of successfully locked miners
-  const locked = await prisma.miner.findMany({
-    where: {
-      minerId: { in: minerIds },
-      payoutLocked: true,
-    },
-    select: { minerId: true },
-  });
-
-  logger.info(`Locked ${String(locked.length)}/${String(minerIds.length)} miners for payout`);
-  return locked.map(m => m.minerId);
+  return mapStealthMiners(locked);
 }
 
 /**
  * Unlock miners after payout completion
  * Retries on failure to prevent miners being stuck locked
  */
-export async function unlockMiners(minerIds: string[]): Promise<void> {
-  if (minerIds.length === 0) return;
-
+export async function unlockMiners(claimToken: string): Promise<void> {
   const maxRetries = 3;
   let lastError: unknown;
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
-      await prisma.miner.updateMany({
-        where: { minerId: { in: minerIds } },
+      const { count } = await prisma.miner.updateMany({
+        where: { payoutLocked: true, payoutClaimToken: claimToken },
         data: {
           payoutLocked: false,
           payoutLockedAt: null,
+          payoutClaimToken: null,
         },
       });
 
-      logger.debug(`Unlocked ${String(minerIds.length)} miners`);
+      logger.debug(`Unlocked ${String(count)} miners`);
       return;
     } catch (error) {
       lastError = error;
@@ -322,7 +315,7 @@ export async function unlockMiners(minerIds: string[]): Promise<void> {
 
   // Log but don't throw - cleanupStaleLocks will handle stuck miners
   logger.error(
-    `Failed to unlock ${String(minerIds.length)} miners after ${maxRetries} retries: ${String(lastError)}. ` +
+    `Failed to unlock payout claims after ${maxRetries} retries: ${String(lastError)}. ` +
     `cleanupStaleLocks will recover them.`
   );
 }
@@ -342,6 +335,7 @@ export async function cleanupStaleLocks(maxAgeMinutes = 10): Promise<number> {
     data: {
       payoutLocked: false,
       payoutLockedAt: null,
+      payoutClaimToken: null,
     },
   });
 
@@ -372,22 +366,38 @@ export async function createStealthPayout(
   minerId: string,
   workerName: string | null,
   amount: bigint,
-  ephemeral: EphemeralOutput
-): Promise<number> {
-  const payout = await prisma.stealthPayout.create({
-    data: {
-      minerId,
-      workerName,
-      amount,
-      ephemeralPubkey: Buffer.from(ephemeral.ephemeralPubkey),
-      viewTag: ephemeral.viewTag,
-      destinationPubkey: Buffer.from(ephemeral.destinationPubkey),
-    },
+  ephemeral: EphemeralOutput,
+  claimToken: string
+): Promise<number | null> {
+  return prisma.$transaction(async (tx) => {
+    // Lock the miner row until the reservation commits, and reject stale owners.
+    const owner = await tx.miner.updateMany({
+      where: { minerId, payoutLocked: true, payoutClaimToken: claimToken, balance: { gte: amount } },
+      data: { payoutLocked: true },
+    });
+    if (owner.count === 0) return null;
+
+    // A payout reserves the balance until confirmation debits it. A first-attempt
+    // PENDING record may already have been sent if broadcast bookkeeping failed.
+    const inFlight = await tx.stealthPayout.findFirst({
+      where: { minerId, OR: [{ status: 'BROADCASTING' }, { status: 'PENDING', retryCount: 0 }] },
+      select: { id: true },
+    });
+    if (inFlight) return null;
+
+    const payout = await tx.stealthPayout.create({
+      data: {
+        minerId,
+        workerName,
+        amount,
+        ephemeralPubkey: Buffer.from(ephemeral.ephemeralPubkey),
+        viewTag: ephemeral.viewTag,
+        destinationPubkey: Buffer.from(ephemeral.destinationPubkey),
+      },
+    });
+
+    return payout.id;
   });
-
-  logger.info(`Created stealth payout (id: ${String(payout.id)}, miner: ${minerId}, amount: ${amount.toString()})`);
-
-  return payout.id;
 }
 
 /**
@@ -418,7 +428,7 @@ export async function confirmStealthPayout(
   blockHash: string,
   blockDaaScore: bigint
 ): Promise<void> {
-  await prisma.$transaction(async (tx) => {
+  const confirmed = await prisma.$transaction(async (tx) => {
     // Get payout details
     const payout = await tx.stealthPayout.findUnique({
       where: { id: payoutId },
@@ -430,8 +440,8 @@ export async function confirmStealthPayout(
     }
 
     // Update payout status
-    await tx.stealthPayout.update({
-      where: { id: payoutId },
+    const updated = await tx.stealthPayout.updateMany({
+      where: { id: payoutId, status: 'BROADCASTING' },
       data: {
         status: 'CONFIRMED',
         transactionId,
@@ -442,6 +452,8 @@ export async function confirmStealthPayout(
       },
     });
 
+    if (updated.count === 0) return false;
+
     // Update miner balance
     await tx.miner.update({
       where: { minerId: payout.minerId },
@@ -450,9 +462,10 @@ export async function confirmStealthPayout(
         totalPaid: { increment: payout.amount },
       },
     });
+    return true;
   });
 
-  logger.info(`Confirmed stealth payout (id: ${String(payoutId)}, tx: ${transactionId}, block: ${blockHash})`);
+  if (confirmed) logger.info(`Confirmed stealth payout (id: ${String(payoutId)}, tx: ${transactionId}, block: ${blockHash})`);
 }
 
 /**
@@ -462,8 +475,8 @@ export async function failStealthPayout(
   payoutId: number,
   errorMessage: string
 ): Promise<void> {
-  await prisma.stealthPayout.update({
-    where: { id: payoutId },
+  const failed = await prisma.stealthPayout.updateMany({
+    where: { id: payoutId, status: { in: ['PENDING', 'BROADCASTING'] } },
     data: {
       status: 'FAILED',
       errorMessage,
@@ -471,7 +484,7 @@ export async function failStealthPayout(
     },
   });
 
-  logger.warn(`Stealth payout failed (id: ${String(payoutId)}, error: ${errorMessage})`);
+  if (failed.count > 0) logger.warn(`Stealth payout failed (id: ${String(payoutId)}, error: ${errorMessage})`);
 }
 
 /**
