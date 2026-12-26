@@ -4,12 +4,12 @@ use crate::pb::{KaspadMessage, kaspad_message::Payload as KaspadMessagePayload};
 use crate::{KaspadMessagePayloadType, common::ProtocolError};
 use crate::{Peer, make_message};
 use kaspa_core::{debug, error, info, trace, warn};
+use kaspa_hashes::HASH_SIZE;
 use kaspa_utils::networking::PeerId;
 use parking_lot::{Mutex, RwLock};
 use seqlock::SeqLock;
 use std::fmt::{Debug, Display};
 use std::net::SocketAddr;
-use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 use std::{collections::HashMap, sync::Arc};
@@ -17,12 +17,25 @@ use tokio::select;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::{Receiver as MpscReceiver, Sender as MpscSender, channel as mpsc_channel};
 use tokio::sync::oneshot::{Sender as OneshotSender, channel as oneshot_channel};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tonic::Streaming;
 
-use super::peer::{PeerKey, PeerProperties};
+use super::{
+    outgoing_route::OutgoingRoute,
+    peer::{PeerKey, PeerProperties},
+};
+
+// Leave room for the decoded layout of mineable transactions on the default networks.
+const MAX_RELAY_TRANSACTION_BYTES: usize = 4 * 1024 * 1024;
+const MAX_QUEUED_RELAY_TRANSACTION_BYTES: usize = 32 * 1024 * 1024;
+
+struct RoutedMessage {
+    message: KaspadMessage,
+    _transaction_bytes: Option<OwnedSemaphorePermit>,
+}
 
 pub struct IncomingRoute {
-    rx: MpscReceiver<KaspadMessage>,
+    rx: MpscReceiver<RoutedMessage>,
     id: u32,
 }
 
@@ -33,7 +46,7 @@ pub const BLANK_ROUTE_ID: u32 = 0;
 static ROUTE_ID: AtomicU32 = AtomicU32::new(BLANK_ROUTE_ID + 1);
 
 impl IncomingRoute {
-    pub fn new(rx: MpscReceiver<KaspadMessage>) -> Self {
+    fn new(rx: MpscReceiver<RoutedMessage>) -> Self {
         let id = ROUTE_ID.fetch_add(1, Ordering::SeqCst);
         Self { rx, id }
     }
@@ -41,19 +54,9 @@ impl IncomingRoute {
     pub fn id(&self) -> u32 {
         self.id
     }
-}
 
-impl Deref for IncomingRoute {
-    type Target = MpscReceiver<KaspadMessage>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.rx
-    }
-}
-
-impl DerefMut for IncomingRoute {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.rx
+    pub async fn recv(&mut self) -> Option<KaspadMessage> {
+        self.rx.recv().await.map(|queued| queued.message)
     }
 }
 
@@ -123,16 +126,21 @@ pub struct Router {
     /// Indicates whether this connection is an outbound connection
     is_outbound: bool,
 
+    // Set only for locally requested permanent outbound connections.
+    is_permanent: bool,
+
     /// Time of creation of this object and the connection it holds
     connection_started: Instant,
 
     /// Routing map for mapping messages to subscribed flows
-    routing_map_by_type: RwLock<HashMap<KaspadMessagePayloadType, MpscSender<KaspadMessage>>>,
+    routing_map_by_type: RwLock<HashMap<KaspadMessagePayloadType, MpscSender<RoutedMessage>>>,
 
-    routing_map_by_id: RwLock<HashMap<u32, MpscSender<KaspadMessage>>>,
+    routing_map_by_id: RwLock<HashMap<u32, MpscSender<RoutedMessage>>>,
+
+    queued_transaction_bytes: Arc<Semaphore>,
 
     /// The outgoing route for sending messages to this peer
-    outgoing_route: MpscSender<KaspadMessage>,
+    outgoing_route: OutgoingRoute,
 
     /// A channel sender for internal event management. Used to send information from each router to a central hub object
     hub_sender: MpscSender<HubEvent>,
@@ -172,13 +180,39 @@ fn message_summary(msg: &KaspadMessage) -> impl Debug {
     msg.payload.as_ref().map(std::convert::Into::<KaspadMessagePayloadType>::into)
 }
 
+/// Apply the budget regardless of whether the peer selected a route by type or response ID.
+fn reserve_relay_transaction_bytes(
+    budget: &Arc<Semaphore>,
+    payload: &KaspadMessagePayload,
+) -> Result<Option<OwnedSemaphorePermit>, ProtocolError> {
+    let size = match payload {
+        KaspadMessagePayload::Transaction(tx) => tx.relay_memory_size(),
+        KaspadMessagePayload::TransactionNotFound(response) => {
+            let Some(id) = response.id.as_ref().filter(|id| id.bytes.len() == HASH_SIZE) else {
+                return Err(ProtocolError::Other("invalid transaction not found ID size"));
+            };
+            id.bytes.capacity()
+        }
+        _ => return Ok(None),
+    };
+    if size > MAX_RELAY_TRANSACTION_BYTES {
+        return Err(ProtocolError::Other("standalone relay transaction exceeds size limit"));
+    }
+    budget
+        .clone()
+        .try_acquire_many_owned(size as u32)
+        .map(Some)
+        .map_err(|_| ProtocolError::Other("queued relay transactions exceed byte budget"))
+}
+
 impl Router {
-    pub(crate) async fn new(
+    pub(super) async fn new(
         net_address: SocketAddr,
         is_outbound: bool,
+        is_permanent: bool,
         hub_sender: MpscSender<HubEvent>,
         mut incoming_stream: Streaming<KaspadMessage>,
-        outgoing_route: MpscSender<KaspadMessage>,
+        outgoing_route: OutgoingRoute,
     ) -> Arc<Self> {
         let (start_sender, start_receiver) = oneshot_channel();
         let (shutdown_sender, mut shutdown_receiver) = oneshot_channel();
@@ -187,9 +221,11 @@ impl Router {
             identity: Default::default(),
             net_address,
             is_outbound,
+            is_permanent,
             connection_started: Instant::now(),
             routing_map_by_type: RwLock::new(HashMap::new()),
             routing_map_by_id: RwLock::new(HashMap::new()),
+            queued_transaction_bytes: Arc::new(Semaphore::new(MAX_QUEUED_RELAY_TRANSACTION_BYTES)),
             outgoing_route,
             hub_sender,
             mutable_state: Mutex::new(RouterMutableState::new(Some(start_sender), Some(shutdown_sender))),
@@ -268,6 +304,10 @@ impl Router {
     /// Indicates whether this connection is an outbound connection
     pub fn is_outbound(&self) -> bool {
         self.is_outbound
+    }
+
+    pub fn is_permanent(&self) -> bool {
+        self.is_permanent
     }
 
     pub fn connection_started(&self) -> Instant {
@@ -364,11 +404,11 @@ impl Router {
 
     /// Routes a message coming from the network to the corresponding registered flow
     pub fn route_to_flow(&self, msg: KaspadMessage) -> Result<(), ProtocolError> {
-        if msg.payload.is_none() {
+        let Some(payload) = msg.payload.as_ref() else {
             debug!("P2P, Route to flow got empty payload, peer: {}", self);
             return Err(ProtocolError::Other("received kaspad p2p message with empty payload"));
-        }
-        let msg_type: KaspadMessagePayloadType = msg.payload.as_ref().expect("payload was just verified").into();
+        };
+        let msg_type: KaspadMessagePayloadType = payload.into();
         // Handle the special case of a reject message ending the connection
         if msg_type == KaspadMessagePayloadType::Reject {
             let Some(KaspadMessagePayload::Reject(reject)) = msg.payload else { unreachable!() };
@@ -382,7 +422,8 @@ impl Router {
         };
 
         if let Some(sender) = op {
-            match sender.try_send(msg) {
+            let transaction_bytes = reserve_relay_transaction_bytes(&self.queued_transaction_bytes, payload)?;
+            match sender.try_send(RoutedMessage { message: msg, _transaction_bytes: transaction_bytes }) {
                 Ok(_) => Ok(()),
                 Err(TrySendError::Closed(_)) => Err(ProtocolError::ConnectionClosed),
                 Err(TrySendError::Full(_)) => {
@@ -402,12 +443,16 @@ impl Router {
 
     /// Enqueues a locally-originated message to be sent to the network peer
     pub async fn enqueue(&self, msg: KaspadMessage) -> Result<(), ProtocolError> {
-        assert!(msg.payload.is_some(), "Kaspad P2P message should always have a value");
-        match self.outgoing_route.try_send(msg) {
-            Ok(_) => Ok(()),
-            Err(TrySendError::Closed(_)) => Err(ProtocolError::ConnectionClosed),
-            Err(TrySendError::Full(_)) => Err(ProtocolError::OutgoingRouteCapacityReached(self.to_string())),
-        }
+        self.outgoing_route.send(self.net_address, msg)
+    }
+
+    /// Waits for the peer's block-response slot before invoking the response builder.
+    pub async fn enqueue_block_response<F, Fut>(&self, build: F) -> Result<(), ProtocolError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<KaspadMessage, ProtocolError>>,
+    {
+        self.outgoing_route.send_block_response(self.net_address, build).await
     }
 
     /// Based on the type of the protocol error, tries sending a reject message before shutting down the connection
@@ -454,6 +499,8 @@ impl Router {
             }
         }
 
+        self.outgoing_route.close_block_responses();
+
         // Drop all flow senders
         self.routing_map_by_type.write().clear();
         self.routing_map_by_id.write().clear();
@@ -479,5 +526,62 @@ fn match_for_io_error(err_status: &tonic::Status) -> Option<&std::io::Error> {
         }
 
         err = err.source()?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pb::{TransactionInput, TransactionMessage, TransactionNotFoundMessage};
+
+    #[test]
+    fn standalone_relay_size_limit_counts_payload_and_input_storage() {
+        let budget = Arc::new(Semaphore::new(MAX_QUEUED_RELAY_TRANSACTION_BYTES));
+        let mut tx = TransactionMessage { inputs: vec![TransactionInput::default(); 8], ..Default::default() };
+        tx.payload = vec![0; MAX_RELAY_TRANSACTION_BYTES - tx.relay_memory_size()];
+        assert!(reserve_relay_transaction_bytes(&budget, &KaspadMessagePayload::Transaction(tx.clone())).is_ok());
+
+        tx.inputs[0].signature_script = vec![0];
+        assert!(matches!(
+            reserve_relay_transaction_bytes(&budget, &KaspadMessagePayload::Transaction(tx)),
+            Err(ProtocolError::Other("standalone relay transaction exceeds size limit"))
+        ));
+
+        let not_found = TransactionNotFoundMessage { id: Some(crate::pb::TransactionId { bytes: vec![0; HASH_SIZE + 1] }) };
+        assert!(reserve_relay_transaction_bytes(&budget, &KaspadMessagePayload::TransactionNotFound(not_found)).is_err());
+    }
+
+    #[tokio::test]
+    async fn queued_relay_bodies_release_budget_on_receive_and_drop() {
+        let router = Router {
+            identity: Default::default(),
+            net_address: "127.0.0.1:0".parse().unwrap(),
+            is_outbound: false,
+            connection_started: Instant::now(),
+            routing_map_by_type: Default::default(),
+            routing_map_by_id: Default::default(),
+            queued_transaction_bytes: Arc::new(Semaphore::new(MAX_QUEUED_RELAY_TRANSACTION_BYTES)),
+            outgoing_route: mpsc_channel(1).0,
+            hub_sender: mpsc_channel(1).0,
+            mutable_state: Default::default(),
+        };
+        let mut route = router.subscribe(vec![KaspadMessagePayloadType::Transaction]);
+        let mut tx = TransactionMessage::default();
+        tx.payload = vec![0; MAX_RELAY_TRANSACTION_BYTES - tx.relay_memory_size()];
+        let message = KaspadMessage { payload: Some(KaspadMessagePayload::Transaction(tx)), ..Default::default() };
+
+        for _ in 0..MAX_QUEUED_RELAY_TRANSACTION_BYTES / MAX_RELAY_TRANSACTION_BYTES {
+            router.route_to_flow(message.clone()).unwrap();
+        }
+        // The byte budget also applies when the peer selects a route by response ID.
+        let response = KaspadMessage { response_id: route.id(), ..message };
+        assert!(matches!(
+            router.route_to_flow(response.clone()),
+            Err(ProtocolError::Other("queued relay transactions exceed byte budget"))
+        ));
+        assert!(route.recv().await.is_some());
+        router.route_to_flow(response).unwrap();
+        drop(route);
+        assert_eq!(router.queued_transaction_bytes.available_permits(), MAX_QUEUED_RELAY_TRANSACTION_BYTES);
     }
 }
