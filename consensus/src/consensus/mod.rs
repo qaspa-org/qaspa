@@ -476,7 +476,7 @@ impl Consensus {
     }
 
     /// See: intrusive_pruning_point_update implementation below for details
-    pub fn intrusive_pruning_point_store_writes(
+    fn intrusive_pruning_point_store_writes(
         &self,
         new_pruning_point: Hash,
         syncer_sink: Hash,
@@ -1484,6 +1484,10 @@ impl ConsensusApi for Consensus {
     /// During pruning catchup, we need to manually update the pruning point and
     /// make sure that consensus looks "as if" it has just moved to a new pruning point.
     fn intrusive_pruning_point_update(&self, new_pruning_point: Hash, syncer_sink: Hash) -> ConsensusResult<()> {
+        let _point_guard = self
+            .pruning_processor
+            .try_lock_pruning_point_update()
+            .ok_or(ConsensusError::General("pruning is in progress; retry pruning catch-up"))?;
         let pruning_points_to_add = self.get_and_verify_path_to_new_pruning_point(new_pruning_point, syncer_sink)?;
 
         // If all has gone well, we can finally update pruning point and other stores.
