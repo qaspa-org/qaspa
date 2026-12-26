@@ -135,7 +135,8 @@ SELECT
     ))::bigint AS coinbase_count
 FROM transactions
 WHERE is_accepted = true
-  AND DATE(TO_TIMESTAMP(block_time / 1000)) = $1::date
+  AND block_time >= EXTRACT(EPOCH FROM $1::date)::bigint * 1000
+  AND block_time < EXTRACT(EPOCH FROM $1::date + 1)::bigint * 1000
 `
 
 type GetTransactionCountsByDateRow struct {
@@ -143,7 +144,7 @@ type GetTransactionCountsByDateRow struct {
 	CoinbaseCount int64 `json:"coinbase_count"`
 }
 
-// Number of transactions on a given date
+// Number of transactions on a given UTC date; the range uses the block_time index
 func (q *Queries) GetTransactionCountsByDate(ctx context.Context, date pgtype.Date) (*GetTransactionCountsByDateRow, error) {
 	row := q.db.QueryRow(ctx, getTransactionCountsByDate, date)
 	var i GetTransactionCountsByDateRow

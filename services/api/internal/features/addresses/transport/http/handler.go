@@ -219,6 +219,10 @@ func (h *Handler) GetUTXOs(w http.ResponseWriter, r *http.Request) {
 		httpserver.Forbidden(w, "UTXO queries not available for stealth addresses")
 		return
 	}
+	if errors.Is(err, domain.ErrInvalidAddress) {
+		httpserver.BadRequest(w, "Invalid address")
+		return
+	}
 	if err != nil {
 		httpserver.InternalError(w, err)
 		return
@@ -245,6 +249,10 @@ func (h *Handler) GetTransactions(w http.ResponseWriter, r *http.Request) {
 		httpserver.Forbidden(w, "Transaction queries not available for stealth addresses")
 		return
 	}
+	if errors.Is(err, domain.ErrInvalidAddress) {
+		httpserver.BadRequest(w, "Invalid address")
+		return
+	}
 	if err != nil {
 		httpserver.InternalError(w, err)
 		return
@@ -264,6 +272,10 @@ func (h *Handler) GetTransactionCount(w http.ResponseWriter, r *http.Request) {
 
 	if errors.Is(err, domain.ErrStealthAddress) {
 		httpserver.Forbidden(w, "Transaction count not available for stealth addresses")
+		return
+	}
+	if errors.Is(err, domain.ErrInvalidAddress) {
+		httpserver.BadRequest(w, "Invalid address")
 		return
 	}
 	if err != nil {
