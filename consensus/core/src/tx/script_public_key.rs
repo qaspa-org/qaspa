@@ -233,47 +233,31 @@ impl<'de> Deserialize<'de> for ScriptPublicKey {
                     Script,
                 }
 
-                #[derive(Debug, Clone, Deserialize)]
+                #[derive(Deserialize)]
                 #[serde(untagged)]
-                pub enum Value<'a> {
+                enum Value<'a> {
                     U16(u16),
                     #[serde(borrow)]
                     String(Cow<'a, str>),
-                }
-                impl From<Value<'_>> for u16 {
-                    fn from(value: Value<'_>) -> Self {
-                        let Value::U16(v) = value else { panic!("unexpected conversion: {value:?}") };
-                        v
-                    }
-                }
-
-                impl TryFrom<Value<'_>> for Vec<u8> {
-                    type Error = faster_hex::Error;
-
-                    fn try_from(value: Value) -> Result<Self, Self::Error> {
-                        match value {
-                            Value::U16(_) => {
-                                panic!("unexpected conversion: {value:?}")
-                            }
-                            Value::String(script) => {
-                                let mut script_bytes = vec![0u8; script.len() / 2];
-                                faster_hex::hex_decode(script.as_bytes(), script_bytes.as_mut_slice())?;
-
-                                Ok(script_bytes)
-                            }
-                        }
-                    }
                 }
 
                 let mut version: Option<u16> = None;
                 let mut script: Option<Vec<u8>> = None;
 
                 while let Some((key, value)) = access.next_entry::<Field, Value>()? {
-                    match key {
-                        Field::Version => {
-                            version = Some(value.into());
+                    match (key, value) {
+                        (Field::Version, Value::U16(value)) => version = Some(value),
+                        (Field::Version, Value::String(_)) => {
+                            return Err(Error::custom("script public key version must be a u16"));
                         }
-                        Field::Script => script = Some(value.try_into().map_err(Error::custom)?),
+                        (Field::Script, Value::String(value)) => {
+                            let mut script_bytes = vec![0u8; value.len() / 2];
+                            faster_hex::hex_decode(value.as_bytes(), &mut script_bytes).map_err(Error::custom)?;
+                            script = Some(script_bytes);
+                        }
+                        (Field::Script, Value::U16(_)) => {
+                            return Err(Error::custom("script public key script must be a hex string"));
+                        }
                     }
                     if version.is_some() && script.is_some() {
                         break;
@@ -424,6 +408,15 @@ mod tests {
         let result = "0000".parse::<ScriptPublicKey>();
         let _empty = ScriptPublicKey { version: 0, script: ScriptVec::new() };
         assert!(matches!(result, Ok(_empty)));
+    }
+
+    #[test]
+    fn test_spk_serde_json_object() {
+        let spk = serde_json::from_str::<ScriptPublicKey>(r#"{"version":1,"script":"ab"}"#).unwrap();
+        assert_eq!(spk, ScriptPublicKey::from_vec(1, vec![0xab]));
+
+        assert!(serde_json::from_str::<ScriptPublicKey>(r#"{"version":"1","script":"ab"}"#).is_err());
+        assert!(serde_json::from_str::<ScriptPublicKey>(r#"{"version":1,"script":0}"#).is_err());
     }
 
     #[test]
