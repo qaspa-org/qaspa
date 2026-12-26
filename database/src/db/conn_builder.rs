@@ -1,7 +1,27 @@
 use super::rocksdb_preset::RocksDbPreset;
 use crate::db::DB;
 use rocksdb::{DBWithThreadMode, MultiThreaded};
-use std::{path::PathBuf, sync::Arc};
+use std::{io, path::PathBuf, sync::Arc};
+
+#[derive(Debug, thiserror::Error)]
+pub enum DbOpenError {
+    #[error(transparent)]
+    FdBudget(#[from] kaspa_utils::fd_budget::Error),
+    #[error("database directory setup failed: {0}")]
+    Directory(#[from] io::Error),
+    #[error("database open failed: {0}")]
+    Open(#[from] rocksdb::Error),
+}
+
+impl From<DbOpenError> for io::Error {
+    fn from(error: DbOpenError) -> Self {
+        match error {
+            DbOpenError::Directory(err) => err,
+            DbOpenError::FdBudget(err) => io::Error::other(err),
+            DbOpenError::Open(err) => io::Error::other(err),
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct Unspecified;
@@ -146,8 +166,7 @@ macro_rules! default_opts {
             let wal_subdir = wal_base.join(format!("{}-{:016x}", db_name, hasher.finish()));
 
             // Create subdirectory if needed (each DB gets its own WAL space)
-            std::fs::create_dir_all(&wal_subdir)
-                .unwrap_or_else(|e| panic!("Failed to create WAL subdirectory {}: {}", wal_subdir.display(), e));
+            std::fs::create_dir_all(&wal_subdir)?;
 
             opts.set_wal_dir(&wal_subdir);
         }
@@ -155,34 +174,82 @@ macro_rules! default_opts {
         let guard = kaspa_utils::fd_budget::acquire_guard($self.files_limit)?;
         opts.set_max_open_files($self.files_limit);
         opts.create_if_missing($self.create_if_missing);
-        Ok((opts, guard))
+        Ok::<_, DbOpenError>((opts, guard))
     }};
 }
 
 impl ConnBuilder<PathBuf, false, Unspecified, i32> {
-    pub fn build(self) -> Result<Arc<DB>, kaspa_utils::fd_budget::Error> {
+    pub fn build(self) -> Result<Arc<DB>, DbOpenError> {
         let (opts, guard) = default_opts!(self)?;
-        let db = Arc::new(DB::new(<DBWithThreadMode<MultiThreaded>>::open(&opts, self.db_path.to_str().unwrap()).unwrap(), guard));
+        let db = Arc::new(DB::new(<DBWithThreadMode<MultiThreaded>>::open(&opts, &self.db_path)?, guard));
         Ok(db)
     }
 }
 
 impl ConnBuilder<PathBuf, true, Unspecified, i32> {
-    pub fn build(self) -> Result<Arc<DB>, kaspa_utils::fd_budget::Error> {
+    pub fn build(self) -> Result<Arc<DB>, DbOpenError> {
         let (mut opts, guard) = default_opts!(self)?;
         opts.enable_statistics();
-        let db = Arc::new(DB::new(<DBWithThreadMode<MultiThreaded>>::open(&opts, self.db_path.to_str().unwrap()).unwrap(), guard));
+        let db = Arc::new(DB::new(<DBWithThreadMode<MultiThreaded>>::open(&opts, &self.db_path)?, guard));
         Ok(db)
     }
 }
 
 impl ConnBuilder<PathBuf, true, u32, i32> {
-    pub fn build(self) -> Result<Arc<DB>, kaspa_utils::fd_budget::Error> {
+    pub fn build(self) -> Result<Arc<DB>, DbOpenError> {
         let (mut opts, guard) = default_opts!(self)?;
         opts.enable_statistics();
         opts.set_report_bg_io_stats(true);
         opts.set_stats_dump_period_sec(self.stats_period);
-        let db = Arc::new(DB::new(<DBWithThreadMode<MultiThreaded>>::open(&opts, self.db_path.to_str().unwrap()).unwrap(), guard));
+        let db = Arc::new(DB::new(<DBWithThreadMode<MultiThreaded>>::open(&opts, &self.db_path)?, guard));
         Ok(db)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_statistics_modes_return_database_open_errors() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("missing");
+        macro_rules! check_open_error {
+            ($builder:expr) => {
+                let error = $builder
+                    .with_db_path(missing.clone())
+                    .with_files_limit(10)
+                    .with_create_if_missing(false)
+                    .build()
+                    .err()
+                    .expect("a missing database must fail to open");
+                assert!(matches!(error, DbOpenError::Open(_)));
+            };
+        }
+        check_open_error!(ConnBuilder::default());
+        check_open_error!(ConnBuilder::default().enable_stats());
+        check_open_error!(ConnBuilder::default().enable_stats().with_stats_period(60u32));
+
+        // Retrying the same path with creation enabled succeeds after each failed open released its guard.
+        let db = ConnBuilder::default().with_db_path(missing).with_files_limit(10).build().unwrap();
+        db.put(b"retry", b"ok").unwrap();
+    }
+
+    #[test]
+    fn wal_directory_failure_is_returned_before_database_open() {
+        let root = tempfile::tempdir().unwrap();
+        let wal_file = root.path().join("wal-file");
+        std::fs::write(&wal_file, b"occupied").unwrap();
+        let path = root.path().join("database");
+        let error = ConnBuilder::default()
+            .with_db_path(path.clone())
+            .with_files_limit(10)
+            .with_wal_dir(Some(wal_file.clone()))
+            .build()
+            .err()
+            .expect("a file cannot be used as the WAL directory");
+        assert!(matches!(error, DbOpenError::Directory(_)));
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(wal_file).unwrap(), b"occupied");
     }
 }

@@ -278,9 +278,7 @@ impl MldsaMasterAccount {
         Ok(signature)
     }
 
-    /// Signs a delegation hash exactly as produced by `delegation_message_hash`
-    /// (no additional domain/tag/anchor prefix). This is the canonical
-    /// signature format for delegation records.
+    /// Signs an already domain separated delegation hash without adding a prefix.
     pub async fn sign_delegation_hash(&self, payload: &[u8]) -> Result<MlDsaSignature> {
         let guard = self.unlocked_keypair.read().await;
         let keypair = guard.as_ref().ok_or(Error::AccountLocked)?;
