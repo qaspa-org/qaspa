@@ -51,6 +51,40 @@ fn publish(path: &Path, bytes: &[u8]) {
     File::open(parent).unwrap().sync_all().unwrap();
 }
 
+pub(super) fn observed_storage(source: &Path, archive: &Path, history: Option<&Path>) -> Value {
+    let sample = |path: &Path, segments_only: bool| {
+        let output = Command::new("df").arg("-Pk").arg(path).env("LC_ALL", "C").output().unwrap();
+        assert!(output.status.success());
+        let available_kib = std::str::from_utf8(&output.stdout)
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap()
+            .split_whitespace()
+            .nth(3)
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        let (logical_bytes, vanished) = if segments_only {
+            (
+                fs::read_dir(path)
+                    .unwrap()
+                    .map(|p| p.unwrap().path())
+                    .filter(|p| p.extension().is_some_and(|s| s == "blocks"))
+                    .map(|p| fs::metadata(p).unwrap().len())
+                    .sum::<u64>(),
+                0,
+            )
+        } else {
+            crate::pq_payment_tests::workload_directory_bytes(path)
+        };
+        json!({"device":fs::metadata(path).unwrap().dev(),"available_kib":available_kib,
+            "logical_bytes":logical_bytes,"vanished":vanished})
+    };
+    json!({"source":sample(source,false),"archive":sample(archive,false),
+        "sealed_block_segments":history.map(|path|sample(path,true))})
+}
+
 fn writer(root: &Path) -> UnixListener {
     assert!(root.is_absolute() && root.canonicalize().unwrap() == root, "private history needs an absolute, canonical directory");
     let meta = fs::symlink_metadata(root).unwrap();
@@ -103,6 +137,10 @@ impl History {
         let params = params.clone();
         let inputs = tokio::task::spawn_blocking(move || pin(&params, blocks)).await.unwrap();
         let path = root.join("manifest.json");
+        assert!(
+            !root.join("wallet-attempt.json").try_exists().unwrap(),
+            "wallet submission already attempted for this reward; retain the original journal for reconciliation"
+        );
         let wallet = root.join("wallet");
         let backup = wallet.join("offline/covering.wallet");
         let resuming = path.try_exists().unwrap();
@@ -169,6 +207,23 @@ impl History {
         publish(&self.attempt.join(format!("{name}.json")), &serde_json::to_vec_pretty(report).unwrap());
     }
 
+    pub async fn check_artifacts(&self, blocks: u64) {
+        let inputs = tokio::task::spawn_blocking(move || pin(&PqProfile::Testnet3.params(), blocks)).await.unwrap();
+        assert_eq!(self.manifest["inputs"], inputs, "qualification tools changed during history production");
+        let original: Value = serde_json::from_slice(&fs::read(self.root.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(original, self.manifest);
+        assert_eq!(original["prepared"]["initial_backup_sha256"], digest(&self.attempt.join("offline/covering.wallet")));
+    }
+
+    // The first CLI spend can become durable even if the observer exits before
+    // a receipt. A fresh restore may not issue another spend for that input.
+    pub fn fence_spend(&self, outpoint: &str, history_sha256: &str) {
+        let intent = json!({
+            "reward":outpoint,"history_sha256":history_sha256,"attempt":self.attempt.file_name().unwrap().to_str().unwrap()
+        });
+        publish(&self.root.join("wallet-attempt.json"), &serde_json::to_vec_pretty(&intent).unwrap());
+    }
+
     pub async fn verify_archive(&self, node: &Daemon, seed: &Seed) {
         let manager = manager(node);
         let mut history = self.clone();
@@ -199,6 +254,7 @@ impl History {
     pub fn journal(&self) -> Journal {
         Journal {
             pause: None,
+            nodes: None,
             history: self.clone(),
             prev: digest(&self.root.join("manifest.json")),
             pending: Vec::new(),
@@ -212,6 +268,7 @@ fn segment_path(root: &Path, height: u64) -> PathBuf {
 }
 
 pub(super) struct Journal {
+    pub nodes: Option<[PathBuf; 2]>,
     pub pause: Option<tokio::sync::oneshot::Sender<(Seed, tokio::sync::oneshot::Sender<()>)>>,
     history: History,
     prev: String,
@@ -277,7 +334,15 @@ impl Journal {
             "timestamp":block.header.timestamp,"work":format!("{:?}",block.header.blue_work),
             "commitment":block.header.utxo_commitment.to_string(),"replayed":replay,"elapsed_ms":elapsed.as_millis()});
         self.history.checkpoint(&format!("accepted-{height:010}"), &report);
-        eprintln!("QUHASH_CHECKPOINT height={height} sha256={} validated=true replay={replay} sink={}", self.prev, block.hash());
+        if let Some([source, archive]) = &self.nodes
+            && (height == 10_000 || height % 100_000 == 0 || height == blocks)
+        {
+            let sample = observed_storage(source, archive, Some(&self.history.root));
+            self.history.checkpoint(&format!("disk-{height:010}"), &sample);
+            eprintln!("QUHASH_STORAGE height={height} {sample}");
+        }
+        let marker = if replay { "QUHASH_REPLAY" } else { "QUHASH_CHECKPOINT" };
+        eprintln!("{marker} height={height} sha256={} validated=true replay={replay} sink={}", self.prev, block.hash());
     }
 
     pub fn finish(&self) -> String {

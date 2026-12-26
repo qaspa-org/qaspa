@@ -250,8 +250,7 @@ fn solve(header: &mut Header, pool: Option<&rayon::ThreadPool>) {
 
 async fn seed(
     profile: PqProfile,
-    source: Arc<ConsensusManager>,
-    archive: Arc<ConsensusManager>,
+    [source, archive]: [Arc<ConsensusManager>; 2],
     owner: Address,
     filler: Address,
     blocks: u64,
@@ -694,13 +693,19 @@ async fn run_calibration(profile: PqProfile) {
     let filler = address(profile, &PaymentKey::generate_for_suite(profile.payment_suite()).unwrap());
     let seconds = if profile.uses_quhash() { 3600 } else { 15 * 60 };
     let result =
-        seed(profile, manager(&source), manager(&archive), owner.clone(), filler, 10_000, Duration::from_secs(seconds), None).await;
+        seed(profile, [manager(&source), manager(&archive)], owner.clone(), filler, 10_000, Duration::from_secs(seconds), None).await;
     for rpc in [&source_rpc, &archive_rpc] {
         identity(rpc, &params).await;
         checkpoint(rpc, result.sink, &owner, &result.reward, Duration::from_secs(60)).await;
     }
     assert_archived_payment(&archive_rpc, &result).await;
     resume_history(&archive_rpc, result.old_block, result.sink, "calibration-prefix", &result).await;
+    if profile.uses_quhash() {
+        let source = PathBuf::from(source.args.read().appdir.clone().unwrap());
+        let archive = PathBuf::from(archive.args.read().appdir.clone().unwrap());
+        let sample = tokio::task::spawn_blocking(move || history::observed_storage(&source, &archive, None)).await.unwrap();
+        eprintln!("QUHASH_STORAGE height={} {sample}", result.blocks);
+    }
     let label = match profile {
         PqProfile::Devnet1 => "PQ_RECOVERY_CALIBRATION",
         PqProfile::Testnet3 => "PQ_QUHASH_RECOVERY_CALIBRATION",
@@ -825,6 +830,9 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
     let filler = destination("filler");
     let recipient = destination("recipient");
     let mut journal = history.as_ref().map(history::History::journal);
+    if let Some(j) = &mut journal {
+        j.nodes = Some([&source, &archive].map(|node| PathBuf::from(node.args.read().appdir.clone().unwrap())));
+    }
     let first_review = if let Some(journal) = &mut journal
         && !prepare_only
     {
@@ -835,7 +843,7 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
         None
     };
     let mut producer =
-        Box::pin(seed(profile, manager(&source), manager(&archive), owner.clone(), filler.clone(), blocks, seed_budget, journal));
+        Box::pin(seed(profile, [manager(&source), manager(&archive)], owner.clone(), filler.clone(), blocks, seed_budget, journal));
     if let Some(first_review) = first_review {
         let (first, resume) = tokio::select! {
             snapshot=first_review=>snapshot.expect("native history ended before first-point handoff"),
@@ -915,6 +923,7 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
     );
 
     if let Some(history) = &history {
+        history.check_artifacts(result.blocks).await;
         history.verify_archive(&archive, &result).await;
         assert!(history_is_pruned(&source, &source_rpc, result.first_point.unwrap()).await);
         let evidence = serde_json::json!({
@@ -1067,6 +1076,10 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
     let mut wallet_payment = None;
     let mut change = None;
     let (txid, value, transaction) = if let Some((work, prepared, _)) = &wallet {
+        if let Some(history) = &history {
+            history.check_artifacts(result.blocks).await;
+            history.fence_spend(&reward_outpoint, result.history_sha256.as_deref().unwrap());
+        }
         let payment = recovery_wallet_phase(
             &recovered,
             work.as_path(),
