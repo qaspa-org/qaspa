@@ -437,7 +437,7 @@ def result(facts, layout, started):
 def text(doc):
     lines = []
     for c in doc["checks"]:
-        lines.append(f"{c['id']:<26} {c['status']:<15} {c['reason']}")
+        lines.append(f"{c['id']:<26} {c['status']:<15} {services_report.terminal_field(c['reason'])}")
         if c["next_action"]:
             lines.append(f"{'':<26} {'':<15} → {c['next_action']} ({c['doc']})")
     lines.append(f"doctor: {doc['verdict']} (exit {EXITS[doc['verdict']]})")

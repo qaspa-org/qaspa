@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from types import SimpleNamespace
 
 import services_report
@@ -48,6 +49,20 @@ def report(**changes):
 
 class Text(unittest.TestCase):
     """The text of `pilot.sh status` from the report: the format strings of the former heredoc, line by line."""
+
+    def test_node_strings_are_escaped_only_in_text(self):
+        dag = {"networkName": "réseau\n\x1b", "pruningPointHash": "a\b\x9b\u202e" + "f" * 20,
+               "blockCount": 130, "virtualDaaScore": 125}
+        with patch.object(services_report, "rpc", side_effect=[dag, {}]):
+            node = services_report.node_view(1, "127.0.0.1:16610", {})
+        self.assertEqual(node["network"], dag["networkName"])
+        self.assertEqual(node["pruning_point"], dag["pruningPointHash"])
+        r = report(nodes=[node])
+        lines = services_report.text(r).splitlines()
+        self.assertEqual(next(line for line in lines if line.startswith("  node 1 ")),
+                         r"  node 1 127.0.0.1:16610: réseau\n\x1b blocks 130 virtual_daa 125 "
+                         r"pruning_point a\x08\x9b\u202effffffffffff")
+        self.assertTrue(services_report.healthy(r))
 
     def test_a_healthy_instance(self):
         self.assertEqual(services_report.text(report()), "\n".join([

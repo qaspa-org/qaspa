@@ -161,6 +161,11 @@ def healthy(report):
             and report["explorer"]["code"] == 200)
 
 
+def terminal_field(value):
+    """Show control characters as literal escapes without changing printable text."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(value))
+
+
 def text(report):
     """The `pilot.sh status` lines between its first line and STATUS=: one renderer for the one report."""
     out = ["  %-16s %-8s %-8s %s" % ("process", "pid", "state", "rss_mib")]
@@ -176,8 +181,9 @@ def text(report):
     for n in report["nodes"]:
         if n["status"] == "ok":
             virtual[n["index"]] = n["virtual_daa"]
-            out.append(f"  node {n['index']} {n['endpoint']}: {n['network']} blocks {n['blocks']} virtual_daa {n['virtual_daa']} "
-                       f"pruning_point {n['pruning_point'][:16]}")
+            out.append(f"  node {n['index']} {n['endpoint']}: {terminal_field(n['network'])} "
+                       f"blocks {n['blocks']} virtual_daa {n['virtual_daa']} "
+                       f"pruning_point {terminal_field(n['pruning_point'][:16])}")
         else:
             out.append(f"  node {n['index']} {n['endpoint']}: UNREACHABLE ({n['reason']})")
     ready = report["ready"]["body"]
@@ -185,13 +191,15 @@ def text(report):
         out.append(f"  /ready: no answer ({report['ready']['code']})")
     else:
         c = ready.get("coverage") or {}
-        out.append(f"  /ready: {ready.get('status')} checks {json.dumps(ready.get('checks'), sort_keys=True)}")
-        out.append(f"  coverage: history_from_genesis {c.get('history_from_genesis')} start {c.get('history_start_hash')} "
-                   f"network {c.get('network_name')} views {json.dumps(c.get('views'), sort_keys=True)}")
+        out.append(f"  /ready: {terminal_field(ready.get('status'))} checks {json.dumps(ready.get('checks'), sort_keys=True)}")
+        out.append(f"  coverage: history_from_genesis {terminal_field(c.get('history_from_genesis'))} "
+                   f"start {terminal_field(c.get('history_start_hash'))} network {terminal_field(c.get('network_name'))} "
+                   f"views {json.dumps(c.get('views'), sort_keys=True)}")
         cursor = report["cursor"]
         if cursor and 1 in virtual:
             behind = cursor["behind"]
-            out.append(f"  cursor {cursor['cursor']} daa {cursor['cursor_daa']}; node 1 virtual daa {virtual[1]}; "
+            out.append(f"  cursor {terminal_field(cursor['cursor'])} daa {terminal_field(cursor['cursor_daa'])}; "
+                       f"node 1 virtual daa {virtual[1]}; "
                        f"chain blocks between cursor and node 1 sink: {behind}" + (" (cursor is the sink)" if behind == 0 else ""))
     h, s = report["socket"]["handshake"], report["socket"]["ready"]
     out.append("  socket.io: " + ("handshake ok" if h["ok"] else f"NO HANDSHAKE ({h['code']})"))
