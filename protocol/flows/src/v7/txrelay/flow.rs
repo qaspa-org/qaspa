@@ -26,15 +26,19 @@ use tokio::time::timeout;
 
 pub(crate) const MAX_TPS_THRESHOLD: u64 = 3000;
 
+// Match the mining manager's validation chunk count, while also bounding the body bytes.
+const TRANSACTION_REQUEST_CHUNK_SIZE: usize = 250;
+const TRANSACTION_BATCH_BYTE_BUDGET: usize = 8 * 1024 * 1024;
+
 enum Response {
-    Transaction(Transaction),
+    Transaction(Transaction, usize),
     NotFound(TransactionId),
 }
 
 impl Response {
     fn transaction_id(&self) -> TransactionId {
         match self {
-            Response::Transaction(tx) => tx.id(),
+            Response::Transaction(tx, _) => tx.id(),
             Response::NotFound(id) => id.to_owned(),
         }
     }
@@ -84,9 +88,7 @@ impl RelayTransactionsFlow {
     }
 
     pub fn txs_channel_size() -> usize {
-        // Incoming tx flow capacity must correlate with the max number of invs per tx inv
-        // message, since this effectively becomes the upper-bound on number of tx requests
-        MAX_INV_PER_TX_INV_MSG
+        TRANSACTION_REQUEST_CHUNK_SIZE
     }
 
     async fn start_impl(&mut self) -> Result<(), ProtocolError> {
@@ -120,17 +122,32 @@ impl RelayTransactionsFlow {
                 continue;
             }
 
-            let requests = self.request_transactions(inv, throttling_state.should_throttle, &throttling_state.curr_snapshot).await?;
-            self.receive_transactions(session, requests, throttling_state.should_throttle).await?;
+            let mut requests =
+                self.select_transactions(inv, throttling_state.should_throttle, &throttling_state.curr_snapshot).await.into_iter();
+            let mut accepted_ids = Vec::new();
+            loop {
+                let chunk: Vec<_> = requests.by_ref().take(TRANSACTION_REQUEST_CHUNK_SIZE).collect();
+                if chunk.is_empty() {
+                    break;
+                }
+                self.router
+                    .enqueue(make_message!(
+                        Payload::RequestTransactions,
+                        RequestTransactionsMessage { ids: chunk.iter().map(|x| x.req.into()).collect() }
+                    ))
+                    .await?;
+                self.receive_transactions(&session, chunk, &mut accepted_ids).await?;
+            }
+            self.ctx.broadcast_transactions(accepted_ids, throttling_state.should_throttle).await;
         }
     }
 
-    async fn request_transactions(
+    async fn select_transactions(
         &self,
         transaction_ids: Vec<TransactionId>,
         should_throttle: bool,
         curr_snapshot: &P2pTxCountSample,
-    ) -> Result<Vec<RequestScope<TransactionId>>, ProtocolError> {
+    ) -> Vec<RequestScope<TransactionId>> {
         // Build a vector with the transaction ids unknown in the mempool and not already requested
         // by another peer
         let transaction_ids = self.ctx.mining_manager().clone().unknown_transactions(transaction_ids).await;
@@ -155,18 +172,7 @@ impl RelayTransactionsFlow {
             }
         }
 
-        // Request the transactions
-        if !requests.is_empty() {
-            // trace!("Send a request to {} with {} transaction ids", self.router.identity(), requests.len());
-            self.router
-                .enqueue(make_message!(
-                    Payload::RequestTransactions,
-                    RequestTransactionsMessage { ids: requests.iter().map(|x| x.req.into()).collect() }
-                ))
-                .await?;
-        }
-
-        Ok(requests)
+        requests
     }
 
     /// Returns the next Transaction or TransactionNotFound message in msg_route,
@@ -176,7 +182,11 @@ impl RelayTransactionsFlow {
             Ok(op) => {
                 if let Some(msg) = op {
                     match msg.payload {
-                        Some(Payload::Transaction(payload)) => Ok(Response::Transaction(payload.try_into()?)),
+                        Some(Payload::Transaction(payload)) => {
+                            // The router has already checked the individual body before queueing it.
+                            let size = payload.relay_memory_size();
+                            Ok(Response::Transaction(payload.try_into()?, size))
+                        }
                         Some(Payload::TransactionNotFound(payload)) => Ok(Response::NotFound(payload.try_into()?)),
                         _ => Err(ProtocolError::UnexpectedMessage(
                             stringify!(Payload::Transaction | Payload::TransactionNotFound),
@@ -197,11 +207,12 @@ impl RelayTransactionsFlow {
 
     async fn receive_transactions(
         &mut self,
-        consensus: ConsensusProxy,
+        consensus: &ConsensusProxy,
         requests: Vec<RequestScope<TransactionId>>,
-        should_throttle: bool,
+        accepted_ids: &mut Vec<TransactionId>,
     ) -> Result<(), ProtocolError> {
         let mut transactions: Vec<Transaction> = Vec::with_capacity(requests.len());
+        let mut batch_bytes = 0;
         for request in requests {
             let response = self.read_response().await?;
             let transaction_id = response.transaction_id();
@@ -211,20 +222,37 @@ impl RelayTransactionsFlow {
                     request.req, transaction_id
                 )));
             }
-            if let Response::Transaction(transaction) = response {
+            if let Response::Transaction(transaction, size) = response {
+                if batch_bytes + size > TRANSACTION_BATCH_BYTE_BUDGET {
+                    self.validate_transactions(consensus, std::mem::take(&mut transactions), accepted_ids).await?;
+                    batch_bytes = 0;
+                }
+                batch_bytes += size;
                 transactions.push(transaction);
             }
+        }
+        self.validate_transactions(consensus, transactions, accepted_ids).await
+    }
+
+    async fn validate_transactions(
+        &mut self,
+        consensus: &ConsensusProxy,
+        transactions: Vec<Transaction>,
+        accepted_ids: &mut Vec<TransactionId>,
+    ) -> Result<(), ProtocolError> {
+        if transactions.is_empty() {
+            return Ok(());
         }
         let insert_results = self
             .ctx
             .mining_manager()
             .clone()
-            .validate_and_insert_transaction_batch(&consensus, transactions, Priority::Low, Orphan::Allowed, RbfPolicy::Allowed)
+            .validate_and_insert_transaction_batch(consensus, transactions, Priority::Low, Orphan::Allowed, RbfPolicy::Allowed)
             .await;
 
         for res in insert_results.iter() {
             match res {
-                Ok(_) => {}
+                Ok(tx) => accepted_ids.push(tx.id()),
                 Err(MiningManagerError::MempoolError(RuleError::RejectInvalid(transaction_id))) => {
                     // TODO: discuss a banning process
                     return Err(ProtocolError::MisbehavingPeer(format!("rejected invalid transaction {}", transaction_id)));
@@ -238,16 +266,6 @@ impl RelayTransactionsFlow {
                 Err(_) => {}
             }
         }
-
-        self.ctx
-            .broadcast_transactions(
-                insert_results.into_iter().filter_map(|res| match res {
-                    Ok(x) => Some(x.id()),
-                    Err(_) => None,
-                }),
-                should_throttle,
-            )
-            .await;
 
         Ok(())
     }

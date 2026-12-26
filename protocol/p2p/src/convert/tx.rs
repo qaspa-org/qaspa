@@ -132,6 +132,33 @@ impl TryFrom<protowire::TransactionOutput> for TransactionOutput {
     }
 }
 
+impl protowire::TransactionMessage {
+    /// Estimate the retained size of a standalone relay body before conversion.
+    /// Include vector capacities and charge for the larger of the wire and converted layouts.
+    pub fn relay_memory_size(&self) -> usize {
+        let input_size = size_of::<protowire::TransactionInput>().max(size_of::<TransactionInput>());
+        let output_size = size_of::<protowire::TransactionOutput>().max(size_of::<TransactionOutput>());
+        let mut size = size_of::<Self>().max(size_of::<Transaction>()) + self.payload.capacity();
+        size += self.subnetwork_id.as_ref().map_or(0, |id| id.bytes.capacity());
+        size = size.saturating_add(self.inputs.capacity().saturating_mul(input_size));
+        size = size.saturating_add(self.outputs.capacity().saturating_mul(output_size));
+        for input in &self.inputs {
+            size = size.saturating_add(input.signature_script.capacity());
+            size = size.saturating_add(
+                input
+                    .previous_outpoint
+                    .as_ref()
+                    .and_then(|outpoint| outpoint.transaction_id.as_ref())
+                    .map_or(0, |id| id.bytes.capacity()),
+            );
+        }
+        for output in &self.outputs {
+            size = size.saturating_add(output.script_public_key.as_ref().map_or(0, |script| script.script.capacity()));
+        }
+        size
+    }
+}
+
 impl TryFrom<protowire::TransactionMessage> for Transaction {
     type Error = ConversionError;
 
