@@ -19,6 +19,9 @@ import {
 import type { NetworkAdapter } from '../network/types';
 import { generateExtranonce1 } from '../instance-identity';
 
+// Match the Stratum bridge's line limit. The terminating LF is excluded.
+const MAX_STRATUM_LINE_BYTES = 64 * 1024;
+
 export interface ConnectionCallbacks {
   onSubscribe: (conn: StratumConnection) => void;
   onAuthorize: (conn: StratumConnection, worker: string, address: string) => void;
@@ -48,7 +51,8 @@ export class StratumConnection extends EventEmitter {
   readonly remoteAddress: string;
 
   private socket: Socket;
-  private buffer = '';
+  private pendingLine: Buffer | null = null;
+  private pendingBytes = 0;
 
   isSubscribed = false;
   isAuthorized = false;
@@ -98,8 +102,7 @@ export class StratumConnection extends EventEmitter {
 
   private setupSocket(): void {
     this.socket.on('data', (data: Buffer) => {
-      this.buffer += data.toString();
-      this.processBuffer();
+      this.processData(data);
     });
 
     this.socket.on('close', () => {
@@ -119,14 +122,44 @@ export class StratumConnection extends EventEmitter {
     this.socket.setTimeout(300000);
   }
 
-  private processBuffer(): void {
-    const lines = this.buffer.split('\n');
-    this.buffer = lines.pop() ?? '';
+  private processData(data: Buffer): void {
+    let offset = 0;
+    while (offset < data.length && !this.socket.destroyed) {
+      const newline = data.indexOf(0x0a, offset);
+      const end = newline === -1 ? data.length : newline;
+      const lineBytes = this.pendingBytes + end - offset;
 
-    for (const line of lines) {
-      if (line.trim()) {
-        this.handleMessage(line.trim());
+      if (lineBytes > MAX_STRATUM_LINE_BYTES) {
+        this.pendingLine = null;
+        this.pendingBytes = 0;
+        this.socket.destroy();
+        return;
       }
+
+      if (newline === -1 || this.pendingLine) {
+        // Grow geometrically to keep total copying linear across fragments.
+        if (!this.pendingLine || this.pendingLine.length < lineBytes) {
+          const capacity = Math.min(
+            MAX_STRATUM_LINE_BYTES,
+            Math.max(lineBytes, 2 * (this.pendingLine?.length ?? 0))
+          );
+          const next = Buffer.alloc(capacity);
+          this.pendingLine?.copy(next, 0, 0, this.pendingBytes);
+          this.pendingLine = next;
+        }
+        data.copy(this.pendingLine, this.pendingBytes, offset, end);
+        this.pendingBytes = lineBytes;
+        if (newline === -1) return;
+      }
+
+      const line = (this.pendingLine
+        ? this.pendingLine.toString('utf8', 0, lineBytes)
+        : data.toString('utf8', offset, end)
+      ).trim();
+      this.pendingLine = null;
+      this.pendingBytes = 0;
+      if (line) this.handleMessage(line);
+      offset = end + 1;
     }
   }
 
