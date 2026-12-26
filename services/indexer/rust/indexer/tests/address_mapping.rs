@@ -589,6 +589,59 @@ async fn count_only_rebuild_resumes_without_a_legacy_overflow_boundary() {
     db.drop().await;
 }
 
+/// A rollback to a release without sweeps, then a new upgrade: the older release rescans everything itself and rewrites
+/// the boundary, the retained ids or only the counter. The saved cursor must not skip the inputs it dropped.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn a_sweep_restarts_when_an_older_release_changed_the_state_in_between() {
+    const RESCAN: &str = "address_mapping_unresolved_rescan_from";
+    // (changed key, its value, retained ids and whether pages remain after the next pass); a stale cursor would read
+    // input 3 as the last page in every case
+    for (key, value, ids, sweeping) in [
+        (RESCAN, "1", vec![1, 2], true),
+        (RESCAN, "", vec![1, 2], false), // the older release retained the complete set
+        ("address_mapping_unresolved_input_ids", "[]", vec![1], true),
+        ("last_id_counter_inputs", "2", vec![1, 2, 3], true),
+    ] {
+        let (db, w) = bound().await;
+        ingest(&w, &[B4B, B7, B5]).await; // unresolved inputs 1, 2 and 3
+        pass(&db, &w, MapperLimits { unresolved: 0, ..limits() }).await;
+        assert_eq!(var(&db, RESCAN).await.unwrap(), "0");
+        let single = MapperLimits { batch: 1, ..limits() };
+        for _ in 0..2 {
+            assert!(map_once(&w, single).await.unwrap().sweeping);
+        }
+        assert_eq!(unresolved(&db).await, vec![1, 2]);
+
+        sqlx::query("UPDATE vars SET value = $2 WHERE key = $1").bind(key).bind(value).execute(&db.pool).await.unwrap();
+        let next = map_once(&w, single).await.unwrap();
+        assert_eq!((unresolved(&db).await, next.sweeping), (ids, sweeping), "{key} {value:?}");
+        db.drop().await;
+    }
+}
+
+/// The idle pause is not spent between the pages of a sweep (Mutation: pausing `idle` after each page times out).
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn the_mapper_does_not_wait_the_idle_pause_between_sweep_pages() {
+    let (db, w) = bound().await;
+    ingest(&w, &[B4B, B7, B5]).await;
+    pass(&db, &w, MapperLimits { unresolved: 0, ..limits() }).await;
+    let signal = SignalHandler::new();
+    let task = {
+        let (w, signal) = (w.clone(), signal.clone());
+        let slow = MapperLimits { batch: 1, idle: Duration::from_secs(10), ..limits() };
+        tokio::spawn(async move { run_mapper(&w, &signal, slow, Retry::default()).await })
+    };
+    let t = Instant::now();
+    while unresolved(&db).await != vec![1, 2, 3] {
+        assert!(t.elapsed() < Duration::from_secs(5), "the sweep waits for the idle pause");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    task.abort();
+    db.drop().await;
+}
+
 /// The longest output address a node serves: a raw ML-DSA-44 key (1312 bytes) under the longest regular prefix
 /// (`extract_script_pub_key_address` refuses raw keys under qaspa-dev1 and every class under the stealth prefixes).
 fn longest_address() -> RpcAddress {
