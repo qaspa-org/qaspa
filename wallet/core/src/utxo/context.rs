@@ -193,6 +193,11 @@ impl UtxoContext {
         self.inner.binding.clone()
     }
 
+    pub(super) fn same_instance(&self, other: &Self) -> bool {
+        // Bindings can be supplied by the caller; ownership belongs to the actual context.
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     pub fn id(&self) -> UtxoContextId {
         self.inner.id
     }
@@ -224,12 +229,9 @@ impl UtxoContext {
     }
 
     pub async fn clear(&self) -> Result<()> {
-        let local = self.addresses();
-        let addresses = local.iter().map(|v| v.clone()).collect::<Vec<_>>();
-        if !addresses.is_empty() {
-            self.processor().unregister_addresses(addresses).await?;
-            local.clear();
-        }
+        let _lock = self.processor().address_registration_lock().await;
+        let addresses = self.addresses().iter().map(|v| v.clone()).collect::<Vec<_>>();
+        self.processor().unregister_addresses(&addresses, self).await?;
 
         self.context().clear();
 
@@ -723,43 +725,27 @@ impl UtxoContext {
         Ok(())
     }
 
+    /// Track addresses exclusively within this processor. A batch that includes an
+    /// address tracked by another context is rejected before any subscriptions change.
     pub async fn register_addresses(&self, addresses: &[Address]) -> Result<()> {
-        if addresses.is_empty() {
-            log_error!("utxo processor: register for an empty address set");
-        }
-
+        let _lock = self.processor().address_registration_lock().await;
+        let addresses = addresses.iter().cloned().map(Arc::new).collect::<HashSet<_>>();
+        self.processor().register_addresses(&addresses, self).await?;
         let local = self.addresses();
-
-        // addresses are filtered for a known address set where
-        // addresses can already be registered with the processor
-        // as a part of address space (Scan window) pre-caching.
-        let addresses = addresses
-            .iter()
-            .filter_map(|address| {
-                let address = Arc::new(address.clone());
-                if local.insert(address.clone()) { Some(address) } else { None }
-            })
-            .collect::<Vec<_>>();
-
-        if addresses.is_not_empty() {
-            self.processor().register_addresses(addresses, self).await?;
+        for address in addresses {
+            local.insert(address);
         }
-
         Ok(())
     }
 
     pub async fn unregister_addresses(&self, addresses: Vec<Address>) -> Result<()> {
-        if !addresses.is_empty() {
-            let local = self.addresses();
-            let addresses = addresses.clone().into_iter().map(Arc::new).collect::<Vec<_>>();
-            self.processor().unregister_addresses(addresses.clone()).await?;
-            addresses.iter().for_each(|address| {
-                local.remove(address);
-            });
-        } else {
-            log_warn!("utxo processor: unregister for an empty address set")
+        let _lock = self.processor().address_registration_lock().await;
+        let local = self.addresses();
+        let addresses = addresses.into_iter().filter(|address| local.contains(address)).map(Arc::new).collect::<Vec<_>>();
+        self.processor().unregister_addresses(&addresses, self).await?;
+        for address in addresses {
+            local.remove(&address);
         }
-
         Ok(())
     }
 

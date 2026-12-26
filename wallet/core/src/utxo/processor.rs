@@ -267,44 +267,55 @@ impl UtxoProcessor {
         self.is_connected().then_some(self.inner.current_daa_score.load(Ordering::SeqCst))
     }
 
-    pub fn address_to_utxo_context_map(&self) -> &DashMap<Arc<Address>, UtxoContext> {
-        &self.inner.address_to_utxo_context_map
+    // Serialize address ownership and subscription changes with listener lifecycle changes.
+    pub(super) async fn address_registration_lock(&self) -> AsyncMutexGuard<'_, ()> {
+        self.inner.connect_disconnect_guard.lock().await
     }
 
     pub fn address_to_utxo_context(&self, address: &Address) -> Option<UtxoContext> {
         self.inner.address_to_utxo_context_map.get(address).map(|v| v.clone())
     }
 
-    pub async fn register_addresses(&self, addresses: Vec<Arc<Address>>, utxo_context: &UtxoContext) -> Result<()> {
-        addresses.iter().for_each(|address| {
-            self.inner.address_to_utxo_context_map.insert(address.clone(), utxo_context.clone());
-        });
-
-        if self.is_connected() {
-            if !addresses.is_empty() {
-                let addresses = addresses.into_iter().map(|address| (*address).clone()).collect::<Vec<_>>();
-                let utxos_changed_scope = UtxosChangedScope::new(addresses);
-                self.rpc_api().start_notify(self.listener_id()?, utxos_changed_scope.into()).await?;
-            } else {
-                log_error!("registering an empty address list!");
+    // The caller holds the address registration lock through the local membership update.
+    pub(super) async fn register_addresses(&self, addresses: &HashSet<Arc<Address>>, utxo_context: &UtxoContext) -> Result<()> {
+        let mut new_addresses = Vec::new();
+        for address in addresses {
+            match self.address_to_utxo_context(address) {
+                Some(owner) if owner.same_instance(utxo_context) => {}
+                Some(_) => return Err(Error::Custom(format!("Address {address} is already tracked by another UTXO context"))),
+                None => new_addresses.push(address.clone()),
             }
+        }
+
+        if self.is_connected() && !new_addresses.is_empty() {
+            let scope = UtxosChangedScope::new(new_addresses.iter().map(|address| (**address).clone()).collect());
+            self.rpc_api().start_notify(self.listener_id()?, scope.into()).await?;
+        }
+
+        for address in new_addresses {
+            self.inner.address_to_utxo_context_map.insert(address, utxo_context.clone());
         }
         Ok(())
     }
 
-    pub async fn unregister_addresses(&self, addresses: Vec<Arc<Address>>) -> Result<()> {
-        addresses.iter().for_each(|address| {
+    // The caller supplies only addresses in its local set and holds the address registration lock.
+    pub(super) async fn unregister_addresses(&self, addresses: &[Arc<Address>], utxo_context: &UtxoContext) -> Result<()> {
+        let owned = addresses
+            .iter()
+            .filter(|address| self.address_to_utxo_context(address).is_some_and(|owner| owner.same_instance(utxo_context)))
+            .collect::<Vec<_>>();
+        self.unsubscribe_addresses(owned.iter().map(|address| address.as_ref().clone()).collect()).await?;
+        for address in owned {
             self.inner.address_to_utxo_context_map.remove(address);
-        });
+        }
+        Ok(())
+    }
 
-        if self.is_connected() {
-            if !addresses.is_empty() {
-                let addresses = addresses.into_iter().map(|address| (*address).clone()).collect::<Vec<_>>();
-                let utxos_changed_scope = UtxosChangedScope::new(addresses);
-                self.rpc_api().stop_notify(self.listener_id()?, utxos_changed_scope.into()).await?;
-            } else {
-                log_error!("unregistering empty address list!");
-            }
+    async fn unsubscribe_addresses(&self, addresses: Vec<Address>) -> Result<()> {
+        // An empty RPC scope would stop the entire UTXO subscription.
+        if self.is_connected() && !addresses.is_empty() {
+            let scope = UtxosChangedScope::new(addresses);
+            self.rpc_api().stop_notify(self.listener_id()?, scope.into()).await?;
         }
         Ok(())
     }
@@ -932,12 +943,21 @@ impl UtxoProcessor {
 
         self.unregister_notification_listener().await?;
         self.notify(Events::UtxoProcStop).await?;
-        self.cleanup().await?;
+        self.cleanup_locked().await?;
 
         Ok(())
     }
 
     pub async fn cleanup(&self) -> Result<()> {
+        let _lock = self.address_registration_lock().await;
+        self.cleanup_locked().await
+    }
+
+    async fn cleanup_locked(&self) -> Result<()> {
+        if self.is_connected() {
+            let addresses = self.inner.address_to_utxo_context_map.iter().map(|entry| entry.key().as_ref().clone()).collect();
+            self.unsubscribe_addresses(addresses).await?;
+        }
         self.inner.pending.clear();
         self.inner.stasis.clear();
         self.inner.outgoing.clear();
@@ -1227,5 +1247,67 @@ pub(crate) mod mock {
         // pub fn mock_set_daa_score(&self, connected : bool) {
         //     self.inner.is_connected.store(connected, Ordering::SeqCst);
         // }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::RpcCoreMock;
+    use crate::utxo::UtxoContextBinding;
+    use kaspa_addresses::Version;
+    use kaspa_notify::notifier::Notify;
+    use kaspa_rpc_core::{RpcTransactionOutpoint, RpcUtxoEntry, RpcUtxosByAddressesEntry};
+
+    #[tokio::test]
+    async fn address_registration_preserves_the_owner_and_its_subscription() -> Result<()> {
+        let rpc = Arc::new(RpcCoreMock::new());
+        rpc.start();
+        let processor = UtxoProcessor::new(Some(rpc.clone().into()), None, None, None);
+        processor.register_notification_listener().await?;
+        processor.mock_set_connected(true);
+
+        let owner = UtxoContext::new(&processor, UtxoContextBinding::default());
+        let other = UtxoContext::new(&processor, UtxoContextBinding::default());
+        let address = Address::new(Prefix::Testnet, Version::PubKey, &[1; 32]);
+        let fresh = Address::new(Prefix::Testnet, Version::PubKey, &[2; 32]);
+        owner.register_addresses(std::slice::from_ref(&address)).await?;
+        owner.clone().register_addresses(std::slice::from_ref(&address)).await?;
+
+        assert!(other.register_addresses(&[fresh.clone(), address.clone()]).await.is_err());
+        assert!(other.addresses().is_empty());
+        assert!(processor.address_to_utxo_context(&fresh).is_none());
+
+        other.unregister_addresses(vec![address.clone()]).await?;
+        other.clear().await?;
+        assert!(processor.address_to_utxo_context(&address).unwrap().same_instance(&owner));
+
+        let entry = RpcUtxosByAddressesEntry {
+            address: Some(address.clone()),
+            outpoint: RpcTransactionOutpoint { transaction_id: TransactionId::from_bytes([3; 32]), index: 0 },
+            utxo_entry: RpcUtxoEntry::new(100, kaspa_txscript::pay_to_address_script(&address).unwrap(), 1, false),
+        };
+        rpc.core_notifier()
+            .notify(Notification::UtxosChanged(UtxosChangedNotification { added: Arc::new(vec![entry]), removed: Arc::default() }))
+            .unwrap();
+        let delivered = tokio::time::timeout(std::time::Duration::from_secs(2), processor.inner.notification_channel.receiver.recv())
+            .await
+            .expect("owner's subscription must stay active")
+            .unwrap();
+        assert!(matches!(delivered, Notification::UtxosChanged(_)));
+
+        owner.clear().await?;
+        assert!(processor.address_to_utxo_context(&address).is_none());
+
+        // Processor cleanup can leave stale local membership in the old context.
+        owner.register_addresses(std::slice::from_ref(&address)).await?;
+        processor.cleanup().await?;
+        other.register_addresses(std::slice::from_ref(&address)).await?;
+        owner.clear().await?;
+        assert!(processor.address_to_utxo_context(&address).unwrap().same_instance(&other));
+        other.clear().await?;
+        processor.unregister_notification_listener().await?;
+        rpc.join().await;
+        Ok(())
     }
 }
