@@ -540,15 +540,19 @@ impl TryFrom<GetMetricsResponse> for MetricsData {
             node_grpc_user_bytes_tx: bandwidth_metrics.grpc_bytes_tx,
             node_grpc_user_bytes_rx: bandwidth_metrics.grpc_bytes_rx,
 
-            node_total_bytes_tx: bandwidth_metrics.borsh_bytes_tx
-                + bandwidth_metrics.json_bytes_tx
-                + bandwidth_metrics.p2p_bytes_tx
-                + bandwidth_metrics.grpc_bytes_tx,
+            node_total_bytes_tx: bandwidth_metrics
+                .borsh_bytes_tx
+                .checked_add(bandwidth_metrics.json_bytes_tx)
+                .and_then(|total| total.checked_add(bandwidth_metrics.p2p_bytes_tx))
+                .and_then(|total| total.checked_add(bandwidth_metrics.grpc_bytes_tx))
+                .ok_or_else(|| Error::custom("Total transmitted bandwidth counter overflow"))?,
 
-            node_total_bytes_rx: bandwidth_metrics.borsh_bytes_rx
-                + bandwidth_metrics.json_bytes_rx
-                + bandwidth_metrics.p2p_bytes_rx
-                + bandwidth_metrics.grpc_bytes_rx,
+            node_total_bytes_rx: bandwidth_metrics
+                .borsh_bytes_rx
+                .checked_add(bandwidth_metrics.json_bytes_rx)
+                .and_then(|total| total.checked_add(bandwidth_metrics.p2p_bytes_rx))
+                .and_then(|total| total.checked_add(bandwidth_metrics.grpc_bytes_rx))
+                .ok_or_else(|| Error::custom("Total received bandwidth counter overflow"))?,
 
             node_resident_set_size_bytes: process_metrics.resident_set_size,
             node_virtual_memory_size_bytes: process_metrics.virtual_memory_size,
@@ -562,6 +566,51 @@ impl TryFrom<GetMetricsResponse> for MetricsData {
 
             node_storage_size_bytes: storage_metrics.storage_size_bytes,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_rpc_core::BandwidthMetrics;
+
+    fn sample(bandwidth_metrics: BandwidthMetrics) -> Result<MetricsData> {
+        MetricsData::try_from(GetMetricsResponse {
+            server_time: 0,
+            process_metrics: Some(Default::default()),
+            connection_metrics: Some(Default::default()),
+            bandwidth_metrics: Some(bandwidth_metrics),
+            consensus_metrics: Some(Default::default()),
+            storage_metrics: Some(Default::default()),
+            custom_metrics: None,
+        })
+    }
+
+    #[test]
+    fn preserves_exact_bandwidth_totals() {
+        let data = sample(BandwidthMetrics {
+            borsh_bytes_tx: u64::MAX - 6,
+            json_bytes_tx: 1,
+            p2p_bytes_tx: 2,
+            grpc_bytes_tx: 3,
+            borsh_bytes_rx: 4,
+            json_bytes_rx: 5,
+            p2p_bytes_rx: 6,
+            grpc_bytes_rx: 7,
+        })
+        .unwrap();
+
+        assert_eq!(data.node_total_bytes_tx, u64::MAX);
+        assert_eq!(data.node_total_bytes_rx, 22);
+    }
+
+    #[test]
+    fn rejects_unrepresentable_bandwidth_totals() {
+        let tx = sample(BandwidthMetrics { borsh_bytes_tx: u64::MAX, json_bytes_tx: 1, ..Default::default() }).unwrap_err();
+        let rx = sample(BandwidthMetrics { p2p_bytes_rx: u64::MAX, grpc_bytes_rx: 1, ..Default::default() }).unwrap_err();
+
+        assert_eq!(tx.to_string(), "Total transmitted bandwidth counter overflow");
+        assert_eq!(rx.to_string(), "Total received bandwidth counter overflow");
     }
 }
 
