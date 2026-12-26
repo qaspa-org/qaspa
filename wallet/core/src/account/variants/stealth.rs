@@ -2684,6 +2684,64 @@ mod tests {
         Ok(())
     }
 
+    /// A wallet file `name` with one stealth account that needs no payment secret.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn stealth_wallet_at(
+        folder: &std::path::Path,
+        name: &str,
+        wallet_secret: &Secret,
+    ) -> Result<(Arc<crate::wallet::Wallet>, Arc<StealthAccount>, String, NetworkId)> {
+        use crate::storage::local::interface::LocalStore;
+        use kaspa_bip32::{Language, Mnemonic, WordCount};
+
+        let store = Arc::new(LocalStore::at_folder(folder.to_str().unwrap()));
+        let encryption_kind = EncryptionKind::XChaCha20Poly1305;
+        store.create(wallet_secret, CreateArgs::new(None, Some(name.into()), encryption_kind, None, true)).await?;
+        let key_data =
+            PrvKeyData::try_new_from_mnemonic(Mnemonic::random(WordCount::Words12, Language::English)?, None, encryption_kind)?;
+        let key_id = key_data.id;
+        store.clone().as_prv_key_data_store()?.store(wallet_secret, key_data).await?;
+        let network_id = NetworkId::with_suffix(NetworkType::Testnet, 17);
+        let wallet = Arc::new(crate::wallet::Wallet::try_with_rpc(None, store.clone(), Some(network_id))?);
+        let account = wallet.create_account_stealth(wallet_secret, key_id, None, None, Some(0)).await?.as_stealth_account()?;
+        let folder = Interface::location(store.as_ref())?.data_root().unwrap();
+        Ok((wallet, account, folder, network_id))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn stealth_cache_with_a_previous_password_does_not_block_opening_the_wallet() -> Result<()> {
+        use crate::wallet::args::WalletOpenArgs;
+
+        let temp = tempdir()?;
+        let secret = Secret::from("current password");
+        let (wallet, account, folder, network_id) = stealth_wallet_at(temp.path(), "wallet", &secret).await?;
+        // Password changes used to leave this file encrypted with the previous password.
+        let old = EphemeralKeyStore::new(*account.id());
+        let outpoint = TransactionOutpoint::new(Hash::from_bytes([72; 32]), 0);
+        old.store(outpoint, EphemeralKeyData::new_xonly([1; 32], [2; 32], [3; 32]), 100, None, None).await?;
+        old.save_to_storage(&folder, network_id, &Secret::from("previous password")).await?;
+        let path = std::path::PathBuf::from(&folder)
+            .join("stealth")
+            .join(network_id.to_string())
+            .join(format!("{}.keys", account.id().to_hex()));
+        let bytes = std::fs::read(&path)?;
+
+        let guard = wallet.guard();
+        let guard = guard.lock().await;
+        let args = WalletOpenArgs { account_descriptors: true, legacy_accounts: true };
+        let descriptors = wallet.open(&secret, Some("wallet".into()), args, &guard).await?.unwrap();
+        assert_eq!(descriptors.len(), 1);
+
+        let err = account.unlock(&secret, None).await.unwrap_err().to_string();
+        assert!(err.contains(path.to_str().unwrap()), "the error must name the file: {err}");
+        assert!(!account.is_unlocked().await);
+        assert_eq!(std::fs::read(&path)?, bytes, "an unreadable cache is never overwritten");
+        std::fs::rename(&path, path.with_extension("old"))?;
+        account.unlock(&secret, None).await?;
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn try_load_clears_missing_delegation_id_instead_of_failing() {
         let store = crate::wallet::Wallet::resident_store().expect("resident store");

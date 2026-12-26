@@ -700,7 +700,13 @@ impl EphemeralKeyStore {
             return Err(Error::Custom("truncated stealth key cache".into()));
         }
         let encrypted = Encrypted::try_from_slice(encoded)?;
-        let decrypted: Decrypted<Vec<EphemeralKeyEntry>> = encrypted.decrypt(secret)?;
+        let decrypted: Decrypted<Vec<EphemeralKeyEntry>> = encrypted.decrypt(secret).map_err(|err| {
+            Error::Custom(format!(
+                "unable to read the stealth key cache {}: {err}. If an older version changed the wallet password, \
+                 move this file away and unlock the account again to rebuild the cache",
+                path.display()
+            ))
+        })?;
         if migrate {
             Self::write_encoded_snapshot(&path, &Self::encrypt_entries(decrypted.0.clone(), storage_secret)?).await?;
         }

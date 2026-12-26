@@ -1061,7 +1061,11 @@ impl Wallet {
                 if account.account_kind().as_ref() == stealth::STEALTH_ACCOUNT_KIND
                     && let Ok(stealth_account) = account.clone().as_stealth_account()
                 {
-                    stealth_account.auto_unlock(wallet_secret).await?;
+                    // The account stays locked, but the wallet and its other accounts remain usable.
+                    if let Err(err) = stealth_account.auto_unlock(wallet_secret).await {
+                        let message = format!("stealth account {} is locked: {err}", account.name_with_id());
+                        self.notify(Events::WalletError { message }).await?;
+                    }
                 }
             }
         }
