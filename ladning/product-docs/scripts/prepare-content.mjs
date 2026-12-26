@@ -2,6 +2,7 @@ import { mkdir, writeFile, rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { guides } from "./testnet-guides.ts";
 
 const site = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repo = path.resolve(site, "../..");
@@ -9,9 +10,7 @@ const destination = path.join(site, "reference/generated");
 const revision = execFileSync("git", ["rev-parse", "--verify", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
 if (!/^[a-f\d]{40}$/.test(revision)) throw new Error("Cannot identify the documentation source revision");
 const sources = [
-  "docs/guides/run-a-node.md",
-  "docs/guides/create-a-wallet.md",
-  "docs/guides/mine.md",
+  ...guides.map((guide) => guide.source),
   "operator/RUNBOOK.md",
   "operator/README.md",
   "bridge/docs/README.md",
@@ -24,7 +23,8 @@ const sources = [
   "docs/product/LAUNCH_READINESS_CHECKLIST.md"
 ];
 
-const routeFor = (source) => `/reference/generated/${source.replace(/\.md$/i, "").toLowerCase()}`;
+const routeFor = (source) => guides.find((guide) => guide.source === source)?.link
+  ?? `/reference/generated/${source.replace(/\.md$/i, "").toLowerCase()}`;
 const selected = new Map(sources.map((source) => [source.toLowerCase(), source]));
 
 function rewriteLink(target, source) {
