@@ -5,6 +5,7 @@
  * Uses the Wallet module for transaction creation and broadcasting.
  */
 
+import { randomUUID } from 'node:crypto';
 import { Mutex } from 'async-mutex';
 import type { NetworkAdapter, TransactionOutput } from '../network/types';
 import { getErrorMessage } from '../utils/errors';
@@ -14,7 +15,6 @@ import { TransactionStatus } from '../wallet';
 import type { TransactionOutput as WalletTxOutput } from '../wallet/domain/wallet.interface';
 import { createStealthOutput } from '../stealth/output';
 import {
-  getStealthMinersWithBalance,
   createStealthPayout,
   confirmStealthPayout,
   markPayoutBroadcasting,
@@ -136,29 +136,15 @@ export class PayoutProcessor {
         // Cleanup stale locks from previous crashes
         await cleanupStaleLocks();
 
-        // Get miners with sufficient balance
-        const miners = await getStealthMinersWithBalance(this.payoutConfig.minPayoutAmount);
-
-        if (miners.length === 0) {
-          logger.debug('No miners with sufficient balance for payout');
-          return;
-        }
-
-        const minerIds = miners.map(m => m.minerId);
-
-        // Lock miners atomically to prevent double payouts
-        const lockedIds = await lockMinersForPayout(minerIds);
-        if (lockedIds.length === 0) {
-          logger.warn('No miners could be locked, skipping payout');
-          return;
-        }
-
-        // Filter to only locked miners
-        const lockedMiners = miners.filter(m => lockedIds.includes(m.minerId));
-
-        logger.info(`Processing stealth payouts for ${String(lockedMiners.length)} locked miners`);
-
+        const claimToken = randomUUID();
         try {
+          const lockedMiners = await lockMinersForPayout(this.payoutConfig.minPayoutAmount, claimToken);
+          if (lockedMiners.length === 0) {
+            logger.debug('No eligible miners could be claimed for payout');
+            return;
+          }
+
+          logger.info(`Processing stealth payouts for ${String(lockedMiners.length)} locked miners`);
           // Process in batches
           const batches = groupPayouts(
             lockedMiners.map((m) => ({ minerId: m.minerId, amount: m.balance })),
@@ -171,11 +157,11 @@ export class PayoutProcessor {
           );
 
           for (const batch of batches) {
-            await this.processBatch(batch, lockedMiners);
+            await this.processBatch(batch, lockedMiners, claimToken);
           }
         } finally {
           // Always unlock miners (even on error)
-          await unlockMiners(lockedIds);
+          await unlockMiners(claimToken);
         }
       } catch (error) {
         const errorMsg = getErrorMessage(error);
@@ -189,7 +175,8 @@ export class PayoutProcessor {
    */
   private async processBatch(
     batch: PayoutBatch,
-    allMiners: StealthMiner[]
+    allMiners: StealthMiner[],
+    claimToken: string
   ): Promise<void> {
     // Check balance BEFORE creating payout records to avoid race condition
     if (this.walletService) {
@@ -222,8 +209,10 @@ export class PayoutProcessor {
           miner.minerId,
           miner.workerName,
           payout.amount,
-          stealthOutput.ephemeral
+          stealthOutput.ephemeral,
+          claimToken
         );
+        if (payoutId === null) continue;
 
         outputs.push({
           amount: stealthOutput.amount,
