@@ -85,6 +85,13 @@ impl DelegationStore {
         Self { by_id: DashMap::new(), by_anchor_account: DashMap::new(), request_index: DashMap::new(), next_id: AtomicU64::new(0) }
     }
 
+    pub(crate) fn clear(&self) {
+        self.by_id.clear();
+        self.by_anchor_account.clear();
+        self.request_index.clear();
+        self.next_id.store(0, Ordering::SeqCst);
+    }
+
     pub fn upsert(&self, record: DelegationRecordV1, request_id: Option<[u8; 32]>) -> Result<DelegationId> {
         let key = (record.anchor, record.account_id);
         let mut list = self.by_anchor_account.entry(key).or_default();
@@ -239,14 +246,8 @@ impl DelegationStore {
     pub async fn load_from_storage(&self, wallet_folder: &str, network_id: NetworkId, wallet_secret: &Secret) -> Result<usize> {
         let path = Self::storage_path(wallet_folder, network_id);
 
-        // `load_from_storage` must reflect the current state on disk.
-        // So always reset the in-memory indexes before loading; otherwise repeated
-        // opens/reloads of a wallet can produce duplicates in `by_anchor_account`
-        // and mix the data of different wallets.
-        self.by_id.clear();
-        self.by_anchor_account.clear();
-        self.request_index.clear();
-        self.next_id.store(0, Ordering::SeqCst);
+        // Replace cached records even if there is no file to load.
+        self.clear();
 
         if !fs::exists(&path).await? {
             return Ok(0);
