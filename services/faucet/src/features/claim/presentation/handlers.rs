@@ -19,6 +19,16 @@ use crate::shared::infrastructure::http::{ApiError, ApiResponse, ClientIp};
 
 use super::dto::{ClaimHistoryItem, ClaimRequest, ClaimResponseDto};
 
+fn network_address_prefix(network: &str) -> Option<&'static str> {
+    match network {
+        "mainnet" => Some("kaspa:"),
+        "testnet" | "testnet-10" | "testnet-11" => Some("kaspatest:"),
+        "devnet" => Some("kaspadev:"),
+        "simnet" => Some("kaspasim:"),
+        _ => None,
+    }
+}
+
 /// POST /api/v1/{network}/claim
 ///
 /// Request funds from the faucet for a specific network.
@@ -34,15 +44,8 @@ pub async fn claim_funds(
     }
 
     // 2. Validate address prefix matches network
-    let expected_prefix = match network.as_str() {
-        "mainnet" => "kaspa:",
-        "testnet" | "testnet-10" | "testnet-11" => "kaspatest:",
-        "devnet" => "kaspadev:",
-        "simnet" => "kaspasim:",
-        _ => {
-            return Err(ApiError::not_found(format!("Unknown network: {}", network)));
-        }
-    };
+    let expected_prefix = network_address_prefix(&network)
+        .ok_or_else(|| ApiError::not_found(format!("Unknown network: {}", network)))?;
 
     if !request.address.starts_with(expected_prefix) {
         return Err(ApiError::bad_request(format!(
@@ -112,6 +115,10 @@ pub async fn get_claim_history(
     State(state): State<Arc<AppState>>,
     ClientIp(ip): ClientIp,
 ) -> Result<Json<ApiResponse<Vec<ClaimHistoryItem>>>, (StatusCode, Json<ApiError>)> {
+    if network_address_prefix(&network).is_none() {
+        return Err(ApiError::not_found("Unknown network"));
+    }
+
     debug!("History request: network={}, address={}, ip={}", network, address, ip);
 
     // Rate limit check for history endpoint (prevent enumeration attacks)

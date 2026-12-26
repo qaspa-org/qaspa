@@ -24,11 +24,14 @@ use tokio::time::{Instant, timeout, timeout_at};
 
 pub const IBD_BATCH_SIZE: usize = 99;
 
-async fn receive_before(route: &mut IncomingRoute, deadline: Instant) -> Result<Option<KaspadMessage>, ProtocolError> {
+async fn receive_before(
+    receive: impl Future<Output = Option<KaspadMessage>>,
+    deadline: Instant,
+) -> Result<Option<KaspadMessage>, ProtocolError> {
     if Instant::now() >= deadline {
         return Err(ProtocolError::Timeout(DEFAULT_TIMEOUT));
     }
-    let received = timeout_at(deadline, route.recv()).await.map_err(|_| ProtocolError::Timeout(DEFAULT_TIMEOUT))?;
+    let received = timeout_at(deadline, receive).await.map_err(|_| ProtocolError::Timeout(DEFAULT_TIMEOUT))?;
     // Tokio can return a ready message even if the timer has expired.
     if Instant::now() >= deadline {
         return Err(ProtocolError::Timeout(DEFAULT_TIMEOUT));
@@ -119,7 +122,7 @@ impl<'a, 'b> HeadersChunkStream<'a, 'b> {
     }
 
     pub async fn next(&mut self, progress_deadline: Instant) -> Result<Option<HeadersChunk>, ProtocolError> {
-        let res = match receive_before(self.incoming_route, progress_deadline).await {
+        let res = match receive_before(self.incoming_route.recv(), progress_deadline).await {
             Ok(op) => {
                 if let Some(msg) = op {
                     match msg.payload {
@@ -174,44 +177,45 @@ impl<'a, 'b> PruningPointUtxosetChunkStream<'a, 'b> {
     }
 
     pub async fn next(&mut self, progress_deadline: Instant) -> Result<Option<UtxosetChunk>, ProtocolError> {
-        let res: Result<Option<UtxosetChunk>, ProtocolError> = match receive_before(self.incoming_route, progress_deadline).await {
-            Ok(op) => {
-                if let Some(msg) = op {
-                    match msg.payload {
-                        Some(Payload::PruningPointUtxoSetChunk(payload)) => {
-                            if self.expect_done {
-                                return Err(ProtocolError::Other("received another UTXO chunk after an empty chunk"));
+        let res: Result<Option<UtxosetChunk>, ProtocolError> =
+            match receive_before(self.incoming_route.recv(), progress_deadline).await {
+                Ok(op) => {
+                    if let Some(msg) = op {
+                        match msg.payload {
+                            Some(Payload::PruningPointUtxoSetChunk(payload)) => {
+                                if self.expect_done {
+                                    return Err(ProtocolError::Other("received another UTXO chunk after an empty chunk"));
+                                }
+                                let chunk: UtxosetChunk = payload.try_into()?;
+                                // An empty final page is valid (for example, after an exact
+                                // multiple of the page size). It must be followed by Done.
+                                self.expect_done = chunk.is_empty();
+                                Ok(Some(chunk))
                             }
-                            let chunk: UtxosetChunk = payload.try_into()?;
-                            // An empty final page is valid (for example, after an exact
-                            // multiple of the page size). It must be followed by Done.
-                            self.expect_done = chunk.is_empty();
-                            Ok(Some(chunk))
+                            Some(Payload::DonePruningPointUtxoSetChunks(_)) => {
+                                info!("Finished receiving the UTXO set. Total UTXOs: {}", self.utxo_count);
+                                Ok(None)
+                            }
+                            Some(Payload::UnexpectedPruningPoint(_)) => {
+                                // Although this can happen also to an honest syncer (if his pruning point moves during the sync),
+                                // we prefer erring and disconnecting to avoid possible exploits by a syncer repeating this failure
+                                Err(ProtocolError::ConsensusError(ConsensusError::UnexpectedPruningPoint))
+                            }
+                            _ => Err(ProtocolError::UnexpectedMessage(
+                                stringify!(
+                                    Payload::PruningPointUtxoSetChunk
+                                        | Payload::DonePruningPointUtxoSetChunks
+                                        | Payload::UnexpectedPruningPoint
+                                ),
+                                msg.payload.as_ref().map(|v| v.into()),
+                            )),
                         }
-                        Some(Payload::DonePruningPointUtxoSetChunks(_)) => {
-                            info!("Finished receiving the UTXO set. Total UTXOs: {}", self.utxo_count);
-                            Ok(None)
-                        }
-                        Some(Payload::UnexpectedPruningPoint(_)) => {
-                            // Although this can happen also to an honest syncer (if his pruning point moves during the sync),
-                            // we prefer erring and disconnecting to avoid possible exploits by a syncer repeating this failure
-                            Err(ProtocolError::ConsensusError(ConsensusError::UnexpectedPruningPoint))
-                        }
-                        _ => Err(ProtocolError::UnexpectedMessage(
-                            stringify!(
-                                Payload::PruningPointUtxoSetChunk
-                                    | Payload::DonePruningPointUtxoSetChunks
-                                    | Payload::UnexpectedPruningPoint
-                            ),
-                            msg.payload.as_ref().map(|v| v.into()),
-                        )),
+                    } else {
+                        Err(ProtocolError::ConnectionClosed)
                     }
-                } else {
-                    Err(ProtocolError::ConnectionClosed)
                 }
-            }
-            Err(err) => Err(err),
-        };
+                Err(err) => Err(err),
+            };
 
         // Request the next batch only if the stream is still live
         if let Ok(Some(chunk)) = res {
@@ -241,12 +245,11 @@ mod tests {
 
     #[tokio::test]
     async fn buffered_completion_respects_the_progress_deadline() {
-        let (send, recv) = mpsc::channel(1);
-        let mut route = IncomingRoute::new(recv);
+        let (send, mut recv) = mpsc::channel(1);
         send.try_send(make_message!(Payload::DoneHeaders, DoneHeadersMessage {})).unwrap();
 
-        assert!(matches!(receive_before(&mut route, Instant::now()).await, Err(ProtocolError::Timeout(_))));
-        let received = receive_before(&mut route, Instant::now() + DEFAULT_TIMEOUT).await.unwrap().unwrap();
+        assert!(matches!(receive_before(recv.recv(), Instant::now()).await, Err(ProtocolError::Timeout(_))));
+        let received = receive_before(recv.recv(), Instant::now() + DEFAULT_TIMEOUT).await.unwrap().unwrap();
         assert!(matches!(received.payload, Some(Payload::DoneHeaders(_))));
     }
 }

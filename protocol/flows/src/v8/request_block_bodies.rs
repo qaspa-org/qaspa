@@ -1,4 +1,4 @@
-use crate::{flow_context::FlowContext, flow_trait::Flow};
+use crate::{block_requests::parse_block_request, flow_context::FlowContext, flow_trait::Flow};
 use kaspa_core::debug;
 use kaspa_p2p_lib::{
     IncomingRoute, Router, common::ProtocolError, dequeue_with_request_id, make_response, pb::kaspad_message::Payload,
@@ -30,13 +30,17 @@ impl HandleBlockBodyRequests {
     async fn start_impl(&mut self) -> Result<(), ProtocolError> {
         loop {
             let (msg, request_id) = dequeue_with_request_id!(self.incoming_route, Payload::RequestBlockBodies)?;
-            let hashes: Vec<_> = msg.try_into()?;
+            let hashes = parse_block_request(msg.hashes)?;
             debug!("got request for {} blocks bodies", hashes.len());
             let session = self.ctx.consensus().unguarded_session();
 
             for hash in hashes {
-                let body = session.async_get_block_body(hash).await?;
-                self.router.enqueue(make_response!(Payload::BlockBody, body.as_ref().into(), request_id)).await?;
+                self.router
+                    .enqueue_block_response(|| async {
+                        let body = session.async_get_block_body(hash).await?;
+                        Ok(make_response!(Payload::BlockBody, body.as_ref().into(), request_id))
+                    })
+                    .await?;
             }
         }
     }

@@ -1,33 +1,75 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { renderMermaidSVG } from "beautiful-mermaid";
 import { defineConfig } from "vitepress";
-import { guides, miningGuide, network, nodeGuide } from "../scripts/testnet-guides";
+import { guides, nav, network, origin, references, sidebar } from "../scripts/pages";
 
 export default defineConfig({
   title: "Qaspa Docs",
-  description: "Documentation for Qaspa: post-quantum digital cash from an independent genesis.",
+  description: "Learn about Qaspa, run a node, back up a wallet and try solo CPU mining on the Qaspa test network.",
   lang: "en-US",
   cleanUrls: true,
+  srcExclude: ["README.md"],
   head: [["link", { rel: "icon", href: "/icon.svg" }]],
+  sitemap: { hostname: origin },
   rewrites: Object.fromEntries(guides.map(({ generated, link }) => [generated, link.slice(1) + ".md"])),
   transformPageData(page) {
-    const guide = guides.find(({ generated }) => generated === page.filePath);
+    const route = "/" + page.relativePath.replace(/(^|\/)index\.md$/, "$1").replace(/\.md$/, "");
+    const guide = guides.find(item => item.link === route);
+    const reference = references.find(item => item.link === route);
     if (guide) {
       page.title = `${guide.text} on Qaspa ${network}`;
       page.description = guide.description;
-    } else {
-      // Keep reference snapshots out of search while allowing discovery from the introductory pages.
-      const discover = ["index.md", "guide/overview.md", "guide/network.md"].includes(page.filePath);
-      (page.frontmatter.head ??= []).push(["meta", { name: "robots", content: discover ? "noindex, follow" : "noindex, nofollow" }]);
+    } else if (reference) {
+      page.title = reference.text;
+      page.description = reference.description;
+    }
+    const url = origin + route;
+    (page.frontmatter.head ??= []).push(
+      ["link", { rel: "canonical", href: url }],
+      ["meta", { property: "og:url", content: url }],
+      ["meta", { property: "og:type", content: route === "/" ? "website" : "article" }],
+      ["meta", { property: "og:title", content: page.title }],
+      ["meta", { property: "og:description", content: page.description }],
+      ["meta", { property: "og:site_name", content: "Qaspa Docs" }],
+      ["meta", { property: "og:image", content: origin + "/quantum-guard.webp" }]
+    );
+  },
+  transformHead({ page }) {
+    if (page === "404.md") return [["meta", { name: "robots", content: "noindex" }]];
+  },
+  markdown: {
+    config(md) {
+      // Keep wide reference tables scrollable without moving the rest of the article.
+      md.renderer.rules.table_open = () => '<div class="table-scroll" tabindex="0"><table>\n';
+      md.renderer.rules.table_close = () => "</table></div>\n";
+
+      const fence = md.renderer.rules.fence!;
+      md.renderer.rules.fence = (tokens, index, options, env, self) => {
+        const token = tokens[index];
+        const [language, ...words] = token.info.trim().split(/\s+/);
+        if (language !== "mermaid") return fence(tokens, index, options, env, self);
+        const alt = md.utils.escapeHtml(words.join(" "));
+        if (!alt) throw new Error("Add a text alternative after the mermaid fence label");
+        // Isolate SVG styles and marker IDs. No diagram runtime or font requests in the browser.
+        const svg = renderMermaidSVG(token.content, {
+          bg: "#101c2e", fg: "#e7f8fc", accent: "#58ebdf", surface: "#163347",
+          border: "#47bdc9", line: "#58ebdf", padding: 20, layerSpacing: 28
+        }).replace(/@import[^\n]+/g, "");
+        const src = Buffer.from(svg).toString("base64");
+        return `<img class="flow-diagram" src="data:image/svg+xml;base64,${src}" alt="${alt}">`;
+      };
     }
   },
   async buildEnd({ outDir }) {
-    // Static hosts serve clean URLs from .html files. Keep old bookmarks without a second copy of each guide.
+    await writeFile(path.join(outDir, "robots.txt"), `User-agent: *\nAllow: /\n\nSitemap: ${origin}/sitemap.xml\n`);
+    // Preserve deep links, including fragments, without duplicating guides in search.
     for (const { generated, link, text } of guides) {
       const alias = path.join(outDir, generated.replace(/\.md$/, ".html"));
       await mkdir(path.dirname(alias), { recursive: true });
       await writeFile(alias, `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>${text}</title><meta name="robots" content="noindex">
+<link rel="canonical" href="${origin}${link}">
 <script>location.replace("${link}" + location.search + location.hash)</script>
 <noscript><meta http-equiv="refresh" content="0; url=${link}"></noscript></head>
 <body><a href="${link}">${text}</a></body></html>`);
@@ -36,40 +78,10 @@ export default defineConfig({
   themeConfig: {
     logo: "/icon.svg",
     search: { provider: "local" },
-    nav: [
-      { text: "Guide", link: "/guide/overview" },
-      { text: nodeGuide.text, link: nodeGuide.link },
-      { text: miningGuide.text, link: miningGuide.link },
-      { text: "Operators", link: "/reference/generated/operator/runbook" },
-      { text: "Protocol", link: "/reference/generated/docs/protocol/pq_payment_v1" },
-      { text: "Status", link: "/reference/generated/docs/product/status" },
-      { text: "Website", link: "https://qaspa.tech" }
-    ],
-    sidebar: [
-      { text: "Introduction", items: [
-        { text: "Overview", link: "/guide/overview" },
-        { text: "Network and launch", link: "/guide/network" },
-        { text: "Source and development", link: "/guide/development" }
-      ] },
-      { text: `Join ${network}`, items: guides.map(({ text, link }) => ({ text, link })) },
-      { text: "Operator guides", items: [
-        { text: "Node operator runbook", link: "/reference/generated/operator/runbook" },
-        { text: "Node and bridge contract", link: "/reference/generated/operator/readme" },
-        { text: "Bridge reference", link: "/reference/generated/bridge/docs/readme" },
-        { text: "Services runbook", link: "/reference/generated/services/release-bundle/runbook" }
-      ] },
-      { text: "Protocol and services", items: [
-        { text: "PQ payment candidate", link: "/reference/generated/docs/protocol/pq_payment_v1" },
-        { text: "API endpoints", link: "/reference/generated/docs/explorer/05_go_rest_api_endpoints_contract" },
-        { text: "Development guide", link: "/reference/generated/docs/development" }
-      ] },
-      { text: "Project status", items: [
-        { text: "Current status", link: "/reference/generated/docs/product/status" },
-        { text: "MVP scope", link: "/reference/generated/docs/product/qaspa_mvp" },
-        { text: "Launch readiness", link: "/reference/generated/docs/product/launch_readiness_checklist" }
-      ] }
-    ],
+    nav,
+    sidebar,
+    outline: { level: [2, 3] },
     socialLinks: [{ icon: "github", link: "https://github.com/qaspa-org/qaspa" }],
-    footer: { message: "Qaspa is under active development. References may describe candidate or controlled networks." }
+    footer: { message: '<a href="https://qaspa.tech">Qaspa website</a> · <a href="https://github.com/qaspa-org/qaspa/issues">Report a problem</a>' }
   }
 });

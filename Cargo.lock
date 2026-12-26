@@ -4008,6 +4008,7 @@ dependencies = [
  "kaspa-testing-integration",
  "kaspa-utils",
  "kaspad",
+ "lru",
  "mimalloc",
  "num-bigint",
  "num-traits",

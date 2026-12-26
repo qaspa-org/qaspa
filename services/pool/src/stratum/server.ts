@@ -14,6 +14,7 @@ import type { StratumJob } from './jobs';
 import { poolMetrics } from '../monitoring/metrics';
 import type { NetworkAdapter } from '../network/types';
 import { generateConnectionId } from '../instance-identity';
+import type { ShareRecordPhase } from './redis-rate-limiter';
 
 export interface StratumStats {
   totalConnections: number;
@@ -173,15 +174,15 @@ export class StratumServer extends EventEmitter {
   /**
    * Record share for rate limiting (sync - single instance)
    */
-  recordShare(connectionId: string, ip: string, isValid: boolean): string | null {
-    return this.protection.recordShare(connectionId, ip, isValid);
+  recordShare(connectionId: string, ip: string, isValid: boolean, phase: ShareRecordPhase = 'all'): string | null {
+    return this.protection.recordShare(connectionId, ip, isValid, phase);
   }
 
   /**
    * Record share for rate limiting (async - multi-instance with Redis)
    */
-  async recordShareAsync(connectionId: string, ip: string, isValid: boolean): Promise<string | null> {
-    return this.protection.recordShareMultiInstance(connectionId, ip, isValid);
+  async recordShareAsync(connectionId: string, ip: string, isValid: boolean, phase: ShareRecordPhase = 'all'): Promise<string | null> {
+    return this.protection.recordShareMultiInstance(connectionId, ip, isValid, phase);
   }
 
   /**
