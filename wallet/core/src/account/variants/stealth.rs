@@ -17,7 +17,7 @@ use crate::storage::delegation_store::DelegationStore;
 use crate::storage::ephemeral_keys::{
     EphemeralKeyData, EphemeralKeyStatus, EphemeralKeyStorageSecret, EphemeralKeyStore, OrphanReason,
 };
-use crate::storage::{AccountMetadata, PrvKeyData, PrvKeyDataId, Storable};
+use crate::storage::{AccountMetadata, PrvKeyDataId, Storable};
 use crate::tx::generator::stealth_change::{DynStealthChangeCreator, PendingStealthChange, StealthChangeCreator};
 use crate::tx::generator::stealth_signer::StealthSigner;
 use crate::tx::{Fees, GeneratorSettings, GeneratorSummary, PaymentDestination, RandomFeeSettings};
@@ -377,7 +377,7 @@ pub struct StealthAccount {
 
     /// Ephemeral key store for spending received UTXOs
     ephemeral_keys: RwLock<Arc<EphemeralKeyStore>>,
-    sealed_ephemeral_keys: AsyncMutex<Option<Vec<u8>>>,
+    sealed_ephemeral_keys: Arc<AsyncMutex<Option<Vec<u8>>>>,
     pending_ephemeral_persist: Arc<AsyncMutex<PendingEphemeralPersist>>,
 
     /// DAA score when account was created
@@ -531,7 +531,7 @@ impl StealthAccount {
             wallet_secret_cache: Arc::new(AsyncRwLock::new(None)),
             storage_secret_cache: Arc::new(AsyncRwLock::new(None)),
             ephemeral_keys: RwLock::new(ephemeral_keys),
-            sealed_ephemeral_keys: AsyncMutex::new(None),
+            sealed_ephemeral_keys: Arc::new(AsyncMutex::new(None)),
             pending_ephemeral_persist: Arc::new(AsyncMutex::new(PendingEphemeralPersist::new())),
             creation_daa_score,
             creation_daa_score_override: AtomicU64::new(CREATION_DAA_OVERRIDE_NONE),
@@ -571,7 +571,7 @@ impl StealthAccount {
             wallet_secret_cache: Arc::new(AsyncRwLock::new(None)),
             storage_secret_cache: Arc::new(AsyncRwLock::new(None)),
             ephemeral_keys: RwLock::new(ephemeral_keys),
-            sealed_ephemeral_keys: AsyncMutex::new(None),
+            sealed_ephemeral_keys: Arc::new(AsyncMutex::new(None)),
             pending_ephemeral_persist: Arc::new(AsyncMutex::new(PendingEphemeralPersist::new())),
             creation_daa_score: payload.creation_daa_score,
             creation_daa_score_override: AtomicU64::new(CREATION_DAA_OVERRIDE_NONE),
@@ -649,26 +649,16 @@ impl StealthAccount {
     /// Unlocks the account by decrypting and caching the stealth keys.
     /// Must be called before scanning or claiming UTXOs.
     pub async fn unlock(&self, wallet_secret: &Secret, payment_secret: Option<&Secret>) -> Result<()> {
-        let prv_key_data = self.prv_key_data(wallet_secret.clone()).await?;
-        self.unlock_with_key_data(wallet_secret, payment_secret, prv_key_data, false).await
+        self.unlock_with_key_data(wallet_secret, payment_secret, false).await
     }
 
     pub(crate) async fn auto_unlock(&self, wallet_secret: &Secret) -> Result<()> {
-        let prv_key_data = self.prv_key_data(wallet_secret.clone()).await?;
-        if prv_key_data.payload.is_encrypted() {
-            return Ok(());
-        }
-        self.unlock_with_key_data(wallet_secret, None, prv_key_data, true).await
+        self.unlock_with_key_data(wallet_secret, None, true).await
     }
 
-    async fn unlock_with_key_data(
-        &self,
-        wallet_secret: &Secret,
-        payment_secret: Option<&Secret>,
-        _prv_key_data: PrvKeyData,
-        automatic: bool,
-    ) -> Result<()> {
+    async fn unlock_with_key_data(&self, wallet_secret: &Secret, payment_secret: Option<&Secret>, automatic: bool) -> Result<()> {
         let mut keys = self.unlocked_keys.write().await;
+        let _pending = self.pending_ephemeral_persist.lock().await;
         let session = self.wallet().local_store_session()?;
         let (_writer, descriptor) = if let Some(session) = &session {
             (Some(session.writer().await?), session.location())
@@ -705,7 +695,6 @@ impl StealthAccount {
             return Ok(());
         }
 
-        let _pending = self.pending_ephemeral_persist.lock().await;
         let mut sealed = self.sealed_ephemeral_keys.lock().await;
         let mut cached = self.storage_secret_cache.write().await;
         let store = Arc::new(EphemeralKeyStore::new(*self.id()));
@@ -722,6 +711,9 @@ impl StealthAccount {
             Some(session) => session.cache_sidecar_secret(wallet_secret),
             None => Arc::new(Mutex::new(wallet_secret.clone())),
         });
+        if let Some(session) = &session {
+            session.register_sealed_sidecar(&self.sealed_ephemeral_keys);
+        }
         *keys = Some(derivation.into_unlocked_keys());
         self.rebuild_orphan_overlay_from_store();
         self.register_cached_stealth_outpoints();
