@@ -20,6 +20,7 @@ async function serve(page: Page, initial: Partial<Index> = {}) {
   const index: Index = { txs: 0, utxos: 0, lists: 200, complete: true, ...initial };
   const offsets: { list: string; address: string; offset: number }[] = [];
   let block = 0;
+  let dropFeed = () => {};
   let sendBlock: (outputs: number, total: string | null | undefined) => void = () => {};
   await page.route(`${API}/**`, async (route) => {
     const url = new URL(route.request().url());
@@ -40,6 +41,10 @@ async function serve(page: Page, initial: Partial<Index> = {}) {
           },
         },
         index.complete ? 200 : 503,
+      );
+    if (url.pathname.startsWith("/transactions/count/"))
+      return answer(
+        url.pathname.endsWith("/count/") ? { regular: 1, coinbase: 9 } : { regular: 3_600, coinbase: 32_400 },
       );
     const [, , address, list] = url.pathname.split("/");
     if (list === "balance") return answer({ address, balance: "0" });
@@ -85,6 +90,7 @@ async function serve(page: Page, initial: Partial<Index> = {}) {
     ws.onMessage((message) => {
       if (message === "40") ws.send('40{"sid":"b"}');
     });
+    dropFeed = () => void ws.close();
     sendBlock = (outputs, total) =>
       ws.send(
         "42" +
@@ -107,7 +113,12 @@ async function serve(page: Page, initial: Partial<Index> = {}) {
           ]),
       );
   });
-  return { index, offsets, sendBlock: (...a: Parameters<typeof sendBlock>) => sendBlock(...a) };
+  return {
+    index,
+    offsets,
+    dropFeed: () => dropFeed(),
+    sendBlock: (...a: Parameters<typeof sendBlock>) => sendBlock(...a),
+  };
 }
 
 const click = (page: Page, where: "first" | "previous" | "next" | "last") =>
@@ -225,4 +236,26 @@ test("a live transaction shows the total of all its outputs, or that it is unkno
   }
   await expect(page.getByText("Total outputs (incl. change)").first()).toBeVisible();
   await page.screenshot({ path: info.outputPath("live-transactions.png"), fullPage: true });
+});
+
+test("the daily count is dated, and the block rate follows the live feed", async ({ page }) => {
+  const { sendBlock, dropFeed } = await serve(page);
+  await page.goto("/transactions");
+  await expect(page.getByText(/^Accepted on \d{4}-\d{2}-\d{2} \(UTC\)$/)).toBeVisible();
+  await expect(page.getByText("36,000", { exact: true })).toBeVisible();
+  await expect(page.getByText("3,600 payments, 32,400 mining rewards")).toBeVisible();
+  await expect(page.getByText(/TPS/)).toHaveCount(0);
+
+  await page.goto("/blocks");
+  const card = page.getByText("Blocks per second (last 30 s)").locator("..");
+  await expect(card).toContainText("Measuring...");
+  const blocks = setInterval(() => sendBlock(1, "1"), 100);
+  try {
+    await expect(card).toContainText(/\d+\.\d/, { timeout: 10_000 });
+  } finally {
+    clearInterval(blocks);
+  }
+  await page.routeWebSocket("**/ws/socket.io/**", (ws) => void ws.close()); // reconnects fail too
+  dropFeed();
+  await expect(card).toContainText("Unavailable", { timeout: 10_000 });
 });

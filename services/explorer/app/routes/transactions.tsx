@@ -4,7 +4,7 @@ import Transaction from "../assets/transaction.svg";
 import { AnimatedValue } from "../components/AnimatedValue";
 import { useIncomingBlocks } from "../hooks/useIncomingBlocks";
 import { useMempoolSize } from "../hooks/useMempoolSize";
-import { useTransactionCount } from "../hooks/useTransactionCount";
+import { useTransactionCount, utcDate } from "../hooks/useTransactionCount";
 import { useTransactionsCount } from "../hooks/useTransactionsCount";
 import Card from "../layout/Card";
 import CardContainer from "../layout/CardContainer";
@@ -27,18 +27,13 @@ export function meta() {
 
 export default function Transactions() {
   const { transactions } = useIncomingBlocks();
-  const { data: transactionCount, isLoading: isLoadingTxCount } = useTransactionCount();
+  const { data: today, isLoading: isLoadingToday } = useTransactionCount();
   const { data: transactionsCountTotal, isLoading: isLoadingTxCountTotal } = useTransactionsCount();
   const { mempoolSize: mempoolSize } = useMempoolSize();
 
   const totalTxCount = transactionsCountTotal
     ? transactionsCountTotal.regular + transactionsCountTotal.coinbase
     : undefined;
-
-  const txCount =
-    transactionCount && transactionCount.length > 0
-      ? (transactionCount[0].regular + transactionCount[0].coinbase) / 3600
-      : "-";
 
 
   return (
@@ -47,9 +42,10 @@ export default function Transactions() {
         <CardContainer title="Transactions">
           <Card title="Accepted transactions" loading={isLoadingTxCountTotal} value={numeral(totalTxCount).format("0,0")} />
           <Card
-            title="Average TPS (1 hr)"
-            value={<AnimatedValue value={numeral(txCount).format("0.0")} duration={800} />}
-            loading={isLoadingTxCount}
+            title={`Accepted on ${today?.date ?? utcDate()} (UTC)`}
+            value={today ? numeral(today.regular + today.coinbase).format("0,0") : "Unavailable"}
+            subtext={today && `${numeral(today.regular).format("0,0")} payments, ${numeral(today.coinbase).format("0,0")} mining rewards`}
+            loading={isLoadingToday}
           />
           <Card title="Mempool size" value={<AnimatedValue value={String(mempoolSize)} duration={600} />} />
         </CardContainer>
