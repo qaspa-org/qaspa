@@ -131,8 +131,8 @@ impl<ROLE> Deref for PSKT<ROLE> {
 }
 
 impl<R> PSKT<R> {
-    fn unsigned_tx(&self) -> SignableTransaction {
-        let tx = Transaction::new(
+    fn unsigned_transaction(&self) -> Transaction {
+        Transaction::new(
             self.global.tx_version,
             self.inputs
                 .iter()
@@ -155,13 +155,16 @@ impl<R> PSKT<R> {
             0,
             // Only include payload if version supports it (Version::One or higher)
             if self.global.version >= Version::One { self.global.payload.clone().unwrap_or_default() } else { vec![] },
-        );
+        )
+    }
+
+    fn unsigned_tx(&self) -> SignableTransaction {
         let entries = self.inputs.iter().filter_map(|Input { utxo_entry, .. }| utxo_entry.clone()).collect();
-        SignableTransaction::with_entries(tx, entries)
+        SignableTransaction::with_entries(self.unsigned_transaction(), entries)
     }
 
     fn calculate_id_internal(&self) -> TransactionId {
-        self.unsigned_tx().tx.id()
+        self.unsigned_transaction().id()
     }
 
     fn determine_lock_time(&self) -> u64 {
@@ -444,15 +447,28 @@ impl PSKT<Finalizer> {
 }
 
 impl PSKT<Extractor> {
-    pub fn extract_tx_unchecked(self, params: &Params) -> Result<MutableTransaction<Transaction>, TxNotFinalized> {
-        let tx = self.unsigned_tx();
-        let entries = tx.entries;
-        let mut tx = tx.tx;
-        tx.inputs.iter_mut().zip(self.inner_pskt.inputs).try_for_each(|(dest, src)| {
+    /// Extracts the transaction without executing scripts.
+    ///
+    /// Returns an error if final signatures or UTXO entries are missing, there are no inputs,
+    /// or an input or output amount is zero.
+    pub fn extract_tx_unchecked(self, params: &Params) -> Result<MutableTransaction<Transaction>, ExtractError> {
+        let mut tx = self.unsigned_transaction();
+        if tx.inputs.is_empty() {
+            return Err(ExtractError::NoInputs);
+        }
+        let mut entries = Vec::with_capacity(tx.inputs.len());
+        for (index, (dest, src)) in tx.inputs.iter_mut().zip(self.inner_pskt.inputs).enumerate() {
             dest.signature_script = src.final_script_sig.ok_or(TxNotFinalized {})?;
-            Ok(())
-        })?;
-        let tx = MutableTransaction { tx, entries, calculated_fee: None, calculated_non_contextual_masses: None };
+            let entry = src.utxo_entry.ok_or(ExtractError::MissingUtxoEntry(index))?;
+            if entry.amount == 0 {
+                return Err(ExtractError::ZeroInputAmount(index));
+            }
+            entries.push(entry);
+        }
+        if let Some(index) = tx.outputs.iter().position(|output| output.value == 0) {
+            return Err(ExtractError::ZeroOutputAmount(index));
+        }
+        let tx = MutableTransaction::with_entries(tx, entries);
         let calculator = MassCalculator::new_with_consensus_params(params);
         let storage_mass = calculator.calc_contextual_masses(&tx.as_verifiable()).map(|mass| mass.storage_mass).unwrap_or_default();
         let NonContextualMasses { compute_mass, transient_mass } = calculator.calc_non_contextual_masses(&tx.tx);
@@ -505,6 +521,14 @@ pub enum ExtractError {
     TxScriptError(#[from] kaspa_txscript_errors::TxScriptError),
     #[error(transparent)]
     TxNotFinalized(#[from] TxNotFinalized),
+    #[error("Transaction has no inputs")]
+    NoInputs,
+    #[error("Input {0} is missing its UTXO entry")]
+    MissingUtxoEntry(usize),
+    #[error("Input {0} has a zero amount")]
+    ZeroInputAmount(usize),
+    #[error("Output {0} has a zero amount")]
+    ZeroOutputAmount(usize),
 }
 
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
@@ -513,10 +537,51 @@ pub struct TxNotFinalized {}
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use kaspa_consensus_core::{
+        config::params::MAINNET_PARAMS,
+        tx::{ScriptPublicKey, UtxoEntry},
+    };
 
-    // #[test]
-    // fn it_works() {
-    //     let result = add(2, 2);
-    //     assert_eq!(result, 4);
-    // }
+    fn transaction(input_amount: Option<u64>, output_amount: u64) -> Inner {
+        let script_public_key = ScriptPublicKey::from_vec(0, vec![]);
+        Inner {
+            inputs: vec![Input {
+                utxo_entry: input_amount.map(|amount| UtxoEntry::new(amount, script_public_key.clone(), 0, false)),
+                ..Default::default()
+            }],
+            outputs: vec![OutputBuilder::default().amount(output_amount).script_public_key(script_public_key).build().unwrap()],
+            ..Default::default()
+        }
+    }
+
+    fn finalized(inner: Inner) -> PSKT<Extractor> {
+        PSKT::<Finalizer>::from(inner)
+            .finalize_sync(|inner| Ok::<_, &'static str>(vec![vec![0]; inner.inputs.len()]))
+            .unwrap()
+            .extractor()
+            .unwrap()
+    }
+
+    #[test]
+    fn extraction_rejects_invalid_mass_inputs_before_script_validation() {
+        let mut no_inputs = transaction(Some(1_000), 500);
+        no_inputs.inputs.clear();
+        for (inner, expected) in [
+            (transaction(Some(1_000), 0), ExtractError::ZeroOutputAmount(0)),
+            (transaction(Some(0), 500), ExtractError::ZeroInputAmount(0)),
+            (transaction(None, 500), ExtractError::MissingUtxoEntry(0)),
+            (no_inputs, ExtractError::NoInputs),
+        ] {
+            let pskt = finalized(inner);
+            assert_eq!(pskt.clone().extract_tx_unchecked(&MAINNET_PARAMS).unwrap_err(), expected);
+            assert_eq!(pskt.extract_tx(&MAINNET_PARAMS).unwrap_err(), expected);
+        }
+    }
+
+    #[test]
+    fn unchecked_extraction_retains_storage_mass_for_positive_amounts() {
+        let tx = finalized(transaction(Some(1_000), 500)).extract_tx_unchecked(&MAINNET_PARAMS).unwrap();
+        assert_eq!(tx.tx.mass(), 1_000_000_000);
+    }
 }
