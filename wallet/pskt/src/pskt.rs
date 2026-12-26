@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_repr::{Deserialize_repr, Serialize_repr};
 use std::{collections::BTreeMap, fmt::Display, fmt::Formatter, future::Future, marker::PhantomData, ops::Deref};
 
+use crate::error::ConstructorError;
 pub use crate::error::Error;
 pub use crate::global::{Global, GlobalBuilder};
 pub use crate::input::{Input, InputBuilder};
@@ -237,18 +238,24 @@ impl PSKT<Constructor> {
         self
     }
 
-    /// Adds an input to the PSKT.
-    pub fn input(mut self, input: Input) -> Self {
+    /// Adds an input to the PSKT if input additions are enabled.
+    pub fn input(mut self, input: Input) -> Result<Self, Error> {
+        if !self.global.inputs_modifiable {
+            return Err(ConstructorError::InputNotModifiable.into());
+        }
         self.inner_pskt.inputs.push(input);
         self.inner_pskt.global.input_count += 1;
-        self
+        Ok(self)
     }
 
-    /// Adds an output to the PSKT.
-    pub fn output(mut self, output: Output) -> Self {
+    /// Adds an output to the PSKT if output additions are enabled.
+    pub fn output(mut self, output: Output) -> Result<Self, Error> {
+        if !self.global.outputs_modifiable {
+            return Err(ConstructorError::OutputNotModifiable.into());
+        }
         self.inner_pskt.outputs.push(output);
         self.inner_pskt.global.output_count += 1;
-        self
+        Ok(self)
     }
 
     pub fn payload(mut self, payload: Option<Vec<u8>>) -> Result<Self, Error> {
@@ -364,6 +371,18 @@ impl<R> std::ops::Add<PSKT<R>> for PSKT<Combiner> {
     type Output = Result<Self, CombineError>;
 
     fn add(mut self, mut rhs: PSKT<R>) -> Self::Output {
+        // Only the proposal with fewer records would gain records of that kind.
+        // Check each proposal's flags before merging them.
+        if (self.inputs.len() < rhs.inputs.len() && !self.global.inputs_modifiable)
+            || (rhs.inputs.len() < self.inputs.len() && !rhs.global.inputs_modifiable)
+        {
+            return Err(CombineError::InputNotModifiable);
+        }
+        if (self.outputs.len() < rhs.outputs.len() && !self.global.outputs_modifiable)
+            || (rhs.outputs.len() < self.outputs.len() && !rhs.global.outputs_modifiable)
+        {
+            return Err(CombineError::OutputNotModifiable);
+        }
         self.inner_pskt.global = (self.inner_pskt.global + rhs.inner_pskt.global)?;
         macro_rules! combine {
             ($left:expr, $right:expr, $err: ty) => {
@@ -501,6 +520,10 @@ impl PSKT<Extractor> {
 /// Error combining pskt.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
 pub enum CombineError {
+    #[error("Cannot combine PSKTs: input additions are disabled for the proposal with fewer inputs")]
+    InputNotModifiable,
+    #[error("Cannot combine PSKTs: output additions are disabled for the proposal with fewer outputs")]
+    OutputNotModifiable,
     #[error(transparent)]
     Global(#[from] crate::global::CombineError),
     #[error(transparent)]
@@ -567,7 +590,16 @@ mod tests {
     fn incomplete_pskt_rejects_operations_requiring_utxos() {
         let mut incomplete = input(1);
         incomplete.utxo_entry = None;
-        let signer = PSKT::default().constructor().input(input(0)).input(incomplete).input(input(2)).signer();
+        let signer = PSKT::default()
+            .inputs_modifiable()
+            .constructor()
+            .input(input(0))
+            .unwrap()
+            .input(incomplete)
+            .unwrap()
+            .input(input(2))
+            .unwrap()
+            .signer();
 
         let unexpected_signing =
             || -> Result<Vec<SignInputOk>, String> { panic!("incomplete inputs must not reach the signing callback") };
@@ -586,7 +618,7 @@ mod tests {
 
     #[test]
     fn id_does_not_depend_on_utxos_and_signing_preserves_entry_order() {
-        let signer = PSKT::default().constructor().input(input(0)).input(input(1)).signer();
+        let signer = PSKT::default().inputs_modifiable().constructor().input(input(0)).unwrap().input(input(1)).unwrap().signer();
         let mut incomplete = (*signer).clone();
         incomplete.inputs[0].utxo_entry = None;
         assert_eq!(PSKT::<Signer>::from(incomplete).calculate_id(), signer.calculate_id());
@@ -627,5 +659,64 @@ mod tests {
                 Err(ExtractError::TxScriptError(TxScriptError::ScriptSize(11, 10)))
             ));
         }
+    }
+
+    #[test]
+    fn constructor_enforces_each_addition_flag() {
+        let default = PSKT::<Creator>::default().constructor();
+        assert!(matches!(default.clone().input(Input::default()), Err(Error::ConstructorError(ConstructorError::InputNotModifiable))));
+        assert!(matches!(default.output(Output::default()), Err(Error::ConstructorError(ConstructorError::OutputNotModifiable))));
+
+        let open = PSKT::<Creator>::default().inputs_modifiable().outputs_modifiable().constructor();
+        let inputs_closed = open.clone().no_more_inputs().output(Output::default()).unwrap();
+        assert_eq!((inputs_closed.inputs.len(), inputs_closed.global.input_count), (0, 0));
+        assert_eq!((inputs_closed.outputs.len(), inputs_closed.global.output_count), (1, 1));
+        assert!(matches!(inputs_closed.input(Input::default()), Err(Error::ConstructorError(ConstructorError::InputNotModifiable))));
+
+        let outputs_closed = open.no_more_outputs().input(Input::default()).unwrap();
+        assert_eq!((outputs_closed.inputs.len(), outputs_closed.global.input_count), (1, 1));
+        assert_eq!((outputs_closed.outputs.len(), outputs_closed.global.output_count), (0, 0));
+        assert!(matches!(
+            outputs_closed.output(Output::default()),
+            Err(Error::ConstructorError(ConstructorError::OutputNotModifiable))
+        ));
+    }
+
+    #[test]
+    fn combiner_rejects_additions_to_closed_proposals_in_either_order() {
+        let base = PSKT::<Creator>::default()
+            .inputs_modifiable()
+            .outputs_modifiable()
+            .constructor()
+            .input(Input::default())
+            .unwrap()
+            .output(Output::default())
+            .unwrap();
+        let extra_input = base.clone().input(Input::default()).unwrap().combiner();
+        let inputs_closed = base.clone().no_more_inputs().combiner();
+        assert!(matches!(inputs_closed.clone() + extra_input.clone(), Err(CombineError::InputNotModifiable)));
+        assert!(matches!(extra_input + inputs_closed, Err(CombineError::InputNotModifiable)));
+
+        let extra_output = base.clone().output(Output::default()).unwrap().combiner();
+        let outputs_closed = base.no_more_outputs().combiner();
+        assert!(matches!(outputs_closed.clone() + extra_output.clone(), Err(CombineError::OutputNotModifiable)));
+        assert!(matches!(extra_output + outputs_closed, Err(CombineError::OutputNotModifiable)));
+    }
+
+    #[test]
+    fn combiner_allows_extension_of_open_proposals_and_merges_closed_metadata() {
+        let base = PSKT::<Creator>::default().outputs_modifiable().constructor().output(Output::default()).unwrap();
+        let extra = Output { amount: 42, ..Output::default() };
+        let longer = base.clone().output(extra).unwrap().no_more_outputs().combiner();
+        let combined = (base.combiner() + longer.clone()).unwrap();
+        assert_eq!((combined.outputs.len(), combined.global.output_count), (2, 2));
+        assert_eq!(combined.outputs[1].amount, 42);
+        assert!(!combined.global.outputs_modifiable);
+
+        let mut with_metadata = longer.inner_pskt.clone();
+        with_metadata.outputs[0].redeem_script = Some(vec![1]);
+        let combined = (longer + PSKT::<Combiner>::from(with_metadata)).unwrap();
+        assert_eq!(combined.outputs[0].redeem_script.as_deref(), Some([1].as_slice()));
+        assert!(!combined.global.outputs_modifiable);
     }
 }
