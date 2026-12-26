@@ -4,3 +4,4 @@
 
 pub mod fsio;
 pub mod indexdb;
+pub(super) mod memory;
