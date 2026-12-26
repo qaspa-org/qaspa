@@ -4,83 +4,83 @@ Status: critic report (read-only Opus review), findings not yet acted on. Not an
 
 ---
 
-# Критика: frontend-stack-proposal.md (2026-12-20)
+# Critique: frontend-stack-proposal.md (2026-12-20)
 
-Объект: `.../scratchpad/research/frontend-stack-proposal.md` (далее P). Источники сверены: spike-shell.md, spike-ffi.md, spike-wasm-pq.md, mobile-signing-bridge.md, wallet-native.md, critical-t3-electron-rnweb.md, styling-deep.md, cross-platform.md, plugin-order-registry-isolation.md, код спайка `spike-shell/`, логи `spike-shell/ios-build5.log`/`ios-build6.log`, а также репозиторий Qaspa (`crypto/mldsa/src/payment.rs`, `docs/product/...`).
-Метки: VERIFIED = прочитал сам; ASSUMPTION = мой вывод. Severity P0-P3, уверенность 1-10.
+Object: `.../scratchpad/research/frontend-stack-proposal.md` (P below). Sources checked: spike-shell.md, spike-ffi.md, spike-wasm-pq.md, mobile-signing-bridge.md, wallet-native.md, critical-t3-electron-rnweb.md, styling-deep.md, cross-platform.md, plugin-order-registry-isolation.md, the spike code `spike-shell/`, the logs `spike-shell/ios-build5.log`/`ios-build6.log`, and also the Qaspa repository (`crypto/mldsa/src/payment.rs`, `docs/product/...`).
+Labels: VERIFIED = I read it myself; ASSUMPTION = my conclusion. Severity P0-P3, confidence 1-10.
 
-## Ранжированные находки
+## Ranked findings
 
-### 1. P0 (9/10). Живые обновления UI на web/Electron идут в тот же JS-realm, где есть мост к vault/подписи; инвариант "критичные экраны не заменяются" в одном realm не обеспечить
-- VERIFIED P:6 "плагины и живые обновления только для UI; ... критичные экраны (подтверждение отправки, бэкап, мнемоника) не заменяются"; P:18 "Живые обновления: LMU browser-адаптер на web и Electron, mobile выключено флагом".
-- VERIFIED critical-t3-electron-rnweb.md:73: "никакого удалённого кода в окне подписи, статическая загрузка бандла из подписанного asar".
-- VERIFIED plugin-order-registry-isolation.md:153: "для плагинов в одном JS realm ... error boundary это защита от ошибок, а не от злоумышленника. Плагин в том же realm может переписать прототипы ...".
-- VERIFIED spike-shell.md:71: "доступ к vault может получить любой код, исполняющийся в нашем app:// origin".
-- Суть: подменённый "некритичный" модуль может пропатчить React/роутер/экран подтверждения или напрямую вызвать `window.vault.get`/подпись. Флаг "mobile off" не спасает web и Electron, где и лежат мосты. Live-update также ломает смысл fuses `OnlyLoadAppFromAsar`/ASAR integrity (код не из подписанного asar).
-- Fix: на Electron live-updates для окна с мостом запрещены (только подписанный asar + подписанный апдейт приложения); live-контент, если нужен, только в отдельном окне/iframe без preload-моста. На web: без отдельного origin для подписи инвариант невыполним; честно записать это как ограничение tier. Нужна запись решения владельца, а не флаг.
+### 1. P0 (9/10). Live UI updates on web/Electron go into the same JS realm that has the bridge to the vault/signing; the invariant "critical screens are not replaced" cannot be ensured in one realm
+- VERIFIED P:6 "plugins and live updates only for UI; ... critical screens (send confirmation, backup, mnemonic) are not replaced"; P:18 "Live updates: LMU browser adapter on web and Electron, mobile switched off by a flag".
+- VERIFIED critical-t3-electron-rnweb.md:73: "no remote code in the signing window, static loading of the bundle from a signed asar".
+- VERIFIED plugin-order-registry-isolation.md:153: "for plugins in one JS realm ... an error boundary is protection against errors, not against a malicious actor. A plugin in the same realm can rewrite prototypes ...".
+- VERIFIED spike-shell.md:71: "any code executing in our app:// origin can get access to the vault".
+- Essence: a substituted "non-critical" module can patch React/the router/the confirmation screen or call `window.vault.get`/signing directly. The "mobile off" flag does not save web and Electron, which is where the bridges are. Live update also defeats the purpose of the `OnlyLoadAppFromAsar`/ASAR integrity fuses (code not from the signed asar).
+- Fix: on Electron, live updates for the window with a bridge are forbidden (only the signed asar + a signed application update); live content, if needed, only in a separate window/iframe without the preload bridge. On web: without a separate origin for signing the invariant is unachievable; record this honestly as a tier limitation. A recorded owner decision is needed, not a flag.
 
-### 2. P0 (9/10). "Ключи только в Rust-ядре" не выполняется на пути хранения: секрет в покое проходит через JS на всех трёх платформах
-- VERIFIED `spike-shell/apps/desktop/src/main.ts:95-98`: `ipcMain.handle('vault:get', ...) ... safeStorage.decryptString(...)` возвращает plaintext в renderer.
-- VERIFIED wallet-native.md:68: порт `get(id, ...): Promise<Uint8Array>` отдаёт секрет в JS; P:11 повторяет эту форму ("expo-secure-store", "WebCrypto non-extractable + IndexedDB").
-- VERIFIED spike-ffi.md:31: "`fromSeed` кладёт seed в JS-память (ArrayBuffer не зануляется): для production seed получать из keystore нативно/в Rust".
-- VERIFIED docs/product/DECISION_REGISTER.md:7: инвентарь Wallet #37 "currently bounded 1,024-key inventory" (случайные ключи, RQ-13) - т.е. при каждом запуске/подписи через JS может проходить до 1024 seed.
-- Противоречие: P:6 "подпись и ключи только в Rust-ядре" vs P:11 "секреты только в main" vs фактический API get/set.
-- Fix: перевернуть порт. Rust владеет шифрованием инвентаря (AEAD-blob), JS видит только id ключа и непрозрачный handle; ключ-обёртка хранится в Keychain/Keystore и читается нативной частью модуля прямо в Rust (Swift/Kotlin -> Rust без JS), на Electron в main/UtilityProcess (safeStorage -> napi в том же процессе). На web: wrapping-key WebCrypto non-extractable, unwrap внутри worker, секрет не возвращать в UI-realm. Это durable-формат пользовательских данных: решать до первого кода (см. п.8).
+### 2. P0 (9/10). "Keys only in the Rust core" is not met on the storage path: the secret at rest passes through JS on all three platforms
+- VERIFIED `spike-shell/apps/desktop/src/main.ts:95-98`: `ipcMain.handle('vault:get', ...) ... safeStorage.decryptString(...)` returns plaintext to the renderer.
+- VERIFIED wallet-native.md:68: the port `get(id, ...): Promise<Uint8Array>` hands the secret to JS; P:11 repeats this shape ("expo-secure-store", "WebCrypto non-extractable + IndexedDB").
+- VERIFIED spike-ffi.md:31: "`fromSeed` puts the seed into JS memory (the ArrayBuffer is not zeroed): for production, get the seed from the keystore natively/in Rust".
+- VERIFIED docs/product/DECISION_REGISTER.md:7: the Wallet #37 inventory is "currently bounded 1,024-key inventory" (random keys, RQ-13) - i.e. on every launch/signature up to 1024 seeds may pass through JS.
+- Contradiction: P:6 "signing and keys only in the Rust core" vs P:11 "secrets only in main" vs the actual get/set API.
+- Fix: invert the port. Rust owns the inventory encryption (AEAD blob), JS sees only the key id and an opaque handle; the wrapping key is stored in Keychain/Keystore and is read by the native part of the module directly into Rust (Swift/Kotlin -> Rust without JS), on Electron in main/UtilityProcess (safeStorage -> napi in the same process). On web: a non-extractable WebCrypto wrapping key, unwrap inside a worker, do not return the secret to the UI realm. This is a durable user data format: decide before the first code (see item 8).
 
-### 3. P0 (9/10). Подпись в браузере (wasm) поставлена основным путём, хотя репозиторий её явно отвергает, а гейт RNG/ml-dsa охватывает все не-linux-x86_64 таргеты
-- VERIFIED `crypto/mldsa/src/payment.rs:88-90` `require_signing_platform` (только linux x86_64), вызывается в `generate()` и `sign()` (hedged: RNG нужен на каждой подписи, не только на keygen).
+### 3. P0 (9/10). Signing in the browser (wasm) is set as the main path, although the repository explicitly rejects it, and the RNG/ml-dsa gate covers all non-linux-x86_64 targets
+- VERIFIED `crypto/mldsa/src/payment.rs:88-90` `require_signing_platform` (linux x86_64 only), called in `generate()` and `sign()` (hedged: an RNG is needed on every signature, not only at keygen).
 - VERIFIED `docs/product/research/QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md:263`: "ARM, Android/iOS, macOS/Windows or browser signing; unsupported targets are rejected".
-- VERIFIED spike-wasm-pq.md:51-52: "Память wasm не защищена от JS (любой код на странице читает `memory.buffer`)", "wasm не даёт гарантий constant-time"; mobile-signing-bridge.md:81 ml-dsa 0.1.2 advisory CVE-2026-22705 (timing); :99 "Самая слабая модель угроз"; :103 порядок матрицы "wasm последним".
-- P:5 подаёт web как "wasm в воркере" без снижения заявления; wallet-native.md:184 рекомендует для web "watch-only + подпись внешним устройством". Worker не граница против XSS: тот же origin может прислать сообщение "подпиши".
-- Fix: первая поставка web = watch-only/verify + приём/адреса; подпись на web только после явного решения владельца по D05 (опция B "OS RNG без Category 2 claim") с видимым tier и лимитами. Матрица квалификации по mobile-signing-bridge.md:103: Linux x86_64 -> desktop (Electron main) -> iOS/Android -> wasm.
+- VERIFIED spike-wasm-pq.md:51-52: "wasm memory is not protected from JS (any code on the page reads `memory.buffer`)", "wasm gives no constant-time guarantees"; mobile-signing-bridge.md:81 ml-dsa 0.1.2 advisory CVE-2026-22705 (timing); :99 "The weakest threat model"; :103 matrix order "wasm last".
+- P:5 presents web as "wasm in a worker" without lowering the claim; wallet-native.md:184 recommends for web "watch-only + signing by an external device". A worker is not a boundary against XSS: the same origin can send a "sign" message.
+- Fix: first web release = watch-only/verify + receiving/addresses; signing on web only after an explicit owner decision on D05 (option B "OS RNG without a Category 2 claim") with a visible tier and limits. Qualification matrix per mobile-signing-bridge.md:103: Linux x86_64 -> desktop (Electron main) -> iOS/Android -> wasm.
 
-### 4. P1 (8/10). Слепая подпись: TS-ядро собирает транзакцию, Rust подписывает непрозрачные байты; подтверждение вне атакуемого realm не спроектировано
-- VERIFIED spike-ffi.md:16 API `sign(msg)`; P:4 "Пакет headless на чистом TS (контроллеры и состояние...)"; wallet-native.md:169 "`wallet.sign(txDraftId)` с подтверждением в main-окне, а не `getSeed()`".
-- ASSUMPTION: при компрометации UI/зависимости npm атакующий формирует любые байты, а экран подтверждения рисуется тем же JS. Для Electron это прямо снимает выгоду изоляции main.
-- Fix: Rust API уровня транзакции: `prepare(draft) -> {sighash, summary}`, `sign(prepared_id)`; summary (адрес, сумма, комиссия, сеть/chain-id) вычисляет Rust; на Electron подтверждение нативным диалогом/отдельным окном main без live-кода; на mobile через биометрию, привязанную к ключу (wallet-native.md:94).
+### 4. P1 (8/10). Blind signing: the TS core assembles the transaction, Rust signs opaque bytes; confirmation outside the attackable realm is not designed
+- VERIFIED spike-ffi.md:16 API `sign(msg)`; P:4 "The package is headless in pure TS (controllers and state...)"; wallet-native.md:169 "`wallet.sign(txDraftId)` with confirmation in a main window, not `getSeed()`".
+- ASSUMPTION: if the UI/an npm dependency is compromised, the attacker forms any bytes, and the confirmation screen is drawn by the same JS. For Electron this directly removes the benefit of isolating main.
+- Fix: a transaction-level Rust API: `prepare(draft) -> {sighash, summary}`, `sign(prepared_id)`; the summary (address, amount, fee, network/chain-id) is computed by Rust; on Electron, confirmation by a native dialog/a separate main window without live code; on mobile via biometrics bound to the key (wallet-native.md:94).
 
-### 5. P1 (9/10). "~85% общего кода" арифметически неверно; "12-20k строк" - мнение без замера
-- VERIFIED spike-shell.md:23-32: core 54 + ports 18 + ui 115 + app 112 = 299 строк без Electron; общих 215. 215/299 = 72%, не 85%. "из ~480" тоже не сходится (с Electron 439). Сам спайк: "на таком малом срезе проценты показательны слабо".
-- VERIFIED P:22 выносит "~85% ... общие" в "Что подтверждено спайками".
-- VERIFIED critical-t3-electron-rnweb.md:151-153: оценка "~12-20k строк UI + 2-3k оболочка" помечена "[Мнение]", "без ядра". P:28 сравнивает 12-20k с 25-40k, выбрасывая оболочку, адаптеры портов, FFI-слой, CI подписи/нотаризации.
-- Fix: убрать 85% из "подтверждено"; опираться на Bluesky ~5.2% строк в платформенных файлах (critical-t3:112) как внешний ориентир с оговоркой "соцсеть без desktop". Оценку давать по компонентам: UI 12-20k (мнение), Electron 1.5-3k, порты/адаптеры, Rust FFI + сборка, CI.
+### 5. P1 (9/10). "~85% shared code" is arithmetically wrong; "12-20k lines" is an opinion without measurement
+- VERIFIED spike-shell.md:23-32: core 54 + ports 18 + ui 115 + app 112 = 299 lines without Electron; shared 215. 215/299 = 72%, not 85%. "of ~480" does not add up either (439 with Electron). The spike itself: "on such a small slice the percentages are weakly indicative".
+- VERIFIED P:22 puts "~85% ... shared" under "What the spikes confirmed".
+- VERIFIED critical-t3-electron-rnweb.md:151-153: the estimate "~12-20k lines of UI + 2-3k shell" is marked "[Opinion]", "without the core". P:28 compares 12-20k with 25-40k, dropping the shell, port adapters, the FFI layer, CI signing/notarization.
+- Fix: remove 85% from "confirmed"; rely on Bluesky's ~5.2% of lines in platform files (critical-t3:112) as an external reference with the caveat "a social network without desktop". Give the estimate by component: UI 12-20k (opinion), Electron 1.5-3k, ports/adapters, Rust FFI + build, CI.
 
-### 6. P1 (8/10). Часть "подтверждённого"/фактического в P не подтверждается источниками
-- TS 7: P:17 "Спайк: `tsc --noEmit` на 7.1.2 прошёл" vs VERIFIED spike-shell.md:12 "TS 7 в Expo-приложении НЕ применён ..., не проверял, ломается ли"; `spike-shell/apps/app/package.json:33` `"typescript": "~6.0.3"`. 7.1.2 стоял только в packages/desktop. Утверждение про "typescript-eslint < 6.1.0" ни в одном отчёте не найдено.
-- iOS: P:25 "Expo 58 требует 26.4+, нужен macOS 26.2; найден патч в 2 строки" - в отчётах нет источника про 26.4/macOS 26.2. VERIFIED `spike-shell-r2-jsi-slot.patch` меняет ~3 строки; после него `ios-build5.log`/`ios-build6.log` всё равно падают ("failed to emit precompiled module ... exited with error code 65"). Т.е. патч не доказан даже до стадии компиляции.
-- wasm 136 КБ: VERIFIED spike-wasm-pq.md:34 "Функциональность opt.wasm отдельно не прогонялась".
-- axe: VERIFIED spike-shell.md:43 только `/send`, desktop viewport, Chromium.
-- ORG-правило "TS >= 7.0.2" в репозитории Qaspa не нашёл (ASSUMPTION: правило из стандарта организации, проверить ссылку).
-- Fix: перенести эти пункты в "НЕ подтверждено", дать ссылки на логи. По TS: Metro/Babel не используют tsc, версия TS влияет только на typecheck/редактор - отдельный typecheck-таргет на TS 7 для всех пакетов (включая app через `moduleSuffixes`) и осознанное принятие предупреждения `expo doctor`; проверить реальным прогоном.
+### 6. P1 (8/10). Part of what is "confirmed"/factual in P is not confirmed by the sources
+- TS 7: P:17 "Spike: `tsc --noEmit` on 7.1.2 passed" vs VERIFIED spike-shell.md:12 "TS 7 was NOT applied in the Expo app ..., I did not check whether it breaks"; `spike-shell/apps/app/package.json:33` `"typescript": "~6.0.3"`. 7.1.2 was only in packages/desktop. The statement about "typescript-eslint < 6.1.0" is not found in any report.
+- iOS: P:25 "Expo 58 requires 26.4+, macOS 26.2 is needed; a 2-line patch was found" - the reports contain no source about 26.4/macOS 26.2. VERIFIED `spike-shell-r2-jsi-slot.patch` changes ~3 lines; after it `ios-build5.log`/`ios-build6.log` still fail ("failed to emit precompiled module ... exited with error code 65"). I.e. the patch is not proven even up to the compilation stage.
+- wasm 136 KB: VERIFIED spike-wasm-pq.md:34 "The functionality of opt.wasm was not run separately".
+- axe: VERIFIED spike-shell.md:43 only `/send`, desktop viewport, Chromium.
+- I did not find the ORG rule "TS >= 7.0.2" in the Qaspa repository (ASSUMPTION: a rule from the organization standard, check the link).
+- Fix: move these items to "NOT confirmed", give links to the logs. On TS: Metro/Babel do not use tsc, the TS version affects only typecheck/the editor - a separate typecheck target on TS 7 for all packages (including app via `moduleSuffixes`) and a deliberate acceptance of the `expo doctor` warning; verify with a real run.
 
-### 7. P1 (8/10). ubrn 0.31.0-8 prerelease в цепочке подписи противоречит правилу владельца "без alpha/beta/RC/pre-release" и документу репозитория; bus factor =1 у трёх опорных библиотек
-- VERIFIED spike-ffi.md:13 "Все релизы ubrn вида 0.31.0-N (по semver prerelease; противоречит правилу "без pre-release", альтернативы нет)" - P:5 упоминает "prerelease" без признания конфликта.
+### 7. P1 (8/10). The ubrn 0.31.0-8 prerelease in the signing chain contradicts the owner's rule "no alpha/beta/RC/pre-release" and a repository document; bus factor =1 for three key libraries
+- VERIFIED spike-ffi.md:13 "All ubrn releases are of the form 0.31.0-N (prerelease per semver; contradicts the "no pre-release" rule, there is no alternative)" - P:5 mentions "prerelease" without acknowledging the conflict.
 - VERIFIED `docs/product/research/QASPA_WALLET_CLIENT_OPTIONS_2026-12-11.md:112`: "should not yet be used in production".
-- VERIFIED mobile-signing-bridge.md:41,58: Expo Modules API + классический UniFFI - "зрелый", "самый низкий риск зависимостей", ~500-900 LOC.
-- Bus factor: VERIFIED styling-deep.md:75 (Unistyles, jpudysz ~85% коммитов), :86 (RNW, zoontek 173 из ~190), mobile-signing-bridge.md:30 (ubrn). P отмечает риск только для Unistyles.
-- Fix: production-путь mobile = Expo Modules + UniFFI Swift/Kotlin (стабильный uniffi), ubrn только как спайк/DX. Для RNW: пин SDK-версий, план форка. Unistyles не брать до появления реальной потребности (свой `useStyles` уже в P:14 - хорошо).
+- VERIFIED mobile-signing-bridge.md:41,58: Expo Modules API + classic UniFFI - "mature", "the lowest dependency risk", ~500-900 LOC.
+- Bus factor: VERIFIED styling-deep.md:75 (Unistyles, jpudysz ~85% of commits), :86 (RNW, zoontek 173 of ~190), mobile-signing-bridge.md:30 (ubrn). P notes the risk only for Unistyles.
+- Fix: production path for mobile = Expo Modules + UniFFI Swift/Kotlin (stable uniffi), ubrn only as a spike/DX. For RNW: pin SDK versions, a fork plan. Do not take Unistyles until a real need appears (own `useStyles` already in P:14 - good).
 
-### 8. P1 (8/10). Самое необратимое решение (один RN-UI на всех платформах + Expo) принимается при нулевом native-доказательстве
-- VERIFIED P:25: iOS-сборка падает, "Android в Expo-приложении не запускался"; spike-shell.md:67 "Риск номер один: native-сторона ... не подтверждена ... до принятия решения "одна кодовая база на native""; spike-ffi.md:34 "Полное RN/Expo-приложение НЕ собирал"; ubrn с RN 0.88/Expo 58 не проверен (spike-ffi.md:32,50).
-- Что труднее всего откатить (ASSUMPTION, ранжировано): (1) формат и граница хранения ключей (durable пользовательские данные, миграция средств) - п.2; (2) общий UI на RN-примитивах + Expo Router (откат = переписать все экраны); (3) FFI-мост (обратим за opaque API).
-- Спайк первым (1-2 дня): Expo dev build на реальном iPhone и среднем Android с Rust-модулем (Expo Modules+UniFFI и ubrn jsi2 параллельно), экраны send/confirm на RN, ключ-обёртка из Keychain/Keystore прямо в Rust, sign x100 median/p95, KAT, `typeof WebAssembly`, отказ RNG. Критерии из mobile-signing-bridge.md:69 (a-g).
+### 8. P1 (8/10). The most irreversible decision (one RN UI on all platforms + Expo) is being made with zero native evidence
+- VERIFIED P:25: the iOS build fails, "Android in the Expo app was not run"; spike-shell.md:67 "Risk number one: the native side ... is not confirmed ... before the decision "one codebase for native" is made"; spike-ffi.md:34 "I did NOT build a full RN/Expo app"; ubrn with RN 0.88/Expo 58 has not been checked (spike-ffi.md:32,50).
+- What is hardest to roll back (ASSUMPTION, ranked): (1) the key storage format and boundary (durable user data, migration of funds) - item 2; (2) a shared UI on RN primitives + Expo Router (rollback = rewrite all screens); (3) the FFI bridge (reversible behind an opaque API).
+- Spike first (1-2 days): an Expo dev build on a real iPhone and a mid-range Android with a Rust module (Expo Modules+UniFFI and ubrn jsi2 in parallel), send/confirm screens on RN, the wrapping key from Keychain/Keystore directly into Rust, sign x100 median/p95, KAT, `typeof WebAssembly`, RNG failure. Criteria from mobile-signing-bridge.md:69 (a-g).
 
-### 9. P2 (7/10). Цепочка выпуска Electron не спроектирована, хотя для кошелька это основная поверхность атак
-- VERIFIED critical-t3:62 fuses по умолчанию небезопасны (`RunAsNode` Enabled, ASAR integrity Disabled); :76 проверка подписи апдейта на Linux (AppImage) слабая; wallet-native.md:36 Windows DPAPI "НЕ защищено от других приложений того же пользователя"; spike-shell.md:40,73 Linux safeStorage и auto-update не проверены.
-- P:25 просто перечисляет "упаковка и подпись Electron, fuses" как открытое.
-- Fix: обязательный чек-лист в CI (fuses, ASAR integrity, подпись/нотаризация, проверка подписи апдейта независимым ключом, а не только ОС-подписью), политика tier: Linux basic_text -> отказ, Windows -> пароль+KDF поверх DPAPI, регулярный апдейт Electron. На первый релиз можно сузить desktop до macOS+Windows.
+### 9. P2 (7/10). The Electron release chain is not designed, although for a wallet it is the main attack surface
+- VERIFIED critical-t3:62 fuses are insecure by default (`RunAsNode` Enabled, ASAR integrity Disabled); :76 update signature verification on Linux (AppImage) is weak; wallet-native.md:36 Windows DPAPI "NOT protected from other applications of the same user"; spike-shell.md:40,73 Linux safeStorage and auto-update are not checked.
+- P:25 merely lists "packaging and signing of Electron, fuses" as open.
+- Fix: a mandatory checklist in CI (fuses, ASAR integrity, signing/notarization, update signature verification with an independent key, not just the OS signature), tier policy: Linux basic_text -> refusal, Windows -> password+KDF on top of DPAPI, regular Electron updates. For the first release, desktop can be narrowed to macOS+Windows.
 
-### 10. P2 (7/10). Стилевой слой: Base UI на web получает третий, неопределённый способ стилизации; CSP ослаблен
-- VERIFIED `spike-shell/packages/ui/src/Select.web.tsx:7-8,18-25`: Base UI стилизован inline `React.CSSProperties` - нельзя стилизовать `:hover`, `:focus-visible`, `[data-highlighted]`; там же жёсткий `id="select-label"` (дубль id при двух Select на экране).
-- VERIFIED styling-deep.md:58 и :97: headless web-виджеты естественно стилизуются через className (StyleX/CSS), а P:14 StyleX отвергает; P:7 молчит, чем стилизовать.
+### 10. P2 (7/10). Styling layer: Base UI on web gets a third, undefined way of styling; CSP is weakened
+- VERIFIED `spike-shell/packages/ui/src/Select.web.tsx:7-8,18-25`: Base UI is styled with inline `React.CSSProperties` - `:hover`, `:focus-visible`, `[data-highlighted]` cannot be styled; there is also a hardcoded `id="select-label"` (duplicate id with two Selects on a screen).
+- VERIFIED styling-deep.md:58 and :97: headless web widgets are naturally styled via className (StyleX/CSS), while P:14 rejects StyleX; P:7 is silent on what to style with.
 - VERIFIED `spike-shell/apps/desktop/src/main.ts:16-17` `style-src 'self' 'unsafe-inline'`.
-- Fix: для `.web.tsx` виджетов - CSS из тех же TS-токенов (сгенерированные CSS variables + статический CSS-файл, `useId` для id), это совместимо с `style-src 'self'`; проверить, остаётся ли runtime-инъекция RNW после `externalize-style.mjs` (в отчётах результат не записан).
+- Fix: for `.web.tsx` widgets - CSS from the same TS tokens (generated CSS variables + a static CSS file, `useId` for ids), this is compatible with `style-src 'self'`; check whether RNW runtime injection remains after `externalize-style.mjs` (the result is not recorded in the reports).
 
-### 11. P2 (6/10). Три разных генератора биндингов к одному подписанту = три поверхности квалификации
-- VERIFIED P:5: web wasm-bindgen, Electron "napi", mobile ubrn/UniFFI; mobile-signing-bridge.md:85,91 требует векторы и негативные тесты "на каждом релизном таргете"; spike-ffi.md:25-26 kaspa-hashes `build.rs` без android и wasm-стек в мобильном графе.
-- Fix: один FFI-крейт (UniFFI proc-macro) как единственный владелец контракта; бинды генерировать, KAT/Wycheproof гонять на каждом артефакте в CI; вынести commitment-хэш в лёгкий крейт без wasm-bindgen; исправить `build.rs` для `android`.
+### 11. P2 (6/10). Three different binding generators for one signer = three qualification surfaces
+- VERIFIED P:5: web wasm-bindgen, Electron "napi", mobile ubrn/UniFFI; mobile-signing-bridge.md:85,91 requires vectors and negative tests "on every release target"; spike-ffi.md:25-26 kaspa-hashes `build.rs` without android and a wasm stack in the mobile graph.
+- Fix: one FFI crate (UniFFI proc-macro) as the single owner of the contract; generate the bindings, run KAT/Wycheproof on every artifact in CI; move the commitment hash into a light crate without wasm-bindgen; fix `build.rs` for `android`.
 
-## Вердикт по 11 пунктам P
-1 Платформы - go with changes (native не доказан, сначала спайк п.8). 2 Общий UI - go with changes (убрать 85%, решать после native-спайка). 3 Порты - go with changes (vault не должен отдавать секрет в JS, п.2). 4 Ядро - go with changes (транзакционный API и summary в Rust, п.4). 5 Подпись - no-go в текущем виде (браузерная подпись против репо, prerelease ubrn, гейт D05; go после решения владельца и смены моста). 6 Стили - go with changes (определить стилизацию web-виджетов). 7 Web-виджеты Base UI - go with changes. 8 Expo Router - go. 9 TypeScript - go with changes (утверждение спайка не подтверждено; отдельный TS7 typecheck). 10 Плагины/живые обновления - no-go для web/Electron-окна с мостом vault/подписи; go для mobile-off и для окон без моста. 11 "Не берём" - go.
+## Verdict on the 11 points of P
+1 Platforms - go with changes (native not proven, the spike from item 8 first). 2 Shared UI - go with changes (remove 85%, decide after the native spike). 3 Ports - go with changes (the vault must not hand the secret to JS, item 2). 4 Core - go with changes (transaction API and summary in Rust, item 4). 5 Signing - no-go in its current form (browser signing against the repo, prerelease ubrn, D05 gate; go after an owner decision and a bridge change). 6 Styles - go with changes (define the styling of web widgets). 7 Base UI web widgets - go with changes. 8 Expo Router - go. 9 TypeScript - go with changes (the spike's statement is not confirmed; a separate TS7 typecheck). 10 Plugins/live updates - no-go for a web/Electron window with a vault/signing bridge; go for mobile-off and for windows without a bridge. 11 "Not taking" - go.
 
-Итог: go with changes, но только после двух решений владельца (D05/матрица платформ подписи, запрет live-кода в окне подписи) и native-спайка на реальных устройствах; до этого фиксировать архитектуру UI и формат хранения ключей нельзя.
+Result: go with changes, but only after two owner decisions (D05/signing platform matrix, a ban on live code in the signing window) and a native spike on real devices; until then the UI architecture and key storage format must not be fixed.

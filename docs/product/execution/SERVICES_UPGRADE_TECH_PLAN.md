@@ -1,787 +1,787 @@
-# Технический план: обновление сервисов со сменой схемы БД
+# Technical plan: upgrading the services with a DB schema change
 
-**Статус:** технический план к заданию `SERVICES_UPGRADE_PATH_PLAN.md` (раздел 7), редакция 4. Кода нет. Редакция
-закрывает ревью второй редакции (комментарий 7856816848 к #124) и уточнение к нему (7856839332). Решения, которые
-ревьюер пометил (В), владелец поручил ему; они приняты и записаны в разделе 12. Реализация начинается после повторного
-ревью этой редакции и после того, как владелец выдаст права на хосте (12.1, п. 4). Ссылки `файл:строка` сверены с
-master `05f09c97` 19.12. Сокращение: RB = `services/release-bundle/`. Пометка «со слов ревьюера» означает заметку
-оператора о хосте, которую по репозиторию проверить нельзя.
+**Status:** technical plan for the assignment `SERVICES_UPGRADE_PATH_PLAN.md` (section 7), revision 4. There is no code. This revision
+closes the review of the second revision (comment 7856816848 on #124) and the clarification to it (7856839332). The decisions that the
+reviewer marked (C), the owner entrusted to them; they have been taken and recorded in section 12. Implementation starts after a repeat
+review of this revision and after the owner grants the rights on the host (12.1, item 4). The `file:line` references were checked against
+master `05f09c97` on 19.12. Abbreviation: RB = `services/release-bundle/`. The mark "according to the reviewer" means a note by
+the operator about the host that cannot be verified from the repository.
 
-## 0. Факты, на которых стоит план
+## 0. Facts the plan rests on
 
-1. **`pilot.sh start` не может мигрировать через смену схемы.** `preflight` запускается до `api migrate`
-   (`RB/pilot.sh:194-196`) и отказывает на любой живой схеме, отличной от схемы бандла (`RB/preflight.py:219-224`).
-   Новая команда запускает `api migrate` кандидата явно.
-2. **Откат одного бандла после миграции невозможен.** Rust-индексер принимает ровно одну схему (`SCHEMA_VERSIONS =
-   5..=5`, `services/indexer/rust/database/src/client.rs:14`) и на другой завершается. API знает схемы 3-5
-   (`services/api/cmd/api/ready.go:18, 22`); на более новой `/ready` навсегда `not_ready: newer_than_supported`
-   (`ready.go:154-161`). Откатывать можно только вместе с БД.
-3. **Down-миграции откатом не являются.** 001 удаляет всё, 003 удаляет `vars` и таблицу соответствий, 004 не
-   восстанавливает `is_spent`, 005 отказывает при длинных адресах (3.3).
-4. **Дамп восстанавливают только в новую базу.** Поверх живой базы не восстанавливать никогда (`RB/RUNBOOK.md:363,
+1. **`pilot.sh start` cannot migrate across a schema change.** `preflight` runs before `api migrate`
+   (`RB/pilot.sh:194-196`) and refuses on any live schema that differs from the bundle's schema (`RB/preflight.py:219-224`).
+   The new command runs the candidate's `api migrate` explicitly.
+2. **Rolling back the bundle alone after a migration is impossible.** The Rust indexer accepts exactly one schema (`SCHEMA_VERSIONS =
+   5..=5`, `services/indexer/rust/database/src/client.rs:14`) and exits on any other. The API knows schemas 3-5
+   (`services/api/cmd/api/ready.go:18, 22`); on a newer one `/ready` is permanently `not_ready: newer_than_supported`
+   (`ready.go:154-161`). Rollback is possible only together with the DB.
+3. **Down migrations are not a rollback.** 001 deletes everything, 003 deletes `vars` and the mapping table, 004 does not
+   restore `is_spent`, 005 refuses on long addresses (3.3).
+4. **A dump is restored only into a new database.** Never restore on top of a live database (`RB/RUNBOOK.md:363,
    407-408`; `RB/PILOT.md:286-288`).
-5. **Журнала операции нет.** `kill -9` между двумя `mv` (`RB/PILOT.md:214-215`) оставляет систему без
-   `$QASPA_HOME/bundle`, а `update` и `rollback` загружают `ops.sh` именно оттуда.
-6. **Индекс привязан к цепи, а не к базе.** Привязка в `vars`: сеть, начало истории, курсор
-   (`services/indexer/rust/indexer/src/vars.rs:32-60`). Ни индексер, ни `preflight` не смотрят на имя или oid базы.
-   Writer lock — advisory-блокировка внутри одной базы (`client.rs:26, 37-41`). После остановки сервисов эта установка
-   в базу не пишет: API только читает, Socket.IO запускается без `SQL_URI` и `DATABASE_URL` (`RB/pilot.sh:217`). Данных
-   не из цепи в базе нет, всё выводится из цепи заново.
-7. **Узлы пилота не архивные, и окно отката ограничено pruning.**
-   - `pq_devnet_params()` строится на `DEVNET_PARAMS` (`consensus/core/src/config/params.rs:776-783`) с
-     `BlockrateParams::new::<10>()` (`params.rs:767`). В `testnet/pilot` и `RB` нет `--archival`.
-   - Глубина pruning — `max(нижняя граница, BPS × PRUNING_DURATION)` (`consensus/core/src/config/bps.rs:96-107`),
-     `PRUNING_DURATION = 108_000` с (`constants.rs:73`). Итого не меньше 1 080 000 DAA; `RB/EVIDENCE.md:65`: «about
-     1M DAA». При номинальных 10 BPS это около 30 часов, но реальная скорость DAA на пилоте не замерена. Поэтому окно
-     считается в DAA, а не в часах (4.3).
-   - Прежний индексер продолжает с курсора на момент остановки. Если узел уже отрезал историю за ним, индексер
-     отказывает: «the node is pruned past cursor» (`services/indexer/rust/kaspad/src/manager.rs:185`). Строка `:171` —
-     другой случай: курсора нет ни в узле, ни в индексе.
-   - `pilot.sh start` ждёт догонки не дольше `PILOT_CATCHUP_SECONDS` (1800 с, `RB/pilot.sh:210`), и API запускается
-     только после неё (`RB/pilot.sh:212`).
-   - При неудаче `indexer_failed` оставляет индексер работать (`RB/pilot.sh:169`).
-8. **Пилот уже на схеме 5.** Переход 4→5 ревьюер выполнил вручную 18 декабря, отчёт — в 0.1. Поэтому 4→5 здесь
-   только тестовая фикстура, а первым реальным применением станет будущая схема 6.
-9. **У базы пилота есть внешние читатели** (со слов ревьюера). Production API и admin читают ту же базу, а бинарник
-   API во внешнем стеке менялся вместе с переходом 4→5. В репозитории таких читателей нет: контроллер testnet пишет
-   метрики в свою базу (`testnet/controller/src/config.rs:135`, по умолчанию `qaspa_testnet`) и таблицы сервисов не
-   читает. `CREATE DATABASE … TEMPLATE` и `ALTER DATABASE … RENAME` ждут 5 с и отказывают, пока у базы есть сессии
-   (проверено локально на PostgreSQL 15.13: «database "…" is being accessed by other users»).
-10. **Печать установленного бандла нигде не хранится.** `verify_bundle` берёт tar и требует, чтобы каталога
-    назначения не было (`RB/ops.sh:65-68`). Печать — это SHA-256 файла `artifact-inputs.sha256`, а проверки после
-    распаковки (`RB/ops.sh:110-120`) работают на любом каталоге (3.1).
-11. **`api migrate` своей блокировки не берёт.** Он вызывает пакетный `goose.Up` (`services/api/cmd/api/migrate.go:23`,
-    goose v3.26.0, `services/api/go.mod:10`); блокировки сессии в goose есть только у Provider API.
-12. **Подключение можно настроить без своего разбора URL.**
-    - pgx v5.7.5 (`services/api/go.mod:9`) читает `PGOPTIONS` и `PGAPPNAME` (модуль pgx, `pgconn/config.go`).
-    - libpq разбирает URL сам (`PQconninfoParse`) и помечает секретные поля: `password` и `sslpassword` имеют
-      `dispchar = "*"`. У `sslpassword` нет переменной окружения.
-    - Второе поле `dbname` после URL в `PQconnectdbParams` подменяет только базу, остальное берётся из URL.
-    - Всё это проверено локально через `ctypes` на libpq 15.
+5. **There is no operation log.** `kill -9` between two `mv` (`RB/PILOT.md:214-215`) leaves the system without
+   `$QASPA_HOME/bundle`, and `update` and `rollback` load `ops.sh` from exactly there.
+6. **The index is bound to the chain, not to the database.** The binding in `vars`: network, start of history, cursor
+   (`services/indexer/rust/indexer/src/vars.rs:32-60`). Neither the indexer nor `preflight` looks at the database name or oid.
+   The writer lock is an advisory lock inside one database (`client.rs:26, 37-41`). After the services are stopped, this installation
+   does not write to the database: the API only reads, Socket.IO is started without `SQL_URI` and `DATABASE_URL` (`RB/pilot.sh:217`). There is
+   no data in the database that does not come from the chain; everything is derived from the chain again.
+7. **The pilot nodes are not archival, and the rollback window is limited by pruning.**
+   - `pq_devnet_params()` is built on `DEVNET_PARAMS` (`consensus/core/src/config/params.rs:776-783`) with
+     `BlockrateParams::new::<10>()` (`params.rs:767`). There is no `--archival` in `testnet/pilot` or `RB`.
+   - The pruning depth is `max(lower bound, BPS × PRUNING_DURATION)` (`consensus/core/src/config/bps.rs:96-107`),
+     `PRUNING_DURATION = 108_000` s (`constants.rs:73`). In total no less than 1 080 000 DAA; `RB/EVIDENCE.md:65`: «about
+     1M DAA». At a nominal 10 BPS that is about 30 hours, but the real DAA rate on the pilot has not been measured. Therefore the window
+     is counted in DAA, not in hours (4.3).
+   - The previous indexer resumes from the cursor at the moment of the stop. If the node has already cut off history behind it, the indexer
+     refuses: «the node is pruned past cursor» (`services/indexer/rust/kaspad/src/manager.rs:185`). Line `:171` is
+     a different case: the cursor is neither in the node nor in the index.
+   - `pilot.sh start` waits for catch-up no longer than `PILOT_CATCHUP_SECONDS` (1800 s, `RB/pilot.sh:210`), and the API is started
+     only after it (`RB/pilot.sh:212`).
+   - On failure `indexer_failed` leaves the indexer running (`RB/pilot.sh:169`).
+8. **The pilot is already on schema 5.** The reviewer performed the 4→5 transition manually on 18 December, the report is in 0.1. So 4→5 here
+   is only a test fixture, and the first real use will be a future schema 6.
+9. **The pilot database has external readers** (according to the reviewer). The production API and admin read the same database, and the API
+   binary in the external stack changed together with the 4→5 transition. There are no such readers in the repository: the testnet controller writes
+   metrics into its own database (`testnet/controller/src/config.rs:135`, by default `qaspa_testnet`) and does not read the services
+   tables. `CREATE DATABASE … TEMPLATE` and `ALTER DATABASE … RENAME` wait 5 s and refuse while the database has sessions
+   (verified locally on PostgreSQL 15.13: «database "…" is being accessed by other users»).
+10. **The seal of the installed bundle is not stored anywhere.** `verify_bundle` takes a tar and requires that the destination
+    directory not exist (`RB/ops.sh:65-68`). The seal is the SHA-256 of the file `artifact-inputs.sha256`, and the checks after
+    unpacking (`RB/ops.sh:110-120`) work on any directory (3.1).
+11. **`api migrate` does not take a lock of its own.** It calls the package-level `goose.Up` (`services/api/cmd/api/migrate.go:23`,
+    goose v3.26.0, `services/api/go.mod:10`); only the Provider API has goose session locks.
+12. **The connection can be configured without parsing the URL ourselves.**
+    - pgx v5.7.5 (`services/api/go.mod:9`) reads `PGOPTIONS` and `PGAPPNAME` (pgx module, `pgconn/config.go`).
+    - libpq parses the URL itself (`PQconninfoParse`) and marks secret fields: `password` and `sslpassword` have
+      `dispchar = "*"`. `sslpassword` has no environment variable.
+    - A second `dbname` field after the URL in `PQconnectdbParams` replaces only the database, the rest is taken from the URL.
+    - All of this was verified locally via `ctypes` on libpq 15.
 
-### 0.1 Ручной переход 4→5 на пилоте (со слов ревьюера)
+### 0.1 Manual 4→5 transition on the pilot (according to the reviewer)
 
-| Что | Как |
+| What | How |
 |---|---|
-| Сервисы | остановлены около 03:37:41 UTC 18.12: пилотные сервисы, production API, Socket.IO |
-| Дамп | `pg_dump` до миграции |
-| Миграция | `api migrate` прямо на живой базе, без копии. 005 — один Goose-файл без `NO TRANSACTION`: четыре `ALTER COLUMN … TYPE VARCHAR` в одной транзакции. Версия 5 записана в `goose_db_version` в 03:38:53 |
-| Промежуточное состояние базы | не было (одна транзакция) |
-| Окно несовместимости | база на схеме 5, production API на бинарнике схемы 4. Закрыто порядком действий, а не кодом: сначала пилотные сервисы с новым бандлом, затем замена бинарника production API, затем его запуск |
-| Длительность `ALTER` | **не замерена и не записана.** Цифру для плана брать только из замера на копии данных пилота (8.4) |
-| Следы | только на хосте: `bundle.prev-20261218T033741Z`, дамп `qaspa-pre-9523acb2-…`, строка 5 в `goose_db_version`. В репозитории записи нет |
+| Services | stopped at about 03:37:41 UTC 18.12: pilot services, production API, Socket.IO |
+| Dump | `pg_dump` before the migration |
+| Migration | `api migrate` directly on the live database, without a copy. 005 is a single Goose file without `NO TRANSACTION`: four `ALTER COLUMN … TYPE VARCHAR` in one transaction. Version 5 was written to `goose_db_version` at 03:38:53 |
+| Intermediate database state | there was none (a single transaction) |
+| Incompatibility window | database on schema 5, production API on the schema 4 binary. Closed by the order of actions, not by code: first the pilot services with the new bundle, then replacement of the production API binary, then its start |
+| `ALTER` duration | **not measured and not recorded.** Take the figure for the plan only from a measurement on a copy of the pilot data (8.4) |
+| Traces | only on the host: `bundle.prev-20261218T033741Z`, dump `qaspa-pre-9523acb2-…`, row 5 in `goose_db_version`. There is no record in the repository |
 
-Квитанцию по этим записям ревьюер соберёт отдельным небольшим PR. План от неё не зависит.
+The reviewer will assemble a receipt from these records as a separate small PR. The plan does not depend on it.
 
-## 1. Сравнение способов (задание §7.2)
+## 1. Comparison of methods (assignment §7.2)
 
-| Способ | Откат | Простой | Место | Вывод |
+| Method | Rollback | Downtime | Space | Conclusion |
 |---|---|---|---|---|
-| A. Миграция на месте, откат восстановлением дампа | `pg_restore` полной БД | при откате ещё и полное восстановление | дамп; при откате ещё полная БД | откат медленный и проверяется только при сбое |
-| B. Копия, миграция копии, переименование баз (редакция 2) | обратное переименование | + `FILE_COPY` | вторая БД | путь вперёд требует переименований, разбора libpq-URL и закрытия writer lock перед `RENAME`; живой становится копия без прав уровня базы |
-| **B′. Неизменная копия `__prev_<op>`, миграция исходной базы на месте** | обмен имён: живая → `__failed_<op>`, `__prev_<op>` → живое имя | + `FILE_COPY` | вторая БД | **выбран** (4.1) |
-| C. Down-миграции | `goose down` | малый | — | непригоден: 001, 003 и 004 теряют данные |
-| D. Новая база, индексация заново (`docs/product/execution/RUST_INDEXER_I0_RECEIPT.md:2400`) | — | полная переиндексация | новая БД с нуля | на неархивных узлах история начинается с текущего pruning point, а не с Genesis; всё, что раньше, для этого индекса потеряно. Ручной путь вне команды |
+| A. In-place migration, rollback by restoring the dump | `pg_restore` of the full DB | on rollback also a full restore | dump; on rollback also a full DB | rollback is slow and is only tested on a failure |
+| B. Copy, migration of the copy, renaming of databases (revision 2) | reverse rename | + `FILE_COPY` | second DB | the forward path requires renames, parsing libpq URLs and closing the writer lock before `RENAME`; the copy without database-level rights becomes the live one |
+| **B′. Untouched copy `__prev_<op>`, in-place migration of the original database** | swap of names: live → `__failed_<op>`, `__prev_<op>` → live name | + `FILE_COPY` | second DB | **chosen** (4.1) |
+| C. Down migrations | `goose down` | small | — | unsuitable: 001, 003 and 004 lose data |
+| D. New database, reindexing (`docs/product/execution/RUST_INDEXER_I0_RECEIPT.md:2400`) | — | full reindexing | new DB from scratch | on non-archival nodes history starts from the current pruning point, not from Genesis; everything earlier is lost for this index. A manual path outside the command |
 
-**Почему B′.**
-- `DATABASE_URL`, `services.env`, `pg_hba.conf` и внешние задания не меняются. Путь вперёд обходится без
-  переименований и без разбора URL.
-- Живая база сохраняет oid, владельца, `datacl`, `datconnlimit`, `pg_db_role_setting` и `COMMENT`.
-- Writer lock держится на той же базе, которую мигрируют.
-- Переименования остаются только на пути отката, когда сервисы и так остановлены.
+**Why B′.**
+- `DATABASE_URL`, `services.env`, `pg_hba.conf` and external jobs do not change. The forward path does without
+  renames and without parsing URLs.
+- The live database keeps its oid, owner, `datacl`, `datconnlimit`, `pg_db_role_setting` and `COMMENT`.
+- The writer lock is held on the same database that is migrated.
+- Renames remain only on the rollback path, when the services are stopped anyway.
 
-**Цена B′.** Свойства, которые хранятся в общих каталогах по oid, при `TEMPLATE` не копируются. Проверено локально
-(PostgreSQL 15.13, роль не суперпользователь с `CREATEDB`):
-- владелец копии — создающая роль;
-- `datacl` = NULL, то есть права по умолчанию: `PUBLIC` получает `CONNECT` и `TEMP`, и это шире, чем у живой базы;
+**The price of B′.** Properties that are stored in shared catalogs by oid are not copied by `TEMPLATE`. Verified locally
+(PostgreSQL 15.13, a non-superuser role with `CREATEDB`):
+- the owner of the copy is the creating role;
+- `datacl` = NULL, i.e. default rights: `PUBLIC` gets `CONNECT` and `TEMP`, which is broader than on the live database;
 - `datconnlimit` = −1;
-- `pg_db_role_setting` и `COMMENT` не копируются.
+- `pg_db_role_setting` and `COMMENT` are not copied.
 
-Это важно только при откате: восстановление применяет записанные в S2 свойства заново (4.6). До отката копию закрывают
-от подключений (S3).
+This matters only on rollback: the restore reapplies the properties recorded in S2 (4.6). Until rollback the copy is closed
+to connections (S3).
 
-## 2. Место и простой
+## 2. Space and downtime
 
-**Копия.** `CREATE DATABASE <name>__prev_<op> TEMPLATE <name> STRATEGY = FILE_COPY`. Стратегия по умолчанию в
-PostgreSQL 15+, `WAL_LOG`, пишет всю копию через WAL. `FILE_COPY` обходится почти без WAL: две контрольные точки.
+**Copy.** `CREATE DATABASE <name>__prev_<op> TEMPLATE <name> STRATEGY = FILE_COPY`. The default strategy in
+PostgreSQL 15+, `WAL_LOG`, writes the whole copy through WAL. `FILE_COPY` does with almost no WAL: two checkpoints.
 
-**Где проверяется.** Обозначения:
-- `T` — файловая система данных PostgreSQL;
-- `W` — файловая система `pg_wal`;
-- `K` — файловая система `backups`.
+**Where it is checked.** Notation:
+- `T` — the PostgreSQL data filesystem;
+- `W` — the `pg_wal` filesystem;
+- `K` — the `backups` filesystem.
 
-Это пути из конфигурации операции (`UPGRADE_PG_DATA_FS`, `UPGRADE_PG_WAL_FS`), потому что роль сервисов не видит
-`data_directory`. PostgreSQL должен быть на этом же хосте: адрес из `DATABASE_URL` — `127.0.0.1`, `localhost` или
-unix-сокет. Иначе S0 отказывает: место проверить нельзя.
+These are paths from the operation configuration (`UPGRADE_PG_DATA_FS`, `UPGRADE_PG_WAL_FS`), because the services role does not see
+`data_directory`. PostgreSQL must be on the same host: the address from `DATABASE_URL` is `127.0.0.1`, `localhost` or
+a unix socket. Otherwise S0 refuses: space cannot be checked.
 
-**Сверка путей.** После S3 свободное место на `T` должно уменьшиться примерно на размер копии (±10 %). Если нет, путь
-указан неверно: операция уходит в восстановление до S4, живая база ещё не тронута.
+**Path cross-check.** After S3 the free space on `T` must have decreased by roughly the size of the copy (±10 %). If not, the path
+is specified wrongly: the operation goes to recovery before S4, the live database is not yet touched.
 
-**Слагаемые.**
-- `C` = `pg_database_size(live)`: копия на `T`.
-- `R` = сумма текущих размеров отношений, которые миграции `N+1..M` объявили пересоздаваемыми (3.4). На `T` новые
-  файлы живут рядом со старыми до фиксации.
-- WAL на `W`: `R + max_wal_size + wal_keep_size`.
-- `D` на `K`: размер последнего дампа, иначе `pg_database_size × 0,075` (0,9 / 12 из задания, не измерено).
-- Если файловые системы совпадают, слагаемые складываются.
-- Отказ, если `archive_mode = on` или есть неактивный слот репликации: WAL не будет освобождаться.
+**Terms.**
+- `C` = `pg_database_size(live)`: the copy on `T`.
+- `R` = the sum of the current sizes of the relations that migrations `N+1..M` declared as recreated (3.4). On `T` the new
+  files live alongside the old ones until commit.
+- WAL on `W`: `R + max_wal_size + wal_keep_size`.
+- `D` on `K`: the size of the last dump, otherwise `pg_database_size × 0,075` (0,9 / 12 from the assignment, not measured).
+- If the filesystems coincide, the terms are added up.
+- Refusal if `archive_mode = on` or there is an inactive replication slot: WAL will not be released.
 
-**Условие (решение 12.1, п. 3).** На каждой файловой системе `свободно − нужно ≥ max(5 ГБ, 15 % тома)`. Значит,
-остаток после успеха, пока `__prev_<op>` не удалена, не меньше порога, и во время операции место ниже него не
-опускается.
-- **S0, до остановки:** нужно `C + R + (R + max_wal_size + wal_keep_size) + D`.
-- **Перед S3:** то же без `D` (дамп уже записан). Место могли съесть узлы: `/` общий с узлами и `pg_wal`.
-- **Перед S4:** `R + (R + max_wal_size + wal_keep_size)`, копия уже есть.
+**Condition (decision 12.1, item 3).** On each filesystem `free − needed ≥ max(5 GB, 15 % of the volume)`. So
+the remainder after success, while `__prev_<op>` has not been deleted, is not below the threshold, and during the operation the space does not drop
+below it.
+- **S0, before the stop:** `C + R + (R + max_wal_size + wal_keep_size) + D` is needed.
+- **Before S3:** the same without `D` (the dump is already written). The space could have been eaten by the nodes: `/` is shared with the nodes and `pg_wal`.
+- **Before S4:** `R + (R + max_wal_size + wal_keep_size)`, the copy already exists.
 
-Если места нет, отказ до остановки сервисов (решение 12.1, п. 2).
+If there is no space, refusal before stopping the services (decision 12.1, item 2).
 
-**Сторож места.** Во время S3 и S4 отдельный поток раз в секунду читает `statvfs` файловых систем `T` и `W`.
-- Если свободно меньше нижней границы (предложение — `max(2 ГБ, 5 % тома)`, 12.2), сторож делает `pg_cancel_backend`
-  для бэкенда операции (`application_name` вида `qaspa-upgrade-<op>-…`; та же роль, отдельных прав не нужно).
-- Если через 10 с бэкенд жив, сторож делает `pg_terminate_backend`, и операция переходит к восстановлению.
-- ENOSPC в `pg_wal` останавливает весь кластер вместе с внешними читателями. Поэтому граница строгая.
+**Space watchdog.** During S3 and S4 a separate thread reads `statvfs` of filesystems `T` and `W` once a second.
+- If free space is below the lower bound (proposal — `max(2 GB, 5 % of the volume)`, 12.2), the watchdog does `pg_cancel_backend`
+  for the operation backend (`application_name` of the form `qaspa-upgrade-<op>-…`; the same role, no separate rights needed).
+- If after 10 s the backend is alive, the watchdog does `pg_terminate_backend`, and the operation goes to recovery.
+- ENOSPC in `pg_wal` stops the whole cluster together with external readers. Therefore the bound is strict.
 
-**WAL на пересоздание.** Локальный замер (условия — в 4.4): `ALTER COLUMN … TYPE VARCHAR` из 005 на синтетической
-таблице формы `tx_outputs` (5 млн строк, heap 1260 МБ) записал 82 МБ WAL. Пересоздавались два частичных индекса;
-вместе с PK индексы таблицы весили 197 МБ. Порядок совпадает с размером пересоздаваемых индексов, поэтому WAL
-считается от `R`, а не только от `max_wal_size`.
+**WAL for rewrites.** A local measurement (conditions in 4.4): `ALTER COLUMN … TYPE VARCHAR` from 005 on a synthetic
+table shaped like `tx_outputs` (5 million rows, heap 1260 MB) wrote 82 MB of WAL. Two partial indexes were rebuilt;
+together with the PK the table's indexes weighed 197 MB. The order of magnitude matches the size of the rebuilt indexes, so WAL
+is computed from `R`, not only from `max_wal_size`.
 
-**Сироты `FILE_COPY`.** Отмена `CREATE DATABASE` убирает скопированное сама. Каталог `base/<oid>` без строки в
-`pg_database` остаётся после падения сервера посреди копии. На объёме пилота это до 12 ГБ скрытой утечки.
-- После любого сбоя в S3 восстановление сравнивает `pg_ls_dir('base')` с `pg_database.oid`.
-- Для этого нужен `GRANT EXECUTE ON FUNCTION pg_ls_dir(text)` роли сервисов. Роли `pg_read_server_files` мало:
-  локально без `EXECUTE` вызов отказывает с «permission denied». Выдача этого права — вопрос 12.2.
-- Без права проверка `unavailable`. Восстановление сравнивает `statvfs` на `T` до S3 и после восстановления;
-  расхождение больше 1 ГБ — предупреждение в `RECOVERY.txt` с командой для пользователя `postgres`.
-- Сирот само восстановление не удаляет: файлы кластера трогает только владелец.
-- Поиск сирот рассчитан на табличное пространство `pg_default`. Если живая база в другом, S0 отказывает.
+**`FILE_COPY` orphans.** Cancelling `CREATE DATABASE` removes what was copied by itself. A `base/<oid>` directory without a row in
+`pg_database` remains after a server crash in the middle of a copy. At the pilot volume this is up to 12 GB of hidden leakage.
+- After any failure in S3, recovery compares `pg_ls_dir('base')` with `pg_database.oid`.
+- This requires `GRANT EXECUTE ON FUNCTION pg_ls_dir(text)` to the services role. The `pg_read_server_files` role is not enough:
+  locally, without `EXECUTE`, the call refuses with «permission denied». Granting this right is question 12.2.
+- Without the right the check is `unavailable`. Recovery compares `statvfs` on `T` before S3 and after recovery;
+  a discrepancy of more than 1 GB is a warning in `RECOVERY.txt` with a command for the `postgres` user.
+- Recovery itself does not delete orphans: only the owner touches cluster files.
+- The orphan search is designed for the `pg_default` tablespace. If the live database is in another one, S0 refuses.
 
-**Пилот по цифрам задания (не измерено, пример для 005).** `C` = 12, `R` = 1-2, `max_wal_size` = 1 (значение на пилоте
-не записано), `D` = 0,9. Нужно 12 + 0,9 + 2 × (1..2) + 1 ≈ 16-18 ГБ плюс порог не меньше 5 ГБ, то есть не меньше
-21-23 ГБ при около 20 ГБ свободных. По этим цифрам `--check` на пилоте **откажет**. Для схемы 6 `R` даст миграция 006.
-Нужен замер (8.4) или освобождение места до первого реального запуска.
+**The pilot in the assignment's figures (not measured, an example for 005).** `C` = 12, `R` = 1-2, `max_wal_size` = 1 (the value on the pilot
+is not recorded), `D` = 0,9. What is needed is 12 + 0,9 + 2 × (1..2) + 1 ≈ 16-18 GB plus a threshold of at least 5 GB, i.e. at least
+21-23 GB with about 20 GB free. By these figures `--check` on the pilot **will refuse**. For schema 6, migration 006 will give `R`.
+A measurement (8.4) or freeing space is needed before the first real run.
 
-**Простой** = остановка + отпечаток до + копия + миграция + отпечаток после + замена файлов + офлайн-установка venv +
-старт и догонка + `/ready`.
-- Остановка: в худшем случае 15 + 3 × 120 с (`RB/pilot.sh:229-235`), обычно секунды.
-- Отпечаток: около 2,6 с на ГБ heap при тёплом кэше (локальный замер, 4.4). Для 12 ГБ это порядка 30-40 с на проход,
-  если масштабировать. Холодный кэш и x86_64 пилота не замерены.
-- Копия `FILE_COPY`: 25-60 с на 12 ГБ при 200-500 МБ/с (оценка, не измерено).
-- Миграция: время сильно зависит от окружения. Для 005: 13,6 с на 977 МБ `tx_outputs` в PostgreSQL 16 (Docker, arm64,
-  `RUST_INDEXER_I0_RECEIPT.md:2404-2409`). Локально на PostgreSQL 15 (macOS, `en_US.UTF-8`) — 67 с на 1260 МБ heap.
-  На пилоте не замерено (0.1).
-- Догонка: от курсора S2 до вершины, то есть только за время простоя. Предел 1800 с (`RB/pilot.sh:210`).
-- Дамп горячий, снимается в S0 и в простой не входит (`RB/RUNBOOK.md:335-338`).
+**Downtime** = stop + fingerprint before + copy + migration + fingerprint after + file replacement + offline venv installation +
+start and catch-up + `/ready`.
+- Stop: in the worst case 15 + 3 × 120 s (`RB/pilot.sh:229-235`), usually seconds.
+- Fingerprint: about 2,6 s per GB of heap with a warm cache (local measurement, 4.4). For 12 GB that is on the order of 30-40 s per pass,
+  if scaled. A cold cache and the pilot's x86_64 were not measured.
+- `FILE_COPY` copy: 25-60 s for 12 GB at 200-500 MB/s (estimate, not measured).
+- Migration: the time depends heavily on the environment. For 005: 13,6 s on 977 MB of `tx_outputs` in PostgreSQL 16 (Docker, arm64,
+  `RUST_INDEXER_I0_RECEIPT.md:2404-2409`). Locally on PostgreSQL 15 (macOS, `en_US.UTF-8`) — 67 s on 1260 MB of heap.
+  Not measured on the pilot (0.1).
+- Catch-up: from the S2 cursor to the tip, i.e. only over the downtime. Limit 1800 s (`RB/pilot.sh:210`).
+- The dump is hot, taken in S0 and not part of the downtime (`RB/RUNBOOK.md:335-338`).
 
-Окно обслуживания — 30-60 минут с баннером в Explorer за сутки; пилот не перезагружают (решение 12.1, п. 9). Метки
-времени S1→S7 пишутся в журнал. Если замер на копии данных пилота (8.4) не укладывается в окно, реальный запуск не
-делается до решения 12.2.
+The maintenance window is 30-60 minutes with a banner in Explorer a day ahead; the pilot is not rebooted (decision 12.1, item 9). The
+timestamps S1→S7 are written to the log. If a measurement on a copy of the pilot data (8.4) does not fit into the window, the real run is not
+done until decision 12.2.
 
-## 3. Миграции
+## 3. Migrations
 
-### 3.1 Правило допустимого перехода (S0)
+### 3.1 Rule of the admissible transition (S0)
 
-- **Что установлено.**
-  - При установке и при `update` записывается `$QASPA_HOME/bundle.installed`: seal, коммит и время. Запись делает шаг
-    установки сразу после `verify_bundle`; она входит в PR-1 (10) и в PILOT.md.
-  - Для установок без этой записи (пилот сейчас) оператор передаёт `INSTALLED_SEAL` и `INSTALLED_COMMIT`. Без них
-    `--check` отказывает.
-  - `verify_installed` проверяет уже распакованный бандл. Проверки `verify_bundle` после распаковки
-    (`RB/ops.sh:110-120`) выносятся в общую функцию `verify_tree <каталог> <seal> <коммит>`, и её вызывают оба: seal
-    против записи, каждый файл против списка, нет лишних файлов, затем `release.py verify` в изолированном режиме.
-    Вторую реализацию проверки не пишем.
-  - Тест PR-1 проверяет, что после полного цикла `start`/`stop` в `bundle/` не появилось лишних файлов (например,
-    `__pycache__`). Иначе `verify_installed` откажет на каждой живой установке.
-- **Гибрид.** `db_schema.version` установленного бандла равна живой версии. Множество строк `goose_db_version` с
-  `is_applied` равно множеству миграций установленного бандла. Иначе отказ с причиной.
-- **Поддерживаемый предшественник.** Кандидат объявляет `db_schema.supported_from` в манифесте. По умолчанию это
-  M − 1: живая схема N, кандидат M = N + 1, переход только на одну версию. Живая N вне `[supported_from, M)` — отказ.
-  - Это и есть «only the explicitly supported predecessor schema» (`docs/product/execution/SERVICES_RELEASE.md:174`).
-    Цепочки N→M без объявления нет, общего фреймворка миграций тоже (`SERVICES_RELEASE.md:48`).
-  - Объявить `supported_from` < M − 1 можно только вместе с CI-фикстурой этой схемы (8.1).
-  - `release.py verify` проверяет поле: `1 ≤ supported_from < version`.
-- **Сравнение миграций.** Каждый файл миграции с номером ≤ N есть в кандидате и побайтно равен файлу установленного
-  бандла.
-- **Совместимость.** Профиль, Genesis и Chain ID совпадают, как в `update` (`RB/PILOT.md:185-187`). Диапазоны
-  `indexer_writer_*` и `api_reader_*` проверяет `release.py verify` (`RB/release.py:368-371`).
+- **What is installed.**
+  - On installation and on `update`, `$QASPA_HOME/bundle.installed` is written: seal, commit and time. The write is made by the installation
+    step right after `verify_bundle`; it is part of PR-1 (10) and of PILOT.md.
+  - For installations without this record (the pilot now) the operator passes `INSTALLED_SEAL` and `INSTALLED_COMMIT`. Without them
+    `--check` refuses.
+  - `verify_installed` checks an already unpacked bundle. The `verify_bundle` checks after unpacking
+    (`RB/ops.sh:110-120`) are moved into a shared function `verify_tree <directory> <seal> <commit>`, and both call it: seal
+    against the record, every file against the list, no extra files, then `release.py verify` in isolated mode.
+    We do not write a second implementation of the check.
+  - The PR-1 test checks that after a full `start`/`stop` cycle no extra files appeared in `bundle/` (for example,
+    `__pycache__`). Otherwise `verify_installed` will refuse on every live installation.
+- **Hybrid.** `db_schema.version` of the installed bundle equals the live version. The set of `goose_db_version` rows with
+  `is_applied` equals the set of migrations of the installed bundle. Otherwise refusal with a reason.
+- **Supported predecessor.** The candidate declares `db_schema.supported_from` in the manifest. By default it is
+  M − 1: live schema N, candidate M = N + 1, a transition of one version only. A live N outside `[supported_from, M)` is a refusal.
+  - This is exactly «only the explicitly supported predecessor schema» (`docs/product/execution/SERVICES_RELEASE.md:174`).
+    There is no N→M chain without a declaration, and no general migration framework either (`SERVICES_RELEASE.md:48`).
+  - `supported_from` < M − 1 may be declared only together with a CI fixture of that schema (8.1).
+  - `release.py verify` checks the field: `1 ≤ supported_from < version`.
+- **Comparison of migrations.** Every migration file with number ≤ N is present in the candidate and is byte-equal to the file of the installed
+  bundle.
+- **Compatibility.** Profile, Genesis and Chain ID match, as in `update` (`RB/PILOT.md:185-187`). The ranges
+  `indexer_writer_*` and `api_reader_*` are checked by `release.py verify` (`RB/release.py:368-371`).
 
-### 3.2 Исполнение (S4)
+### 3.2 Execution (S4)
 
-- **Миграции применяет бинарник кандидата по неизменному `DATABASE_URL`:**
-  `MIGRATIONS_DIR=…/services/migrations …/services/bin/api migrate`. URL не разбирается и не меняется.
-- **Таймауты** передаются через окружение потомка: `PGOPTIONS='-c lock_timeout=10s -c statement_timeout=…'` и
-  `PGAPPNAME=qaspa-upgrade-<op>-migrate` (pgx читает оба, факт 12).
-  - Если `DATABASE_URL` сам задаёт `options` или `application_name`, они перекрыли бы окружение. S0 видит это через
-    `PQconninfoParse` и отказывает.
-  - `statement_timeout` = max(10 мин, 5 × время из замера миграции на объёме пилота) (решение 12.1, п. 6). Замер берётся
-    из метаданных миграции (3.4).
-  - Ошибка 55P03 (`lock_timeout`) или 57014 (`statement_timeout`) ведёт к восстановлению (4.6).
-  - Тест PR-2: чужая сессия держит блокировку таблицы, миграция обязана упасть с 55P03 примерно через 10 с. Так
-    проверяется, что `PGOPTIONS` действительно дошёл до сессии.
-- **Writer lock.** В начале S4 отдельная сессия операции берёт на живой базе `pg_try_advisory_lock` с `WRITER_LOCK_ID`
-  (`client.rs:26`). Если блокировку держит кто-то другой, это чужой индексер, и операция уходит в восстановление.
-  - Сессия держит блокировку всю миграцию и S5 и закрывается непосредственно перед S6, когда индексер кандидата
-    возьмёт ту же блокировку сам.
-  - Противоречия «держать сессию и переименовать базу» (замечание 6) больше нет: на пути вперёд переименований нет. На
-    пути отката восстановление сначала завершает все сессии операции (4.12), а от старых `pilot.sh` защищает держатель
-    замка (4.8).
-- **Проверка той же базы.** Сторож (2) видит сессию `qaspa-upgrade-<op>-migrate` в `pg_stat_activity` и сверяет её
-  `datid` с oid живой базы из S0. Расхождение ведёт к отмене и восстановлению.
-- **После goose:** версия = M, множество применённых миграций = множеству кандидата, затем отпечаток (4.4).
-- **Обрыв** посреди перехода оставляет живую базу в N, M или промежуточной версии. Восстановление возвращает
-  `__prev_<op>` (4.6) при любом из этих случаев.
+- **Migrations are applied by the candidate's binary against the unchanged `DATABASE_URL`:**
+  `MIGRATIONS_DIR=…/services/migrations …/services/bin/api migrate`. The URL is not parsed and not changed.
+- **Timeouts** are passed through the child's environment: `PGOPTIONS='-c lock_timeout=10s -c statement_timeout=…'` and
+  `PGAPPNAME=qaspa-upgrade-<op>-migrate` (pgx reads both, fact 12).
+  - If `DATABASE_URL` itself sets `options` or `application_name`, they would override the environment. S0 sees this through
+    `PQconninfoParse` and refuses.
+  - `statement_timeout` = max(10 min, 5 × the time from the migration measurement at pilot volume) (decision 12.1, item 6). The measurement is taken
+    from the migration metadata (3.4).
+  - Error 55P03 (`lock_timeout`) or 57014 (`statement_timeout`) leads to recovery (4.6).
+  - PR-2 test: a foreign session holds a table lock, the migration must fail with 55P03 after about 10 s. This
+    checks that `PGOPTIONS` really reached the session.
+- **Writer lock.** At the start of S4 a separate session of the operation takes `pg_try_advisory_lock` with `WRITER_LOCK_ID`
+  (`client.rs:26`) on the live database. If someone else holds the lock, it is a foreign indexer, and the operation goes to recovery.
+  - The session holds the lock for the whole migration and S5 and closes immediately before S6, when the candidate's indexer
+    takes the same lock itself.
+  - The contradiction "hold the session and rename the database" (remark 6) no longer exists: there are no renames on the forward path. On the
+    rollback path recovery first terminates all sessions of the operation (4.12), and the lock holder protects against old `pilot.sh`
+    (4.8).
+- **Same-database check.** The watchdog (2) sees the `qaspa-upgrade-<op>-migrate` session in `pg_stat_activity` and checks its
+  `datid` against the oid of the live database from S0. A mismatch leads to cancellation and recovery.
+- **After goose:** version = M, the set of applied migrations = the candidate's set, then the fingerprint (4.4).
+- **A break** in the middle of the transition leaves the live database at N, M or an intermediate version. Recovery returns
+  `__prev_<op>` (4.6) in any of these cases.
 
-### 3.3 Существующие миграции
+### 3.3 Existing migrations
 
-| # | Обратимость | Блокировки и время | Для этой команды |
+| # | Reversibility | Locks and time | For this command |
 |---|---|---|---|
-| 001 | Down удаляет всё | — | живые установки уже на 4+ |
-| 002 | Down безопасен (индекс) | `CREATE INDEX` без `CONCURRENTLY` | — |
-| 003 | Down теряет `vars` и таблицу соответствий; `NO TRANSACTION` | — | — |
-| 004 | Down теряет `is_accepted`; `is_spent` не восстанавливается | `UPDATE` по `stealth_outputs` | — |
-| 005 | Down отказывает при адресах длиннее 128 | одна транзакция, четыре `ALTER COLUMN … TYPE`; пересоздание двух индексов `tx_outputs`; 13,6 с на синтетике | тестовая фикстура 4→5 |
+| 001 | Down deletes everything | — | live installations are already at 4+ |
+| 002 | Down is safe (index) | `CREATE INDEX` without `CONCURRENTLY` | — |
+| 003 | Down loses `vars` and the mapping table; `NO TRANSACTION` | — | — |
+| 004 | Down loses `is_accepted`; `is_spent` is not restored | `UPDATE` over `stealth_outputs` | — |
+| 005 | Down refuses on addresses longer than 128 | one transaction, four `ALTER COLUMN … TYPE`; rebuild of two `tx_outputs` indexes; 13,6 s on synthetics | test fixture 4→5 |
 
-### 3.4 Метаданные миграции
+### 3.4 Migration metadata
 
-Это единственная ручная часть на каждую миграцию, и она входит в оценку (10). Заголовок миграции объявляет:
-- `rebuilds` — пересоздаваемые таблицы и индексы. Нужно для расчёта места `R` (2).
-- `changes` — таблицы и столбцы, значения которых миграция меняет намеренно (4.4).
-- `measured` — для миграции, которая трогает большие таблицы: время, место и WAL на объёме пилота и список блокировок
-  (решение 12.1, п. 7).
+This is the only manual part for each migration, and it is included in the estimate (10). The migration header declares:
+- `rebuilds` — the recreated tables and indexes. Needed to compute the space `R` (2).
+- `changes` — tables and columns whose values the migration changes on purpose (4.4).
+- `measured` — for a migration that touches large tables: time, space and WAL at pilot volume and the list of locks
+  (decision 12.1, item 7).
 
-`release.py` переносит эти поля в манифест, а `verify` проверяет имена по схеме. Если миграция, которая трогает большие
-таблицы, пришла без `measured`, `verify` отказывает. Для 005: `rebuilds` = `idx_tx_outputs_address`,
-`idx_tx_outputs_unspent`; `changes` пуст (4.4). Ошибка в объявлении безопасна только в одну сторону:
-- недообъявленные `changes` дают ложное несовпадение отпечатка и откат;
-- переобъявленные `changes` ослабляют проверку, поэтому их смотрит ревью PR миграции.
+`release.py` carries these fields into the manifest, and `verify` checks the names against the schema. If a migration that touches large
+tables comes without `measured`, `verify` refuses. For 005: `rebuilds` = `idx_tx_outputs_address`,
+`idx_tx_outputs_unspent`; `changes` is empty (4.4). An error in the declaration is safe in one direction only:
+- under-declared `changes` give a false fingerprint mismatch and a rollback;
+- over-declared `changes` weaken the check, so the review of the migration PR looks at them.
 
-## 4. Состояния, инварианты и проверка
+## 4. States, invariants and verification
 
-### 4.1 Машина состояний
+### 4.1 State machine
 
-`pilot.sh upgrade` поставляется **в кандидате** и запускается из его проверенной распаковки `bundle.next`. Каждый шаг
-журнал пишет как «намерение», а после шага — `fsync` и «сделано».
+`pilot.sh upgrade` is shipped **in the candidate** and is run from its verified unpacking `bundle.next`. The log records each step
+as "intent", and after the step — `fsync` and "done".
 
-| Состояние | Что сделано | Что истинно после |
+| State | What was done | What is true afterwards |
 |---|---|---|
-| S0 PREPARE | Без остановки: проверка кандидата (`verify_bundle` в `bundle.next`), `verify_installed`, правило 3.1, права и служебная база (4.5), свойства базы, которые можно применить заново (4.6), подключение (6), место (2), чужие сессии и внешние читатели (4.5), длина имён (4.11), отсутствие `__prev_*` прошлой операции, горячий дамп (5), офлайн-зависимости (4.9), копия инструмента (4.10). | Сервисы работают. Изменены только `upgrades/<op>/`, `backups/`, `bundle.next`, `explorer.next`. |
-| S1 STOPPED | Держатель замка (4.8). Остановка сервисов собственной копией `stop_service` в порядке и с таймаутами `cmd_stop` (`RB/pilot.sh:229-235`), проверка по `service_state`. Проверка «нет клиентских сессий у базы» (4.5). | Живая база не тронута, сервисы остановлены, замок у держателя. |
-| S2 FINGERPRINTED | Отпечаток живой базы (4.4); курсор и его DAA; список таблиц и столбцов; свойства базы: владелец, `datacl`, `datconnlimit`, `pg_db_role_setting`, `COMMENT`. | То же. |
-| S3 SNAPSHOT | Повторная проверка места. `CREATE DATABASE <name>__prev_<op> TEMPLATE <name> STRATEGY = FILE_COPY` из служебной базы, затем `ALTER DATABASE … ALLOW_CONNECTIONS false`, `REVOKE CONNECT, TEMP … FROM PUBLIC`, `COMMENT ON DATABASE` с `<op>` и oid живой базы. Oid копии — в журнал. Сверка путей места (2). | Неизменная копия существует, помечена, и подключиться к ней нельзя. |
-| S4 MIGRATED | Повторная проверка места. Writer lock, миграция живой базы на месте (3.2), отпечаток после и сравнение с S2 (4.4). | Живая база на схеме M, данные совпадают с S2 с точностью до объявленных `changes`. |
-| S5 SWITCHED | Замена файлов (4.7): бандл, Explorer, venv. Запись `bundle.installed` кандидата. | `bundle` = кандидат; базы и `services.env` не переименовывались. |
-| S6 STARTED | Закрыта сессия writer lock. `pilot.sh start` кандидата с `QASPA_UPGRADE_OP=<op>` (4.8). | Сервисы кандидата работают. |
-| S7 VERIFIED → DONE | `/ready` ready, identity = S2, `cursor_daa_score ≥` DAA курсора S2. Держатель снят, маркер закрыт. Печатается конец окна отката (4.3). | `__prev_<op>` хранится до конца окна (12.1, п. 5). |
+| S0 PREPARE | Without a stop: candidate check (`verify_bundle` into `bundle.next`), `verify_installed`, rule 3.1, rights and service database (4.5), database properties that can be reapplied (4.6), connection (6), space (2), foreign sessions and external readers (4.5), name lengths (4.11), absence of `__prev_*` of a past operation, hot dump (5), offline dependencies (4.9), copy of the tool (4.10). | Services are running. Only `upgrades/<op>/`, `backups/`, `bundle.next`, `explorer.next` are changed. |
+| S1 STOPPED | Lock holder (4.8). Stop of the services by its own copy of `stop_service` in the order and with the timeouts of `cmd_stop` (`RB/pilot.sh:229-235`), check by `service_state`. Check "the database has no client sessions" (4.5). | The live database is untouched, the services are stopped, the holder has the lock. |
+| S2 FINGERPRINTED | Fingerprint of the live database (4.4); cursor and its DAA; list of tables and columns; database properties: owner, `datacl`, `datconnlimit`, `pg_db_role_setting`, `COMMENT`. | The same. |
+| S3 SNAPSHOT | Repeat space check. `CREATE DATABASE <name>__prev_<op> TEMPLATE <name> STRATEGY = FILE_COPY` from the service database, then `ALTER DATABASE … ALLOW_CONNECTIONS false`, `REVOKE CONNECT, TEMP … FROM PUBLIC`, `COMMENT ON DATABASE` with `<op>` and the oid of the live database. The copy's oid goes to the log. Space path cross-check (2). | The untouched copy exists, is marked, and cannot be connected to. |
+| S4 MIGRATED | Repeat space check. Writer lock, in-place migration of the live database (3.2), fingerprint after and comparison with S2 (4.4). | The live database is on schema M, the data matches S2 up to the declared `changes`. |
+| S5 SWITCHED | File replacement (4.7): bundle, Explorer, venv. Writing the candidate's `bundle.installed`. | `bundle` = candidate; the databases and `services.env` were not renamed. |
+| S6 STARTED | The writer lock session is closed. The candidate's `pilot.sh start` with `QASPA_UPGRADE_OP=<op>` (4.8). | The candidate's services are running. |
+| S7 VERIFIED → DONE | `/ready` ready, identity = S2, `cursor_daa_score ≥` the DAA of the S2 cursor. The holder is removed, the marker closed. The end of the rollback window is printed (4.3). | `__prev_<op>` is kept until the end of the window (12.1, item 5). |
 
-**Инвариант: `__prev_<op>` после S3 не изменяется.** Это обеспечивает сам PostgreSQL. При `ALLOW_CONNECTIONS false` к
-базе не подключается никто, даже суперпользователь: локально — «database "…" is not currently accepting connections».
-Подключения снова разрешаются только в той же транзакции, которая делает её живой при откате (4.6). Строк `pg_hba.conf`
-с этим именем нет.
+**Invariant: `__prev_<op>` is not changed after S3.** PostgreSQL itself ensures this. With `ALLOW_CONNECTIONS false` nobody
+connects to the database, not even a superuser: locally — «database "…" is not currently accepting connections».
+Connections are allowed again only in the same transaction that makes it the live one on rollback (4.6). There are no `pg_hba.conf`
+lines with this name.
 
-**Почему нет `--resume`.** Задание допускает «продолжает или откатывает» (`SERVICES_UPGRADE_PATH_PLAN.md` §5). До DONE
-откат дешёв: обмен имён и возврат файлов. Продолжение после сбоя требовало бы доказать, что живая база не менялась после
-S4. Для этого нужен либо третий полный проход отпечатка, либо счётчики `pg_stat_user_tables`, а их PostgreSQL сбрасывает
-при восстановлении после падения. Поэтому любой сбой до DONE ведёт к откату, а повтор — это новый запуск с S0.
+**Why there is no `--resume`.** The assignment allows "continues or rolls back" (`SERVICES_UPGRADE_PATH_PLAN.md` §5). Before DONE
+rollback is cheap: a swap of names and return of the files. Continuing after a failure would require proving that the live database has not changed since
+S4. That needs either a third full fingerprint pass or the `pg_stat_user_tables` counters, and PostgreSQL resets those
+during crash recovery. So any failure before DONE leads to rollback, and a retry is a new run from S0.
 
-### 4.2 Сбои и восстановление
+### 4.2 Failures and recovery
 
-Восстановление решает **по фактам**, а журнал даёт только имена и oid.
-- Базы: какие существуют, их oid, `COMMENT`, `datallowconn`.
-- Файлы: какие каталоги существуют и чей seal у `bundle`.
-- Процессы: `service_state` сервисов, жив ли держатель.
+Recovery decides **by the facts**, and the log only provides names and oids.
+- Databases: which exist, their oid, `COMMENT`, `datallowconn`.
+- Files: which directories exist and whose seal `bundle` has.
+- Processes: `service_state` of the services, whether the holder is alive.
 
-Точка входа, которая работает при любом `bundle`: `python3.11 -I $QASPA_HOME/upgrades/<op>/tool/upgrade.py --recover
-<op>`. `pilot.sh upgrade --recover <op>` кандидата — обёртка над ней.
+Entry point that works with any `bundle`: `python3.11 -I $QASPA_HOME/upgrades/<op>/tool/upgrade.py --recover
+<op>`. The candidate's `pilot.sh upgrade --recover <op>` is a wrapper around it.
 
-| Где оборвалось | Что видит восстановление | Действие | Итог |
+| Where it broke off | What recovery sees | Action | Outcome |
 |---|---|---|---|
-| S0 (до «S1 начато») | сервисы работают, держателя нет | удалить `bundle.next`, `explorer.next`; дамп и журнал остаются | `ABORTED`, ничего не остановлено |
-| S1, S2 | держатель, сервисы частично или полностью остановлены, `__prev_<op>` нет | остановить остальное и проверить; база не тронута | возврат (ниже) |
-| «S3 начато» | `__prev_<op>` может быть полной, недоделанной или без `COMMENT`; возможны сироты `base/<oid>` | завершить сессии операции (4.12); удалить `__prev_<op>` по 4.11 (до «S4 начато» это ещё не точка отката); поиск сирот (2) | возврат |
-| «S4 начато» … «S4 сделано» | живая база в N, M или промежуточной версии; `__prev_<op>` неизменна и закрыта | завершить сессии операции; обмен баз (4.6) | возврат |
-| S5 частично | любое из `2^3` состояний файлов (4.7) | обмен баз; обратная замена файлов по таблице 4.7 | возврат |
-| S6, S7 до DONE | сервисы кандидата могут работать | остановить их копией `stop_service`; обмен баз; файлы назад | возврат |
-| после DONE | — | автоматически ничего; `--rollback <op>` в окне (4.3) | — |
-| внутри восстановления | шаги «намерение / сделано» | повтор с первого несделанного шага; каждый шаг идемпотентен; обмен баз — одна транзакция | как выше |
-| перезагрузка хоста | держателя нет, `boot_id` другой | первая же команда копии инструмента поднимает держатель заново, до любых действий | как выше |
+| S0 (before "S1 started") | services are running, there is no holder | delete `bundle.next`, `explorer.next`; the dump and the log remain | `ABORTED`, nothing stopped |
+| S1, S2 | holder, services partly or fully stopped, no `__prev_<op>` | stop the rest and check; the database is untouched | return (below) |
+| "S3 started" | `__prev_<op>` may be complete, unfinished or without `COMMENT`; `base/<oid>` orphans are possible | terminate the operation's sessions (4.12); delete `__prev_<op>` per 4.11 (before "S4 started" it is not yet a rollback point); search for orphans (2) | return |
+| "S4 started" … "S4 done" | live database at N, M or an intermediate version; `__prev_<op>` untouched and closed | terminate the operation's sessions; database swap (4.6) | return |
+| S5 partial | any of the `2^3` file states (4.7) | database swap; reverse file replacement per table 4.7 | return |
+| S6, S7 before DONE | the candidate's services may be running | stop them with the copy of `stop_service`; database swap; files back | return |
+| after DONE | — | nothing automatically; `--rollback <op>` within the window (4.3) | — |
+| inside recovery | steps "intent / done" | repeat from the first step not done; every step is idempotent; the database swap is one transaction | as above |
+| host reboot | there is no holder, `boot_id` is different | the very first command of the tool copy raises the holder again, before any actions | as above |
 
-**Возврат** — это запуск прежнего бандла (4.6). Итог: `RESTORED` (прежний бандл ready), иначе `RESTORED_STOPPED` или
+**Return** is the start of the previous bundle (4.6). Outcome: `RESTORED` (previous bundle ready), otherwise `RESTORED_STOPPED` or
 `RESTORE_INCOMPLETE`.
 
-### 4.3 Окно отката
+### 4.3 Rollback window
 
-Откат (`--recover` до DONE и `--rollback` после) возможен, только пока выполнены **все** условия. Проверяются они до
-любых переименований.
-1. **Узлы отдают историю от курсора S2.** Для каждого узла из конфигурации прежнего бандла: DAA его pruning point ≤
-   DAA курсора S2 − `скорость × время догонки`. Запас нужен потому, что pruning point движется, пока идёт догонка.
-   Иначе прежний индексер получит отказ `manager.rs:185`.
-2. **Прежний индексер успевает догнать.** (DAA вершины − DAA курсора S2) / скорость догонки ≤ `PILOT_CATCHUP_SECONDS`
-   (1800 с по умолчанию, `RB/pilot.sh:210`). Иначе `pilot.sh start` прежнего бандла кончится `indexer_failed`.
-   - Скорость берётся из догонки кандидата в S6 (журнал) или из журнала индексера.
-   - Если оценка выходит за предел, откат печатает это и требует явного `--catchup-seconds <с>`. Значение передаётся
-     как `PILOT_CATCHUP_SECONDS`.
-   - Простой отката растёт вместе с этим временем: API стартует только после догонки (`RB/pilot.sh:212`).
-3. **`__prev_<op>` существует**, её oid и `COMMENT` совпадают с журналом, `datallowconn = false`.
-4. **Прежние файлы на месте:** `bundle.prev-<op>` (сверяется с from-seal через `verify_tree`), `explorer.prev-<op>`,
+Rollback (`--recover` before DONE and `--rollback` after) is possible only while **all** conditions are met. They are checked before
+any renames.
+1. **The nodes serve history from the S2 cursor.** For each node from the previous bundle's configuration: the DAA of its pruning point ≤
+   DAA of the S2 cursor − `speed × catch-up time`. The margin is needed because the pruning point moves while catch-up runs.
+   Otherwise the previous indexer gets the refusal `manager.rs:185`.
+2. **The previous indexer manages to catch up.** (Tip DAA − S2 cursor DAA) / catch-up speed ≤ `PILOT_CATCHUP_SECONDS`
+   (1800 s by default, `RB/pilot.sh:210`). Otherwise `pilot.sh start` of the previous bundle ends with `indexer_failed`.
+   - The speed is taken from the candidate's catch-up in S6 (log) or from the indexer log.
+   - If the estimate exceeds the limit, rollback prints this and requires an explicit `--catchup-seconds <s>`. The value is passed
+     as `PILOT_CATCHUP_SECONDS`.
+   - The rollback downtime grows with this time: the API starts only after catch-up (`RB/pilot.sh:212`).
+3. **`__prev_<op>` exists**, its oid and `COMMENT` match the log, `datallowconn = false`.
+4. **The previous files are in place:** `bundle.prev-<op>` (checked against the from-seal through `verify_tree`), `explorer.prev-<op>`,
    `venv-*.prev-<op>`.
-5. **Срок:** не больше около 24 часов после DONE (решение 12.1, п. 5).
+5. **Deadline:** no more than about 24 hours after DONE (decision 12.1, item 5).
 
-Конец окна — самое раннее из сроков по условиям 1, 2 и 5. Его печатают вывод DONE, `pilot.sh status` и RUNBOOK: «откат
-возможен до <DAA и оценка времени>; дальше — только вперёд».
+The end of the window is the earliest of the deadlines of conditions 1, 2 and 5. It is printed by the DONE output, `pilot.sh status` and RUNBOOK: "rollback
+is possible until <DAA and time estimate>; after that only forward".
 
-**Что теряет откат.**
-- До DONE — ничего: живой становится база в состоянии S2, а сервисы прежнего бандла продолжают с курсора S2.
-- После DONE пропадает всё, что индексер кандидата записал с S6. Эти данные остаются в `__failed_<op>` для разбора
-  до очистки. Прежний индексер выводит их из цепи заново (условия 1-2). Пока идёт догонка, API и Explorer показывают
-  состояние S2.
-- Данных не из цепи нет (факт 6), поэтому сверх этого ничего не теряется.
-- Внешние читатели должны быть снова остановлены и возвращены на прежние бинарники оператором (4.5). Пока у базы есть
-  их сессии, откат отказывает.
+**What rollback loses.**
+- Before DONE — nothing: the database in state S2 becomes the live one, and the previous bundle's services resume from the S2 cursor.
+- After DONE, everything the candidate's indexer wrote since S6 is gone. This data stays in `__failed_<op>` for analysis
+  until cleanup. The previous indexer derives it from the chain again (conditions 1-2). While catch-up runs, the API and Explorer show
+  the S2 state.
+- There is no data that does not come from the chain (fact 6), so nothing beyond this is lost.
+- External readers must be stopped again and returned to the previous binaries by the operator (4.5). While the database has
+  their sessions, rollback refuses.
 
-**За окном — только путь вперёд.**
-- Дамп S0 старше курсора S2 на время S0 (минуты). В окне он годится как независимая копия (5), за окном даёт тот же
-  отказ `manager.rs:185`.
-- Индексация с Genesis невозможна: узлы не архивные (факт 7).
-- Остаётся исправить кандидата и пройти `upgrade` заново. Новый кандидат должен поддерживать M (`supported_from ≤ M`).
-- Либо способ D: новая база с индексацией от текущего pruning point. История до него для этого индекса потеряна
-  навсегда, Explorer показывает `incomplete_history`. Это не откат, а новый индекс.
+**Past the window there is only the forward path.**
+- The S0 dump is older than the S2 cursor by the duration of S0 (minutes). Within the window it serves as an independent copy (5), past the window it gives the same
+  refusal `manager.rs:185`.
+- Indexing from Genesis is impossible: the nodes are not archival (fact 7).
+- What remains is to fix the candidate and go through `upgrade` again. The new candidate must support M (`supported_from ≤ M`).
+- Or method D: a new database indexed from the current pruning point. The history before it is lost for this index
+  forever, Explorer shows `incomplete_history`. This is not a rollback but a new index.
 
-**`indexer_failed` и `RESTORED_STOPPED`.** `pilot.sh start` прежнего бандла при неудаче завершается, а индексер
-остаётся работать (`RB/pilot.sh:169`). Поэтому восстановление выходу `start` не верит (4.6).
+**`indexer_failed` and `RESTORED_STOPPED`.** `pilot.sh start` of the previous bundle exits on failure, while the indexer
+keeps running (`RB/pilot.sh:169`). So recovery does not trust the `start` exit (4.6).
 
-### 4.4 Отпечаток
+### 4.4 Fingerprint
 
-- **Один алгоритм для всех таблиц.** Для каждой таблицы схемы `public`, кроме `goose_db_version`, берётся список
-  столбцов S2 в порядке `attnum`. Считаются `count(*)` и `sum(hashtextextended(ROW(<столбцы S2>)::text, 0)::numeric)`:
-  один потоковый проход на таблицу, параллельный агрегат разрешён. Частей по ключу, `md5` и одной гигантской строки,
-  как в `pilot_rehearse.sh:107-119`, нет.
-- **Настройки сессии фиксированы**, чтобы текст строки не зависел от окружения: `DateStyle=ISO`,
+- **One algorithm for all tables.** For every table of the `public` schema except `goose_db_version`, the list of
+  S2 columns in `attnum` order is taken. `count(*)` and `sum(hashtextextended(ROW(<S2 columns>)::text, 0)::numeric)` are computed:
+  one streaming pass per table, parallel aggregate allowed. There are no key ranges, `md5` or one giant string,
+  as in `pilot_rehearse.sh:107-119`.
+- **Session settings are fixed** so that the row text does not depend on the environment: `DateStyle=ISO`,
   `IntervalStyle=postgres`, `TimeZone=UTC`, `extra_float_digits=3`, `bytea_output=hex`.
-- **Сравнение после S4** идёт по тому же списку столбцов S2 (по именам), до старта сервисов.
-  - Исчезнувшая таблица или столбец — несовпадение, если миграция не объявила их в `changes` (3.4).
-  - Столбцы из `changes` из хэша исключаются, `count(*)` сравнивается.
-  - Новые таблицы и столбцы записываются, но не сравниваются.
-  - `goose_db_version` проверяется отдельно, по множеству применённых миграций (3.2).
-  - Смена типа без смены текста проходит без объявления. Локально хэш 5 млн строк совпал до и после
-    `ALTER COLUMN … TYPE VARCHAR` из 005, поэтому у 005 `changes` пуст.
-- **Что доказывает.** Миграция не тронула лишнего, и между S2 и S4 в базу никто не писал. Правильность самой миграции
-  отпечаток не доказывает: это проверяют её тесты.
-- **Замер (локальный, синтетика, не пилот).** PostgreSQL 15.13 (Homebrew), Apple M1 Max, `shared_buffers` 128 МБ,
-  2 параллельных воркера, тёплый кэш. Таблица формы `tx_outputs`: 5 млн строк, heap 1260 МБ. Результат: 3,0-3,3 с на
-  проход (`count(*)` отдельно — 0,2 с), то есть около 2,6 с на ГБ. Для 12 ГБ пилота при тех же условиях вышло бы порядка
-  30-40 с. Холодный кэш, x86_64 и реальные данные пилота — NOT RUN (8.4).
-- **Проходов в простое два:** S2 и после S4. Третьего нет, потому что нет `--resume` (4.1).
-- Если замер на копии данных пилота не уложится в окно, способ сужения решается отдельно (12.2). Без такого решения
-  отпечаток не сужается.
+- **The comparison after S4** goes over the same S2 column list (by name), before the services start.
+  - A disappeared table or column is a mismatch if the migration did not declare them in `changes` (3.4).
+  - Columns in `changes` are excluded from the hash, `count(*)` is compared.
+  - New tables and columns are recorded but not compared.
+  - `goose_db_version` is checked separately, by the set of applied migrations (3.2).
+  - A type change without a change of text passes without a declaration. Locally the hash of 5 million rows matched before and after
+    `ALTER COLUMN … TYPE VARCHAR` from 005, so `changes` of 005 is empty.
+- **What it proves.** The migration did not touch anything extra, and nobody wrote to the database between S2 and S4. The fingerprint does not prove
+  the correctness of the migration itself: its tests check that.
+- **Measurement (local, synthetic, not the pilot).** PostgreSQL 15.13 (Homebrew), Apple M1 Max, `shared_buffers` 128 MB,
+  2 parallel workers, warm cache. A table shaped like `tx_outputs`: 5 million rows, heap 1260 MB. Result: 3,0-3,3 s per
+  pass (`count(*)` separately — 0,2 s), i.e. about 2,6 s per GB. For the pilot's 12 GB under the same conditions it would come to about
+  30-40 s. Cold cache, x86_64 and real pilot data — NOT RUN (8.4).
+- **There are two passes during downtime:** S2 and after S4. There is no third, because there is no `--resume` (4.1).
+- If a measurement on a copy of the pilot data does not fit into the window, the way of narrowing is decided separately (12.2). Without such a decision
+  the fingerprint is not narrowed.
 
-### 4.5 Права, сессии и внешние читатели (S0, S1)
+### 4.5 Rights, sessions and external readers (S0, S1)
 
-- **Права (решение 12.1, п. 4).** У роли сервисов `rolcreatedb`, и она владеет живой базой. Права выдаёт владелец на
-  хосте до начала реализации. До этого `upgrade --check` отказывает с сообщением, какой команды не хватает.
-- **Служебная база.** `CREATE DATABASE`, `ALTER DATABASE … RENAME` и `DROP DATABASE` выполняются из базы `postgres`.
-  - Подключение — тот же `DATABASE_URL` с подменой только базы (`PQconnectdbParams`, факт 12).
-  - S0 проверяет, что это тот же кластер: oid живой базы в `pg_database` и `pg_postmaster_start_time()` совпадают в
-    обеих сессиях.
-  - Для этого роли нужен доступ к `postgres` в `pg_hba.conf`. Это ещё одна настройка хоста вместе с `CREATEDB` (12.2).
-- **Сессии, S0.** Команда перечисляет клиентские сессии живой базы из `pg_stat_activity` так же, как `db_exclusive_sql`
-  (`RB/pilot.sh:79-90`). Свои сессии — это бэкенды процессов этой установки:
-  - TCP: сопоставляются по `client_port` с сокетами записанных pid (`ss -tnp` видит сокеты своего пользователя);
-  - unix-сокет: сопоставить нельзя, такие сессии считаются чужими.
+- **Rights (decision 12.1, item 4).** The services role has `rolcreatedb`, and it owns the live database. The owner grants the rights on
+  the host before implementation starts. Until then `upgrade --check` refuses with a message about which command is missing.
+- **Service database.** `CREATE DATABASE`, `ALTER DATABASE … RENAME` and `DROP DATABASE` are executed from the `postgres` database.
+  - The connection is the same `DATABASE_URL` with only the database replaced (`PQconnectdbParams`, fact 12).
+  - S0 checks that it is the same cluster: the oid of the live database in `pg_database` and `pg_postmaster_start_time()` match in
+    both sessions.
+  - For this the role needs access to `postgres` in `pg_hba.conf`. This is one more host setting along with `CREATEDB` (12.2).
+- **Sessions, S0.** The command lists client sessions of the live database from `pg_stat_activity` the same way as `db_exclusive_sql`
+  (`RB/pilot.sh:79-90`). Own sessions are the backends of the processes of this installation:
+  - TCP: matched by `client_port` against the sockets of the recorded pids (`ss -tnp` sees the sockets of its own user);
+  - unix socket: cannot be matched, such sessions are considered foreign.
 
-  Любая чужая сессия при реальном запуске — отказ в S0 до остановки, со списком: pid, роль, адрес, `application_name`.
-  `--check` печатает тот же список как предупреждение: проверку обычно запускают заранее, пока читатели ещё работают.
-- **Сессии, S1.** После остановки повторная проверка «никаких клиентских сессий», с тем же ожиданием до 5 с, что и в
-  `db_exclusive_sql`. Если сессия есть, операция идёт по возврату без обмена баз (строка «S1, S2» в 4.2): база не
-  тронута, прежний бандл запускается снова.
-- **Внешние читатели.** Файл `$QASPA_HOME/upgrade.readers` ведёт оператор. Для каждого читателя: имя, как его
-  останавливают (текст для RUNBOOK) и диапазон схем бинарника, который будет запущен после обновления, `[min, max]`
-  или `unknown`.
-  - S0 отказывает, если у любого читателя диапазон не включает M или равен `unknown`.
-  - Для пилота (со слов ревьюера): production API — если это бинарник API из бандла, у текущего диапазон `[3, 5]`
-    (`ready.go:18, 22`); admin — диапазон неизвестен, его заполняет оператор.
-  - Команда читателей не останавливает и не запускает. Порядок в RUNBOOK: остановить читателей → `upgrade` → DONE →
-    заменить бинарники читателей → запустить их. Он повторяет ручной переход 4→5 (0.1).
+  Any foreign session on a real run is a refusal in S0 before the stop, with a list: pid, role, address, `application_name`.
+  `--check` prints the same list as a warning: the check is usually run in advance, while readers are still running.
+- **Sessions, S1.** After the stop, a repeated check "no client sessions", with the same wait of up to 5 s as in
+  `db_exclusive_sql`. If there is a session, the operation goes by return without a database swap (row "S1, S2" in 4.2): the database is
+  untouched, the previous bundle is started again.
+- **External readers.** The file `$QASPA_HOME/upgrade.readers` is maintained by the operator. For each reader: the name, how it is
+  stopped (text for RUNBOOK) and the schema range of the binary that will be started after the upgrade, `[min, max]`
+  or `unknown`.
+  - S0 refuses if any reader's range does not include M or equals `unknown`.
+  - For the pilot (according to the reviewer): production API — if it is the API binary from the bundle, the current one has range `[3, 5]`
+    (`ready.go:18, 22`); admin — range unknown, the operator fills it in.
+  - The command does not stop or start readers. The order in RUNBOOK: stop readers → `upgrade` → DONE →
+    replace the reader binaries → start them. It repeats the manual 4→5 transition (0.1).
 
-### 4.6 Откат и восстановление
+### 4.6 Rollback and recovery
 
-**Шаги (одни и те же для `--recover` и `--rollback`).**
-1. Проверка окна (4.3). Вне окна откат отказывает до любых изменений и печатает путь вперёд.
-2. Остановка всех сервисов, включая индексер, копией `stop_service` с проверкой по `service_state`.
-3. Завершение сессий операции (4.12), затем проверка «нет сессий» у живой базы. К `__prev_<op>` подключиться нельзя.
-4. **Обмен баз одной транзакцией из служебной базы:**
+**Steps (the same for `--recover` and `--rollback`).**
+1. Window check (4.3). Outside the window rollback refuses before any changes and prints the forward path.
+2. Stop of all services, including the indexer, with the copy of `stop_service`, checked by `service_state`.
+3. Termination of the operation's sessions (4.12), then the check "no sessions" on the live database. `__prev_<op>` cannot be connected to.
+4. **Database swap in one transaction from the service database:**
    - `ALTER DATABASE <name> RENAME TO <name>__failed_<op>`;
    - `ALTER DATABASE <name>__prev_<op> RENAME TO <name>`;
    - `ALTER DATABASE <name> ALLOW_CONNECTIONS true`;
-   - применение записанных в S2 `datacl` (`REVOKE ALL … FROM PUBLIC`, затем `GRANT` по записи; сверка через
-     `aclexplode` без учёта грантора), `CONNECTION LIMIT`, `ALTER DATABASE … SET` для настроек базы и исходного
+   - applying the `datacl` recorded in S2 (`REVOKE ALL … FROM PUBLIC`, then `GRANT` per record; cross-check through
+     `aclexplode` ignoring the grantor), `CONNECTION LIMIT`, `ALTER DATABASE … SET` for the database settings and the original
      `COMMENT`.
 
-   Локально на PostgreSQL 15.13 два `RENAME` и `ALLOW_CONNECTIONS true` прошли в одной транзакции. Первый тест PR-3
-   повторяет это на PostgreSQL 16 со всеми шагами. Если какой-то шаг не допускается в транзакции, он выносится отдельным
-   идемпотентным шагом с «намерением / сделано».
+   Locally on PostgreSQL 15.13 two `RENAME` and `ALLOW_CONNECTIONS true` passed in one transaction. The first PR-3 test
+   repeats this on PostgreSQL 16 with all steps. If some step is not allowed in a transaction, it is moved out as a separate
+   idempotent step with "intent / done".
 5. `ALTER DATABASE <name>__failed_<op> ALLOW_CONNECTIONS false`.
-6. Обратная замена файлов (4.7).
-7. Запись `RETURNED` (база и файлы возвращены, старт ещё не проверен), снятие держателя, `pilot.sh start` прежнего
-   бандла, затем проверка `/ready` и identity. Только после неё пишется `RESTORED`.
-   - Держатель снимается до старта, потому что прежний `pilot.sh` берёт `pilot.lock` сам (`RB/pilot.sh:43-44`) и
-     пропуска по операции не знает.
-   - Это безопасно: база и файлы уже в прежнем согласованном состоянии.
-   - Обрыв после `RETURNED`: восстановление держатель не поднимает, а проверяет сервисы и пишет `RESTORED` или идёт по
-     пути `RESTORED_STOPPED` ниже.
+6. Reverse file replacement (4.7).
+7. Writing `RETURNED` (database and files returned, start not yet checked), removing the holder, `pilot.sh start` of the previous
+   bundle, then check of `/ready` and identity. Only after it is `RESTORED` written.
+   - The holder is removed before the start, because the previous `pilot.sh` takes `pilot.lock` itself (`RB/pilot.sh:43-44`) and
+     knows of no pass for the operation.
+   - This is safe: the database and files are already in the previous consistent state.
+   - A break after `RETURNED`: recovery does not raise the holder but checks the services and writes `RESTORED` or goes down
+     the `RESTORED_STOPPED` path below.
 
-Шаг 4 выполняется только по факту: если oid живой базы уже равен oid `__prev_<op>` из журнала, обмен сделан, и шаг
-пропускается.
+Step 4 is executed only on fact: if the oid of the live database already equals the oid of `__prev_<op>` from the log, the swap is done, and the step
+is skipped.
 
-**Свойства, которые нельзя применить заново.** Владелец базы может выполнить всё в шаге 4, кроме двух случаев:
-`ALTER ROLE … IN DATABASE` для другой роли и параметр с `context = 'superuser'`. Если у живой базы есть такие
-настройки, S0 отказывает со списком.
+**Properties that cannot be reapplied.** The database owner can do everything in step 4 except two cases:
+`ALTER ROLE … IN DATABASE` for another role and a parameter with `context = 'superuser'`. If the live database has such
+settings, S0 refuses with a list.
 
-**`--rollback <op>` после DONE** проходит те же шаги из состояния DONE. Ручных переименований в RUNBOOK нет.
-Внешние читатели должны быть остановлены (шаг 3 иначе откажет).
+**`--rollback <op>` after DONE** goes through the same steps from state DONE. There are no manual renames in RUNBOOK.
+External readers must be stopped (otherwise step 3 will refuse).
 
-**Конечное состояние при неудаче старта.** Восстановление не верит выходу `pilot.sh start`: `indexer_failed`
-оставляет индексер работать (`RB/pilot.sh:169`).
-1. Вызывается `pilot.sh stop` прежнего бандла.
-2. По `service_state` проверяется, что остановлены все сервисы.
-3. Только после этого пишется `RESTORED_STOPPED`.
+**Terminal state on a failed start.** Recovery does not trust the exit of `pilot.sh start`: `indexer_failed`
+leaves the indexer running (`RB/pilot.sh:169`).
+1. `pilot.sh stop` of the previous bundle is called.
+2. By `service_state` it is checked that all services are stopped.
+3. Only after that is `RESTORED_STOPPED` written.
 
-Если остановить не удалось, пишется `RESTORE_INCOMPLETE` с перечнем живых процессов; маркер остаётся. Состояние и
-инструкция — в `upgrades/<op>/RECOVERY.txt` и в `pilot.sh status` (кандидата, если он установлен).
+If stopping fails, `RESTORE_INCOMPLETE` is written with a list of the live processes; the marker remains. The state and
+instructions are in `upgrades/<op>/RECOVERY.txt` and in `pilot.sh status` (of the candidate, if it is installed).
 
-**`__failed_<op>`** остаётся для разбора и удаляется только командой очистки (4.11).
+**`__failed_<op>`** remains for analysis and is deleted only by the cleanup command (4.11).
 
-### 4.7 Замена файлов (S5)
+### 4.7 File replacement (S5)
 
-Фиксированный порядок, по одному объекту. Перед шагом журнал пишет «намерение», после шага — `fsync` каталога и
-«сделано».
-1. **Бандл.** `renameat2(RENAME_EXCHANGE)` меняет местами `bundle` и `bundle.next` (через `ctypes`; `mv --exchange` в
-   Ubuntu 24.04 нет). Затем `bundle.next` → `bundle.prev-<op>`. S0 проверяет, что файловая система `$QASPA_HOME`
-   поддерживает `RENAME_EXCHANGE`, на двух пробных каталогах.
-2. **Explorer.** `explorer.next` из S0 меняется с `explorer` тем же вызовом.
-3. **venv.** `venv-socket` и `venv-indexer` → `*.prev-<op>`. Новые создаются на итоговом пути и ставятся офлайн из
-   колёс S0.
-4. `bundle.installed` кандидата: временный файл, `fsync`, `rename`.
+A fixed order, one object at a time. Before a step the log writes "intent", after the step — `fsync` of the directory and
+"done".
+1. **Bundle.** `renameat2(RENAME_EXCHANGE)` swaps `bundle` and `bundle.next` (through `ctypes`; there is no `mv --exchange` in
+   Ubuntu 24.04). Then `bundle.next` → `bundle.prev-<op>`. S0 checks that the `$QASPA_HOME` filesystem
+   supports `RENAME_EXCHANGE`, on two trial directories.
+2. **Explorer.** `explorer.next` from S0 is swapped with `explorer` by the same call.
+3. **venv.** `venv-socket` and `venv-indexer` → `*.prev-<op>`. New ones are created at the final path and installed offline from
+   the S0 wheels.
+4. The candidate's `bundle.installed`: temporary file, `fsync`, `rename`.
 
-Для каждого из `2^3` частичных состояний шагов 1-3 есть строка в таблице решений восстановления и тест с `kill -9`.
+For each of the `2^3` partial states of steps 1-3 there is a row in the recovery decision table and a test with `kill -9`.
 
-### 4.8 Маркер и держатель замка
+### 4.8 Marker and lock holder
 
-**Маркер.** Пока в `upgrades/*/state.json` есть операция не в конечном состоянии (конечные: `DONE`, `ABORTED`,
+**Marker.** While `upgrades/*/state.json` has an operation not in a terminal state (terminal: `DONE`, `ABORTED`,
 `RESTORED`, `RESTORED_STOPPED`):
-- `pilot.sh` кандидата (`start`, `stop`, `reset`, `configure`) и `preflight` отказывают и печатают команду
+- the candidate's `pilot.sh` (`start`, `stop`, `reset`, `configure`) and `preflight` refuse and print the command
   `--recover <op>`;
-- подсказка «older; back up, then run api migrate» (`RB/preflight.py:223`) и строка RUNBOOK (`RB/RUNBOOK.md:436`)
-  меняются: при маркере — `--recover`, без него — `upgrade`.
+- the hint «older; back up, then run api migrate» (`RB/preflight.py:223`) and the RUNBOOK line (`RB/RUNBOOK.md:436`)
+  change: with a marker — `--recover`, without it — `upgrade`.
 
-**Держатель замка.** Маркер понимает только код кандидата. После `kill -9` инструмента flock на fd 9 освобождается
-(`RB/pilot.sh:43-44`). Тогда старый `pilot.sh start` или `reset` мог бы запустить сервисы на мигрированной базе или
-выполнить `DROP SCHEMA` (`RB/pilot.sh:377`).
-- **Что это.** Маленький процесс из копии инструмента (`python3.11 -I tool/holder.py`), запущенный в своей сессии
-  (`setsid`) и без унаследованных fd.
-  - Он берёт `fcntl.flock(LOCK_EX | LOCK_NB)` на `$QASPA_HOME/pilot.lock`. Это тот же `flock(2)`, что у `flock -n 9`
-    во всех версиях `pilot.sh`.
-  - Об успехе он сообщает через канал и затем ждёт в `pause()`.
-  - Его pid и идентичность (`boot_id`, время старта, как в `service_state`, `RB/ops.sh:176-191`) пишутся в журнал.
-- **Запуск — первый шаг S1.** Если замок занят, значит, сейчас работает чей-то `pilot.sh`, и операция отказывает до
-  остановки.
-- **Смерть инструмента держатель не задевает:** он в своей сессии, вне групп потомков. Любой старый
-  `pilot.sh configure/start/stop/reset` получает «another pilot.sh … is running; nothing changed».
-- **Следствие.** Пока держатель жив, старый `pilot.sh stop` тоже отказывает. Поэтому в S1 и при восстановлении сервисы
-  останавливает сама команда копией `stop_service` и `service_state` из `ops.sh` кандидата.
-- **`pilot.sh` кандидата** при `QASPA_UPGRADE_OP=<op>` и живом держателе этой операции (сверка идентичности) пропускает
-  свой `flock` и отказ по маркеру. Так работают только `start` и `stop`; `reset` и `configure` при маркере отказывают
-  всегда.
-- **Снятие.** Держателя завершают DONE, `ABORTED`, шаг 7 возврата (4.6) или явный `--release-lock <op>`. При
-  `RESTORE_INCOMPLETE` держатель остаётся.
-- **Остаточный риск — перезагрузка хоста.** Держатель умирает вместе с хостом. Автозапуска сервисов в бандле нет
-  (unit-файлов нет); что настроено на самом хосте, не проверено. RUNBOOK запрещает старые `pilot.sh`, пока есть маркер.
-  Первая команда копии инструмента поднимает держатель заново.
-  - Если до этого оператор всё же запустит старый `pilot.sh`: до «S4 начато» живая база не тронута, и это обычный
-    запуск или обычный `reset` с дампом и подтверждением.
-  - После «S4 начато» старый индексер откажет по схеме (факт 2), а `reset` затронет только мигрированную живую базу.
-    `__prev_<op>` закрыта от подключений и остаётся точкой отката.
-  - Тест перезагрузки (8.2) это проверяет.
+**Lock holder.** Only the candidate's code understands the marker. After `kill -9` of the tool the flock on fd 9 is released
+(`RB/pilot.sh:43-44`). Then an old `pilot.sh start` or `reset` could start the services on the migrated database or
+execute `DROP SCHEMA` (`RB/pilot.sh:377`).
+- **What it is.** A small process from the tool copy (`python3.11 -I tool/holder.py`), started in its own session
+  (`setsid`) and with no inherited fds.
+  - It takes `fcntl.flock(LOCK_EX | LOCK_NB)` on `$QASPA_HOME/pilot.lock`. This is the same `flock(2)` as `flock -n 9`
+    in all versions of `pilot.sh`.
+  - It reports success through a pipe and then waits in `pause()`.
+  - Its pid and identity (`boot_id`, start time, as in `service_state`, `RB/ops.sh:176-191`) are written to the log.
+- **Starting it is the first step of S1.** If the lock is taken, someone's `pilot.sh` is currently running, and the operation refuses before
+  the stop.
+- **The death of the tool does not affect the holder:** it is in its own session, outside the child process groups. Any old
+  `pilot.sh configure/start/stop/reset` gets «another pilot.sh … is running; nothing changed».
+- **Consequence.** While the holder is alive, an old `pilot.sh stop` also refuses. So in S1 and during recovery the services
+  are stopped by the command itself with the copy of `stop_service` and `service_state` from the candidate's `ops.sh`.
+- **The candidate's `pilot.sh`** with `QASPA_UPGRADE_OP=<op>` and a live holder of this operation (identity check) skips
+  its own `flock` and the refusal by marker. Only `start` and `stop` work this way; `reset` and `configure` always refuse
+  when there is a marker.
+- **Release.** The holder is terminated by DONE, `ABORTED`, step 7 of the return (4.6) or an explicit `--release-lock <op>`. On
+  `RESTORE_INCOMPLETE` the holder remains.
+- **Residual risk — host reboot.** The holder dies with the host. There is no service autostart in the bundle
+  (no unit files); what is configured on the host itself was not checked. RUNBOOK forbids old `pilot.sh` while there is a marker.
+  The first command of the tool copy raises the holder again.
+  - If before that the operator does run an old `pilot.sh`: before "S4 started" the live database is untouched, and this is an ordinary
+    start or an ordinary `reset` with a dump and confirmation.
+  - After "S4 started" the old indexer refuses on the schema (fact 2), and `reset` affects only the migrated live database.
+    `__prev_<op>` is closed to connections and remains the rollback point.
+  - The reboot test (8.2) checks this.
 
-### 4.9 Сеть только до остановки
+### 4.9 Network only before the stop
 
-Всё, что требует сети, делается в S0:
-- `pip download` колёс для обоих venv (`--require-hashes` для `venv-socket`);
-- `npm ci` в `explorer.next`.
+Everything that needs the network is done in S0:
+- `pip download` of the wheels for both venvs (`--require-hashes` for `venv-socket`);
+- `npm ci` in `explorer.next`.
 
-После S0 сеть не нужна. Это проверяется тестом с отключённой сетью. Восстановлению сеть не нужна никогда.
+After S0 the network is not needed. This is checked by a test with the network disabled. Recovery never needs the network.
 
-### 4.10 Копия инструмента
+### 4.10 Copy of the tool
 
-`upgrades/<op>/tool/` заполняется из кандидата: сам инструмент, держатель, `pgconn.py` (6), функции `ops.sh`
-(`service_state`, `stop_service`, `verify_tree`). Для каждого файла — `fsync` и сверка SHA-256 с
-`artifact-inputs.sha256`. Журнал пишет «tool ready» до S1. Восстановление не зависит от `venv-indexer` и `bundle`:
-нужны только `python3.11 -I`, libpq (`libpq.so.5`, та же, что у `psql`), `psql` и файлы инструмента.
+`upgrades/<op>/tool/` is filled from the candidate: the tool itself, the holder, `pgconn.py` (6), functions of `ops.sh`
+(`service_state`, `stop_service`, `verify_tree`). For each file — `fsync` and a SHA-256 check against
+`artifact-inputs.sha256`. The log writes "tool ready" before S1. Recovery does not depend on `venv-indexer` or `bundle`:
+only `python3.11 -I`, libpq (`libpq.so.5`, the same as for `psql`), `psql` and the tool files are needed.
 
-### 4.11 Имена и защита `DROP DATABASE`
+### 4.11 Names and protection of `DROP DATABASE`
 
-- **Имя операции:** `<op>` = `YYYYmmddTHHMMSSZ-<8 hex случайных>`, 25 символов. PostgreSQL молча обрезает
-  идентификаторы длиннее 63 байт, поэтому S0 отказывает, если `<name>__failed_<op>` длиннее 63 байт.
-- **Удаление базы** (восстановление и `--cleanup <op>`) разрешено, только если одновременно:
-  - имя — ровно `__prev_<op>` или `__failed_<op>` этой операции;
-  - её oid ≠ oid живой базы из S0 и ≠ oid текущей живой базы;
-  - `COMMENT ON DATABASE` называет этот `<op>`. Исключение — только `__prev_<op>` до «S4 начато»: `COMMENT` нельзя
-    поставить в одной команде с `CREATE DATABASE`, а уникальность случайного `<op>` уже исключает чужую базу;
-  - для `__prev_<op>` — либо операция ещё до «S4 начато» (это не точка отката), либо DONE и окно закрыто (4.3), либо
-    DONE и оператор явно подтвердил очистку до конца окна (после этого откат невозможен, команда это печатает).
-- `WITH (FORCE)` не используется никогда. Тест подменяет имена и oid в журнале и ждёт отказа.
-- **Хранение (решение 12.1, п. 5).** `__prev_<op>` живёт до конца окна, около 24 часов, не дольше. Дамп — 30 дней.
-  `bundle.prev-<op>` и `venv-*.prev-<op>` — до следующего обновления. Удаляет оператор командой `--cleanup`.
-  Расписания нет (задание §4), поэтому `pilot.sh status` и каждая команда кандидата предупреждают о `__prev_*` старше
-  окна, а следующий `upgrade` отказывает в S0, пока `__prev_*` прошлой операции не удалена.
+- **Operation name:** `<op>` = `YYYYmmddTHHMMSSZ-<8 hex random>`, 25 characters. PostgreSQL silently truncates
+  identifiers longer than 63 bytes, so S0 refuses if `<name>__failed_<op>` is longer than 63 bytes.
+- **Deleting a database** (recovery and `--cleanup <op>`) is allowed only if all of these hold at once:
+  - the name is exactly `__prev_<op>` or `__failed_<op>` of this operation;
+  - its oid ≠ the oid of the live database from S0 and ≠ the oid of the current live database;
+  - `COMMENT ON DATABASE` names this `<op>`. The only exception is `__prev_<op>` before "S4 started": `COMMENT` cannot
+    be set in the same command as `CREATE DATABASE`, and the uniqueness of the random `<op>` already excludes a foreign database;
+  - for `__prev_<op>` — either the operation is still before "S4 started" (it is not a rollback point), or DONE and the window is closed (4.3), or
+    DONE and the operator explicitly confirmed the cleanup before the end of the window (after that rollback is impossible, the command prints this).
+- `WITH (FORCE)` is never used. A test substitutes names and oids in the log and expects a refusal.
+- **Retention (decision 12.1, item 5).** `__prev_<op>` lives until the end of the window, about 24 hours, no longer. The dump — 30 days.
+  `bundle.prev-<op>` and `venv-*.prev-<op>` — until the next upgrade. The operator deletes them with the `--cleanup` command.
+  There is no schedule (assignment §4), so `pilot.sh status` and every command of the candidate warn about `__prev_*` older than
+  the window, and the next `upgrade` refuses in S0 while the `__prev_*` of a past operation is not deleted.
 
-### 4.12 Сироты процессов и сессий после `kill -9`
+### 4.12 Orphaned processes and sessions after `kill -9`
 
-- Каждый дочерний процесс (`pg_dump`, `psql`, `api migrate`) запускается в своей группе. Его pid и время старта пишутся
-  в журнал. fd 9 у потомков закрыт (`RB/ops.sh:206-207`).
-- Каждая сессия PostgreSQL операции получает `application_name=qaspa-upgrade-<op>-<шаг>`.
-- Восстановление:
-  1. убивает записанные группы;
-  2. ждёт до 30 с, пока не останется сессий `qaspa-upgrade-<op>-*`. Затем `pg_terminate_backend` для оставшихся: это
-     та же роль, отдельных прав не нужно. Бэкенд, у которого убили клиента, может доделывать `ALTER`, но транзакция без
-     `COMMIT` откатится;
-  3. только затем смотрит в `pg_database` и `base/` (2).
+- Each child process (`pg_dump`, `psql`, `api migrate`) is started in its own group. Its pid and start time are written
+  to the log. fd 9 is closed in the children (`RB/ops.sh:206-207`).
+- Each PostgreSQL session of the operation gets `application_name=qaspa-upgrade-<op>-<step>`.
+- Recovery:
+  1. kills the recorded groups;
+  2. waits up to 30 s until no `qaspa-upgrade-<op>-*` sessions remain. Then `pg_terminate_backend` for those left: it is
+     the same role, no separate rights needed. A backend whose client was killed may finish an `ALTER`, but a transaction without
+     `COMMIT` will roll back;
+  3. only then looks into `pg_database` and `base/` (2).
 
-## 5. Дамп
+## 5. Dump
 
-- Снимается горячим в S0: `pg_dump --format=custom` после `pg_tools_match` (`RB/ops.sh:45-57`). Подключение — через
-  окружение, без URL в argv (6).
-- Имя — `backups/qaspa-<instance>-pre-upgrade-<op>.dump`.
-- Проверка: `pg_restore --list` и извлечение `vars` с проверкой identity. SHA-256 пишется в журнал (решение 12.1,
-  п. 8).
-- Хранится 30 дней (4.11).
-- Полное пробное восстановление не делается при каждом обновлении. Раз в релиз его прогоняют по RUNBOOK §7.
-- Роль дампа — независимая копия на случай, если пропадёт весь кластер вместе с `__prev_<op>`. Его курсор старше
-  курсора S2 на время S0. Поэтому он помогает только в окне (4.3) и только если `backups` на другом томе. На пилоте это
-  не проверено.
+- Taken hot in S0: `pg_dump --format=custom` after `pg_tools_match` (`RB/ops.sh:45-57`). The connection is through
+  the environment, without a URL in argv (6).
+- Name — `backups/qaspa-<instance>-pre-upgrade-<op>.dump`.
+- Check: `pg_restore --list` and extraction of `vars` with an identity check. SHA-256 is written to the log (decision 12.1,
+  item 8).
+- Kept for 30 days (4.11).
+- A full trial restore is not done at every upgrade. Once per release it is run per RUNBOOK §7.
+- The role of the dump is an independent copy in case the whole cluster is lost together with `__prev_<op>`. Its cursor is older
+  than the S2 cursor by the duration of S0. So it helps only within the window (4.3) and only if `backups` is on another volume. On the pilot this
+  was not checked.
 
-## 6. Подключение, запись операции и секреты
+## 6. Connection, operation record and secrets
 
-- **Один модуль подключения — `RB/pgconn.py`.** Его используют инструмент, `preflight` и `pilot.sh`.
-  - Разбор — только `PQconninfoParse` libpq через `ctypes`. Своего разбора URL нет.
-  - Своё подключение инструмента — `PQconnectdbParams` в процессе: для живой базы — URL, для служебной — URL и второе
+- **One connection module — `RB/pgconn.py`.** The tool, `preflight` and `pilot.sh` use it.
+  - Parsing is only libpq's `PQconninfoParse` through `ctypes`. There is no URL parsing of our own.
+  - The tool's own connection is `PQconnectdbParams` in-process: for the live database — the URL, for the service database — the URL and a second
     `dbname=postgres`.
-  - Потомки (`psql`, `pg_dump`, `pg_restore`) получают подключение через переменные окружения, которые libpq сама
-    сопоставляет полям (`envvar` в `PQconninfoParse`). В argv строки подключения нет.
-  - Поле без переменной окружения — сейчас это `sslpassword` — потомку передать нельзя, поэтому S0 отказывает.
-  - Отказ в S0 и при заданных в URL `options` или `application_name` (3.2).
-- **Пароль не попадает в argv.** Сейчас `pilot.sh` передаёт полный URL в argv (`RB/pilot.sh:191`, а также `pg_dump` и
-  `psql` в `reset`, `RB/pilot.sh:371, 378`), и пароль виден в `/proc/*/cmdline`.
-  - В PR-1 эти вызовы идут через `pgconn.py exec`: он строит окружение и делает `exec` нужного клиента.
-  - Примеры в `RB/PILOT.md:192, 268` меняются так же.
-  - `/proc/<pid>/environ` читает только тот же пользователь и root.
-  - `api migrate` берёт `DATABASE_URL` из окружения, как сейчас.
-- **Редакция — одна функция в `pgconn.py`.** `preflight.redact` (`RB/preflight.py:45-51`, сейчас маскирует userinfo и
-  `password=`) переводится на неё.
-  - Маскируется значение каждого поля, которое libpq помечает секретным (`dispchar = "*"`: `password`, `sslpassword`),
-    везде, где оно встречается в печатаемом тексте.
-  - Маскируются пути `passfile`, `sslkey`, `sslcert`: это не секрет, но выдаёт раскладку.
-  - Переменные `PGPASSWORD`, `PGPASSFILE` и `PGSSLPASSWORD` (pgx) никогда не печатаются; окружение в журнал не
-    пишется.
+  - Children (`psql`, `pg_dump`, `pg_restore`) get the connection through environment variables that libpq itself
+    maps to the fields (`envvar` in `PQconninfoParse`). There is no connection string in argv.
+  - A field without an environment variable — currently `sslpassword` — cannot be passed to a child, so S0 refuses.
+  - S0 also refuses when `options` or `application_name` are set in the URL (3.2).
+- **The password does not get into argv.** Currently `pilot.sh` passes the full URL in argv (`RB/pilot.sh:191`, and also `pg_dump` and
+  `psql` in `reset`, `RB/pilot.sh:371, 378`), and the password is visible in `/proc/*/cmdline`.
+  - In PR-1 these calls go through `pgconn.py exec`: it builds the environment and does `exec` of the needed client.
+  - The examples in `RB/PILOT.md:192, 268` change the same way.
+  - `/proc/<pid>/environ` is read only by the same user and root.
+  - `api migrate` takes `DATABASE_URL` from the environment, as now.
+- **Redaction is one function in `pgconn.py`.** `preflight.redact` (`RB/preflight.py:45-51`, currently masks userinfo and
+  `password=`) is switched to it.
+  - The value of every field that libpq marks secret (`dispchar = "*"`: `password`, `sslpassword`) is masked
+    wherever it occurs in printed text.
+  - The paths `passfile`, `sslkey`, `sslcert` are masked: this is not a secret, but it gives away the layout.
+  - The variables `PGPASSWORD`, `PGPASSFILE` and `PGSSLPASSWORD` (pgx) are never printed; the environment is not written to
+    the log.
 - **`upgrades/<op>/`.**
-  - `state.json`: временный файл, `fsync`, `rename`, `fsync` каталога. Внутри:
-    - состояния с метками времени, from/to seal и коммиты, схемы N и M;
-    - oid живой базы и `__prev_<op>`, записанные свойства уровня базы;
-    - путь и SHA-256 дампа, имена `*.prev-<op>`;
-    - pid и идентичность держателя и потомков;
-    - итог.
-  - `tool/`, `wheels/`, `migrate.log`, `ready.json`, отпечатки S2 и S4, `RECOVERY.txt`.
-  - `services.env` не копируется, URL с паролем не хранится.
-- Сбой после S1 копирует состояние в `incident-<stamp>/` (RUNBOOK §12), без `environ` процессов.
+  - `state.json`: temporary file, `fsync`, `rename`, `fsync` of the directory. Inside:
+    - states with timestamps, from/to seal and commits, schemas N and M;
+    - oid of the live database and `__prev_<op>`, the recorded database-level properties;
+    - path and SHA-256 of the dump, names `*.prev-<op>`;
+    - pid and identity of the holder and the children;
+    - outcome.
+  - `tool/`, `wheels/`, `migrate.log`, `ready.json`, S2 and S4 fingerprints, `RECOVERY.txt`.
+  - `services.env` is not copied, the URL with the password is not stored.
+- A failure after S1 copies the state into `incident-<stamp>/` (RUNBOOK §12), without the `environ` of processes.
 
-## 7. Границы
+## 7. Boundaries
 
-- Узлы и майнеры не трогаются (`RB/PILOT.md:13-15, 165`).
-- C/N-лаунчер `testnet/pilot/pilot.py` не меняется.
-- Консенсус, identity сети, формат цепи не затрагиваются.
-- Внешние читатели (production API, admin) команда не останавливает и не обновляет. Она отказывает, пока у базы есть
-  их сессии или их диапазон схем несовместим (4.5).
-- Обновление реального пилота и прогон на копии его данных — только по отдельному разрешению владельца.
+- Nodes and miners are not touched (`RB/PILOT.md:13-15, 165`).
+- The C/N launcher `testnet/pilot/pilot.py` does not change.
+- Consensus, network identity and chain format are not affected.
+- External readers (production API, admin) are not stopped or updated by the command. It refuses while the database has
+  their sessions or their schema range is incompatible (4.5).
+- Upgrading the real pilot and a run on a copy of its data — only with a separate permission from the owner.
 
-## 8. Тест-план
+## 8. Test plan
 
-### 8.1 Окружение
+### 8.1 Environment
 
-- Реальная PostgreSQL и роль **не суперпользователя** с `CREATEDB`, которая владеет базой. Сейчас CI работает под
-  суперпользователем образа (`.github/workflows/services-release-bundle.yml:283-288`).
-- **Матрица сужена.** Полный набор — PG16 (версия пилота). На PG15 — путь вперёд и один `--recover`.
-- **Фикстура схемы 4 — архивный артефакт релиза** (tar, seal и коммит), а не пересборка из родителя.
-  - Артефакт CI `qaspa-release-bundle-<commit>` (`services-release-bundle.yml:147-151`) загружается без
-    `retention-days`, то есть со сроком хранения репозитория по умолчанию. Это не архив.
-  - Поэтому tar бандла схемы 4, стоявшего на пилоте до перехода, один раз публикуется как release asset.
-  - Подлинность любого найденного tar проверяется по seal: SHA-256 файла `artifact-inputs.sha256` в
-    `bundle.prev-20261218T033741Z` на хосте.
-  - CI скачивает tar и проверяет его `verify_bundle` по записанным seal и коммиту.
-  - Данные схемы 4 получаются реальной индексацией этим бандлом в `pilot-rehearsal`.
-  - Коммит и сам tar уточняет владелец (12.2).
+- A real PostgreSQL and a **non-superuser** role with `CREATEDB` that owns the database. Currently CI runs as
+  the image superuser (`.github/workflows/services-release-bundle.yml:283-288`).
+- **The matrix is narrowed.** The full set — PG16 (the pilot's version). On PG15 — the forward path and one `--recover`.
+- **The schema 4 fixture is an archival release artifact** (tar, seal and commit), not a rebuild from the parent.
+  - The CI artifact `qaspa-release-bundle-<commit>` (`services-release-bundle.yml:147-151`) is uploaded without
+    `retention-days`, i.e. with the repository's default retention. This is not an archive.
+  - So the tar of the schema 4 bundle that stood on the pilot before the transition is published once as a release asset.
+  - The authenticity of any found tar is checked against the seal: the SHA-256 of the file `artifact-inputs.sha256` in
+    `bundle.prev-20261218T033741Z` on the host.
+  - CI downloads the tar and checks it with `verify_bundle` against the recorded seal and commit.
+  - The schema 4 data is obtained by real indexing with this bundle in `pilot-rehearsal`.
+  - The commit and the tar itself are to be specified by the owner (12.2).
 
-### 8.2 Сбои
+### 8.2 Failures
 
-- **Внедрение сбоя.** `QASPA_UPGRADE_KILL_AT=<точка журнала>` посылает `SIGKILL` инструменту или записанной группе в
-  этой точке. Проверки она не обходит.
-- **Точки.** Каждая «намерение / сделано» в S0-S7, каждое частичное состояние 4.7 и каждый шаг 4.6. Ожидание:
-  `--recover` → прежний бандл и прежняя база, отпечаток = S2, `/ready` ready либо `RESTORED_STOPPED`.
-- **Держатель.** После `kill -9` инструмента в S4 старые `pilot.sh start`, `stop` и `reset` отказывают, база не тронута.
-- **`__prev_<op>` закрыта.** Подключение к ней отказывает в любой момент между S3 и откатом.
-- **Перезагрузка.** Перезапуск контейнера проверяет поведение после потери процессов и смены `boot_id`, но не `fsync`.
-  Для `fsync` нужна VM с жёстким сбросом (8.4, NOT RUN в CI) или тест на `dm-flakey`, если раннер позволит (12.2).
-- **`RESTORED_STOPPED`.** Прежний индексер не догоняет (`PILOT_CATCHUP_SECONDS=5`) → все процессы остановлены,
-  состояние `RESTORED_STOPPED`, индексер не живёт.
-- **Окно.** Фикстура, где узел отрезал историю за курсором S2 → `--recover` и `--rollback` отказывают до переименований.
-- **Место.** Сторож с границей выше свободного места → `pg_cancel_backend`, восстановление, проверка сирот. Неверный
-  `UPGRADE_PG_DATA_FS` → отказ на сверке после S3, живая база не тронута.
-- **Таймауты.** Чужая блокировка таблицы → 55P03 примерно через 10 с (3.2).
-- **Чужие сессии.** Посторонний `psql` к базе → отказ в S0. Посторонний `psql`, открытый после S0, → отказ в S1, сервисы
-  снова работают.
-- **`DROP`.** Подмена имён и oid → отказ.
-- **Секреты.** Во время всех тестов снимается `/proc/*/cmdline` потомков: строки подключения и пароля в нём нет. В
-  журналах нет значений `password`, `sslpassword` и `PGPASSWORD`.
-- **Сеть.** После S0 сеть отключена, путь вперёд проходит.
+- **Fault injection.** `QASPA_UPGRADE_KILL_AT=<log point>` sends `SIGKILL` to the tool or the recorded group at
+  that point. It does not bypass the checks.
+- **Points.** Every "intent / done" in S0-S7, every partial state of 4.7 and every step of 4.6. Expectation:
+  `--recover` → previous bundle and previous database, fingerprint = S2, `/ready` ready or `RESTORED_STOPPED`.
+- **Holder.** After `kill -9` of the tool in S4, old `pilot.sh start`, `stop` and `reset` refuse, the database is untouched.
+- **`__prev_<op>` is closed.** Connecting to it refuses at any moment between S3 and rollback.
+- **Reboot.** A container restart checks the behaviour after loss of processes and a change of `boot_id`, but not `fsync`.
+  For `fsync` a VM with a hard reset is needed (8.4, NOT RUN in CI) or a test on `dm-flakey`, if the runner allows it (12.2).
+- **`RESTORED_STOPPED`.** The previous indexer does not catch up (`PILOT_CATCHUP_SECONDS=5`) → all processes are stopped,
+  state `RESTORED_STOPPED`, the indexer is not alive.
+- **Window.** A fixture where the node has cut off history behind the S2 cursor → `--recover` and `--rollback` refuse before the renames.
+- **Space.** A watchdog with a bound above the free space → `pg_cancel_backend`, recovery, orphan check. A wrong
+  `UPGRADE_PG_DATA_FS` → refusal at the cross-check after S3, the live database is untouched.
+- **Timeouts.** A foreign table lock → 55P03 after about 10 s (3.2).
+- **Foreign sessions.** An outside `psql` to the database → refusal in S0. An outside `psql` opened after S0 → refusal in S1, the services
+  are running again.
+- **`DROP`.** Substitution of names and oids → refusal.
+- **Secrets.** During all tests `/proc/*/cmdline` of the children is captured: it contains no connection string and no password. The
+  logs contain no values of `password`, `sslpassword` and `PGPASSWORD`.
+- **Network.** After S0 the network is disabled, the forward path passes.
 
-### 8.3 Оракулы
+### 8.3 Oracles
 
-- **`__prev_<op>` = живая база до S4.** В тесте подключения к копии временно разрешаются, и её отпечаток сравнивается
-  с S2.
-- **Успех 4→5.** Отпечаток S2 = S4, индексер продолжает с курсора, `/ready` ready, API и Explorer отдают прежние блоки
-  и адреса.
-- **Откат.** После `--rollback` у живой базы прежние `datacl` (без учёта грантора), `datconnlimit`,
-  `pg_db_role_setting` и `COMMENT`; отпечаток = S2; прежний бандл ready.
-- **Отказы S0 без остановки:**
-  - нехватка места (маленький loop-раздел или заглушка `statvfs` в обвязке);
-  - identity, неподписанный кандидат, неверный `INSTALLED_SEAL`;
-  - N вне `supported_from`, изменённая миграция ≤ N, гибрид;
-  - нет `CREATEDB` или владения, нет доступа к `postgres`;
-  - `archive_mode`, `options` или `sslpassword` в URL, слишком длинное имя;
-  - нет `RENAME_EXCHANGE`, неприменимые свойства базы, несовместимый или `unknown` внешний читатель.
+- **`__prev_<op>` = the live database before S4.** In the test, connections to the copy are temporarily allowed, and its fingerprint is compared
+  with S2.
+- **Success 4→5.** Fingerprint S2 = S4, the indexer resumes from the cursor, `/ready` ready, API and Explorer return the previous blocks
+  and addresses.
+- **Rollback.** After `--rollback` the live database has the previous `datacl` (ignoring the grantor), `datconnlimit`,
+  `pg_db_role_setting` and `COMMENT`; fingerprint = S2; previous bundle ready.
+- **S0 refusals without a stop:**
+  - not enough space (a small loop partition or a `statvfs` stub in the harness);
+  - identity, unsigned candidate, wrong `INSTALLED_SEAL`;
+  - N outside `supported_from`, a changed migration ≤ N, a hybrid;
+  - no `CREATEDB` or ownership, no access to `postgres`;
+  - `archive_mode`, `options` or `sslpassword` in the URL, a too long name;
+  - no `RENAME_EXCHANGE`, non-applicable database properties, an incompatible or `unknown` external reader.
 
-### 8.4 Не в CI (NOT RUN до разрешения владельца)
+### 8.4 Not in CI (NOT RUN until the owner's permission)
 
-- Нативный x86_64 с копией данных пилота (около 12 ГБ): место, WAL, простой, время миграции и отпечатка при холодном
-  кэше.
-- Жёсткий сброс VM для проверки `fsync`.
-- Обновление реального пилота.
+- Native x86_64 with a copy of the pilot data (about 12 GB): space, WAL, downtime, migration and fingerprint time with a cold
+  cache.
+- A hard VM reset to check `fsync`.
+- Upgrade of the real pilot.
 
-## 9. Документация
+## 9. Documentation
 
-| Место | Сейчас | Станет |
+| Place | Now | Will become |
 |---|---|---|
-| `RB/PILOT.md:151-155`, §4 | другая схема = новый экземпляр | `pilot.sh upgrade` при правиле 3.1, иначе новый экземпляр; способ D честно: история с pruning point |
-| `RB/PILOT.md` установка и `update` | seal не записывается | запись `bundle.installed` |
-| `RB/PILOT.md` | — | права роли и доступ к `postgres`, `upgrade.readers`, порядок остановки и запуска внешних читателей |
-| `RB/PILOT.md:192, 268` | `psql "$DATABASE_URL"` в argv | через `pgconn.py exec` |
-| `RB/RUNBOOK.md:436` (§10) | «older: back up, then `migrate`» | при маркере — `--recover`, без него — `upgrade` |
-| `RB/RUNBOOK.md` §15 | понижение не поддерживается | окно отката (4.3), `--rollback`, за окном только вперёд; точка входа копии инструмента |
-| `RB/EVIDENCE.md` | — | строка «services upgrade across a schema change»: CI-прогоны, NOT RUN на данных пилота |
+| `RB/PILOT.md:151-155`, §4 | another schema = a new instance | `pilot.sh upgrade` under rule 3.1, otherwise a new instance; method D stated honestly: history from the pruning point |
+| `RB/PILOT.md` installation and `update` | the seal is not recorded | recording of `bundle.installed` |
+| `RB/PILOT.md` | — | role rights and access to `postgres`, `upgrade.readers`, the order of stopping and starting external readers |
+| `RB/PILOT.md:192, 268` | `psql "$DATABASE_URL"` in argv | through `pgconn.py exec` |
+| `RB/RUNBOOK.md:436` (§10) | «older: back up, then `migrate`» | with a marker — `--recover`, without it — `upgrade` |
+| `RB/RUNBOOK.md` §15 | downgrade is not supported | rollback window (4.3), `--rollback`, past the window forward only; entry point of the tool copy |
+| `RB/EVIDENCE.md` | — | the line «services upgrade across a schema change»: CI runs, NOT RUN on pilot data |
 
-## 10. Этапы, оценка и разбиение
+## 10. Stages, estimate and split
 
-Оценка — **3000-4500 строк** (вместе с тестами и документами). Это больше предварительной оценки задания
-(1200-2500) из-за проверок отказов, тестов `KILL_AT` на каждой точке и архивной фикстуры.
+The estimate is **3000-4500 lines** (together with tests and documents). This is more than the assignment's preliminary estimate
+(1200-2500) because of the refusal checks, the `KILL_AT` tests at every point and the archival fixture.
 
-| PR | Содержание | Строк (оценка) |
+| PR | Content | Lines (estimate) |
 |---|---|---|
-| PR-1 | `pgconn.py` (libpq: разбор, подключение, окружение потомков, редакция); `pilot.sh` и `preflight` на нём; `verify_tree`, `bundle.installed`, `verify_installed`; `supported_from` и метаданные миграций (3.4) в `release.py`. Тесты. | 600-900 |
-| PR-2 | `upgrade --check` и S0 целиком: правило 3.1, права и служебная база, свойства базы, место, сессии и читатели, имена, дамп, офлайн-зависимости, копия инструмента, журнал, маркер. Тесты отказов S0. | 700-1000 |
-| PR-3 | S1-S7, держатель, сторож и сверка путей, отпечаток, замена файлов, `--recover` по таблице 4.2, обмен баз, `RESTORED_STOPPED`, защита `DROP`, сироты. Тесты `KILL_AT`. | 1000-1500 |
-| PR-4 | Архивная фикстура схемы 4, CI 4→5 и `--recover` в `pilot-rehearsal` под ролью не суперпользователя, перезагрузка, документы раздела 9 для пути вперёд. | 400-600 |
-| PR-5 | `--rollback <op>` после DONE, окно 4.3, `--cleanup`, их CI и RUNBOOK §15. | 300-500 |
+| PR-1 | `pgconn.py` (libpq: parsing, connection, child environment, redaction); `pilot.sh` and `preflight` on it; `verify_tree`, `bundle.installed`, `verify_installed`; `supported_from` and migration metadata (3.4) in `release.py`. Tests. | 600-900 |
+| PR-2 | `upgrade --check` and the whole of S0: rule 3.1, rights and service database, database properties, space, sessions and readers, names, dump, offline dependencies, copy of the tool, log, marker. S0 refusal tests. | 700-1000 |
+| PR-3 | S1-S7, holder, watchdog and path cross-check, fingerprint, file replacement, `--recover` per table 4.2, database swap, `RESTORED_STOPPED`, `DROP` protection, orphans. `KILL_AT` tests. | 1000-1500 |
+| PR-4 | Archival schema 4 fixture, CI 4→5 and `--recover` in `pilot-rehearsal` under a non-superuser role, reboot, section 9 documents for the forward path. | 400-600 |
+| PR-5 | `--rollback <op>` after DONE, the 4.3 window, `--cleanup`, their CI and RUNBOOK §15. | 300-500 |
 
-**Части.** Часть 1 — PR-1…PR-4 (2700-4000 строк): безопасный путь вперёд с откатом до DONE. Она закрывает задание §3 и
-§5. До PR-5 откат после DONE не поддерживается, и RUNBOOK говорит это прямо. Часть 2 — PR-5.
+**Parts.** Part 1 — PR-1…PR-4 (2700-4000 lines): a safe forward path with rollback before DONE. It covers §3 and
+§5 of the assignment. Until PR-5, rollback after DONE is not supported, and RUNBOOK says so plainly. Part 2 — PR-5.
 
-**Предусловия до PR-2.** Права на хосте выданы (12.1, п. 4). До PR-3 — замер миграции и отпечатка на копии данных
-пилота, если владелец его разрешит (8.4). Без замера реальный запуск невозможен: `statement_timeout` берётся из него.
+**Preconditions before PR-2.** The rights on the host are granted (12.1, item 4). Before PR-3 — a measurement of migration and fingerprint on a copy of the pilot
+data, if the owner permits it (8.4). Without the measurement a real run is impossible: `statement_timeout` is taken from it.
 
-## 11. Риски
+## 11. Risks
 
-- **Порча данных.** Защита: неизменная и закрытая от подключений `__prev_<op>`, обмен баз одной транзакцией, защита
-  `DROP`, держатель замка против старых `pilot.sh`. Остаточный риск — перезагрузка хоста (4.8).
-- **Один кластер.** `__prev_<op>` живёт в том же кластере и на том же томе, что и живая база. От потери кластера
-  защищает только дамп, и только в окне (5).
-- **Диск.** Защита: `FILE_COPY`, запас по `R` и WAL, три проверки, сторож, поиск сирот. По цифрам задания пилоту не
-  хватает места до порога (2).
-- **Окно отката узкое.** Оно проверяется до любых изменений; за окном только вперёд (4.3).
-- **Внешние читатели.** Защита: отказ при чужих сессиях и несовместимом диапазоне. Управление ими остаётся у оператора,
-  и сведения о них известны только со слов ревьюера.
-- **Объём.** 3000-4500 строк, разбиение — раздел 10.
+- **Data damage.** Protection: the untouched `__prev_<op>` closed to connections, database swap in one transaction, protection of
+  `DROP`, the lock holder against old `pilot.sh`. Residual risk — host reboot (4.8).
+- **One cluster.** `__prev_<op>` lives in the same cluster and on the same volume as the live database. Only the dump protects
+  against loss of the cluster, and only within the window (5).
+- **Disk.** Protection: `FILE_COPY`, a margin for `R` and WAL, three checks, a watchdog, orphan search. By the assignment's figures the pilot does not
+  have enough space up to the threshold (2).
+- **The rollback window is narrow.** It is checked before any changes; past the window forward only (4.3).
+- **External readers.** Protection: refusal on foreign sessions and an incompatible range. Managing them remains with the operator,
+  and information about them is known only according to the reviewer.
+- **Scope.** 3000-4500 lines, the split is section 10.
 
-## 12. Решения и открытые вопросы
+## 12. Decisions and open questions
 
-### 12.1 Принятые решения
+### 12.1 Decisions taken
 
-Ревью 7856816848 и уточнение 7856839332: решения (В) владелец поручил ревьюеру.
+Review 7856816848 and clarification 7856839332: the owner entrusted the decisions (C) to the reviewer.
 
-| # | Вопрос | Решение |
+| # | Question | Decision |
 |---|---|---|
-| 1 | Квитанция ручного перехода 4→5 | Ревьюер собирает её отдельным небольшим PR по записям на хосте. План от неё не зависит. |
-| 2 | Способ | Инвертированный B (B′). Если места нет — отказ до остановки сервисов. Способ D описан честно: история начнётся с pruning point. |
-| 3 | Место | Остаток после успеха ≥ `max(5 ГБ, 15 % тома)`, повторная проверка перед S3 и S4, WAL ≥ пересоздаваемые индексы + `max_wal_size` (2). |
-| 4 | Права роли | `CREATEDB` и владение базой; выдаёт владелец на хосте до начала реализации. До этого `upgrade --check` отказывает с понятным сообщением. |
-| 5 | Хранение | `__prev_<op>` — до конца окна отката, около 24 ч, не дольше; дамп — 30 дней; `bundle.prev` и venv — до следующего обновления. Удаляет оператор командой. |
-| 6 | Таймауты | `lock_timeout=10s`, `statement_timeout` = 5 × замер на объёме пилота, не меньше 10 мин. |
-| 7 | Замер в PR миграции | Обязателен для каждой миграции, которая трогает большие таблицы (3.4). |
-| 8 | Проверка дампа | `--list` и `vars`; полное восстановление раз в релиз по RUNBOOK §7. |
-| 9 | Окно обслуживания | 30-60 мин, баннер в Explorer за сутки; пилот не перезагружают. |
+| 1 | Receipt of the manual 4→5 transition | The reviewer assembles it as a separate small PR from the records on the host. The plan does not depend on it. |
+| 2 | Method | Inverted B (B′). If there is no space — refusal before stopping the services. Method D is described honestly: history will start from the pruning point. |
+| 3 | Space | The remainder after success ≥ `max(5 GB, 15 % of the volume)`, repeat check before S3 and S4, WAL ≥ recreated indexes + `max_wal_size` (2). |
+| 4 | Role rights | `CREATEDB` and ownership of the database; granted by the owner on the host before implementation starts. Until then `upgrade --check` refuses with a clear message. |
+| 5 | Retention | `__prev_<op>` — until the end of the rollback window, about 24 h, no longer; dump — 30 days; `bundle.prev` and venv — until the next upgrade. The operator deletes them with a command. |
+| 6 | Timeouts | `lock_timeout=10s`, `statement_timeout` = 5 × the measurement at pilot volume, no less than 10 min. |
+| 7 | Measurement in the migration PR | Mandatory for every migration that touches large tables (3.4). |
+| 8 | Dump check | `--list` and `vars`; a full restore once per release per RUNBOOK §7. |
+| 9 | Maintenance window | 30-60 min, banner in Explorer a day ahead; the pilot is not rebooted. |
 
-### 12.2 Открытые вопросы (решения этой редакцией не приняты)
+### 12.2 Open questions (decisions not taken by this revision)
 
-1. **Доступ к служебной базе.** Роли сервисов нужен вход в `postgres` по `pg_hba.conf` (4.5). Предложение: владелец
-   выдаёт его вместе с `CREATEDB`.
-2. **Проверка сирот.** Выдать роли `EXECUTE` на `pg_ls_dir(text)` (2) или оставить проверку по `statvfs`.
-3. **Нижняя граница сторожа места.** Предложение — `max(2 ГБ, 5 % тома)` (2).
-4. **Фикстура схемы 4.** Какой коммит стоял на пилоте, сохранился ли его tar и кто публикует release asset (8.1).
-5. **Отказ от `--resume`** (4.1). Нужно подтвердить, что повтор после сбоя — это откат и новый запуск.
-6. **Сужение отпечатка.** Только если замер на копии данных пилота не уложится в окно (4.4).
-7. **Проверка `fsync`.** VM с жёстким сбросом вне CI или `dm-flakey` в CI (8.2).
-8. **Разбиение.** Принять части и PR раздела 10.
+1. **Access to the service database.** The services role needs login to `postgres` per `pg_hba.conf` (4.5). Proposal: the owner
+   grants it together with `CREATEDB`.
+2. **Orphan check.** Grant the role `EXECUTE` on `pg_ls_dir(text)` (2) or keep the check by `statvfs`.
+3. **Lower bound of the space watchdog.** Proposal — `max(2 GB, 5 % of the volume)` (2).
+4. **Schema 4 fixture.** Which commit stood on the pilot, whether its tar survived and who publishes the release asset (8.1).
+5. **Refusal of `--resume`** (4.1). It needs to be confirmed that a retry after a failure is a rollback and a new run.
+6. **Narrowing the fingerprint.** Only if a measurement on a copy of the pilot data does not fit into the window (4.4).
+7. **`fsync` check.** A VM with a hard reset outside CI or `dm-flakey` in CI (8.2).
+8. **Split.** Accept the parts and PRs of section 10.
 
-## 13. История ревью
+## 13. Review history
 
-**Редакция 1 → 2.** Независимый ревьюер повышенного уровня, вердикт «needs rework», способ B сохранить. 2 critical,
+**Revision 1 → 2.** An independent reviewer of an elevated level, verdict «needs rework», keep method B. 2 critical,
 10 major, 11 minor.
 
-| # | Замечание | Что изменено |
+| # | Remark | What was changed |
 |---|---|---|
-| 1 | critical: ничто не доказывает, что «новый» URL указывает на новую базу (`?dbname=`) | в ред. 2 — разбор как в libpq и переименование баз; с ред. 3 снято инверсией B, в ред. 4 разбор делает сама libpq (6) |
-| 2 | critical: `DROP DATABASE` без защиты | oid, `COMMENT`, имя, без `FORCE`, тест подмены (4.11) |
-| 3 | major: «точки невозврата нет» неверно из-за pruning | окно отката (4.3) |
-| 4 | major: в расчёте места нет WAL и индексов | `FILE_COPY`, формула, отказ при архивировании (2) |
-| 5 | major: venv нельзя собрать рядом; сеть в простое | загрузка в S0, сборка на итоговом пути (4.7, 4.9, 4.10) |
-| 6 | major: переключение не устойчиво к сбою | `fsync`, `RENAME_EXCHANGE`, решение по факту (4.2, 4.7) |
-| 7 | major: сироты после `kill -9` | группы, `application_name`, ожидание и завершение сессий (4.12) |
-| 8 | major: старт прежнего бандла под замком невозможен | держатель снимается перед стартом прежнего бандла (4.6, 4.8) |
-| 9 | major: проверка результата не вычислима | отпечаток до и после, до старта (4.4) |
-| 10 | major: оракулы и заглушки; нет перезагрузки | реальная PostgreSQL, не суперпользователь, `KILL_AT` (8) |
-| 11 | major: нет оценки простоя; дамп в простое | формула, горячий дамп (2, 5) |
-| 12 | major: нет маркера | маркер и замена подсказки (4.8) |
-| 13-23 | minor | 4.5, 3.2, 3.1, 4.2, 4.10, 8.3, 2, факт 8, 1, 9 |
+| 1 | critical: nothing proves that the "new" URL points at a new database (`?dbname=`) | in rev. 2 — parsing as in libpq and database renaming; from rev. 3 removed by the inversion of B, in rev. 4 libpq itself does the parsing (6) |
+| 2 | critical: `DROP DATABASE` without protection | oid, `COMMENT`, name, without `FORCE`, substitution test (4.11) |
+| 3 | major: "there is no point of no return" is wrong because of pruning | rollback window (4.3) |
+| 4 | major: the space calculation lacks WAL and indexes | `FILE_COPY`, formula, refusal when archiving (2) |
+| 5 | major: venv cannot be built alongside; network during downtime | download in S0, build at the final path (4.7, 4.9, 4.10) |
+| 6 | major: the switchover is not crash-safe | `fsync`, `RENAME_EXCHANGE`, decision by the facts (4.2, 4.7) |
+| 7 | major: orphans after `kill -9` | groups, `application_name`, waiting for and terminating sessions (4.12) |
+| 8 | major: starting the previous bundle under the lock is impossible | the holder is removed before the start of the previous bundle (4.6, 4.8) |
+| 9 | major: the result check is not computable | fingerprint before and after, before the start (4.4) |
+| 10 | major: oracles and stubs; no reboot | real PostgreSQL, non-superuser, `KILL_AT` (8) |
+| 11 | major: no downtime estimate; dump during downtime | formula, hot dump (2, 5) |
+| 12 | major: no marker | marker and replacement of the hint (4.8) |
+| 13-23 | minor | 4.5, 3.2, 3.1, 4.2, 4.10, 8.3, 2, fact 8, 1, 9 |
 
-**Редакция 2 → 4.** Ревью владельца (ревьюер, комментарий 7856816848 к #124): «можно вливать после правок», 3 P1,
-8 P2/P3, ответы на вопросы. Уточнение 7856839332 закрепило решения (12.1). Редакция 3 была промежуточной; редакция 4
-доводит её и исправляет найденные в ней ошибки. Ссылки сверены с master `05f09c97`.
+**Revision 2 → 4.** The owner's review (reviewer, comment 7856816848 on #124): «can be merged after fixes», 3 P1,
+8 P2/P3, answers to the questions. Clarification 7856839332 fixed the decisions (12.1). Revision 3 was intermediate; revision 4
+brings it to completion and fixes the errors found in it. References were checked against master `05f09c97`.
 
-| # | Замечание | Сверка с кодом и проверки | Как закрыто в редакции 4 |
+| # | Remark | Check against the code and tests | How it is closed in revision 4 |
 |---|---|---|---|
-| 1 | P1: окно отката описано неверно; `indexer_failed` оставляет индексер; ссылка `manager.rs:171` не та | подтверждено: `params.rs:767, 776-783`, `bps.rs:96-107`, `constants.rs:73`, `EVIDENCE.md:65`; нет `--archival` в `testnet/pilot` и `RB`; `pilot.sh:169, 210, 212`; pruning — `manager.rs:185`, `:171` — другой случай | факт 7; окно в DAA с запасом на движение pruning point, пять условий, что теряется, путь вперёд и способ D за окном (4.3); `RESTORED_STOPPED` только после проверенной остановки (4.6) |
-| 2 | P1: внешние потребители той же БД | `db_exclusive_sql` — `pilot.sh:61-90`, сессии — `:79-90`; ожидание 5 с и отказ `CREATE DATABASE`/`RENAME` проверены локально; в репозитории читателей нет (`testnet/controller/src/config.rs:135` — своя база) | факт 9 со слов ревьюера; отказ в S0 и S1 при чужих сессиях; `upgrade.readers` с диапазонами, `unknown` = отказ; порядок в RUNBOOK (4.5, 7) |
-| 3 | P1: место проверяется один раз | WAL пересоздания 005 замерен локально (82 МБ) | формула с `R` и WAL, порог 12.1, проверки в S0, перед S3 и S4, сторож с `pg_cancel_backend`/`pg_terminate_backend`, сверка путей, сироты `base/<oid>` (2). В ред. 3 было неверно, что хватит `pg_read_server_files`: проверено, нужен `EXECUTE` на `pg_ls_dir` |
-| 4 | Права теряются при `TEMPLATE`; инвертировать B | проверено локально: владелец, `datacl`, `datconnlimit`, `pg_db_role_setting`, `COMMENT` не копируются | B′: миграция на месте, `__prev_<op>` закрыта `ALLOW_CONNECTIONS false`; обмен баз и применение свойств одной транзакцией; отказ S0 для неприменимых свойств (1, 4.1, 4.6) |
-| 5 | `verify_bundle` не проверяет установленный бандл, seal не хранится | подтверждено: `ops.sh:65-68`; проверки после распаковки — `ops.sh:110-120` | `bundle.installed`, `INSTALLED_SEAL`, общая `verify_tree` вместо второй реализации, тест на лишние файлы (3.1) |
-| 6 | Противоречие: writer lock против `RENAME` | — | на пути вперёд переименований нет; сессия writer lock держится S4-S5 и закрывается перед S6; на откате сессии операции завершаются (3.2, 4.6) |
-| 7 | Маркер понимает только кандидат; flock освобождается после `kill -9` | подтверждено: `pilot.sh:43-44`, `DROP SCHEMA` — `pilot.sh:377` | держатель с подтверждением захвата; сервисы останавливает сама команда; держатель снимается перед стартом прежнего бандла; точка входа копии инструмента; остаточный риск перезагрузки (4.8) |
-| 8 | Объём шире нормы; откат после DONE ручной | подтверждено: `SERVICES_RELEASE.md:48, 174` | `supported_from` (по умолчанию M − 1, то есть только N → N+1), проверка в `release.py`; `--rollback <op>` (3.1, 4.6) |
-| 9 | Отпечаток: два алгоритма, третий проход, ручная нормализация | замер локально: около 2,6 с на ГБ при тёплом кэше; хэш не меняется от `ALTER … TYPE VARCHAR` | один алгоритм, фиксированные настройки сессии, сравнение по столбцам S2, `changes` только для намеренных изменений и в оценке (3.4); `--resume` убран вместе с третьим проходом (4.1, 4.4) |
-| 10 | Тестов много, оценка занижена, фикстура пересборкой | `services-release-bundle.yml:147-151`: артефакт CI без `retention-days` | 3000-4500 строк в пять PR (10); архивный tar и seal, проверка по seal с хоста (8.1) |
-| 11 | Секреты: `sslpassword`, `passfile`, `PGPASSWORD`; пароль в argv | подтверждено: `preflight.py:45-51`, `pilot.sh:191, 371, 378`; поля и `dispchar` libpq проверены локально | `pgconn.py` на libpq: окружение вместо argv, отказ для `sslpassword`, одна функция редакции; правка `pilot.sh` входит в PR-1 (6, 8.2) |
-| — | Ручной переход 4→5 | записи в репозитории нет | 0.1 со слов ревьюера; квитанция — отдельным PR (12.1, п. 1) |
-| — | Ответы на вопросы | — | 12.1 |
+| 1 | P1: the rollback window is described wrongly; `indexer_failed` leaves the indexer; the reference `manager.rs:171` is the wrong one | confirmed: `params.rs:767, 776-783`, `bps.rs:96-107`, `constants.rs:73`, `EVIDENCE.md:65`; no `--archival` in `testnet/pilot` and `RB`; `pilot.sh:169, 210, 212`; pruning — `manager.rs:185`, `:171` — a different case | fact 7; window in DAA with a margin for the movement of the pruning point, five conditions, what is lost, the forward path and method D past the window (4.3); `RESTORED_STOPPED` only after a verified stop (4.6) |
+| 2 | P1: external consumers of the same DB | `db_exclusive_sql` — `pilot.sh:61-90`, sessions — `:79-90`; the 5 s wait and the refusal of `CREATE DATABASE`/`RENAME` verified locally; there are no readers in the repository (`testnet/controller/src/config.rs:135` — its own database) | fact 9 according to the reviewer; refusal in S0 and S1 on foreign sessions; `upgrade.readers` with ranges, `unknown` = refusal; order in RUNBOOK (4.5, 7) |
+| 3 | P1: space is checked once | the WAL of the 005 rewrite measured locally (82 MB) | formula with `R` and WAL, threshold 12.1, checks in S0, before S3 and S4, watchdog with `pg_cancel_backend`/`pg_terminate_backend`, path cross-check, `base/<oid>` orphans (2). In rev. 3 it was wrong that `pg_read_server_files` would be enough: verified, `EXECUTE` on `pg_ls_dir` is needed |
+| 4 | Rights are lost on `TEMPLATE`; invert B | verified locally: owner, `datacl`, `datconnlimit`, `pg_db_role_setting`, `COMMENT` are not copied | B′: in-place migration, `__prev_<op>` closed with `ALLOW_CONNECTIONS false`; database swap and application of properties in one transaction; S0 refusal for non-applicable properties (1, 4.1, 4.6) |
+| 5 | `verify_bundle` does not check an installed bundle, the seal is not stored | confirmed: `ops.sh:65-68`; checks after unpacking — `ops.sh:110-120` | `bundle.installed`, `INSTALLED_SEAL`, a shared `verify_tree` instead of a second implementation, a test for extra files (3.1) |
+| 6 | Contradiction: writer lock versus `RENAME` | — | there are no renames on the forward path; the writer lock session is held S4-S5 and closed before S6; on rollback the operation's sessions are terminated (3.2, 4.6) |
+| 7 | Only the candidate understands the marker; flock is released after `kill -9` | confirmed: `pilot.sh:43-44`, `DROP SCHEMA` — `pilot.sh:377` | holder with confirmation of acquisition; the command itself stops the services; the holder is removed before the start of the previous bundle; entry point of the tool copy; residual reboot risk (4.8) |
+| 8 | The scope is wider than the norm; rollback after DONE is manual | confirmed: `SERVICES_RELEASE.md:48, 174` | `supported_from` (by default M − 1, i.e. only N → N+1), check in `release.py`; `--rollback <op>` (3.1, 4.6) |
+| 9 | Fingerprint: two algorithms, a third pass, manual normalization | measured locally: about 2,6 s per GB with a warm cache; the hash does not change from `ALTER … TYPE VARCHAR` | one algorithm, fixed session settings, comparison by S2 columns, `changes` only for intentional changes and in the estimate (3.4); `--resume` removed together with the third pass (4.1, 4.4) |
+| 10 | Many tests, the estimate is too low, fixture by rebuild | `services-release-bundle.yml:147-151`: CI artifact without `retention-days` | 3000-4500 lines in five PRs (10); archival tar and seal, check by the seal from the host (8.1) |
+| 11 | Secrets: `sslpassword`, `passfile`, `PGPASSWORD`; password in argv | confirmed: `preflight.py:45-51`, `pilot.sh:191, 371, 378`; libpq fields and `dispchar` verified locally | `pgconn.py` on libpq: environment instead of argv, refusal for `sslpassword`, one redaction function; the `pilot.sh` fix is part of PR-1 (6, 8.2) |
+| — | Manual 4→5 transition | there is no record in the repository | 0.1 according to the reviewer; receipt as a separate PR (12.1, item 1) |
+| — | Answers to the questions | — | 12.1 |
 
-**Исправления редакции 3, найденные при сверке.**
-- Остановка — 15 + 3 × 120 с, а не 4 × 120 с.
-- Старый `pilot.sh stop` под держателем отказывает, поэтому сервисы останавливает сама команда.
-- Таймауты передаются через `PGOPTIONS`, а не через правку URL.
-- Строки `preflight.py:219-224` вместо `220-225`.
+**Fixes to revision 3 found during the check.**
+- The stop is 15 + 3 × 120 s, not 4 × 120 s.
+- An old `pilot.sh stop` refuses under the holder, so the command itself stops the services.
+- Timeouts are passed through `PGOPTIONS`, not through editing the URL.
+- Lines `preflight.py:219-224` instead of `220-225`.

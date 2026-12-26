@@ -4,114 +4,114 @@ Status: research evidence, not a decision. Date: 20 Dec 2026. Produced by resear
 
 ---
 
-# Вызов Rust PQ-подписанта из Expo/RN, web, Electron + смысл гейта платформы (2026-12-20)
+# Calling the Rust PQ signer from Expo/RN, web, Electron + the meaning of the platform gate (2026-12-20)
 
-Легенда: [Ф] факт с источником/путём; [Н] не проверено в этой сессии; [М] моё мнение.
+Legend: [F] fact with source/path; [U] not verified in this session; [O] my opinion.
 
-## 0. Главный вывод
-[М] Рекомендация: один UniFFI-слой над одним Rust-крейтом с opaque-handle API (ключ остаётся в Rust), и uniffi-bindgen-react-native (ubrn) как основной мост для RN. Он же покрывает Node и Electron (@ubjs/node, @ubjs/electron), а у wasm2 есть web-режим. Fallback: Expo Modules API (Swift/Kotlin) + классический UniFFI Swift/Kotlin. Web оставить на wasm-bindgen. Главный риск не мост, а политика: гейт `require_signing_platform` сейчас блокирует все платформы кроме linux x86_64, и без решений владельца включать iOS/Android/wasm нельзя (раздел B).
+## 0. Main conclusion
+[O] Recommendation: one UniFFI layer over one Rust crate with an opaque-handle API (the key stays in Rust), and uniffi-bindgen-react-native (ubrn) as the main bridge for RN. It also covers Node and Electron (@ubjs/node, @ubjs/electron), and wasm2 has a web mode. Fallback: Expo Modules API (Swift/Kotlin) + classic UniFFI Swift/Kotlin. Keep web on wasm-bindgen. The main risk is not the bridge but policy: the `require_signing_platform` gate currently blocks all platforms except linux x86_64, and iOS/Android/wasm cannot be enabled without owner decisions (section B).
 
-## A. Мосты
+## A. Bridges
 
-### A0. Hermes и WebAssembly (проверка прежнего вывода "Hermes не поддерживает wasm")
-[Ф] Прежний вывод устарел частично. Блог инженера Hermes Т. Миков (февраль 2026): Hermes компилирует и исполняет Wasm, транслируя его в байткод Hermes. Поддержка: Wasm 1.0, память/таблицы/импорты, exception handling, bulk memory, полный JS API, AOT `hermesc --wasm`. Не поддержаны: SIMD, threads, нативный i64. "We are focusing on correctness first, not performance." "Wasm support is not yet ready for production use." https://tmikov.blogspot.com/2026/02/webassembly-comes-to-hermes_01829874520.html
-[Ф] Callstack-рассылка связывает это с RN 0.83/0.84 и Expo SDK 55, версия и способ включения не указаны: https://www.callstack.com/newsletters/react-native-evals-expo-sdk-55-and-webassembly-in-hermes. Заметка RN 0.84 (Hermes V1 по умолчанию) в найденных фрагментах Wasm не упоминает: https://reactnative.dev/blog/2026/02/11/react-native-0.84
-[Ф] Старый issue facebook/hermes#429 остаётся открытым; в нём требовался кастомный билд. Midnight-js issue #1857: "работает ли Wasm в релизном Hermes" не подтверждено.
-[Н] Доступен ли `WebAssembly.*` в релизном Hermes внутри RN/Expo приложения: не подтверждено; проверять на устройстве за 1 час в споке. Даже если да: интерпретатор, "early preview", секретный ключ в JS-куче wasm-памяти. Не использовать для денег сейчас.
-[Ф] Polygen (Callstack incubator): wasm->C (wasm2c)->JSI glue, AOT без JIT, Wasm 2.0, только new arch, RN 0.75+, "pre-release / use at own risk", релизов нет, 250 звёзд, Expo не упомянут. https://github.com/callstackincubator/polygen
-[Ф] Прочие (react-native-wasm, wasm3-binding, react-native-webassembly): не проверялись, [Н] считать заброшенными/нишевыми до проверки.
-JSC: на RN-iOS Hermes по умолчанию; JSC-вариант вынесен в community-пакет [Н]. WebView со своим wasm: см. A5.
+### A0. Hermes and WebAssembly (check of the earlier conclusion "Hermes does not support wasm")
+[F] The earlier conclusion is partly outdated. Blog of Hermes engineer T. Mikov (February 2026): Hermes compiles and executes Wasm by translating it into Hermes bytecode. Support: Wasm 1.0, memory/tables/imports, exception handling, bulk memory, full JS API, AOT `hermesc --wasm`. Not supported: SIMD, threads, native i64. "We are focusing on correctness first, not performance." "Wasm support is not yet ready for production use." https://tmikov.blogspot.com/2026/02/webassembly-comes-to-hermes_01829874520.html
+[F] A Callstack newsletter links this to RN 0.83/0.84 and Expo SDK 55; the version and how to enable it are not stated: https://www.callstack.com/newsletters/react-native-evals-expo-sdk-55-and-webassembly-in-hermes. The RN 0.84 note (Hermes V1 by default) does not mention Wasm in the fragments found: https://reactnative.dev/blog/2026/02/11/react-native-0.84
+[F] The old issue facebook/hermes#429 is still open; it required a custom build. Midnight-js issue #1857: "does Wasm work in release Hermes" is not confirmed.
+[U] Whether `WebAssembly.*` is available in release Hermes inside an RN/Expo app: not confirmed; check on a device, 1 hour in a spike. Even if yes: an interpreter, "early preview", the secret key in the JS heap of wasm memory. Do not use it for money now.
+[F] Polygen (Callstack incubator): wasm->C (wasm2c)->JSI glue, AOT without JIT, Wasm 2.0, new arch only, RN 0.75+, "pre-release / use at own risk", no releases, 250 stars, Expo not mentioned. https://github.com/callstackincubator/polygen
+[F] Others (react-native-wasm, wasm3-binding, react-native-webassembly): not checked, [U] treat as abandoned/niche until checked.
+JSC: on RN-iOS Hermes is the default; the JSC variant was moved to a community package [U]. WebView with its own wasm: see A5.
 
 ### A1. uniffi-bindgen-react-native (jhugman, Mozilla/Filament)
-- [Ф] Генерирует TS + JSI C++ + TurboModule из UniFFI-крейта; цели: Android, iOS, Web (wasm-bindgen и новый wasm2 без shim-крейта), Node (N-API через libffi). https://jhugman.github.io/uniffi-bindgen-react-native/
-- [Ф] Документация: "This project is still in early development, and should not yet be used in production." Тот же текст отмечен в нашем docs/product/research/QASPA_WALLET_CLIENT_OPTIONS_2026-12-11.md (строка про ubrn).
-- [Ф] Версия: 0.31.0-8 (2026-11-24) — все релизы ветки 0.31 с суффиксом -N (pre-release тег), ломающие изменения почти в каждом (Date->Date_, wasm2 регенерация, N-API+@ubjs/node апгрейдить вместе). Свежие: @ubjs/electron (utility process + порт для sandboxed страницы), @ubjs/worker, `jsi2` flavour (@ubjs/react-native, 0.31.0-6, 2026-09-25). https://api.github.com/repos/jhugman/uniffi-bindgen-react-native/releases
-- [Ф] Репозиторий: 582 звезды, 393 коммита, лидер James Hugman при поддержке Filament; Mozilla указана как funder/инвестор Filament, не как пользователь. Mozilla применяет сам uniffi-rs в продакшене (bookmarks/history sync, Suggest, telemetry), но не RN-мост. https://hacks.mozilla.org/2024/12/introducing-uniffi-for-react-native-rust-powered-turbo-modules/
-- [Ф] Реальные потребители: Breez SDK Spark (@breeztech/breez-sdk-spark-react-native, "bindings generated using UniFFI Bindgen React Native", нужен dev build, не Expo Go), bdk-rn (Bitcoin Dev Kit), react-native-matrix-sdk (Unomed), Fedimint client, Whip, ChessTiles. https://www.npmjs.com/package/@breeztech/breez-sdk-spark-react-native , https://bitcoindevkit.github.io/bdk-rn/
-- [Ф] Expo config plugin: в README/доках не упомянут. Практика (Breez): Expo prebuild + dev build, RN-часть собирается как обычный autolinked пакет с podspec/CMake. [Н] нужна ли ручная обвязка под EAS.
-- Ключи: [М] opaque handle = UniFFI `Object` (Arc, `PaymentKey` не покидает Rust); в JS идёт handle, сообщение вниз (ArrayBuffer/Uint8Array), подпись вверх. Seed наружу только через явный encrypted-export метод, как в payment.rs `seed()` (borrow для AEAD-границы). Это ключевое свойство UniFFI и оно подходит.
-- Размер: [М] .so/.a ML-DSA-44 + glue порядка 0.5-1.5 МБ на ABI после strip (wasm 136 KB для сравнения), [Н] измерить.
-- Triples: aarch64-linux-android, armv7-linux-androideabi (по желанию), x86_64-linux-android (эмулятор), aarch64-apple-ios, aarch64-apple-ios-sim, x86_64-apple-ios (опц.).
-- CI: macOS-раннер для xcframework (дорого), cargo-ndk/NDK для Android; кэш cargo. [М] 1-2 дня настройки, затем +10-20 мин на PR/релиз.
-- Bus factor: [М] высокий риск (один основной автор + одна компания, pre-release теги, частые breaking). Смягчение: пин точной версии, сгенерированный код в репо/артефакт, UniFFI-слой остаётся валидным для fallback A3 (Swift/Kotlin генерируются из того же UDL/proc-macro).
+- [F] Generates TS + JSI C++ + TurboModule from a UniFFI crate; targets: Android, iOS, Web (wasm-bindgen and the new wasm2 without a shim crate), Node (N-API via libffi). https://jhugman.github.io/uniffi-bindgen-react-native/
+- [F] Documentation: "This project is still in early development, and should not yet be used in production." The same text is noted in our docs/product/research/QASPA_WALLET_CLIENT_OPTIONS_2026-12-11.md (the line about ubrn).
+- [F] Version: 0.31.0-8 (2026-11-24) — all releases of the 0.31 branch have the -N suffix (pre-release tag), breaking changes in almost every one (Date->Date_, wasm2 regeneration, upgrade N-API+@ubjs/node together). Recent: @ubjs/electron (utility process + port for a sandboxed page), @ubjs/worker, `jsi2` flavour (@ubjs/react-native, 0.31.0-6, 2026-09-25). https://api.github.com/repos/jhugman/uniffi-bindgen-react-native/releases
+- [F] Repository: 582 stars, 393 commits, lead James Hugman supported by Filament; Mozilla is named as a funder/investor of Filament, not as a user. Mozilla does use uniffi-rs itself in production (bookmarks/history sync, Suggest, telemetry), but not the RN bridge. https://hacks.mozilla.org/2024/12/introducing-uniffi-for-react-native-rust-powered-turbo-modules/
+- [F] Real consumers: Breez SDK Spark (@breeztech/breez-sdk-spark-react-native, "bindings generated using UniFFI Bindgen React Native", needs a dev build, not Expo Go), bdk-rn (Bitcoin Dev Kit), react-native-matrix-sdk (Unomed), Fedimint client, Whip, ChessTiles. https://www.npmjs.com/package/@breeztech/breez-sdk-spark-react-native , https://bitcoindevkit.github.io/bdk-rn/
+- [F] Expo config plugin: not mentioned in the README/docs. Practice (Breez): Expo prebuild + dev build, the RN part builds as an ordinary autolinked package with podspec/CMake. [U] whether manual wiring is needed for EAS.
+- Keys: [O] opaque handle = UniFFI `Object` (Arc, `PaymentKey` does not leave Rust); what goes into JS is the handle, the message goes down (ArrayBuffer/Uint8Array), the signature goes up. The seed gets out only through an explicit encrypted-export method, as `seed()` in payment.rs (borrow for the AEAD boundary). This is a key property of UniFFI and it fits.
+- Size: [O] .so/.a ML-DSA-44 + glue on the order of 0.5-1.5 MB per ABI after strip (wasm 136 KB for comparison), [U] measure.
+- Triples: aarch64-linux-android, armv7-linux-androideabi (optional), x86_64-linux-android (emulator), aarch64-apple-ios, aarch64-apple-ios-sim, x86_64-apple-ios (opt.).
+- CI: a macOS runner for the xcframework (expensive), cargo-ndk/NDK for Android; cargo cache. [O] 1-2 days of setup, then +10-20 min per PR/release.
+- Bus factor: [O] high risk (one main author + one company, pre-release tags, frequent breaking changes). Mitigation: pin the exact version, generated code in the repo/artifact, the UniFFI layer stays valid for fallback A3 (Swift/Kotlin are generated from the same UDL/proc-macro).
 
 ### A2. Nitro Modules + Rust (C ABI/cbindgen/cxx)
-- [Ф] Nitro: Margelo, статические JSI-биндинги, nitrogen codegen; 0.37.0 от 2026-08-20; MMKV v4 переписан на Nitro. https://github.com/mrousavy/nitro , https://nitro.margelo.com
-- [Ф] Официальной Rust-интеграции не найдено; есть сообщество react-native-nitro-crypto (Rust-крипто для Node-API аналога) в awesome-списке. Есть крейт expo-modules-rs 0.1.1 (JSI через cxx) — ранний.
-- [М] Работает: Rust -> staticlib + cbindgen header -> Nitro HybridObject в C++ (Nitro поддерживает C++ напрямую). Opaque handle легко. Но весь glue (C ABI, ArrayBuffer-копирование, ошибки, async) пишем сами: ~600-1200 LOC плюс сборка xcframework/.so. Нет Node/Electron-ветки: для неё отдельный napi-rs.
-- Bus factor: средний (Margelo-команда, активно), но Rust-слой наш.
+- [F] Nitro: Margelo, static JSI bindings, nitrogen codegen; 0.37.0 of 2026-08-20; MMKV v4 rewritten on Nitro. https://github.com/mrousavy/nitro , https://nitro.margelo.com
+- [F] No official Rust integration found; there is a community react-native-nitro-crypto (Rust crypto for a Node-API analogue) in the awesome list. There is the crate expo-modules-rs 0.1.1 (JSI via cxx) — early.
+- [O] What works: Rust -> staticlib + cbindgen header -> Nitro HybridObject in C++ (Nitro supports C++ directly). The opaque handle is easy. But we write all the glue ourselves (C ABI, ArrayBuffer copying, errors, async): ~600-1200 LOC plus building the xcframework/.so. No Node/Electron branch: that needs a separate napi-rs.
+- Bus factor: medium (Margelo team, active), but the Rust layer is ours.
 
-### A3. Expo Modules API (Swift/Kotlin) + классический UniFFI (fallback)
-- [Ф] Expo Modules API — официальный, поддерживаемый Expo путь (docs.expo.dev/modules); UniFFI Swift/Kotlin зрелый (используют Mozilla, Bitwarden: bitwarden-uniffi — mobile bindings для Swift и Kotlin, web через wasm-bindgen; https://contributing.bitwarden.com/architecture/sdk/language-bindings ; AOSP).
-- [Ф] Готового примера "Expo module + UniFFI" не найдено; нужно собрать самим (UniFFI starter: https://github.com/ianthetechie/uniffi-starter).
-- [М] Плюсы: нет JSI-glue, совместимо с config plugins/prebuild/EAS, самый низкий риск зависимостей. Минусы: два набора обёрток (Swift+Kotlin) + TS-слой над Expo Module, объём ~500-900 LOC, всё сериализуется как base64/number[] через мост (небольшие подписи 2.4 КБ, не критично). Handle = ID в нативной таблице. Сборка: те же triples.
+### A3. Expo Modules API (Swift/Kotlin) + classic UniFFI (fallback)
+- [F] Expo Modules API is the official path supported by Expo (docs.expo.dev/modules); UniFFI Swift/Kotlin is mature (used by Mozilla, Bitwarden: bitwarden-uniffi — mobile bindings for Swift and Kotlin, web via wasm-bindgen; https://contributing.bitwarden.com/architecture/sdk/language-bindings ; AOSP).
+- [F] No ready "Expo module + UniFFI" example found; we would have to build it ourselves (UniFFI starter: https://github.com/ianthetechie/uniffi-starter).
+- [O] Pros: no JSI glue, compatible with config plugins/prebuild/EAS, lowest dependency risk. Cons: two sets of wrappers (Swift+Kotlin) + a TS layer over the Expo Module, size ~500-900 LOC, everything is serialized as base64/number[] across the bridge (small 2.4 KB signatures, not critical). Handle = an ID in a native table. Build: the same triples.
 
-### A4. napi-rs аналоги для RN
-[Ф] Для RN аналога napi-rs нет; ближайшие: ubrn (UniFFI), Nitro (C++), expo-modules-rs (cxx). Для Electron: napi-rs в main/utility или ubrn @ubjs/electron (pre-release).
-[М] Для Electron безопаснее зрелый napi-rs (v3, wasm тоже) или тот же UniFFI-крейт через napi-rs тонкий слой; ubrn-electron использовать после 1.0-подобной стабилизации.
+### A4. napi-rs analogues for RN
+[F] There is no napi-rs analogue for RN; the closest: ubrn (UniFFI), Nitro (C++), expo-modules-rs (cxx). For Electron: napi-rs in main/utility or ubrn @ubjs/electron (pre-release).
+[O] For Electron the mature napi-rs (v3, wasm too) is safer, or the same UniFFI crate through a thin napi-rs layer; use ubrn-electron after a 1.0-like stabilization.
 
-### A5. Wasm в скрытом WebView/отдельном JS-движке
-[М] Минусы: ключ в JS-куче WebView (JS-доступный, GC без zeroize), свежая поверхность атаки (инъекции, CSP, message passing), нет constant-time гарантий, зависимость от WebView версии, в гейте Qaspa "browser signing" вообще не поддержан. Допустим лишь как временный dev-режим без денег.
+### A5. Wasm in a hidden WebView/separate JS engine
+[O] Cons: the key in the WebView JS heap (accessible to JS, GC without zeroize), a fresh attack surface (injections, CSP, message passing), no constant-time guarantees, dependence on the WebView version, and "browser signing" is not supported at all by the Qaspa gate. Acceptable only as a temporary dev mode without money.
 
-### A6. Прецеденты
-[Ф] Breez SDK Spark RN (ubrn, выше). bdk-rn (BDK, UniFFI; RN-обёртка поверх bdk-ffi). Bitwarden: UniFFI Swift/Kotlin, не RN. Mozilla application-services: UniFFI Swift/Kotlin. [Н] libsignal (Swift/JNI/Neon, RN-моста у Signal нет), react-native-quick-crypto (C++/Nitro, OpenSSL, не Rust), Zcash/ECC (Swift/Kotlin SDK через FFI), Blockstream Green (Rust gdk, C++/JNI): не проверялись в этой сессии.
+### A6. Precedents
+[F] Breez SDK Spark RN (ubrn, above). bdk-rn (BDK, UniFFI; RN wrapper over bdk-ffi). Bitwarden: UniFFI Swift/Kotlin, not RN. Mozilla application-services: UniFFI Swift/Kotlin. [U] libsignal (Swift/JNI/Neon, Signal has no RN bridge), react-native-quick-crypto (C++/Nitro, OpenSSL, not Rust), Zcash/ECC (Swift/Kotlin SDK via FFI), Blockstream Green (Rust gdk, C++/JNI): not checked in this session.
 
-### Сводка
-| Вариант | Зрелость | Сложность | Ключ в Rust | Electron | Bus factor |
+### Summary
+| Option | Maturity | Complexity | Key in Rust | Electron | Bus factor |
 |---|---|---|---|---|---|
-| ubrn | pre-release, но в проде у Breez | средняя, сборка автоматизирована | да (Object) | да (pre-release) | высокий риск |
-| Nitro+Rust | Nitro зрелый, Rust-часть наша | высокая | да | нет | средний |
-| Expo Modules+UniFFI | зрелый | средняя, больше обёрток | да | нет (napi-rs отдельно) | низкий |
-| Hermes wasm/Polygen | early/pre-release | низкая | нет (JS-куча) | n/a | высокий |
-| WebView | - | низкая | нет | n/a | n/a |
+| ubrn | pre-release, but in production at Breez | medium, build is automated | yes (Object) | yes (pre-release) | high risk |
+| Nitro+Rust | Nitro mature, the Rust part is ours | high | yes | no | medium |
+| Expo Modules+UniFFI | mature | medium, more wrappers | yes | no (napi-rs separately) | low |
+| Hermes wasm/Polygen | early/pre-release | low | no (JS heap) | n/a | high |
+| WebView | - | low | no | n/a | n/a |
 
-### Рекомендация и спок
-Рекомендуется (М): ubrn, с жёстким пином версии и готовым откатом на A3. Fallback: A3. 
-Спок (2-4 дня, ~400-700 LOC включая CI):
-1. Новый крейт `qaspa-pq-signer-ffi` (~150 LOC): UniFFI proc-macro, `Object PaymentKeyHandle { generate(), from_seed(Vec<u8>), public_key(), commitment(), sign(msg) }`, `verify_payment`. Поверх `crypto/mldsa/src/payment.rs`; в споке гейт через feature `qualification-spike` (не трогать продакшен-гейт).
-2. `ubrn build android/ios` для aarch64 + эмулятора (~50 LOC конфиг), пустое Expo-приложение (SDK 55+, new arch, dev build) (~100 LOC).
-3. Экран: generate -> sign 3 раза -> verify -> сверка commitment с fixture seed из tests/pq_payment_corpus.rs (~100 LOC).
-4. Параллельно: тот же крейт через @ubjs/node в Node и через wasm2/wasm-bindgen в web (~100 LOC); проверка `typeof WebAssembly` в Hermes на устройстве (10 LOC).
-5. Критерии: (a) известные NIST/ACVP KAT и fixture-подписи верифицируются на устройстве и в Node; (b) 100 подписей, все проходят `verify_payment`, разные (hedged); (c) время подписи <20 мс на среднем Android; (d) размер APK-прирост измерен; (e) seed/ключ не виден в JS (проверка API-поверхности); (f) EAS-сборка воспроизводима из чистого CI; (g) Rust RNG failure -> ошибка, а не детерминированный fallback.
-Не мерджить в основной гейт до решений раздела B.
+### Recommendation and spike
+Recommended (O): ubrn, with a strict version pin and a ready rollback to A3. Fallback: A3. 
+Spike (2-4 days, ~400-700 LOC including CI):
+1. New crate `qaspa-pq-signer-ffi` (~150 LOC): UniFFI proc-macro, `Object PaymentKeyHandle { generate(), from_seed(Vec<u8>), public_key(), commitment(), sign(msg) }`, `verify_payment`. On top of `crypto/mldsa/src/payment.rs`; in the spike the gate goes through the feature `qualification-spike` (do not touch the production gate).
+2. `ubrn build android/ios` for aarch64 + emulators (~50 LOC config), an empty Expo app (SDK 55+, new arch, dev build) (~100 LOC).
+3. Screen: generate -> sign 3 times -> verify -> compare the commitment with a fixture seed from tests/pq_payment_corpus.rs (~100 LOC).
+4. In parallel: the same crate via @ubjs/node in Node and via wasm2/wasm-bindgen in web (~100 LOC); check `typeof WebAssembly` in Hermes on a device (10 LOC).
+5. Criteria: (a) known NIST/ACVP KATs and fixture signatures verify on the device and in Node; (b) 100 signatures, all pass `verify_payment`, all different (hedged); (c) signing time <20 ms on a mid-range Android; (d) APK size increase is measured; (e) the seed/key is not visible in JS (check of the API surface); (f) the EAS build is reproducible from clean CI; (g) Rust RNG failure -> error, not a deterministic fallback.
+Do not merge into the main gate before the decisions of section B.
 
-## B. Гейт `require_signing_platform` / `UnsupportedPaymentPlatform`
+## B. The `require_signing_platform` / `UnsupportedPaymentPlatform` gate
 
-### Что в коде [Ф]
-- /Users/belief/dev/projects/qaspa/crypto/mldsa/src/payment.rs:88-90: `fn require_signing_platform() { if cfg!(all(target_os="linux", target_arch="x86_64")) {Ok(())} else {Err(UnsupportedPaymentPlatform)} }`; вызывается в `PaymentKey::generate()` (стр. 33) и `PaymentKey::sign()` (стр. 68). `from_seed`, `verify_payment`, `payment_commitment` не гейтятся (verify детерминированный, без RNG, работает везде).
-- error.rs:31-33: "The ordinary payment signer is qualified only on the declared native target"; тест на неподдерживаемой платформе payment.rs:248-254 (`#[cfg(not(linux x86_64))]`: generate и sign должны вернуть ошибку).
-- Гейт компилируется по cfg: wasm32/iOS/Android падают в Err даже если крейт собирается. Для включения нужна не правка `cfg!`, а явный список qualified-таргетов с записью evidence. Заметка: OsRandom (стр. 122-144) идёт через getrandom (workspace Cargo.toml:199-200 включает feature "js" и "wasm_js" для wasm).
+### What is in the code [F]
+- /Users/belief/dev/projects/qaspa/crypto/mldsa/src/payment.rs:88-90: `fn require_signing_platform() { if cfg!(all(target_os="linux", target_arch="x86_64")) {Ok(())} else {Err(UnsupportedPaymentPlatform)} }`; called in `PaymentKey::generate()` (line 33) and `PaymentKey::sign()` (line 68). `from_seed`, `verify_payment`, `payment_commitment` are not gated (verify is deterministic, no RNG, works everywhere).
+- error.rs:31-33: "The ordinary payment signer is qualified only on the declared native target"; test on an unsupported platform payment.rs:248-254 (`#[cfg(not(linux x86_64))]`: generate and sign must return an error).
+- The gate is compiled by cfg: wasm32/iOS/Android end up in Err even if the crate builds. Enabling them needs not an edit of `cfg!` but an explicit list of qualified targets with recorded evidence. Note: OsRandom (lines 122-144) goes through getrandom (workspace Cargo.toml:199-200 enables the features "js" and "wasm_js" for wasm).
 
-### ПОЧЕМУ гейт существует [Ф]
-1. Квалификация RNG: FIPS 204 §3.6.1 требует свежий 256-бит seed от approved RBG, для ML-DSA-44 стойкостью не ниже 192 бит для категории 2; при approved RBG со стойкостью от 128 до <192 бит категория 2 -> 1; при стойкости <128 бит или неквалифицированном RBG (включая просто OS RNG) не заявляется и категория 1; "OS randomness is not a claim of approved-RBG certification" (payment.rs:30-31; PQ_WALLET_RECOVERY_CRYPTO_SECURITY_2026-12-07.md; OPEN_DECISIONS.md:228 опции A/B/C для D05/RNG; PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md §5.1).
-2. Зависимость `ml-dsa =0.1.2` (RustCrypto) никогда не аудировалась независимо; были advisories: timing side-channel из-за variable-time деления на секретных данных (GHSA-hcp2-x6j4-29j7 / CVE-2026-22705), malleability, use_hint; платформо-зависимое поведение (деление/компилятор) требует проверки на каждом CPU/target (PQ_DEEP_REVIEW §5.1: "do not prove whole-operation constant time on every CPU ... or a qualified Windows/macOS/ARM signer").
-3. Принцип "тест на одной платформе не сертифицирует другую": PQ_WALLET_RECOVERY... §9 "A macOS storage test does not certify Linux-only crypto as functioning on macOS"; "Test on every declared signing platform".
-4. Контролируемый профиль: native Linux x86_64 devnet (docs/product/execution/README.md:33, CORE_FOUNDATION.md, MINING_NETWORK.md:6, SERVICES_RELEASE.md:11/218 "Do not silently add another platform").
-5. Явно "unsupported targets are rejected": QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md:263 ("ARM, Android/iOS, macOS/Windows or browser signing" не поддержаны); QASPA_OPERATOR_ONBOARDING_STACK_2026-12-10.md:113 (Flutter native/web bindings неполные, подпись только Linux x86_64).
-6. DECISION_REGISTER.md ~стр.162-166 (D05): "Offline/PSKT/native/WASM paths either use the same finalized contract and pass vectors, or are explicitly unsupported in the first release. Do not leave a generic classical signer as fallback." и "platform RNG qualification". PROTOCOL_BOUNDARIES.md:277 recipe PB-05: тест библиотеки на каждом релизном таргете, RNG-ошибки, "unsupported platforms report support boundary".
+### WHY the gate exists [F]
+1. RNG qualification: FIPS 204 §3.6.1 requires a fresh 256-bit seed from an approved RBG, for ML-DSA-44 with strength of at least 192 bits for category 2; with an approved RBG of strength from 128 to <192 bits category 2 -> 1; with strength <128 bits or an unqualified RBG (including just the OS RNG) category 1 is not claimed either; "OS randomness is not a claim of approved-RBG certification" (payment.rs:30-31; PQ_WALLET_RECOVERY_CRYPTO_SECURITY_2026-12-07.md; OPEN_DECISIONS.md:228 options A/B/C for D05/RNG; PQ_DEEP_REVIEW_KASPA_TRAJECTORY_2026-12-08.md §5.1).
+2. The dependency `ml-dsa =0.1.2` (RustCrypto) has never been independently audited; there were advisories: a timing side channel due to variable-time division on secret data (GHSA-hcp2-x6j4-29j7 / CVE-2026-22705), malleability, use_hint; platform-dependent behaviour (division/compiler) requires a check on every CPU/target (PQ_DEEP_REVIEW §5.1: "do not prove whole-operation constant time on every CPU ... or a qualified Windows/macOS/ARM signer").
+3. The principle "a test on one platform does not certify another": PQ_WALLET_RECOVERY... §9 "A macOS storage test does not certify Linux-only crypto as functioning on macOS"; "Test on every declared signing platform".
+4. Controlled profile: native Linux x86_64 devnet (docs/product/execution/README.md:33, CORE_FOUNDATION.md, MINING_NETWORK.md:6, SERVICES_RELEASE.md:11/218 "Do not silently add another platform").
+5. Explicitly "unsupported targets are rejected": QASPA_OPERATOR_WEB_FIRST_PLAN_2026-12-11.md:263 ("ARM, Android/iOS, macOS/Windows or browser signing" are not supported); QASPA_OPERATOR_ONBOARDING_STACK_2026-12-10.md:113 (Flutter native/web bindings are incomplete, signing only on Linux x86_64).
+6. DECISION_REGISTER.md ~lines 162-166 (D05): "Offline/PSKT/native/WASM paths either use the same finalized contract and pass vectors, or are explicitly unsupported in the first release. Do not leave a generic classical signer as fallback." and "platform RNG qualification". PROTOCOL_BOUNDARIES.md:277 recipe PB-05: library test on every release target, RNG errors, "unsupported platforms report support boundary".
 
-### Что нужно для включения wasm / Node / Electron / iOS / Android
-Общие (одно решение владельца на все): 
-- Решение по D05/RNG (OPEN_DECISIONS "Randomness", опции A/B/C): либо approved RBG профиль (≥192 бит) для заявления категории 2, либо B "OS RNG без Category 2 claim" с уменьшенным публичным заявлением. Fallback на детерминированную подпись запрещён (опция C: не silent).
-- Явная запись заявленной платформенной матрицы (в DECISION_REGISTER/UPGRADE_COMPATIBILITY.md:165 "supported-platform qualification") и замена `cfg!` на матрицу с тестами.
-- Для каждой платформы (PQ_WALLET_RECOVERY §9): generate -> seed export/import -> равенство public key и commitment -> hedged sign полного сообщения -> детерминированный verify -> реальное принятие нодой; негативные: RNG failure без утечки ключа/подписи, malformed seed, wrong context/chain.
-- Корпус векторов: ACVP/KAT + Wycheproof + кросс-языковые векторы (fixtures в docs/product/research/fixtures/mldsa_native_receipt_2026-12-09.md; tests/pq_payment_corpus.rs), прогон на каждом таргете. Подпись недетерминирована (hedged), сравнивать верификацией, не байтами.
-- Независимое криптографическое ревью ml-dsa 0.1.2 (key gen, rejection loop, zeroization, side-channel) либо миграция на ревьюенную версию (OPEN_DECISIONS §16).
-- Побочные каналы/zeroization: проверка копий секрета (wasm-линейная память, JS-куча, Swift/Kotlin буферы) отдельно.
+### What is needed to enable wasm / Node / Electron / iOS / Android
+Common (one owner decision for all): 
+- A decision on D05/RNG (OPEN_DECISIONS "Randomness", options A/B/C): either an approved RBG profile (≥192 bits) to claim category 2, or B "OS RNG with no Category 2 claim" with a reduced public claim. Fallback to deterministic signing is forbidden (option C: not silent).
+- An explicit record of the declared platform matrix (in DECISION_REGISTER/UPGRADE_COMPATIBILITY.md:165 "supported-platform qualification") and replacement of `cfg!` with a matrix with tests.
+- For each platform (PQ_WALLET_RECOVERY §9): generate -> seed export/import -> equality of public key and commitment -> hedged sign of the full message -> deterministic verify -> real acceptance by a node; negative cases: RNG failure without leaking key/signature, malformed seed, wrong context/chain.
+- Vector corpus: ACVP/KAT + Wycheproof + cross-language vectors (fixtures in docs/product/research/fixtures/mldsa_native_receipt_2026-12-09.md; tests/pq_payment_corpus.rs), run on every target. The signature is non-deterministic (hedged), compare by verification, not by bytes.
+- Independent cryptographic review of ml-dsa 0.1.2 (key gen, rejection loop, zeroization, side-channel) or migration to a reviewed version (OPEN_DECISIONS §16).
+- Side channels/zeroization: check copies of the secret (wasm linear memory, JS heap, Swift/Kotlin buffers) separately.
 
-По платформам:
-- Node (napi/ubrn): та же ОС x86_64 Linux уже квалифицирована; Node на macOS/Windows/arm64 — новый таргет. Источник RNG: getrandom (getrandom/getentropy), проверить отказ. Решение: какие Node-таргеты в матрице.
-- Electron (main/utility через napi): Linux x86_64 покрыт; macOS arm64/x64, Windows нужны отдельные evidence. Preload/renderer не должен видеть ключ (только handle). 
-- wasm (browser/Node-wasm): RNG = `crypto.getRandomValues` через getrandom `wasm_js` (уже в Cargo.toml:200); нужно решение, что WebCrypto RNG считается допустимым источником, constant-time поведение wasm не гарантируется (JIT/рантайм), ключ живёт в wasm-памяти без надёжного zeroize, нет mlock; поддержка браузерного хранения/блокировок вкладок отдельная (QASPA_OPERATOR_WEB_FIRST_PLAN:264). Самая слабая модель угроз; рекомендация [М]: wasm для verify и для подписи только если владелец явно принимает снижение заявления.
-- iOS: RNG = `getentropy`/SecRandomCopyBytes, aarch64 (деление/timing на Apple Silicon отлично от x86_64, advisory CVE-2026-22705 относится к hardware division), Secure Enclave не поддерживает ML-DSA, хранение seed в Keychain; quarantine: app lifecycle, backup coverage (WALLET_RECOVERY.md).
-- Android: `getrandom` syscall, aarch64/armv7 (armv7 лучше исключить), разнообразие SoC/OEM, Keystore не хранит ML-DSA, StrongBox не поможет; нужен device-farm.
+By platform:
+- Node (napi/ubrn): the same x86_64 Linux OS is already qualified; Node on macOS/Windows/arm64 is a new target. RNG source: getrandom (getrandom/getentropy), check failure. Decision: which Node targets are in the matrix.
+- Electron (main/utility via napi): Linux x86_64 is covered; macOS arm64/x64 and Windows need separate evidence. Preload/renderer must not see the key (only the handle). 
+- wasm (browser/Node-wasm): RNG = `crypto.getRandomValues` via getrandom `wasm_js` (already in Cargo.toml:200); a decision is needed that the WebCrypto RNG counts as an acceptable source; constant-time behaviour of wasm is not guaranteed (JIT/runtime), the key lives in wasm memory without reliable zeroize, no mlock; support for browser storage/tab locks is separate (QASPA_OPERATOR_WEB_FIRST_PLAN:264). The weakest threat model; recommendation [O]: wasm for verify, and for signing only if the owner explicitly accepts a lowered claim.
+- iOS: RNG = `getentropy`/SecRandomCopyBytes, aarch64 (division/timing on Apple Silicon differs from x86_64, advisory CVE-2026-22705 concerns hardware division), Secure Enclave does not support ML-DSA, seed storage in Keychain; quarantine: app lifecycle, backup coverage (WALLET_RECOVERY.md).
+- Android: `getrandom` syscall, aarch64/armv7 (armv7 is better excluded), SoC/OEM diversity, Keystore does not store ML-DSA, StrongBox will not help; a device farm is needed.
 
-Владельческие решения [М, формулировки]: (1) утвердить RNG-профиль и заявление категории; (2) утвердить матрицу первого релиза (рекомендую Linux x86_64 + Node/Electron на desktop-таргетах, затем iOS/Android, wasm последним); (3) выбрать единый подписной "signer owner" (docs: "C and W maintain one signer owner") — один Rust-крейт, а не реализации на Dart/JS/Kotlin; (4) принять/отклонить pre-release ubrn для денег; (5) бюджет на независимое ревью.
+Owner decisions [O, wording]: (1) approve the RNG profile and the category claim; (2) approve the first-release matrix (I recommend Linux x86_64 + Node/Electron on desktop targets, then iOS/Android, wasm last); (3) choose a single signing "signer owner" (docs: "C and W maintain one signer owner") — one Rust crate, not implementations in Dart/JS/Kotlin; (4) accept/reject pre-release ubrn for money; (5) a budget for independent review.
 
-## C. Что не удалось подтвердить
-Включён ли Wasm в релизном Hermes RN 0.83/0.84 и Expo SDK 55+; наличие Expo config plugin у ubrn; детали libsignal/Zcash/Blockstream Green/react-native-quick-crypto; возраст/активность react-native-wasm, wasm3-биндингов и react-native-webassembly; размеры бинарей.
+## C. What could not be confirmed
+Whether Wasm is enabled in release Hermes of RN 0.83/0.84 and Expo SDK 55+; whether ubrn has an Expo config plugin; details of libsignal/Zcash/Blockstream Green/react-native-quick-crypto; age/activity of react-native-wasm, the wasm3 bindings and react-native-webassembly; binary sizes.
 
-## Источники
+## Sources
 - Hermes Wasm: https://tmikov.blogspot.com/2026/02/webassembly-comes-to-hermes_01829874520.html ; https://github.com/meta/hermes/issues/429 ; https://www.callstack.com/newsletters/react-native-evals-expo-sdk-55-and-webassembly-in-hermes
 - ubrn: https://github.com/jhugman/uniffi-bindgen-react-native ; https://jhugman.github.io/uniffi-bindgen-react-native/ ; https://jhugman.github.io/uniffi-bindgen-react-native/packages.html ; https://hacks.mozilla.org/2024/12/introducing-uniffi-for-react-native-rust-powered-turbo-modules/
 - Nitro: https://github.com/mrousavy/nitro ; Polygen: https://github.com/callstackincubator/polygen ; expo-modules-rs: https://docs.rs/expo-modules-rs

@@ -1,232 +1,232 @@
-# Плагины, слоты и SPI: передача работы другому агенту (20 Dec 2026)
+# Plugins, slots and SPI: handover to another agent (20 Dec 2026)
 
-> **Исторический черновик.** Для реализации использовать [актуальные задания и границы работ](QASPA_TS_WALLET_PLUGIN_IMPLEMENTATION_2026-12-20.md). Текст ниже сохраняет прежнее состояние обсуждения.
+> **Historical draft.** For implementation use the [current tasks and work boundaries](QASPA_TS_WALLET_PLUGIN_IMPLEMENTATION_2026-12-20.md). The text below preserves the earlier state of the discussion.
 
-> Продолжение от 20 декабря. [Критическое ревью и воспроизводимые проверки](QASPA_TS_WALLET_PLUGIN_SPI_REVIEW_2026-12-20.md) разбирают один путь для авторов, автоматическое размещение и живую замену двух поставщиков в одной точке. В разделе 4 учтено последующее решение о LMU в production. Ниже сохранён исходный черновик.
+> Continuation from 20 December. The [critical review and reproducible checks](QASPA_TS_WALLET_PLUGIN_SPI_REVIEW_2026-12-20.md) examine one path for authors, automatic placement and live replacement of two providers at one point. Section 4 takes into account the later decision about LMU in production. The original draft is preserved below.
 >
-> Новое направление владельца и границы реализации описаны в [плане платформы](QASPA_TS_WALLET_PLUGIN_PLATFORM_PLAN_2026-12-20.md). См. также [гайд для автора модуля и плагина](QASPA_TS_WALLET_PLUGIN_AUTHOR_GUIDE_2026-12-20.md).
+> The owner's new direction and the implementation boundaries are described in the [platform plan](QASPA_TS_WALLET_PLUGIN_PLATFORM_PLAN_2026-12-20.md). See also the [guide for a module and plugin author](QASPA_TS_WALLET_PLUGIN_AUTHOR_GUIDE_2026-12-20.md).
 
-Статус: исследование и черновые предложения, не принятые решения. Что именно решено владельцем, а что предложено агентом, разделено в разделе 2. Любой новый пакет, D-item или CI-гейт требует отдельного решения владельца (см. AGENTS.md репозитория).
+Status: research and draft proposals, not accepted decisions. What exactly was decided by the owner and what was proposed by the agent is separated in section 2. Any new package, D-item or CI gate requires a separate owner decision (see the repository's AGENTS.md).
 
-Этот файл написан так, чтобы следующий агент мог продолжить без чтения всего диалога. Подробные отчёты лежат рядом (раздел 11).
+This file is written so that the next agent can continue without reading the whole dialogue. Detailed reports lie alongside (section 11).
 
 ---
 
-## 1. Цель и контекст
+## 1. Goal and context
 
-Владелец строит экосистему проектов на TypeScript (Agent Teams и Qaspa) и хочет **универсальную систему плагинов, UI-слотов и точек расширения**, а не решение под один кошелёк. Много проектов будут использовать плагины, слоты и точки расширения, и модулей будет очень много. Поэтому решения, которые трудно менять позже, надо принять сразу, а всё остальное отложить без переделок.
+The owner is building an ecosystem of TypeScript projects (Agent Teams and Qaspa) and wants a **universal system of plugins, UI slots and extension points**, not a solution for one wallet. Many projects will use plugins, slots and extension points, and there will be a great many modules. So decisions that are hard to change later must be made at once, and everything else deferred without rework.
 
-Первый потребитель: новый кошелёк Qaspa (TypeScript: web, React Native/Expo mobile, Electron desktop). Но дизайн не должен зависеть от кошелька.
+The first consumer: the new Qaspa wallet (TypeScript: web, React Native/Expo mobile, Electron desktop). But the design must not depend on the wallet.
 
-Требования владельца (дословно по смыслу):
-- Универсально: библиотека одна, у одного владельца, один контракт; в проектах только порты и список своих слотов (правило Library-first из org Engineering Quality Standard).
-- SOLID, Clean Architecture, DDD, DRY. Без оверинжиниринга, но с учётом, что на этом будут большие проекты. Если сложный вариант правильнее, его можно брать.
-- Меньше тестов, только на самое важное и рискованное.
-- Удобный Developer Experience при сотнях модулей, плагинов и слотов.
-- Dev-инспектор нужен, он должен быть ориентирован на агентов, но **не сейчас**.
-- Живые обновления модулей (Live Module Updates, LMU) применяются только к UI-плагинам. Подпись и ключи только в Rust-ядре. Экраны-инварианты (подтверждение отправки, бэкап, мнемоника) не заменяются плагинами.
-- Живые обновления на mobile выключены флагом по умолчанию (политики магазинов), архитектура остаётся готовой к ним. RN-адаптер LMU сейчас не строим.
-- Результаты исследований надо записывать, чтобы другие агенты их видели.
+The owner's requirements (verbatim in meaning):
+- Universally: one library, with one owner, one contract; in projects only ports and the list of their own slots (the Library-first rule from the org Engineering Quality Standard).
+- SOLID, Clean Architecture, DDD, DRY. No overengineering, but considering that large projects will be built on this. If the complex option is more correct, it may be taken.
+- Fewer tests, only for what is most important and risky.
+- Convenient Developer Experience with hundreds of modules, plugins and slots.
+- A dev inspector is needed, it must be agent-oriented, but **not now**.
+- Live module updates (Live Module Updates, LMU) apply only to UI plugins. Signing and keys only in the Rust core. Invariant screens (send confirmation, backup, mnemonic) are not replaced by plugins.
+- Live updates on mobile are turned off by a flag by default (store policies), the architecture stays ready for them. We are not building an RN adapter for LMU now.
+- Research results must be written down so that other agents see them.
 
-## 2. Что решено и что нет
+## 2. What is decided and what is not
 
-### Решено владельцем
-1. **Разделитель id: `/`** (вопрос `/` против `#` закрыт).
-2. SPI универсальный, не привязан к кошельку (много проектов используют).
-3. Закладывать сразу то, что трудно менять позже; остальное откладывать.
-4. Экраны-инварианты не являются точками расширения.
-5. Живые обновления только для UI-плагинов, mobile по умолчанию выключено.
-6. Dev-инспектор позже, ориентированный на агентов.
-7. Tauri не берём (решение владельца по desktop, влияет на host-ports).
+### Decided by the owner
+1. **Id separator: `/`** (the question of `/` vs `#` is closed).
+2. The SPI is universal, not tied to the wallet (many projects use it).
+3. Build in at once what is hard to change later; defer the rest.
+4. Invariant screens are not extension points.
+5. Live updates only for UI plugins, on mobile off by default.
+6. Dev inspector later, agent-oriented.
+7. We do not take Tauri (the owner's decision on desktop, affects host ports).
 
-### Предложено агентами, владелец не подтверждал (считать черновиком)
-- Модель порядка (раздел 5).
-- Правило id `<moduleId>/<local>` и проверка в компиляторе плана Get Modular (раздел 6).
-- ContributionGuard и политика отказа (раздел 7).
-- Расположение `placement` в envelope (`schemaVersion` 3) вместо payload.
-- Нужна ли раскладка пользователя (`layout`) в MVP.
+### Proposed by agents, the owner did not confirm (consider a draft)
+- The order model (section 5).
+- The id rule `<moduleId>/<local>` and the check in the Get Modular plan compiler (section 6).
+- ContributionGuard and the failure policy (section 7).
+- Locating `placement` in the envelope (`schemaVersion` 3) instead of the payload.
+- Whether a user layout (`layout`) is needed in the MVP.
 
-### Поправка к более раннему ответу
-Раньше я рекомендовал `quarantine-members` для циклов `after/before` (исключать участников цикла). Это неверно: подсказка порядка не должна убирать вклад из UI. Правильно: при цикле отбрасывать рёбра, а не вершины, и откатываться на канонический порядок с диагностикой. Эта поправка внесена в раздел 5.
+### Correction to an earlier answer
+Earlier I recommended `quarantine-members` for `after/before` cycles (excluding the participants of the cycle). This is wrong: an order hint must not remove a contribution from the UI. Correct: on a cycle drop edges, not vertices, and fall back to the canonical order with diagnostics. This correction is included in section 5.
 
-## 3. Что уже есть в коде (проверено)
+## 3. What is already in the code (verified)
 
-Источник: репозиторий Extension Foundation (`agent-teams-ai/extension-foundation`), `packages/core/src/features/contributions/`, плюс Get Modular (`agent-teams-ai/get-modular`).
+Source: the Extension Foundation repository (`agent-teams-ai/extension-foundation`), `packages/core/src/features/contributions/`, plus Get Modular (`agent-teams-ai/get-modular`).
 
 - `OwnerExtensionPoint<Payload> = { id, revision, contracts: [{ operation: "replace"|"add"|"observe"|"decorate", id, revision, validate(value): value is Payload }] }`.
-- `matchPointContributions(carrier, [points])` проверяет только совместимость пакета вкладов с точками владельца. Docstring: совместимость не исполняет операции, не выбирает провайдеров, не упорядочивает обёртки, не выдаёт полномочия и не владеет временем жизни. **Порядок в ядре не решается, и это правильно.**
-- Envelope вклада: ключи строго фиксированы `contract, extensionPoint, id, operation, payload, required, schemaVersion` (`schemaVersion === 2`). Поля для порядка нет.
-- У точки может быть несколько ревизий одного id одновременно. Дубль (id, revision) даёт `invalid-owner-points`, дубль id вклада в батче даёт `duplicate-contribution-identity`. Неизвестная точка или ревизия для `required: false` даёт omit с причиной.
-- Идентификаторы: регулярка `^[a-z][a-z0-9]*(?:[._/-][a-z0-9]+)*$`, id владельца обязан содержать хотя бы один разделитель. Лимиты: 64 точки, 64 привязки. Валидаторы чистые, без побочных эффектов.
-- В исследовании `docs/research/plugin-author-contracts-and-independent-development.md` (EF) уже принято: порядок, кардинальность и конфликты принадлежат точке (probe 17); Replace выбирает одного разрешённого провайдера, а защищённые инварианты и авторизация вне заменяемых точек (probe 20); Observe не может менять или задерживать результат (probe 18); Decorate использует явный суффикс того же поколения (probe 19); универсальный порядок между несвязанными точками не выводится.
-- Статус EF по README: производственный Host, стабильный публичный SPI и долговременная установка ещё открыты (OD-003). Две схемы доказывают расширяемость, но не две независимо написанные реализации SPI.
-- Get Modular: `defineModule({ moduleId: "example/app", implementationId, owner: { authority, path }, provides, slots })`. План детерминирован и имеет digest. Повтор привязки даёт `binding.duplicate-record`, а не «последний побеждает». Диагностика missing/ambiguous/cyclic slot failures входит в probe 14 и GM #289 (на момент исследования в draft).
-- Live Module Updates (`live-module-updates` на npm 0.5.0): ядро не использует AsyncLocalStorage/async_hooks, адаптер браузера (IndexedDB плюс Web Lock) около 324 строк. RN-адаптер (SQLite/MMKV) оценён 300-600 строк плюс 600-1500 тестов, на Hermes и устройствах не проверен.
+- `matchPointContributions(carrier, [points])` checks only the compatibility of the contribution package with the owner's points. Docstring: compatibility does not execute operations, does not choose providers, does not order wrappers, does not grant authority and does not own lifetime. **Order is not solved in the core, and that is right.**
+- Contribution envelope: the keys are strictly fixed `contract, extensionPoint, id, operation, payload, required, schemaVersion` (`schemaVersion === 2`). There is no field for order.
+- A point can have several revisions of one id at the same time. A duplicate (id, revision) gives `invalid-owner-points`, a duplicate contribution id in a batch gives `duplicate-contribution-identity`. An unknown point or revision for `required: false` gives omit with a reason.
+- Identifiers: the regex `^[a-z][a-z0-9]*(?:[._/-][a-z0-9]+)*$`, the owner id must contain at least one separator. Limits: 64 points, 64 bindings. Validators are pure, without side effects.
+- The study `docs/research/plugin-author-contracts-and-independent-development.md` (EF) has already accepted: order, cardinality and conflicts belong to the point (probe 17); Replace selects one permitted provider, and protected invariants and authorisation are outside replaceable points (probe 20); Observe cannot change or delay the result (probe 18); Decorate uses an explicit suffix of the same generation (probe 19); a universal order between unrelated points is not derived.
+- EF status per README: the production Host, a stable public SPI and long-term installation are still open (OD-003). Two schemas prove extensibility, but not two independently written SPI implementations.
+- Get Modular: `defineModule({ moduleId: "example/app", implementationId, owner: { authority, path }, provides, slots })`. The plan is deterministic and has a digest. A repeated binding gives `binding.duplicate-record`, not "last one wins". Diagnostics of missing/ambiguous/cyclic slot failures are part of probe 14 and GM #289 (in draft at the time of the study).
+- Live Module Updates (`live-module-updates` on npm 0.5.0): the core does not use AsyncLocalStorage/async_hooks, the browser adapter (IndexedDB plus Web Lock) is about 324 lines. An RN adapter (SQLite/MMKV) is estimated at 300-600 lines plus 600-1500 of tests, not checked on Hermes and devices.
 
-## 4. Предлагаемая форма (синтаксис, черновик)
+## 4. Proposed shape (syntax, draft)
 
-Низкий уровень (`OwnerExtensionPoint`, носитель `schemaVersion`) остаётся единственным механизмом. Сверху нужен тонкий слой удобства, а не второй механизм. Это моё предложение:
+The low level (`OwnerExtensionPoint`, the `schemaVersion` carrier) remains the only mechanism. On top a thin convenience layer is needed, not a second mechanism. This is my proposal:
 
 ```ts
-// 1. Владелец точки определяет её один раз (библиотека владельца)
+// 1. The point owner defines it once (the owner's library)
 export const homeWidget = definePoint({
   id: "wallet/home/widget", revision: 1,
   ordering: "grouped", groups: ["summary", "actions", "extras"], defaultGroup: "extras",
   cardinality: { max: 12 },
-  trust: "ordinary",          // "invariant" = нельзя заменить
+  trust: "ordinary",          // "invariant" = cannot be replaced
   contracts: [{ operation: "add", id: "wallet/home/widget", revision: 1, validate: isWidgetProps }],
-} as const);                   // возвращает типизированный ref PointRef<Id, Rev, Payload>
+} as const);                   // returns a typed ref PointRef<Id, Rev, Payload>
 
-// 2. Хост вставляет слот
+// 2. The host inserts a slot
 <Slot point={homeWidget} props={{ account }} fallback={<Empty />} />
 
-// 3. Плагин объявляет вклад. Метаданные отдельно от исполняемого кода
+// 3. The plugin declares a contribution. Metadata is separate from executable code
 export default definePlugin({
-  id: "acme/price-card",                                  // = module id автора
+  id: "acme/price-card",                                  // = the author's module id
   contributions: [contribute(homeWidget, {
     id: "acme/price-card/widget",                         // <moduleId>/<local>
     placement: { group: "summary" },
-    render: () => import("./PriceCard"),                  // ленивая загрузка
+    render: () => import("./PriceCard"),                  // lazy loading
   })],
 });
 ```
 
-Правила:
-- `definePoint` строит `OwnerExtensionPoint`, `contribute` строит носитель. Совместимость по-прежнему проверяет `matchPointContributions`.
-- Тип payload выводится из `validate` (type predicate), второй раз не декларируется.
-- Метаданные (что объявлено) и исполняемое (render) разделены, как требует EF.
-- Допуск и права решает хост, не плагин.
-- Типы в TS нужны для эргономики, а не для безопасности. На границе рантайм всё равно всё проверяет.
+Rules:
+- `definePoint` builds an `OwnerExtensionPoint`, `contribute` builds a carrier. Compatibility is still checked by `matchPointContributions`.
+- The payload type is inferred from `validate` (type predicate), it is not declared a second time.
+- Metadata (what is declared) and the executable (render) are separated, as EF requires.
+- Admission and permissions are decided by the host, not the plugin.
+- TS types are for ergonomics, not for security. At the boundary the runtime checks everything anyway.
 
-## 5. Порядок вкладов (самое важное, необратимое)
+## 5. Order of contributions (the most important, irreversible)
 
-### 5.1 Что говорит индустрия (проверено первоисточниками, ссылки в отчётах раздела 11)
-- **Кто решает порядок:** где много независимых незнакомых авторов (Shopify, Medusa), финальное слово у пользователя или мерчанта, а автору дают `default_placement` и лимит (Shopify: три расширения на блок). Medusa с v2.17.2 убрала `.before/.after` и ушла в Layout Configurations. Где авторы известны и есть ревью (IntelliJ, Drupal, Eclipse, systemd), автор указывает порядок относительно чужого id. Даже IntelliJ пишет, что `first/last` не гарантированы.
-- Числа: Atlassian `weight` (по возрастанию, по умолчанию 1000, шаг 10), Jenkins `ordinal` (по убыванию). Противоположные знаки показывают, что числа не самодокументируемы.
-- Порядок по времени установки или монтирования (WordPress, tapable, Vue Teleport) нестабилен. Для SSR это источник расхождений.
-- Слоты Vue/Svelte/Astro/Qwik/Web Components решают другую задачу: один потребитель кладёт один шаблон, вкладчиков много не бывает. Берём оттуда только типизацию параметров слота и fallback.
+### 5.1 What the industry says (checked against primary sources, links in the reports of section 11)
+- **Who decides the order:** where there are many independent unfamiliar authors (Shopify, Medusa), the final word belongs to the user or merchant, and the author is given a `default_placement` and a limit (Shopify: three extensions per block). Medusa removed `.before/.after` in v2.17.2 and moved to Layout Configurations. Where authors are known and there is review (IntelliJ, Drupal, Eclipse, systemd), the author states the order relative to another's id. Even IntelliJ writes that `first/last` are not guaranteed.
+- Numbers: Atlassian `weight` (ascending, default 1000, step 10), Jenkins `ordinal` (descending). The opposite signs show that numbers are not self-documenting.
+- Order by installation or mounting time (WordPress, tapable, Vue Teleport) is unstable. For SSR it is a source of mismatches.
+- Vue/Svelte/Astro/Qwik/Web Components slots solve a different problem: one consumer puts in one template, there are never many contributors. We take from there only the typing of slot parameters and fallback.
 
-### 5.2 Вывод агента-критика (моя оценка согласна), рекомендуемая минимальная модель
-Принцип: порядок политика точки. Подсказка порядка от автора никогда не влияет на присутствие вклада. Итог всегда полный и детерминированный.
+### 5.2 Conclusion of the critic agent (my assessment agrees), recommended minimal model
+Principle: order is the point's policy. An order hint from the author never affects the presence of a contribution. The result is always complete and deterministic.
 
-1. Точка объявляет режим порядка (ревизия фиксирует его): `set` (порядок контрактом не гарантируется, потребитель получает канонически отсортированный список), `grouped` (владелец публикует упорядоченные группы, вклад выбирает группу), `chain` (только семантические цепочки Decorate: фазы outer/default/inner, без чужих ссылок).
-2. Канонический порядок один, документированный: (индекс группы, затем id вклада по code point). Не порядок установки, загрузки или монтирования, не locale.
-3. В envelope один необязательный строгий объект `placement` (`schemaVersion` 3). Сейчас допустим только `placement.group`. Ключи `after`, `before`, `weight` и `order` зарезервированы: валидатор отвечает «reserved», а не молча игнорирует (иначе авторы начнут писать их «на всякий случай» и получим поведенческий долг).
-4. Раскладка пользователя или владельца это данные хоста, не вклада: `layout: { pointId, revision, order: contributionId[], hidden: contributionId[] }`, применяется поверх канонического порядка. Новые вклады идут в конец своей группы, исчезнувшие id остаются «надгробиями». Это то, что делает порядок стабильным для конечного пользователя, поэтому layout не декоративный верхний слой.
-5. Диагностика вместо отказа: неизвестная группа для optional уходит в `defaultGroup` с диагностикой, для required отказ батча.
-6. Позже и аддитивно: `after/before` только на якоря, которые опубликовал владелец точки, и на вклады своего namespace. Циклы разрешаются отбрасыванием рёбер. Числовые веса не вводить.
+1. The point declares an order mode (the revision fixes it): `set` (order is not guaranteed by the contract, the consumer receives a canonically sorted list), `grouped` (the owner publishes ordered groups, a contribution chooses a group), `chain` (only semantic Decorate chains: outer/default/inner phases, without references to others).
+2. There is one documented canonical order: (group index, then contribution id by code point). Not the order of installation, loading or mounting, not locale.
+3. In the envelope one optional strict object `placement` (`schemaVersion` 3). For now only `placement.group` is allowed. The keys `after`, `before`, `weight` and `order` are reserved: the validator answers "reserved" instead of silently ignoring them (otherwise authors will start writing them "just in case" and we get behavioural debt).
+4. The user's or owner's layout is host data, not contribution data: `layout: { pointId, revision, order: contributionId[], hidden: contributionId[] }`, applied on top of the canonical order. New contributions go to the end of their group, vanished ids remain as "tombstones". This is what makes the order stable for the end user, so layout is not a decorative upper layer.
+5. Diagnostics instead of refusal: an unknown group for optional goes to `defaultGroup` with a diagnostic, for required the batch is refused.
+6. Later and additively: `after/before` only to anchors published by the point owner, and to contributions of one's own namespace. Cycles are resolved by dropping edges. Do not introduce numeric weights.
 
-### 5.3 Почему не «фазы + after/before + toposort» с первого дня (критика прошлой рекомендации)
-Режимы отказа: цикл возникает только при совместной установке плагинов разных вендоров, тест автора его не поймает; tie-break по id сдвигает соседей при установке постороннего плагина; борьба за первое место (фазы лишь делают её жёстче); `after` на чужой id делает чужой id публичным контрактом и ломает независимую разработку; ordering нельзя смешивать с зависимостью (systemd разделяет их); словарь фаз это публичный контракт и фактически числовые веса с пятью значениями; UI-порядок (презентация) и порядок Decorate/Replace (семантика, безопасность) это разные задачи.
+### 5.3 Why not "phases + after/before + toposort" from day one (criticism of the previous recommendation)
+Failure modes: a cycle arises only when plugins of different vendors are installed together, an author's test will not catch it; tie-break by id shifts neighbours when an unrelated plugin is installed; a fight for first place (phases only make it fiercer); `after` on another's id makes that id a public contract and breaks independent development; ordering must not be mixed with dependency (systemd separates them); a phase dictionary is a public contract and in effect numeric weights with five values; UI order (presentation) and the order of Decorate/Replace (semantics, security) are different problems.
 
-### 5.4 Обратимо и необратимо
-Необратимо (дорого менять после появления сторонних плагинов): порядок принадлежит точке, а не плагину; канонический tie-break; стабильность и формат id вкладов (на них держатся layout и телеметрия); принцип «подсказка не влияет на присутствие»; имена групп в опубликованных точках; отделение `chain` от UI-слотов. Обратимо: `after/before` на якоря, веса, политика циклов, UI редактирования layout, `explain()`, лимиты на плагин. Добавлять ключи в envelope можно, удалять нельзя, поэтому «меньше сейчас» безопаснее.
+### 5.4 Reversible and irreversible
+Irreversible (expensive to change after third-party plugins appear): order belongs to the point, not the plugin; the canonical tie-break; stability and format of contribution ids (layout and telemetry rest on them); the principle "a hint does not affect presence"; group names in published points; separating `chain` from UI slots. Reversible: `after/before` to anchors, weights, cycle policy, layout editing UI, `explain()`, per-plugin limits. Keys can be added to the envelope but not removed, so "less now" is safer.
 
-Оценка объёма: режимы, группы, каноническая сортировка и валидация `placement` 150-250 строк; применение layout 100-150; тесты 150-200 (shuffle-инвариант, неизвестная группа, reserved key, слияние layout). Итого 400-600 строк. `after/before` позже плюс ~150.
+Size estimate: modes, groups, canonical sorting and `placement` validation 150-250 lines; applying layout 100-150; tests 150-200 (shuffle invariant, unknown group, reserved key, layout merge). Total 400-600 lines. `after/before` later is plus ~150.
 
-## 6. Реестр и id (типизация)
+## 6. Registry and ids (typing)
 
-Рекомендация (вариант агента, не подтверждён владельцем):
-- Ссылки-объекты по значению: `definePoint` возвращает неизменяемый ref с фантомным типом payload, `contribute(ref, ...)` проверяет payload по ref. Тот же подход у Backstage (`createExtensionPoint`, data refs).
-- Правило id: `<moduleId>/<local>`, где префикс обязан совпадать с id объявившего модуля Get Modular. Проверяет компилятор плана GM (он знает, какой модуль что объявил), диагностика `id.namespace-violation`. Рантайм-проверки EF (`duplicate-contribution-identity`, `invalid-owner-points`) остаются страховкой.
-- **Открытый нюанс:** при `/` как разделителе идентификаторов `acme/app` и `acme/app/plugin` дают неоднозначность владельца. Нужна проверка «ни один moduleId не является строгим сегментным префиксом другого». Владелец выбрал `/`, поэтому решение именно такое: проверка в compile плана. Сверить с `owner.authority` и диагностиками Get Modular (#289) до принятия правила.
-- Ревизии целыми числами. Аддитивное изменение payload (необязательные поля) revision не меняет. Несовместимое новая ревизия, владелец держит старые N релизов. Матчер сам выбирает ревизию, а при отсутствии совместимой для `required: false` даёт omit с причиной.
-- Отвергнуто: module augmentation в TS (нет рантайма, нет проверки дубля значением, зависит от импортов, ломается при двух копиях пакета, один глобальный интерфейс замедляет tsserver). Codegen из манифестов отложить до появления не-TS авторов. Branded strings использовать только внутри ref.
-- Риски: owner-prefix ломает id в текущих фикстурах (breaking допустим на MVP, нужна миграционная записка); сложные conditional-типы замедляют TS, держать простыми и мерить на синтетике около 1000 точек.
-- Объём: `definePoint/contribute` и типы 120-160; проверка префикса в compile GM 80-120; тесты типов 100-150. Итого 300-430.
+Recommendation (the agent's option, not confirmed by the owner):
+- Object refs by value: `definePoint` returns an immutable ref with a phantom payload type, `contribute(ref, ...)` checks the payload against the ref. Backstage takes the same approach (`createExtensionPoint`, data refs).
+- Id rule: `<moduleId>/<local>`, where the prefix must match the id of the declaring Get Modular module. Checked by the GM plan compiler (it knows which module declared what), diagnostic `id.namespace-violation`. The EF runtime checks (`duplicate-contribution-identity`, `invalid-owner-points`) remain a safety net.
+- **Open nuance:** with `/` as the separator, the identifiers `acme/app` and `acme/app/plugin` make the owner ambiguous. A check "no moduleId is a strict segment prefix of another" is needed. The owner chose `/`, so the solution is exactly this: a check in plan compile. Verify against `owner.authority` and Get Modular diagnostics (#289) before adopting the rule.
+- Revisions are integers. An additive payload change (optional fields) does not change the revision. An incompatible one is a new revision, the owner keeps the old ones for N releases. The matcher picks the revision itself, and when there is no compatible one for `required: false` it gives omit with a reason.
+- Rejected: module augmentation in TS (no runtime, no duplicate check by value, depends on imports, breaks with two copies of a package, one global interface slows tsserver). Defer codegen from manifests until non-TS authors appear. Use branded strings only inside a ref.
+- Risks: the owner prefix breaks ids in current fixtures (breaking is acceptable in the MVP, a migration note is needed); complex conditional types slow TS, keep them simple and measure on a synthetic of about 1000 points.
+- Size: `definePoint/contribute` and types 120-160; prefix check in GM compile 80-120; type tests 100-150. Total 300-430.
 
-## 7. Изоляция сбоев (guard)
+## 7. Fault isolation (guard)
 
-Честная граница: в одном JS realm error boundary защищает от ошибок, а не от злоумышленника. Плагин в том же realm может переписать прототипы, повесить цикл, украсть токены. Настоящая изоляция это другой процесс, worker или iframe. Для first-party этого достаточно guard, для сторонних нужен отдельный тир (iframe/worker) и это отдельный проект, в MVP не строить.
+The honest boundary: in one JS realm an error boundary protects against errors, not against an attacker. A plugin in the same realm can overwrite prototypes, hang a loop, steal tokens. Real isolation is another process, worker or iframe. For first-party a guard is enough, for third-party a separate tier is needed (iframe/worker) and that is a separate project, not to be built in the MVP.
 
-- **Trust-тиры точки:** `invariant` (подтверждение транзакции, ключи, аутентификация вообще не являются точками, допустимы только декоративные `observe/add` в изолированных слотах), `first-party` (boundary плюс quarantine), `third-party` (будущее).
-- **Политика отказа по операции**, как `failurePolicy` у Kubernetes: `add` заглушка и остальные живут; `observe` ошибки проглатываются с телеметрией и никогда не влияют на foreground; `decorate` решает владелец (`skip` или `fail`, для security-обёрток fail-closed); `replace` откат к дефолту владельца.
-- **Механика:** `ContributionBoundary` (ErrorBoundary плюс Suspense плюс lazy), `guard(fn)` для обработчиков событий и async (React boundary их не ловит), `withTimeout` с `AbortSignal` (не прерывает синхронный бесконечный цикл), circuit breaker (3 отказа за 60 с, карантин до смены generation), единый формат телеметрии без payload и PII, панель диагностики «ok/omitted/quarantined и причина».
-- **Режимы отказа:** бесконечный синхронный цикл и утечки не лечатся без worker; тихий карантин скрывает регрессии (нужна метрика доли quarantined); fallback сам не должен быть плагинным кодом.
-- Объём: `ContributionBoundary` 70-100; guard/timeout/quarantine в headless-ядре 150-200; телеметрия 40-60; политика 40; тесты ~250. Итого 550-650.
+- **Point trust tiers:** `invariant` (transaction confirmation, keys, authentication are not points at all, only decorative `observe/add` in isolated slots are allowed), `first-party` (boundary plus quarantine), `third-party` (future).
+- **Failure policy by operation**, like Kubernetes `failurePolicy`: `add` a stub and the rest live on; `observe` errors are swallowed with telemetry and never affect the foreground; `decorate` the owner decides (`skip` or `fail`, for security wrappers fail-closed); `replace` rollback to the owner's default.
+- **Mechanics:** `ContributionBoundary` (ErrorBoundary plus Suspense plus lazy), `guard(fn)` for event handlers and async (a React boundary does not catch them), `withTimeout` with `AbortSignal` (does not interrupt a synchronous infinite loop), circuit breaker (3 failures in 60 s, quarantine until the generation changes), a single telemetry format without payload and PII, a diagnostics panel "ok/omitted/quarantined and reason".
+- **Failure modes:** an infinite synchronous loop and leaks cannot be cured without a worker; silent quarantine hides regressions (a metric of the quarantined share is needed); the fallback itself must not be plugin code.
+- Size: `ContributionBoundary` 70-100; guard/timeout/quarantine in the headless core 150-200; telemetry 40-60; policy 40; tests ~250. Total 550-650.
 
-## 8. Слои и размещение
+## 8. Layers and placement
 
-Моё предложение, согласуется с общей архитектурой (раздел кросс-платформа):
+My proposal, consistent with the overall architecture (cross-platform section):
 ```
-contracts (типы точек, носители)  ->  core (чистый TS: match, order, guard без React)
-  -> headless (контроллеры, host-kit: допуск, права, жизненный цикл, поколения LMU)
-  -> bindings-react (<Slot>, <ContributionBoundary>, хуки)
-  -> ui-kit, features (продукт), apps
+contracts (point types, carriers)  ->  core (pure TS: match, order, guard without React)
+  -> headless (controllers, host-kit: admission, permissions, lifecycle, LMU generations)
+  -> bindings-react (<Slot>, <ContributionBoundary>, hooks)
+  -> ui-kit, features (product), apps
 ```
-- Общая библиотека `plugin-host-kit` (ядро хоста) одна. Каждый проект даёт только порты (хранилище, источник авторизации, ресурсы) и свои слоты.
-- Ядро и контракты не зависят от React (инверсия зависимостей).
-- Границы направлений проверяет FMS (Foundation-First).
-- Размещение: Foundation-библиотеки в org ui-foundation / extension-foundation, продуктовые фичи в продуктовых репозиториях. Окончательное размещение решает владелец.
+- One shared `plugin-host-kit` library (the host core). Each project provides only ports (storage, authorisation source, resources) and its own slots.
+- The core and contracts do not depend on React (dependency inversion).
+- Direction boundaries are checked by FMS (Foundation-First).
+- Placement: Foundation libraries in the ui-foundation / extension-foundation org, product features in product repositories. The owner decides the final placement.
 
-## 9. Что ещё надо исследовать или решить до написания плагинов
+## 9. What still has to be researched or decided before writing plugins
 
-SPIKE до разработки: версионирование контракта слота (сколько ревизий держим, у Grafana API ломали много раз, у Shopify версия живёт минимум 12 месяцев); жизненный цикл и cleanup (IntelliJ требует `dynamic`, Obsidian ресурсы освобождать вручную); владение состоянием при перемонтировании; бюджет производительности (Shopify: бандл не более 64 КБ, Grafana `limitPerPlugin`); hot update (атомарная замена плана плюс keyed-реконсиляция, у GM детерминированный план с digest это упрощает); SSR (только если нужен); стили (есть отчёт по стилям).
-DEC без прототипа: зависимости между плагинами (отдельно от порядка, `requires/optional`); i18n; a11y (порядок DOM равен визуальному порядку, layout не ломает tab-order); связь плагин-плагин (только через контракты или события владельца); политика конфликта id; кардинальность слота (в объявлении точки).
-LATER с резервом в контракте: capabilities и телеметрия.
+SPIKE before development: slot contract versioning (how many revisions we keep, Grafana broke the API many times, at Shopify a version lives at least 12 months); lifecycle and cleanup (IntelliJ requires `dynamic`, Obsidian resources must be released by hand); state ownership on remount; performance budget (Shopify: bundle no more than 64 KB, Grafana `limitPerPlugin`); hot update (atomic plan replacement plus keyed reconciliation, GM's deterministic plan with digest simplifies this); SSR (only if needed); styles (there is a report on styles).
+DEC without a prototype: dependencies between plugins (separately from order, `requires/optional`); i18n; a11y (DOM order equals visual order, layout does not break tab order); plugin-to-plugin communication (only through the owner's contracts or events); id conflict policy; slot cardinality (in the point declaration).
+LATER with a reserve in the contract: capabilities and telemetry.
 
-## 10. DX слоя поверх ядра (что строить первым)
+## 10. DX of the layer on top of the core (what to build first)
 
-По убыванию пользы (оценки агента, не проверены на практике):
-1. Типизированные `definePoint` и `contribute` (150-300 строк).
-2. Lint манифестов в CI: уникальность id, существование точки, совместимость ревизии, префикс владельца (200-400).
-3. `explain()`: «точка, вклады, кто отклонён и почему» (100-250). UI-оверлей позже, инспектор для агентов позже по решению владельца.
-4. Contract test kit при 10-20 вкладах (150-300).
-Избегать: числовых приоритетов как основного механизма; кодогенерации id раньше typed refs; permission-модели до сторонних плагинов; параллельных старого и нового API.
+In descending order of value (the agent's estimates, not tested in practice):
+1. Typed `definePoint` and `contribute` (150-300 lines).
+2. Manifest lint in CI: id uniqueness, point existence, revision compatibility, owner prefix (200-400).
+3. `explain()`: "point, contributions, who was rejected and why" (100-250). UI overlay later, the inspector for agents later by the owner's decision.
+4. Contract test kit at 10-20 contributions (150-300).
+Avoid: numeric priorities as the main mechanism; id code generation before typed refs; a permissions model before third-party plugins; a parallel old and new API.
 
-## 11. Где подробности
+## 11. Where the details are
 
-В этом же каталоге `docs/product/research/` (PR qaspa-org/qaspa #133):
-- `QASPA_TS_WALLET_PLUGIN_SLOT_ORDER_REGISTRY_ISOLATION_2026-12-19.md` (порядок, реестр, изоляция, ссылки на источники).
+In this same directory `docs/product/research/` (PR qaspa-org/qaspa #133):
+- `QASPA_TS_WALLET_PLUGIN_SLOT_ORDER_REGISTRY_ISOLATION_2026-12-19.md` (order, registry, isolation, links to sources).
 - `QASPA_TS_WALLET_SLOT_DX_INDUSTRY_2026-12-19.md` (VS Code, Backstage, Grafana, Medusa).
-- `QASPA_TS_WALLET_SLOTS_FRAMEWORKS_ORDERING_CRITIQUE_2026-12-20.md` (слоты в Vue/Svelte/Angular/IntelliJ/Drupal/Shopify и критика модели порядка, 17 пропущенных вопросов).
-- Общая картина платформ: `QASPA_TS_WALLET_DIRECTION_2026-12-19.md`, `..._CROSS_PLATFORM_SHARING_...`, `..._STYLING_STACK_...`, `..._WALLET_NATIVE_PORTS_...`, `..._T3_CODE_ARCHITECTURE_...`.
-- Результаты спайков и дополнительные отчёты 20 Dec: NitroUI, критика T3 и Electron и RN-web, мост подписи на mobile, спайки WASM, FFI и оболочки (Expo plus RN-web plus Electron).
+- `QASPA_TS_WALLET_SLOTS_FRAMEWORKS_ORDERING_CRITIQUE_2026-12-20.md` (slots in Vue/Svelte/Angular/IntelliJ/Drupal/Shopify and criticism of the order model, 17 missed questions).
+- The overall picture of platforms: `QASPA_TS_WALLET_DIRECTION_2026-12-19.md`, `..._CROSS_PLATFORM_SHARING_...`, `..._STYLING_STACK_...`, `..._WALLET_NATIVE_PORTS_...`, `..._T3_CODE_ARCHITECTURE_...`.
+- Spike results and additional reports of 20 Dec: NitroUI, criticism of T3 and Electron and RN-web, the signing bridge on mobile, WASM, FFI and shell spikes (Expo plus RN-web plus Electron).
 
-Метки в исследованиях: `[V]` проверено по первоисточнику (цитаты прошли через пересказ fetch-инструмента, дословность не гарантирована), `[К]` из общих знаний и не перепроверено, `[М]` мнение агента. Не подтверждено: поведение IntelliJ при циклах и неизвестных id, Drupal `#weight`, Eclipse e4, порядок multi-провайдеров Angular, Salesforce, Solid, Joomla, Rails, Strapi/Payload, Kubernetes-подобные реестры, react-slot-fill и Module Federation.
+Labels in the studies: `[V]` checked against a primary source (quotes went through the fetch tool's retelling, verbatim accuracy is not guaranteed), `[K]` from general knowledge and not re-checked, `[M]` the agent's opinion. Not confirmed: IntelliJ behaviour on cycles and unknown ids, Drupal `#weight`, Eclipse e4, the order of Angular multi-providers, Salesforce, Solid, Joomla, Rails, Strapi/Payload, Kubernetes-like registries, react-slot-fill and Module Federation.
 
-## 12. Что делать следующему агенту
+## 12. What the next agent should do
 
-1. Не начинать со сборки: сначала проверить 3 открытых нюанса: (а) нужна ли режимная модель `set|grouped|chain` или хватит одного режима для MVP; (б) место `placement` (envelope `schemaVersion` 3 или payload); (в) правило id `<moduleId>/<local>` против `owner.authority` и диагностик Get Modular (#289). Подготовить для владельца короткие варианты с оценкой и рекомендацией.
-2. Написать план реализации с границами скоупа: что входит в первый релиз, что резервируется в контракте, что отложено. Показать независимому критику (агенты `critic`/`reviewer`, Opus, effort medium) до реализации.
-3. Прототип 1-2 спайка из раздела 9 (hot update plus жизненный цикл, версионирование контракта), на одном реальном потребителе (экран кошелька) плюс на синтетике около 200 вкладов для оценки производительности.
-4. Реализация по слоям: contracts, core (match, order, guard), bindings-react, lint/explain. Тесты только на самое важное: shuffle-инвариантность порядка, циклы и отброшенные рёбра, reserved keys, квантин и таймаут guard, слияние layout.
-5. Не трогать Tauri (исключён), не строить RN-адаптер LMU, не добавлять permission-модель и dev-инспектор до решения владельца.
+1. Do not start with building: first check 3 open nuances: (a) whether the mode model `set|grouped|chain` is needed or one mode is enough for the MVP; (b) the place of `placement` (envelope `schemaVersion` 3 or payload); (c) the id rule `<moduleId>/<local>` against `owner.authority` and Get Modular diagnostics (#289). Prepare short options with an estimate and recommendation for the owner.
+2. Write an implementation plan with scope boundaries: what is in the first release, what is reserved in the contract, what is deferred. Show it to an independent critic (agents `critic`/`reviewer`, Opus, effort medium) before implementation.
+3. Prototype 1-2 spikes from section 9 (hot update plus lifecycle, contract versioning), on one real consumer (a wallet screen) plus on a synthetic of about 200 contributions to assess performance.
+4. Implementation by layers: contracts, core (match, order, guard), bindings-react, lint/explain. Tests only for what matters most: shuffle invariance of order, cycles and dropped edges, reserved keys, guard quarantine and timeout, layout merge.
+5. Do not touch Tauri (excluded), do not build the LMU RN adapter, do not add a permissions model and dev inspector before the owner's decision.
 
-## 12a. В чём мы не уверены (честный список)
+## 12a. What we are not sure of (an honest list)
 
-1. **Нужна ли режимная модель порядка.** Критик рекомендует `set | grouped | chain`, но это моё согласие с его выводом, не проверено на прототипе. Возможно, для MVP хватит одного режима `grouped`.
-2. **Где лежит `placement`:** в envelope (`schemaVersion` 3) или в payload под схемой владельца. Envelope даёт одну реализацию на все точки, но ломает формат (breaking допустим на MVP). Решения владельца нет.
-3. **Правило id против Get Modular.** Не сверено с `owner.authority`, `path` и диагностиками GM #289 (на момент исследования draft). Возможно, GM уже задаёт сегментные правила, и наше правило их дублирует.
-4. **Нужна ли раскладка пользователя в MVP.** Критик считает, что она делает порядок стабильным и не опциональна. Владелец это не обсуждал.
-5. **Нужен ли отдельный пакет для guard** или он входит в host-kit.
-6. **Стоимость.** Оценки строк (суммарно примерно 1400-1700 для порядка, реестра и guard) получены из анализа, не измерены. Реальный объём может отличаться вдвое.
-7. **Производительность на сотнях вкладов, hot update без потери состояния, SSR.** Никто не мерил.
-8. **Совместимость с LMU.** LMU проверен на Node-стороне и в браузерном адаптере. Поведение слотов при атомарной замене плана на mobile и в Electron не проверено.
-9. **Неподтверждённые источники.** Список в разделе 11 (IntelliJ циклы и неизвестные id, Drupal `#weight`, Eclipse e4, Angular multi-providers, Salesforce, Solid, Joomla, Rails, Strapi/Payload, Kubernetes-подобные реестры, react-slot-fill, Module Federation). Цитаты прошли через пересказ fetch-инструмента.
-10. **Статус EF:** производственный Host и стабильный SPI остаются открытыми (OD-003). Не известно, как владельцы EF оценят слой `definePoint/contribute`. Его надо согласовать с владельцами EF до реализации, а не после.
+1. **Whether a mode model of order is needed.** The critic recommends `set | grouped | chain`, but this is my agreement with their conclusion, not checked on a prototype. Perhaps one `grouped` mode is enough for the MVP.
+2. **Where `placement` lives:** in the envelope (`schemaVersion` 3) or in the payload under the owner's schema. The envelope gives one implementation for all points, but breaks the format (breaking is acceptable in the MVP). There is no owner decision.
+3. **Id rule vs Get Modular.** Not verified against `owner.authority`, `path` and GM diagnostics #289 (draft at the time of the study). Perhaps GM already sets segment rules and our rule duplicates them.
+4. **Whether a user layout is needed in the MVP.** The critic believes it makes the order stable and is not optional. The owner did not discuss it.
+5. **Whether a separate package for guard is needed** or it goes into host-kit.
+6. **Cost.** The line estimates (in total about 1400-1700 for order, registry and guard) come from analysis, not measured. The real size may differ twofold.
+7. **Performance with hundreds of contributions, hot update without state loss, SSR.** Nobody measured.
+8. **Compatibility with LMU.** LMU was checked on the Node side and in the browser adapter. Slot behaviour on atomic plan replacement on mobile and in Electron was not checked.
+9. **Unconfirmed sources.** The list in section 11 (IntelliJ cycles and unknown ids, Drupal `#weight`, Eclipse e4, Angular multi-providers, Salesforce, Solid, Joomla, Rails, Strapi/Payload, Kubernetes-like registries, react-slot-fill, Module Federation). Quotes went through the fetch tool's retelling.
+10. **EF status:** the production Host and a stable SPI remain open (OD-003). It is not known how the EF owners will assess the `definePoint/contribute` layer. It must be agreed with the EF owners before implementation, not after.
 
-## 12b. Порядок чтения для нового агента
+## 12b. Reading order for a new agent
 
-1. Этот файл целиком.
-2. `QASPA_TS_WALLET_SLOTS_FRAMEWORKS_ORDERING_CRITIQUE_2026-12-20.md` (критика порядка, 17 пропущенных вопросов, минимальная модель).
-3. `QASPA_TS_WALLET_PLUGIN_SLOT_ORDER_REGISTRY_ISOLATION_2026-12-19.md` (подробности по реестру, изоляции, ссылки на источники; её рекомендация по порядку частично заменена критикой выше).
+1. This file in full.
+2. `QASPA_TS_WALLET_SLOTS_FRAMEWORKS_ORDERING_CRITIQUE_2026-12-20.md` (criticism of order, 17 missed questions, minimal model).
+3. `QASPA_TS_WALLET_PLUGIN_SLOT_ORDER_REGISTRY_ISOLATION_2026-12-19.md` (details on the registry, isolation, links to sources; its order recommendation is partly superseded by the criticism above).
 4. `QASPA_TS_WALLET_SLOT_DX_INDUSTRY_2026-12-19.md`.
-5. Код: репозиторий `agent-teams-ai/extension-foundation` (`packages/core/src/features/contributions/`, `docs/research/plugin-author-contracts-and-independent-development.md`), `agent-teams-ai/get-modular` (`packages/core` README), `agent-teams-ai/live-module-updates`.
-6. Контекст направления: `QASPA_TS_WALLET_DIRECTION_2026-12-19.md`.
+5. Code: the repository `agent-teams-ai/extension-foundation` (`packages/core/src/features/contributions/`, `docs/research/plugin-author-contracts-and-independent-development.md`), `agent-teams-ai/get-modular` (`packages/core` README), `agent-teams-ai/live-module-updates`.
+6. Direction context: `QASPA_TS_WALLET_DIRECTION_2026-12-19.md`.
 
-## 12c. Кандидатные слоты кошелька (первый потребитель, пример, не решение)
+## 12c. Candidate wallet slots (first consumer, an example, not a decision)
 
-Для проверки универсальности SPI на реальном случае, без привязки ядра к кошельку: `wallet/home/widget` (add, grouped), `wallet/settings/section` (add, grouped), `wallet/send/review-hint` (observe, декоративный; сам экран подтверждения не точка), `wallet/activity/row-badge` (decorate, chain, fail-closed не нужен), `wallet/theme/tokens` (replace с одним провайдером, откат к дефолту). Не слоты и не точки: подтверждение отправки, бэкап и мнемоника, экран ввода пароля, любая работа с ключами (только Rust-ядро).
+To check SPI universality on a real case, without tying the core to the wallet: `wallet/home/widget` (add, grouped), `wallet/settings/section` (add, grouped), `wallet/send/review-hint` (observe, decorative; the confirmation screen itself is not a point), `wallet/activity/row-badge` (decorate, chain, fail-closed not needed), `wallet/theme/tokens` (replace with one provider, rollback to default). Not slots and not points: send confirmation, backup and mnemonic, the password entry screen, any work with keys (Rust core only).
 
-## 12d. Главные риски (для приоритизации)
+## 12d. Main risks (for prioritisation)
 
-1. Выбрать формат envelope и id неправильно: после появления сторонних плагинов поменять нельзя без ломки (необратимо, см. 5.4).
-2. Построить большую модель (фазы, веса, chain) раньше потребности и получить поведенческий долг. Принцип: ключи резервировать, но не реализовывать.
-3. Недоверенные плагины в одном realm: error boundary не защита от злоумышленника. Пока плагины только first-party, иначе нужен iframe/worker.
-4. Расхождение с владельцами EF и GM: слой `definePoint/contribute` и правило id должны быть согласованы с ними.
-5. Живые обновления на mobile выключены, но слоты и порты должны быть готовы к атомарной замене плана. Не проверено.
+1. Choosing the envelope and id format wrongly: after third-party plugins appear it cannot be changed without breakage (irreversible, see 5.4).
+2. Building a big model (phases, weights, chain) before the need and getting behavioural debt. Principle: reserve keys, but do not implement them.
+3. Untrusted plugins in one realm: an error boundary is not protection against an attacker. While plugins are only first-party, fine, otherwise iframe/worker is needed.
+4. Divergence from the EF and GM owners: the `definePoint/contribute` layer and the id rule must be agreed with them.
+5. Live updates on mobile are off, but slots and ports must be ready for atomic plan replacement. Not checked.
 
-## 13. Ограничения и правила работы (из инструкций владельца)
+## 13. Limitations and working rules (from the owner's instructions)
 
-Ответы и документы для владельца на русском; GitHub-тексты в обычном человеческом стиле, без длинных тире; коммиты от текущего пользователя git (локальный config), без упоминаний ИИ; новые PR только draft; мерж только по явному апруву владельца; не вызывать деструктивные git-команды; последние стабильные версии без alpha/beta/RC; ORM вместо raw SQL; для механической работы использовать лёгкие модели (Haiku/Sonnet), Opus medium для реализации и ревью, Opus high только для критичного; не тегать и не упоминать оригинальный проект Kaspa в Qaspa issue/PR.
+Answers and documents for the owner in Russian; GitHub texts in an ordinary human style, without long dashes; commits from the current git user (local config), without mentions of AI; new PRs draft only; merge only with the owner's explicit approval; do not call destructive git commands; latest stable versions without alpha/beta/RC; ORM instead of raw SQL; use light models for mechanical work (Haiku/Sonnet), Opus medium for implementation and review, Opus high only for critical; do not tag or mention the original Kaspa project in Qaspa issues/PRs.
