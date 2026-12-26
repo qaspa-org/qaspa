@@ -1,11 +1,11 @@
-# Этап 10: Security и Privacy
+# Stage 10: Security and privacy
 
-## Цель
+## Goal
 
-Обеспечить безопасность и приватность Qaspa Explorer:
-- Защита API от злоупотреблений
-- Корректная обработка приватных данных
-- Прозрачная коммуникация с пользователями о приватности
+Ensure the security and privacy of Qaspa Explorer:
+- Protect the API from abuse
+- Handle private data correctly
+- Tell users about privacy transparently
 
 ---
 
@@ -13,7 +13,7 @@
 
 ### 1. Rate Limiting
 
-#### Реализация в Go
+#### Implementation in Go
 
 ```go
 // internal/platform/httpserver/middleware/ratelimit.go
@@ -118,15 +118,15 @@ func getIP(r *http.Request) string {
 }
 ```
 
-#### Конфигурация лимитов
+#### Limit configuration
 
 ```go
-// По типу endpoint'а
+// By endpoint type
 var rateLimits = map[string]struct{ rps, burst int }{
 	"/blocks":        {100, 200},
 	"/transactions":  {100, 200},
-	"/addresses":     {50, 100},   // Более тяжёлые запросы
-	"/stealth/scan":  {20, 50},    // Потенциально тяжёлый
+	"/addresses":     {50, 100},   // Heavier queries
+	"/stealth/scan":  {20, 50},    // Potentially heavy
 	"/search":        {20, 50},
 }
 ```
@@ -181,15 +181,15 @@ func ValidatePagination(limit, offset int) error {
 
 ### 3. SQL Injection Prevention
 
-**sqlc + pgx автоматически используют prepared statements.**
+**sqlc + pgx use prepared statements automatically.**
 
 ```sql
 -- db/sqlc/queries/blocks.sql
--- Все параметры через $1, $2 - безопасно
+-- All parameters through $1, $2 - safe
 -- name: GetBlockByHash :one
 SELECT * FROM blocks WHERE hash = $1;
 
--- НИКОГДА не делать конкатенацию строк:
+-- NEVER concatenate strings:
 -- BAD: SELECT * FROM blocks WHERE hash = '" + userInput + "'"
 ```
 
@@ -198,11 +198,11 @@ SELECT * FROM blocks WHERE hash = $1;
 ```go
 // internal/platform/httpserver/server.go
 r.Use(cors.Handler(cors.Options{
-	AllowedOrigins:   cfg.CORSAllowedOrigins,  // НЕ "*" в продакшене
+	AllowedOrigins:   cfg.CORSAllowedOrigins,  // NOT "*" in production
 	AllowedMethods:   []string{"GET", "POST", "OPTIONS"},
 	AllowedHeaders:   []string{"Accept", "Content-Type"},
 	ExposedHeaders:   []string{"X-Request-ID"},
-	AllowCredentials: false,  // Нет cookies
+	AllowCredentials: false,  // No cookies
 	MaxAge:           300,
 }))
 ```
@@ -255,7 +255,7 @@ type ErrorResponse struct {
 	Code  string `json:"code,omitempty"`
 }
 
-// НИКОГДА не возвращать stack traces или внутренние детали
+// NEVER return stack traces or internal details
 func InternalError(w http.ResponseWriter, err error) {
 	// Log full error internally
 	zap.L().Error("Internal error", zap.Error(err))
@@ -291,13 +291,13 @@ func BadRequest(w http.ResponseWriter, msg string) {
 
 ### 1. Stealth Address Handling
 
-**Принцип: Explorer НЕ должен компрометировать приватность stealth адресов.**
+**Principle: the Explorer must NOT compromise the privacy of stealth addresses.**
 
 ```go
 // internal/features/addresses/app/get_balance.go
 
 func (uc *GetBalanceUseCase) Execute(ctx context.Context, address string) (*Balance, error) {
-	// Явно отклоняем запросы баланса для stealth адресов
+	// Explicitly reject balance requests for stealth addresses
 	if isStealthAddress(address) {
 		return nil, &PrivacyError{
 			Message: "Cannot query balance for stealth address. " +
@@ -366,14 +366,14 @@ export const PrivacyNotice: React.FC<Props> = ({ type }) => {
 ```go
 // internal/platform/observability/logger.go
 
-// Что логируем:
+// What we log:
 // ✅ Request ID, method, path, status, duration
-// ✅ Error messages (без sensitive data)
+// ✅ Error messages (without sensitive data)
 // ✅ Rate limit events
-// ✅ Failed validation (без values)
+// ✅ Failed validation (without values)
 
-// Что НЕ логируем:
-// ❌ Полные адреса (только prefix + hash)
+// What we do NOT log:
+// ❌ Full addresses (only prefix + hash)
 // ❌ View tags
 // ❌ Ephemeral/destination pubkeys
 // ❌ Anchor hints
@@ -389,28 +389,28 @@ func SanitizeForLog(address string) string {
 
 type sanitizedRequest struct {
 	Method string `json:"method"`
-	Path   string `json:"path"`  // Без query params если есть sensitive data
+	Path   string `json:"path"`  // Without query params if they hold sensitive data
 }
 ```
 
 ### 4. Data Retention
 
 ```sql
--- Мы НЕ храним:
--- - IP адреса запросов (только в памяти для rate limiting)
+-- We do NOT store:
+-- - IP addresses of requests (only in memory, for rate limiting)
 -- - User agents
 -- - Referers
--- - Связь между запросами одного пользователя
+-- - Links between requests of one user
 
--- Мы храним только blockchain data
--- которая и так публична (кроме stealth private parts)
+-- We store only blockchain data,
+-- which is public anyway (except the private parts of stealth)
 ```
 
 ---
 
 ## Threat Model
 
-### Threats и Mitigations
+### Threats and mitigations
 
 | Threat | Impact | Mitigation |
 |--------|--------|------------|
@@ -423,17 +423,17 @@ type sanitizedRequest struct {
 
 ### Attack Vectors
 
-1. **Массовый scraping блоков/транзакций**
+1. **Mass scraping of blocks/transactions**
    - Mitigation: Rate limiting 100 RPS
    - Mitigation: Pagination max 100 items
 
-2. **Попытка связать stealth outputs с адресами**
-   - Mitigation: Не храним и не вычисляем такие связи
-   - Mitigation: API не предоставляет endpoint для этого
+2. **An attempt to link stealth outputs to addresses**
+   - Mitigation: we do not store or compute such links
+   - Mitigation: the API has no endpoint for this
 
-3. **Timing attacks на stealth scan**
-   - Mitigation: Фиксированное время ответа (padding)
-   - Mitigation: Rate limit на /stealth/scan
+3. **Timing attacks on the stealth scan**
+   - Mitigation: fixed response time (padding)
+   - Mitigation: rate limit on /stealth/scan
 
 ---
 
@@ -443,15 +443,15 @@ type sanitizedRequest struct {
 
 ```bash
 # .env.production
-# НЕ коммитить в git!
+# Do NOT commit to git!
 
 DATABASE_URL=postgresql://user:STRONG_PASSWORD@host:5432/db?sslmode=require
 LOG_LEVEL=info
 
-# Ограниченные CORS
+# Restricted CORS
 CORS_ALLOWED_ORIGINS=https://explorer.qaspa.org
 
-# Строгие лимиты для продакшена
+# Strict limits for production
 RATE_LIMIT_RPS=50
 RATE_LIMIT_BURST=100
 ```
@@ -483,10 +483,10 @@ ENTRYPOINT ["/app/api"]
 # docker-compose.prod.yml
 services:
   rest-api:
-    # Внутренняя сеть
+    # Internal network
     networks:
       - internal
-    # Expose только через reverse proxy
+    # Expose only through a reverse proxy
     expose:
       - "8080"
     
@@ -504,16 +504,16 @@ services:
 
 ### GDPR / Privacy Laws
 
-**Qaspa Explorer не собирает персональные данные:**
+**Qaspa Explorer does not collect personal data:**
 
-- Нет регистрации/аккаунтов
-- Нет cookies (кроме технических для socket.io)
-- Нет tracking
-- Нет analytics (или privacy-respecting типа Plausible)
-- IP адреса не сохраняются
-- Blockchain данные являются публичными
+- No registration or accounts
+- No cookies (except technical ones for socket.io)
+- No tracking
+- No analytics (or a privacy-respecting one like Plausible)
+- IP addresses are not stored
+- Blockchain data is public
 
-### Terms of Service (рекомендации)
+### Terms of Service (recommendations)
 
 ```markdown
 ## Terms of Service
@@ -532,59 +532,59 @@ services:
 
 ### Pre-Launch
 
-- [ ] Rate limiting настроен и протестирован
-- [ ] Input validation на всех endpoints
-- [ ] SQL injection невозможен (prepared statements)
-- [ ] Security headers настроены
-- [ ] CORS ограничен для продакшена
-- [ ] Error messages не раскрывают внутренности
-- [ ] Логи не содержат sensitive data
-- [ ] Stealth запросы корректно отклоняются
-- [ ] Privacy notices добавлены в UI
-- [ ] Docker работает от non-root
-- [ ] TLS настроен
-- [ ] Secrets не в коде
+- [ ] Rate limiting configured and tested
+- [ ] Input validation on all endpoints
+- [ ] SQL injection impossible (prepared statements)
+- [ ] Security headers configured
+- [ ] CORS restricted for production
+- [ ] Error messages do not reveal internals
+- [ ] Logs contain no sensitive data
+- [ ] Stealth requests rejected correctly
+- [ ] Privacy notices added to the UI
+- [ ] Docker runs as non-root
+- [ ] TLS configured
+- [ ] Secrets are not in the code
 
 ### Post-Launch
 
-- [ ] Мониторинг rate limiting
-- [ ] Alerts на аномальный трафик
-- [ ] Регулярный аудит логов
-- [ ] Обновление зависимостей
-- [ ] Penetration testing (ежегодно)
+- [ ] Rate limiting monitored
+- [ ] Alerts on abnormal traffic
+- [ ] Regular log audit
+- [ ] Dependency updates
+- [ ] Penetration testing (yearly)
 
 ---
 
 ## Incident Response
 
-### В случае подозрительной активности:
+### In case of suspicious activity:
 
-1. **Немедленно**: Включить stricter rate limits
-2. **5 минут**: Проверить логи на pattern
-3. **15 минут**: Если DDoS - включить CDN protection mode
-4. **1 час**: Анализ и решение о блокировке IP ranges
+1. **Immediately**: turn on stricter rate limits
+2. **5 minutes**: check the logs for a pattern
+3. **15 minutes**: if it is a DDoS, turn on CDN protection mode
+4. **1 hour**: analyse and decide whether to block IP ranges
 
-### В случае обнаружения уязвимости:
+### If a vulnerability is found:
 
-1. **Не публиковать** до исправления
-2. Исправить и задеплоить
-3. Проверить логи на exploitation
-4. Написать post-mortem
-5. Уведомить пользователей если были затронуты
+1. **Do not publish** it before it is fixed
+2. Fix and deploy
+3. Check the logs for exploitation
+4. Write a post-mortem
+5. Notify users if they were affected
 
 ---
 
-## Checklist готовности этапа
+## Stage completion checklist
 
-- [ ] Rate limiting реализован
-- [ ] Input validation на всех endpoints
-- [ ] Security headers настроены
-- [ ] Error handling не раскрывает детали
-- [ ] Stealth privacy защищена
-- [ ] Privacy notices в UI
-- [ ] Logging policy задокументирована
-- [ ] Docker security настроен
-- [ ] CORS для продакшена
-- [ ] Документация по incident response
-- [ ] Security checklist пройден
+- [ ] Rate limiting implemented
+- [ ] Input validation on all endpoints
+- [ ] Security headers configured
+- [ ] Error handling does not reveal details
+- [ ] Stealth privacy protected
+- [ ] Privacy notices in the UI
+- [ ] Logging policy documented
+- [ ] Docker security configured
+- [ ] CORS for production
+- [ ] Incident response documentation
+- [ ] Security checklist completed
 
