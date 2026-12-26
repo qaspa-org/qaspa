@@ -612,6 +612,9 @@ if [[ "${RUN_BROWSER:-}" == 1 ]]; then
     # During mining /ready must remain free to report an incomplete index; never relax it to satisfy a test.
     wait_for 60 "initial verified index" curl -fsS "http://127.0.0.1:$API_PORT/ready"
     browser_qualification "$RPC_PORT"
+    if [[ -n "$h4_receipt" && -n "${LIVE_H5_BROWSER_RESULTS:-}" ]]; then
+        cp "$work"/browser-{live,checkpoint}.json "$work/explorer-info-contract.xml" "$LIVE_H5_BROWSER_RESULTS/"
+    fi
     if [[ -z "$h4_receipt" ]]; then
         # One open page through a node restart, an API restart and a socket server restart, with two miners at the
         # pilot's pacing. They pay another public test address, so the watched balance is exact while blocks flow.

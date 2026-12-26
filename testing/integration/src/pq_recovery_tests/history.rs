@@ -162,6 +162,11 @@ impl History {
         assert_eq!(manifest["inputs"], inputs, "history binary, profile or provenance changed");
         let prepared = &manifest["prepared"];
         assert_eq!(prepared["profile"], PqProfile::Testnet3.name());
+        assert_eq!(prepared["network_id"], PqProfile::Testnet3.network_id().to_string());
+        assert_eq!(prepared["original_home_removed_before_reward"], true);
+        assert_eq!(prepared["initial_key_count"], 5);
+        assert!(!wallet.join("origin").try_exists().unwrap());
+        assert!(fs::symlink_metadata(&backup).unwrap().is_file());
         for key in ["source", "source_tree", "cli_sha256", "wallet_driver_sha256", "cli_session_sha256"] {
             assert_eq!(prepared[key], inputs[key]);
         }
@@ -198,7 +203,9 @@ impl History {
         eprintln!("QUHASH_CHECKPOINT height={replay_blocks} sha256={anchor} validated=false");
         let attempt = tempfile::Builder::new().prefix("attempt-").tempdir_in(&root).unwrap().keep();
         fs::create_dir(attempt.join("offline")).unwrap();
-        fs::copy(&backup, attempt.join("offline/covering.wallet")).unwrap();
+        let copy = attempt.join("offline/covering.wallet");
+        fs::copy(&backup, &copy).unwrap();
+        assert_eq!(digest(&copy), prepared["initial_backup_sha256"]);
         publish(&attempt.join("prepare.json"), &serde_json::to_vec(prepared).unwrap());
         Self { root, _writer: guard, attempt, manifest, replay_blocks, anchor }
     }
@@ -212,7 +219,11 @@ impl History {
         assert_eq!(self.manifest["inputs"], inputs, "qualification tools changed during history production");
         let original: Value = serde_json::from_slice(&fs::read(self.root.join("manifest.json")).unwrap()).unwrap();
         assert_eq!(original, self.manifest);
-        assert_eq!(original["prepared"]["initial_backup_sha256"], digest(&self.attempt.join("offline/covering.wallet")));
+        let prepared = &original["prepared"];
+        let staged: Value = serde_json::from_slice(&fs::read(self.attempt.join("prepare.json")).unwrap()).unwrap();
+        assert_eq!(&staged, prepared);
+        assert_eq!(prepared["initial_backup_sha256"], digest(&self.root.join("wallet/offline/covering.wallet")));
+        assert_eq!(prepared["initial_backup_sha256"], digest(&self.attempt.join("offline/covering.wallet")));
     }
 
     // The first CLI spend can become durable even if the observer exits before
@@ -222,6 +233,59 @@ impl History {
             "reward":outpoint,"history_sha256":history_sha256,"attempt":self.attempt.file_name().unwrap().to_str().unwrap()
         });
         publish(&self.root.join("wallet-attempt.json"), &serde_json::to_vec_pretty(&intent).unwrap());
+    }
+
+    // An already synchronized first receiver has the next point's body, so
+    // reconnecting it would exercise ordinary sync. Give an isolated receiver
+    // only the normally validated headers through P2. No body, row or cursor
+    // is copied. The pruned source must supply all of those over real P2P.
+    pub async fn prepare_catchup(&self, receiver: &Daemon, point: Hash, score: u64) {
+        let genesis = PqProfile::Testnet3.params().genesis.hash;
+        assert!(score > 0 && score.is_multiple_of(SEGMENT));
+        let report: Value =
+            serde_json::from_slice(&fs::read(self.attempt.join(format!("accepted-{score:010}.json"))).unwrap()).unwrap();
+        assert_eq!(report["sink"], point.to_string());
+        let mut history = self.clone();
+        history.replay_blocks = score;
+        history.anchor = report["sha256"].as_str().unwrap().to_owned();
+        let receiver = manager(receiver);
+        let started = Instant::now();
+        tokio::task::spawn_blocking(move || {
+            let session = receiver.consensus().unguarded_session_blocking();
+            assert_eq!(session.get_sink(), genesis);
+            assert_eq!(session.pruning_point(), genesis);
+            let generation = session.utxo_set_generation();
+            let mut journal = history.journal();
+            let mut previous = genesis;
+            for height in 1..=score {
+                let header = journal.replay(height).unwrap().header;
+                assert_eq!(header.direct_parents(), &[previous]);
+                previous = header.hash;
+                let validation = session.validate_and_insert_block(Block::from_header(header));
+                assert_eq!(futures::executor::block_on(validation.block_task).unwrap(), BlockStatus::StatusHeaderOnly);
+                if height.is_multiple_of(100_000) {
+                    eprintln!("QUHASH_CATCHUP_HEADERS height={height} elapsed_ms={}", started.elapsed().as_millis());
+                }
+            }
+            assert_eq!(journal.finish(), history.anchor);
+            assert_eq!(previous, point);
+            assert_eq!(session.get_headers_selected_tip(), point);
+            assert_eq!(session.get_block_status(point), Some(BlockStatus::StatusHeaderOnly));
+            assert_eq!(session.pruning_point(), genesis);
+            assert_eq!(session.get_sink(), genesis);
+            assert_eq!(session.utxo_set_generation(), generation);
+            assert!(session.try_get_virtual_utxos(None, 1, false).unwrap().is_empty());
+            history.checkpoint(
+                "second-headers",
+                &json!({
+                    "point":point.to_string(),"headers":score,"segment_sha256":history.anchor,
+                    "generation":generation,"sink":genesis.to_string(),"header_only":true,
+                    "elapsed_ms":started.elapsed().as_millis()
+                }),
+            );
+        })
+        .await
+        .unwrap();
     }
 
     pub async fn verify_archive(&self, node: &Daemon, seed: &Seed) {

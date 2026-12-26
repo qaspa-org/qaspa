@@ -39,5 +39,8 @@ tokio-stream = { workspace = true, features = ["net"] }
 uuid = { workspace = true, features = ["v4", "fast-rng"] }
 chrono.workspace = true
 
+[features]
+quhash-test-fixture = ["kaspa-consensus-core/quhash-test-fixture"]
+
 [lints]
 workspace = true

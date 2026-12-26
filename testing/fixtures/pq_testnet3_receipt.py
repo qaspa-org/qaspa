@@ -38,6 +38,11 @@ def number(n, lo=0, hi=2**64 - 1):
     return n
 
 
+def usage(n):
+    require(type(n) in (int, float) and math.isfinite(n) and n >= 0, "invalid CPU usage")
+    return n
+
+
 def decimal(s):
     require(type(s) is str and re.fullmatch(r"0|[1-9][0-9]{0,19}", s), "invalid decimal")
     return number(int(s))
@@ -208,9 +213,13 @@ def payment(log, report, vector):
         require(case not in refusals and reason == reasons[case] and txid not in ids, "invalid refusal")
         refusals[case] = digest(txid)
         ids.add(txid)
+    workers = {}
+    if "pow_threads" in mining or "sync_threshold_ms" in mining:
+        expect(mining, sync_threshold_ms=661_000)
+        workers = dict(pow_threads=number(mining["pow_threads"], 1, 4), sync_threshold_ms=661_000)
     return dict(payments=accepted, rejected=refusals, reward_id=outpoint, reward_daa=score,
                 maturity_daa=1000, reopened=True, final_daa=daa, indexed_entries=count,
-                blocks=blocks, elapsed_ms=elapsed, nonce_checks=checks, search_ms=search)
+                blocks=blocks, elapsed_ms=elapsed, nonce_checks=checks, search_ms=search, **workers)
 
 
 def observations(log, report):
@@ -302,7 +311,7 @@ def sampling(log, report):
                       accepted=number(row["accepted"], 0, N), source=metrics(row["source"]),
                       receiver=metrics(row["receiver"]), rss_bytes=number(process["residentSetSize"], 1),
                       disk_read_bytes=number(process["diskIoReadBytes"]), disk_write_bytes=number(process["diskIoWriteBytes"]),
-                      swap_bytes=number(row["vm_swap_bytes"]))
+                      cpu_usage_raw=usage(process["cpuUsage"]), swap_bytes=number(row["vm_swap_bytes"]))
         if samples:
             require(sample["elapsed_ms"] > samples[-1]["elapsed_ms"] and
                     all(sample[key] >= samples[-1][key] for key in ("submitted", "accepted")), "unordered samples")
@@ -331,11 +340,13 @@ def sampling(log, report):
     expect(process, sampled_vm_swap_peak_bytes=0)
     peak = number(process["sampled_rss_peak_bytes"], 1, 12 * 1024**3)
     require(all(row["rss_bytes"] <= peak and row["swap_bytes"] == 0 for row in samples), "invalid process peak")
+    cpu_peak = usage(process["sampled_cpu_usage_raw_peak"])
+    require(all(row["cpu_usage_raw"] <= cpu_peak for row in samples), "CPU peak mismatch")
     count = number(process["samples"], len(samples))
     missed = number(report["sampling"]["missed_whole_intervals"])
     require(count + missed >= 3600, "missing resource observation intervals")
     return samples, storage, dict(sampled_rss_peak_bytes=peak, sampled_vm_swap_peak_bytes=0,
-                                  sample_count=count, missed_intervals=missed)
+                                  sample_count=count, missed_intervals=missed, sampled_cpu_usage_raw_peak=cpu_peak)
 
 
 def load(log, report, effective):
@@ -358,22 +369,41 @@ def load(log, report, effective):
             f"p95_ms={p95} drain_ms={drain} reopened=true profile=pq-testnet-3 public_hardware_qualification=false",
             "invalid load marker")
     setup = report["setup"]
-    expect(setup, historical_blocks=44_202, mature_inputs=43_200)
+    clock = "unmodified real-clock templates and ordinary PoW on both validators, excluded from live arrival timing"
+    expect(setup, real_clock_funding_blocks=44_202, mature_inputs=43_200, timestamp_mode=clock)
     warm = number(setup["real_clock_warmup_blocks"], 1, 32)
     setup_ms = number(setup["elapsed_ms"], 1)
     begin = parse(log.one("PQ_SUSTAINED_BEGIN"))
-    expect(begin, profile="pq-testnet-3", historical_funding_blocks=44_202, real_clock_warmup_blocks=warm,
+    expect(begin, profile="pq-testnet-3", real_clock_funding_blocks=44_202, real_clock_warmup_blocks=warm,
+           funding_timestamp_scope=clock,
            mature_inputs=43_200, setup_elapsed_ms=setup_ms, public_profile_qualification=False,
            durable_wallet_qualification=False)
     expect(begin["actual"], nodes=2, os="linux", arch="x86_64", ram_scale_per_node=0.25)
+    cpus = number(begin["actual"]["logical_cpus_available"], 1)
     threads, _, host = log.one("PQ_TESTNET3_LOAD_HOST").partition(" ")
-    require(re.fullmatch("threads=[1-4]", threads) and parse(host), "invalid workload host record")
+    require(threads == f"threads={min(cpus, 4)}" and parse(host), "invalid workload host record")
     milestones = []
     for line in log.rows.pop("PQ_SUSTAINED_FUNDING"):
-        m = re.fullmatch(r"blocks=([0-9]+) elapsed_ms=([0-9]+) profile=pq-testnet-3", line)
+        m = re.fullmatch(r"blocks=([0-9]+) elapsed_ms=([0-9]+) profile=pq-testnet-3 timestamp_ms=([0-9]+) "
+                         r"bits=([0-9]+) nonce_checks=([0-9]+) search_ms=([0-9]+)", line)
         require(m, "invalid funding progress")
-        milestones.append((int(m[1]), number(int(m[2]), 0, setup_ms)))
-    require([b for b, _ in milestones] == [100, *range(1000, 44001, 1000), 44202], "incomplete funding")
+        blocks, elapsed, timestamp, bits, attempts, search = map(decimal, m.groups())
+        number(elapsed, 1, min(setup_ms, 4 * 3600 * 1000))
+        number(search, 1, elapsed)
+        number(attempts, blocks)
+        genesis = effective["identity"]["genesis"]
+        number(timestamp, decimal(genesis["timestamp_ms"]))
+        number(bits, 1, 2**32 - 1)
+        if blocks < 6000:
+            require(bits == genesis["bits"], "initial difficulty changed before DAA sampling")
+        step = dict(blocks=blocks, elapsed_ms=elapsed, timestamp_ms=timestamp,
+                    bits=bits, nonce_checks=attempts, search_ms=search)
+        if milestones:
+            require(all(step[k] > milestones[-1][k] for k in ("elapsed_ms", "nonce_checks", "timestamp_ms")),
+                    "non-monotone funding progress")
+            require(search >= milestones[-1]["search_ms"], "search time regression")
+        milestones.append(step)
+    require([step["blocks"] for step in milestones] == [100, *range(1000, 44001, 1000), 44202], "incomplete funding")
     ready = re.fullmatch(r"inputs=43200 input_atoms=([0-9]+) ordinary_outputs=72000 witness_bytes=312163200",
                          log.one("PQ_TESTNET3_FUNDING_READY"))
     require(ready, "missing funding preflight")
@@ -405,6 +435,10 @@ def load(log, report, effective):
     saved = {stage: sizes(report["storage"][stage]) for stage in ("empty", "prepared", "drained", "after_service_shutdown")}
     result = dict(submitted=N, accepted=N, one_input_two_outputs=28_800, two_inputs_two_outputs=7_200, inputs=43_200,
                   blocks=blocks, setup_ms=setup_ms, drain_ms=drain, fee_atoms=fees, subsidy_atoms=subsidy,
+                  logical_cpus_available=cpus, pow_threads=min(cpus, 4), real_clock_funding=milestones,
+                  live_blocks_per_second=blocks * 1000 / timing["mining_elapsed_ms"],
+                  maximum_block_cycle_ms=number(report["mining"]["maximum_cycle_ms"], 1),
+                  observed_payments_per_second=report["arrival"]["observed_payments_per_second"],
                   initial_atoms=initial, final_atoms=final, process=process, metrics=boundaries, storage=saved,
                   reopened_nodes=2, recovery_id=digest(report["post_reopen_payment"]),
                   recovery_sink=digest(report["recovery_sink"]), pruning_point=digest(report["pruning_point"]),

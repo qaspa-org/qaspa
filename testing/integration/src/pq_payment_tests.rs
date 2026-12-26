@@ -177,6 +177,7 @@ struct PublicMiningProgress {
     blocks: u64,
     nonce_checks: u64,
     search_elapsed: Duration,
+    pool: Option<Arc<rayon::ThreadPool>>,
 }
 
 async fn mine_public_payment_block(
@@ -213,8 +214,13 @@ async fn mine_public_payment_block(
     }
     let header = Header::try_from(&block.header).unwrap();
     let deadline = progress.deadline.min(Instant::now() + Duration::from_secs(120));
+    let pool = progress.pool.clone();
     let (nonce, checks, elapsed) = tokio::task::spawn_blocking(move || {
         let started = Instant::now();
+        if let Some(pool) = pool {
+            let (nonce, checks) = load::solve_counted(&header, &pool, deadline);
+            return (nonce, checks, started.elapsed());
+        }
         let state = kaspa_pow::State::new(&header);
         let mut nonce = 0u64;
         loop {
@@ -665,7 +671,13 @@ async fn run_public_payment_qualification(profile: PqProfile, deadline: Instant)
         "public-profile loopback peer pair did not connect",
     )
     .await;
-    let mut mining = PublicMiningProgress { deadline, blocks: 0, nonce_checks: 0, search_elapsed: Duration::ZERO };
+    let mut mining = PublicMiningProgress {
+        deadline,
+        blocks: 0,
+        nonce_checks: 0,
+        search_elapsed: Duration::ZERO,
+        pool: candidate.then(load::pool),
+    };
     let first_block = mine_public_payment_block(&client, &peer_client, &miner_address, None, &mut mining).await;
     let reward_block = mine_public_payment_block(&client, &peer_client, &miner_address, None, &mut mining).await;
     let reward = Transaction::try_from(client.get_block(reward_block, true).await.unwrap().transactions[0].clone()).unwrap();
@@ -881,6 +893,8 @@ async fn run_public_payment_qualification(profile: PqProfile, deadline: Instant)
         report["schema"] = serde_json::json!("qaspa.pq-testnet3-payment-qualification.v1");
         report["state_commitment"] = profile_evidence::effective_profile(&params)["state_commitment"]["scheme"].clone();
         report["suite"] = serde_json::json!(2);
+        report["mining"]["pow_threads"] = serde_json::json!(mining.pool.as_ref().unwrap().current_num_threads());
+        report["mining"]["sync_threshold_ms"] = serde_json::json!(params.expected_difficulty_window_duration_in_milliseconds() / 4);
         report["admission_version"] = serde_json::json!(3);
         report["qualification_limit"] = serde_json::json!(
             "private loopback Testnet3, encrypted disposable batch, no public deployment or durable CLI wallet claim"
@@ -1267,10 +1281,9 @@ struct SustainedLedger {
     mining_done: bool,
 }
 
-/// Valid historical preparation, as in the full-depth recovery fixture. Each
-/// block uses the unchanged profile, real PoW and both ordinary validators.
-/// Only this separately timed setup has historical timestamps; live mining
-/// below uses the unmodified RPC template clock.
+/// Prepare independent mature rewards with both ordinary validators and actual PoW.
+/// Only the pilot uses historical spacing. For Testnet3 preserve every native
+/// template timestamp so the sampled DAA observes the miner's actual rate.
 async fn seed_sustained_funding(
     profile: PqProfile,
     node: &Daemon,
@@ -1297,17 +1310,19 @@ async fn seed_sustained_funding(
         let params = profile.params();
         let blocks = SUSTAINED_INPUTS as u64 + params.coinbase_maturity() + 2;
         assert!(!params.skip_proof_of_work);
-        assert!(
-            params.genesis.timestamp + blocks * params.target_time_per_block() <= kaspa_core::time::unix_now(),
-            "the immutable qualification epoch must allow the real funding history"
-        );
+        assert_eq!(profile.uses_quhash(), pool.is_some());
+        let required_time = if pool.is_some() { 0 } else { blocks * params.target_time_per_block() };
+        assert!(params.genesis.timestamp + required_time <= kaspa_core::time::unix_now(),
+            "the immutable epoch must allow the selected funding method");
         let source = managers[0].consensus().unguarded_session_blocking();
         let peer = managers[1].consensus().unguarded_session_blocking();
         let started = Instant::now();
         let deadline = started + Duration::from_secs(if profile.uses_quhash() { 4 * 60 * 60 } else { 45 * 60 });
         let mut sink = params.genesis.hash;
+        let mut nonce_checks = 0u64;
+        let mut search_time = Duration::ZERO;
         for height in 1..=blocks {
-            assert!(Instant::now() < deadline, "historical funding exceeded its setup budget");
+            assert!(Instant::now() < deadline, "funding exceeded its setup budget at height {height}");
             let mut block = source
                 .build_block_template(MinerData::new(payout.clone(), vec![]), Box::new(EmptySelector), TemplateBuildMode::Standard)
                 .unwrap()
@@ -1316,10 +1331,14 @@ async fn seed_sustained_funding(
             assert_eq!(block.header.blue_score, height);
             assert_eq!(block.transactions.len(), 1);
             assert!(block.transactions[0].is_coinbase());
-            block.header.timestamp = params.genesis.timestamp + height * params.target_time_per_block();
             block.header.nonce = if let Some(pool) = &pool {
-                load::solve(&block.header, pool, deadline)
+                let search_started = Instant::now();
+                let (nonce, checks) = load::solve_counted(&block.header, pool, deadline);
+                nonce_checks += checks;
+                search_time += search_started.elapsed();
+                nonce
             } else {
+                block.header.timestamp = params.genesis.timestamp + height * params.target_time_per_block();
                 let pow = kaspa_pow::State::new(&block.header);
                 (0..1_000_000).find(|nonce| pow.check_pow(*nonce).0).expect("real funding PoW was not solved")
             };
@@ -1328,11 +1347,20 @@ async fn seed_sustained_funding(
             sink = block.header.hash;
             let block = block.to_immutable();
             let source_task = source.validate_and_insert_block(block.clone()).virtual_state_task;
-            let peer_task = peer.validate_and_insert_block(block).virtual_state_task;
+            let peer_task = peer.validate_and_insert_block(block.clone()).virtual_state_task;
             let (source_result, peer_result) = futures::executor::block_on(async { futures::join!(source_task, peer_task) });
             assert_eq!(source_result.unwrap(), BlockStatus::StatusUTXOValid);
             assert_eq!(peer_result.unwrap(), BlockStatus::StatusUTXOValid);
-            if height % 10_000 == 0 || height == blocks || (profile.uses_quhash() && (height == 100 || height % 1000 == 0)) {
+            if pool.is_some() && (height == 100 || height % 1000 == 0 || height == blocks) {
+                eprintln!(
+                    "PQ_SUSTAINED_FUNDING blocks={height} elapsed_ms={} profile={} timestamp_ms={} bits={} nonce_checks={nonce_checks} search_ms={}",
+                    started.elapsed().as_millis(),
+                    profile.name(),
+                    block.header.timestamp,
+                    block.header.bits,
+                    search_time.as_millis(),
+                );
+            } else if height % 10_000 == 0 || height == blocks {
                 eprintln!(
                     "PQ_SUSTAINED_FUNDING blocks={height} elapsed_ms={} profile={}",
                     started.elapsed().as_millis(),
@@ -1418,9 +1446,9 @@ async fn run_sustained_payment_resource_qualification(profile: PqProfile) {
     let candidate = profile == PqProfile::Testnet3;
     let pool = candidate.then(|| {
         testnet3::verify_profile(&params);
-        let threads = std::thread::available_parallelism().unwrap().get().min(4);
-        eprintln!("PQ_TESTNET3_LOAD_HOST threads={threads} {}", load::observe_host());
-        Arc::new(rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap())
+        let pool = load::pool();
+        eprintln!("PQ_TESTNET3_LOAD_HOST threads={} {}", pool.current_num_threads(), load::observe_host());
+        pool
     });
     let chain = params.pq_chain_id.unwrap();
     assert_eq!(params.target_time_per_block(), SUSTAINED_PERIOD.as_millis() as u64);
@@ -1447,7 +1475,7 @@ async fn run_sustained_payment_resource_qualification(profile: PqProfile) {
     if candidate {
         load::sample_storage([&client, &peer_client], &directories, setup_started).await;
     }
-    let (historical_funding_sink, funding_blocks) = seed_sustained_funding(profile, &node, &peer, &miner_address, pool.clone()).await;
+    let (mut funding_sink, funding_blocks) = seed_sustained_funding(profile, &node, &peer, &miner_address, pool.clone()).await;
     peer_client.add_peer(format!("127.0.0.1:{}", node.p2p_port).try_into().unwrap(), false).await.unwrap();
     eventually(
         || async {
@@ -1457,9 +1485,8 @@ async fn run_sustained_payment_resource_qualification(profile: PqProfile) {
         "sustained fixture peers did not connect",
     )
     .await;
-    // Historical preparation leaves both nodes' tips stale. Establish actual real-clock readiness before
-    // observing the baseline or submitting the first timed payment, otherwise relay may discard early announcements.
-    let mut funding_sink = historical_funding_sink;
+    // Exercise actual peer propagation and readiness after disconnected funding.
+    // The pilot additionally needs these blocks to refresh its historical tip.
     let mut warmup_blocks = 0u64;
     loop {
         let source_info = client.get_server_info().await.unwrap();
@@ -1493,14 +1520,20 @@ async fn run_sustained_payment_resource_qualification(profile: PqProfile) {
     let system = client.get_system_info().await.unwrap();
     let baseline_metrics = client.get_metrics(true, true, true, true, false, false).await.unwrap();
     let baseline_peer_metrics = peer_client.get_metrics(false, true, true, true, false, false).await.unwrap();
+    let funding_label = if candidate { "real_clock_funding_blocks" } else { "historical_funding_blocks" };
+    let funding_scope = if candidate {
+        "unmodified real-clock templates and ordinary PoW on both validators, excluded from live arrival timing"
+    } else {
+        "valid historical prefix at immutable genesis + height * target interval; ordinary PoW and validators; excluded from live arrival timing"
+    };
     eprintln!(
         "PQ_SUSTAINED_BEGIN {}",
         serde_json::json!({
             "profile": profile.name(), "system": system,
             "approved_target": {"payments_per_second": 10, "arrival_seconds": 3600, "linux_arch": "x86_64", "cpus": 4, "ram_gib": 16, "storage": "SSD", "bandwidth_mbit_per_second": 100},
             "actual": {"os": std::env::consts::OS, "arch": std::env::consts::ARCH, "logical_cpus_available": std::thread::available_parallelism().map(|n| n.get()).ok(), "nodes": 2, "placement": "one process; signer and miner co-located; one loopback P2P connection", "ram_scale_per_node": 0.25, "storage_class_verified": false, "bandwidth_limit_verified": false},
-            "historical_funding_blocks": funding_blocks, "real_clock_warmup_blocks": warmup_blocks, "mature_inputs": funding.len(), "setup_elapsed_ms": setup_elapsed_ms,
-            "funding_timestamp_scope": "valid historical prefix at immutable genesis + height * target interval; ordinary PoW and validators; excluded from live arrival timing",
+            (funding_label): funding_blocks, "real_clock_warmup_blocks": warmup_blocks, "mature_inputs": funding.len(), "setup_elapsed_ms": setup_elapsed_ms,
+            "funding_timestamp_scope": funding_scope,
             "public_profile_qualification": false, "durable_wallet_qualification": false
         })
     );
@@ -2007,10 +2040,11 @@ async fn run_sustained_payment_resource_qualification(profile: PqProfile) {
     report["live_gc_counters"] = serde_json::Value::Null;
     report["live_gc_scope"] =
         serde_json::json!("not exposed by current consensus/session or RPC; no inferred zero and no synthetic resource counters");
+    let setup_label = if candidate { "real_clock_funding_blocks" } else { "historical_blocks" };
     report["setup"] = serde_json::json!({
-        "historical_blocks": funding_blocks, "real_clock_warmup_blocks": warmup_blocks,
+        (setup_label): funding_blocks, "real_clock_warmup_blocks": warmup_blocks,
         "elapsed_ms": setup_elapsed_ms, "mature_inputs": funding.len(),
-        "timestamp_mode": "historical nominal-interval funding followed by ordinary unmodified-clock readiness blocks; all excluded from live arrival timing"
+        "timestamp_mode": if candidate { funding_scope } else { "historical nominal-interval funding followed by ordinary unmodified-clock readiness blocks; all excluded from live arrival timing" }
     });
     report["reopened"] = serde_json::json!(true);
     report["post_reopen_payment"] = serde_json::json!(resumed_id.to_string());

@@ -4101,6 +4101,7 @@ dependencies = [
  "kaspa-mldsa",
  "kaspa-muhash",
  "kaspa-notify",
+ "kaspa-p2p-flows",
  "kaspa-p2p-lib",
  "kaspa-pow",
  "kaspa-quhash",

@@ -276,6 +276,9 @@ async fn seed(
         let history_script = pay_to_address_script(&history_owner).unwrap();
         let history_signer = PqPaymentSigner::new(params.pq_chain_id.unwrap(), vec![history_key]).unwrap();
         let history_payment_height = 4 + params.coinbase_maturity() + 2;
+        if journal.is_some() {
+            assert!(history_payment_height < history::SEGMENT, "first sealed segment must contain the historical spend");
+        }
         assert!(history_payment_height < blocks);
         let mut history_funding: Option<(TransactionOutpoint, UtxoEntry)> = None;
         let mut historical_payment = None;
@@ -412,6 +415,7 @@ async fn seed(
                 while source.pruning_point() == params.genesis.hash
                     || !source.is_pruning_utxoset_stable()
                     || source.get_block_status(old_block.unwrap()).is_some_and(|s| s.has_block_body())
+                    || source.get_block_status(historical_payment.unwrap().0).is_some_and(|s| s.has_block_body())
                 {
                     assert!(observed.elapsed() < Duration::from_secs(3600), "first pruning sample never stabilized");
                     std::thread::sleep(Duration::from_millis(100));
@@ -794,6 +798,11 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
     assert_ne!(source.args.read().appdir, archive.args.read().appdir);
     let source_rpc = source.start().await;
     let archive_rpc = archive.start().await;
+    for rpc in [&source_rpc, &archive_rpc] {
+        identity(rpc, &params).await;
+        assert!(rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
+        assert_eq!(rpc.get_block_dag_info().await.unwrap().sink, params.genesis.hash);
+    }
     let history = if profile.uses_quhash() { Some(history::History::open(&source, &params, blocks).await) } else { None };
     let legacy_work = (!profile.uses_quhash()).then(|| tempfile::tempdir().unwrap());
     let wallet = if matches!(profile, PqProfile::Devnet1 | PqProfile::Testnet3) {
@@ -829,6 +838,12 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
     };
     let filler = destination("filler");
     let recipient = destination("recipient");
+    if profile.uses_quhash() {
+        for addr in [&owner, &recipient, &filler] {
+            assert_eq!(addr.prefix, profile.prefix());
+        }
+        assert!(owner != recipient && owner != filler && recipient != filler);
+    }
     let mut journal = history.as_ref().map(history::History::journal);
     if let Some(j) = &mut journal {
         j.nodes = Some([&source, &archive].map(|node| PathBuf::from(node.args.read().appdir.clone().unwrap())));
@@ -854,8 +869,15 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
             checkpoint(rpc, first.sink, &owner, &first.reward, Duration::from_secs(300)).await;
         }
         assert_archived_payment(&archive_rpc, &first).await;
-        assert!(history_is_pruned(&source, &source_rpc, first.old_block).await);
-        assert!(history_is_pruned(&source, &source_rpc, first.historical_payment_block).await);
+        eventually(
+            Duration::from_secs(60 * 60),
+            || async {
+                history_is_pruned(&source, &source_rpc, first.old_block).await
+                    && history_is_pruned(&source, &source_rpc, first.historical_payment_block).await
+            },
+            "first pruning sample still has an old body or accepts its cursor",
+        )
+        .await;
         quhash::observe_first(history, &source, &source_rpc, &params, &owner, &first).await;
         resume.send(()).unwrap();
     }
@@ -955,10 +977,13 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
     assert_eq!(recovered_rpc.get_block_dag_info().await.unwrap().sink, params.genesis.hash);
     assert!(recovered_rpc.get_utxos_by_addresses(vec![owner.clone()]).await.unwrap().is_empty());
     eprintln!("PQ_RECOVERY_IBD begin: fresh_sink={} target={}", params.genesis.hash, result.sink);
-    recovered_rpc.add_peer(format!("127.0.0.1:{}", source.p2p_port).try_into().unwrap(), false).await.unwrap();
-    let (mut recovered, recovered_rpc) = if profile.uses_quhash() {
-        quhash::interrupt(recovered, recovered_rpc, &params, pruning_point, &owner, source.p2p_port, history.as_ref().unwrap()).await
+    let (mut recovered, recovered_rpc) = if let Some(history) = &history {
+        history.prepare_catchup(&recovered, pruning_point, pruning_header.blue_score).await;
+        assert!(recovered_rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
+        assert!(archive_rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
+        quhash::interrupt(recovered, recovered_rpc, &params, pruning_point, &owner, source.p2p_port, history).await
     } else {
+        recovered_rpc.add_peer(format!("127.0.0.1:{}", source.p2p_port).try_into().unwrap(), false).await.unwrap();
         (recovered, recovered_rpc)
     };
     // Header sync, pruning-state import and retained bodies share this wait.
@@ -972,12 +997,14 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
         result.sink, result.reward.outpoint.transaction_id
     );
     resume_history(&recovered_rpc, pruning_point, result.sink, "recovered", &result).await;
+    let installed_generation = manager(&recovered).consensus().unguarded_session().utxo_set_generation();
     if let Some(history) = &history {
+        assert!(archive_rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
         history.checkpoint(
             "second-installed",
             &serde_json::json!({
                 "history_sha256":result.history_sha256,"sink":result.sink.to_string(),"point":pruning_point.to_string(),
-                "generation":manager(&recovered).consensus().unguarded_session().utxo_set_generation(),
+                "generation":installed_generation,
                 "owner":owner.to_string(),"reward":result.reward
             }),
         );
@@ -997,6 +1024,8 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
         result.sink, result.reward.outpoint.transaction_id
     );
     let imported_state = if profile.uses_quhash() {
+        assert_ne!(installed_generation, manager(&recovered).consensus().unguarded_session().utxo_set_generation());
+        assert!(history_is_pruned(&recovered, &recovered_rpc, result.historical_payment_block).await);
         let source_view = quhash::readback(&source, pruning_point, result.sink).await;
         let restored = quhash::readback(&recovered, pruning_point, result.sink).await;
         assert_eq!(source_view, restored);
@@ -1054,9 +1083,8 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
     )
     .await;
 
-    // Historical timestamps make the prefix inexpensive without weakening
-    // consensus. Ordinary transaction relay still requires a recent sink, so
-    // extend it through the normal RPC mining path before submitting the spend.
+    // Both historical Devnet1 and a replayed native Testnet3 prefix can
+    // have an old sink. Extend through RPC before ordinary transaction relay.
     let live_sink = mine_rpc(&source_rpc, &filler, None).await;
     checkpoint(&recovered_rpc, live_sink, &owner, &result.reward, Duration::from_secs(60)).await;
     for rpc in [&source_rpc, &recovered_rpc] {

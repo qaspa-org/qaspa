@@ -28,7 +28,7 @@ export QASPA_H2_PUBLIC="$out/corpus/pq_mining_h2_payout.json"
 printf '%s\n' "$QASPA_H2_SOURCE" > "$out/source.txt"
 git rev-parse 'HEAD^{tree}' > "$out/source-tree.txt"
 sha256sum Cargo.lock testing/fixtures/{pq_mining_h3_handoff.py,pq_payment_v1.py,pq_testnet3.json,pq_testnet3_reference.py,pq_mining_h3_testnet3.sh} \
-    bridge/tests/profile_binding.rs wallet/e2e/{h2_payout.sh,h2_projection.py,cli_session.py,lib.sh,h4_payment.py} > "$out/source-inputs.sha256"
+    bridge/tests/profile_binding.rs wallet/e2e/{h2_payout.sh,h2_projection.py,cli_session.py,lib.sh,h3_transfer.py,h4_from_artifact.sh,h4.sh,h4_supplement.sh,h4_payment.py} > "$out/source-inputs.sha256"
 cp testing/fixtures/{pq_mining_h3_handoff.py,pq_payment_v1.py,pq_testnet3.json} "$out/h3/"
 cp testing/fixtures/pq_testnet3.json "$out/genesis.json"
 install -m 755 "$binary" "$out/executables/profile_binding"

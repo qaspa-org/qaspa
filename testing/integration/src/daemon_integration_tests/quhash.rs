@@ -2,6 +2,7 @@
 //! 08c686251478ae7523ed8b6d5c994fa3eecf3c54, testing/integration/src/daemon_integration_tests.rs.
 //! Real PoW and typed payouts, accelerated test timestamps and abbreviated
 //! pruning parameters. This is not a full-depth result.
+mod interrupt;
 use super::*;
 use crate::{
     pq_payment_tests::{load::solve, testnet3::Backup},
@@ -62,6 +63,22 @@ async fn scan(session: &ConsensusProxy, point: Option<Hash>) -> Vec<(Transaction
     panic!("fixture UTXO page limit exceeded");
 }
 
+async fn insert_headers(receiver_manager: &Arc<ConsensusManager>, headers: &[Header], point: Hash, genesis: Hash) {
+    let session = receiver_manager.consensus().session().await;
+    for header in headers {
+        let hash = header.hash;
+        assert_eq!(
+            session.validate_and_insert_block(Block::from_header(header.clone())).block_task.await.unwrap(),
+            BlockStatus::StatusHeaderOnly
+        );
+        if hash == point {
+            break;
+        }
+    }
+    assert_eq!(session.async_get_block_status(point).await, Some(BlockStatus::StatusHeaderOnly));
+    assert_eq!(session.async_pruning_point().await, genesis);
+}
+
 async fn run(catch_up: bool) {
     init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("warn,kaspa_p2p_flows::ibd=info");
@@ -118,6 +135,7 @@ async fn run(catch_up: bool) {
     )
     .await;
     let expected = readback(&source, point, sink).await;
+    interrupt::run(&source, &source_rpc, args.clone(), if catch_up { &headers } else { &[] }, point, &payout, &expected).await;
     let mut receiver = Daemon::new_random_with_args(args, 64);
     assert_ne!(receiver.args.read().appdir, source.args.read().appdir);
     let receiver_rpc = receiver.start().await;
@@ -132,19 +150,7 @@ async fn run(catch_up: bool) {
     assert_eq!(receiver_rpc.get_block_dag_info().await.unwrap().sink, params.genesis.hash);
     assert_eq!(receiver_rpc.get_balance_by_address(payout.clone()).await.unwrap(), 0);
     if catch_up {
-        let session = receiver_manager.consensus().session().await;
-        for header in headers {
-            let hash = header.hash;
-            assert_eq!(
-                session.validate_and_insert_block(Block::from_header(header)).block_task.await.unwrap(),
-                BlockStatus::StatusHeaderOnly
-            );
-            if hash == point {
-                break;
-            }
-        }
-        assert_eq!(session.async_get_block_status(point).await, Some(BlockStatus::StatusHeaderOnly));
-        assert_eq!(session.async_pruning_point().await, params.genesis.hash);
+        insert_headers(&receiver_manager, &headers, point, params.genesis.hash).await;
     }
     let peer = format!("127.0.0.1:{}", source.p2p_port);
     receiver_rpc.add_peer(peer.clone().try_into().unwrap(), false).await.unwrap();

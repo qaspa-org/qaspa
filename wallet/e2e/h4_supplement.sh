@@ -49,7 +49,7 @@ pids+=($!)
 wallet_start_companion
 for _ in $(seq 60); do observe dag >/dev/null 2>&1 && break; sleep 1; done
 observe dag >/dev/null || { tail -20 "$work/node.log"; fail "resumed H4 node not ready"; }
-"$MINER_BIN" --node-url "grpc://$NODE_GRPC" --payout-address "$OTHER" --threads 2 --target-bps 1 --stats-port 0 >"$work/miner.log" 2>&1 &
+"$MINER_BIN" --node-url "grpc://$NODE_GRPC" --payout-address "$OTHER" --threads "$WALLET_POW_THREADS" --target-bps 1 --stats-port 0 >"$work/miner.log" 2>&1 &
 miner=$!; pids+=($miner)
 for _ in $(seq 120); do [ "$(observe synced)" = '{"synced": true}' ] && break; sleep 1; done
 [ "$(observe synced)" = '{"synced": true}' ] || fail "resumed H4 node not synced"

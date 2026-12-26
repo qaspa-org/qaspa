@@ -118,8 +118,8 @@ synced() { [ "$(observe synced)" = '{"synced": true}' ]; }
 miner=""
 mine_until_daa() {
     local target=$1
-    timeout 1800 "${H4_MINER_BIN:?}" --node-url "grpc://$NODE_GRPC" --payout-address "$OTHER" \
-        --stop-at-daa "$target" --threads 2 --target-bps 10 --stats-port 0 >>"$work/miner.log" 2>&1
+    timeout --kill-after=30 "$WALLET_POW_BUDGET" "${H4_MINER_BIN:?}" --node-url "grpc://$NODE_GRPC" --payout-address "$OTHER" \
+        --stop-at-daa "$target" --threads "$WALLET_POW_THREADS" --target-bps 10 --stats-port 0 >>"$work/miner.log" 2>&1
     [ "$(dag)" -eq "$target" ] || fail "missed exact DAA checkpoint $target"
 }
 if [ "$WALLET_PROFILE" = pq-testnet-3 ]; then
@@ -198,7 +198,7 @@ if [ "$WALLET_PROFILE" = pq-testnet-3 ]; then
     "$OBSERVER_PYTHON" -B "$here/h4_payment.py" "$NODE_GRPC" "$P1" \
         "$(grab w4 'full_hash=([0-9a-f]+)')" "$(grab w4 'witness_sha256=([0-9a-f]+)')" \
         "$REWARD" "$REWARD_AMOUNT" "$BOB" "$PAY1" >"$work/p1-mempool.json" || fail "node differs from original reward payment"
-    "$H4_MINER_BIN" --node-url "grpc://$NODE_GRPC" --payout-address "$OTHER" --threads 2 --target-bps 1 \
+    "$H4_MINER_BIN" --node-url "grpc://$NODE_GRPC" --payout-address "$OTHER" --threads "$WALLET_POW_THREADS" --target-bps 1 \
         --stats-port 0 >>"$work/miner.log" 2>&1 &
     miner=$!; pids+=($miner)
 fi

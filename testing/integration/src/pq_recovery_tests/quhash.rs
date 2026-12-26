@@ -134,25 +134,49 @@ pub(super) async fn interrupt(
     history: &history::History,
 ) -> (Daemon, GrpcClient) {
     let directory = node.args.read().appdir.clone();
+    let initial = manager(&node).consensus().weak_consensus();
+    let generation = manager(&node).consensus().unguarded_session().utxo_set_generation();
+    let peer = format!("127.0.0.1:{port}");
+    rpc.add_peer(peer.try_into().unwrap(), false).await.unwrap();
+
+    // Check the public gates as soon as the accepted point changes. Doing
+    // slow RPCs after the targeted bucket was observed can miss the stop.
     eventually(
         Duration::from_secs(120 * 60),
         || async {
             let session = manager(&node).consensus().unguarded_session();
-            if session.async_is_pruning_utxoset_stable().await || session.async_pruning_point().await != point {
-                return false;
-            }
-            let progress = tokio::task::spawn_blocking(move || session.quhash_import_progress()).await.unwrap().unwrap();
-            matches!(progress, Some((current, 1.., Some(4..=127))) if current == point)
+            session.async_pruning_point().await == point && !session.async_is_pruning_utxoset_stable().await
         },
-        "durable interrupted import never reached a completed bucket",
+        "header-only receiver never began pruning catch-up",
     )
     .await;
-    let before = manager(&node).consensus().unguarded_session().quhash_import_progress().unwrap().unwrap();
-    assert_eq!(before.0, point);
+    assert!(initial.ptr_eq(&manager(&node).consensus().weak_consensus()), "proof promotion replaced the catch-up receiver");
+    let importing_generation = manager(&node).consensus().unguarded_session().utxo_set_generation();
+    assert_ne!(generation, importing_generation);
+    assert!(!rpc.get_server_info().await.unwrap().is_synced);
     assert!(rpc.get_utxos_by_addresses(vec![payout.clone()]).await.is_err());
     assert!(rpc.get_block_template(payout.clone(), vec![]).await.is_err());
     rpc.disconnect().await.unwrap();
     drop(rpc);
+
+    // Return the exact sampling read. A second read here can race the end
+    // of the range. Shutdown may allow another complete atomic batch.
+    let (frames_before, bucket_before) = tokio::time::timeout(Duration::from_secs(120 * 60), async {
+        loop {
+            let session = manager(&node).consensus().unguarded_session();
+            assert!(!session.async_is_pruning_utxoset_stable().await, "missed the durable partial bucket checkpoint");
+            let progress = tokio::task::spawn_blocking(move || session.quhash_import_progress()).await.unwrap().unwrap();
+            if let Some((current, frames, Some(bucket @ 4..=127))) = progress {
+                assert_eq!(current, point);
+                assert!(frames > 0);
+                break (frames, bucket);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("durable interrupted import never reached a completed bucket");
+    assert!(initial.ptr_eq(&manager(&node).consensus().weak_consensus()));
     let mut node = node.reopen(64);
     assert_eq!(node.args.read().appdir, directory);
     let rpc = node.start().await;
@@ -160,15 +184,16 @@ pub(super) async fn interrupt(
     assert!(rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
     let session = manager(&node).consensus().unguarded_session();
     assert!(!session.async_is_pruning_utxoset_stable().await);
+    assert_ne!(session.utxo_set_generation(), importing_generation);
     let (next, frames) = tokio::task::spawn_blocking(move || {
         let (current, frames, first_bucket) = session.quhash_import_progress().unwrap().unwrap();
         assert_eq!(current, point);
-        assert_eq!(frames, before.1);
+        assert_eq!(frames, frames_before);
         let mut import = session.open_quhash_import(point).unwrap();
         assert_eq!(import.queue_start(), None);
         let next = import.begin_utxo_range().expect("missed interruption before range completion").start;
         assert_eq!(first_bucket, Some(next));
-        assert!(next >= before.2.unwrap());
+        assert!(next >= bucket_before);
         (next, frames)
     })
     .await
@@ -177,7 +202,9 @@ pub(super) async fn interrupt(
     history.checkpoint(
         "second-interrupted",
         &serde_json::json!({
-            "point":point.to_string(),"frames_verified_before_and_after":frames,"before_first_incomplete_bucket":before.2,
+            "point":point.to_string(),"frames_verified_before_and_after":frames,"before_first_incomplete_bucket":bucket_before,
+            "mode":"pruning-catch-up","initial_generation":generation,"same_instance":true,
+            "importing_generation":importing_generation,"reopened_generation":manager(&node).consensus().unguarded_session().utxo_set_generation(),
             "resumed_first_incomplete_bucket":next,"queue_complete":true,"offline":true,"stable":false,
             "monetary_rpc_and_template_withheld":true
         }),
@@ -321,6 +348,7 @@ pub(super) async fn observe_first(
     assert_eq!(rpc.get_block_dag_info().await.unwrap().sink, params.genesis.hash);
     assert!(rpc.get_utxos_by_addresses(vec![owner.clone()]).await.unwrap().is_empty());
     let initial = manager(&observer).consensus().weak_consensus();
+    let initial_generation = manager(&observer).consensus().unguarded_session().utxo_set_generation();
     rpc.add_peer(format!("127.0.0.1:{}", source.p2p_port).try_into().unwrap(), false).await.unwrap();
     checkpoint(&rpc, first.sink, owner, &first.reward, Duration::from_secs(120 * 60)).await;
     assert!(!initial.ptr_eq(&manager(&observer).consensus().weak_consensus()));
@@ -328,6 +356,7 @@ pub(super) async fn observe_first(
     assert!(history_is_pruned(&observer, &rpc, first.old_block).await);
     assert!(history_is_pruned(&observer, &rpc, first.historical_payment_block).await);
     let generation = manager(&observer).consensus().unguarded_session().utxo_set_generation();
+    assert_ne!(generation, initial_generation);
     rpc.disconnect().await.unwrap();
     drop(rpc);
     observer = observer.reopen(64);
@@ -336,11 +365,15 @@ pub(super) async fn observe_first(
     identity(&rpc, params).await;
     assert!(rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
     checkpoint(&rpc, first.sink, owner, &first.reward, Duration::from_secs(60)).await;
+    assert_ne!(generation, manager(&observer).consensus().unguarded_session().utxo_set_generation());
+    assert!(history_is_pruned(&observer, &rpc, first.old_block).await);
+    assert!(history_is_pruned(&observer, &rpc, first.historical_payment_block).await);
     resume_history(&rpc, point, first.sink, "first-reopened", first).await;
     assert_eq!(readback(&observer, point, first.sink).await, expected);
     let next = compare_next(source_rpc, &rpc, owner).await;
     history.checkpoint("first-receiver-reopened",&serde_json::json!({
         "history_sha256":first.history_sha256,"blocks":first.blocks,"reward":first.reward,
+        "mode":"headers-proof","initial_generation":initial_generation,"same_instance":false,
         "owner":owner.to_string(),"state":expected,"next":next,
         "installed_generation":generation,"reopened_generation":manager(&observer).consensus().unguarded_session().utxo_set_generation(),
         "offline":true,"earlier_bodies_absent":true

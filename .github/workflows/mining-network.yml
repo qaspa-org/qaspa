@@ -6,6 +6,9 @@ on:
     paths:
       - 'consensus/src/processes/coinbase.rs'
       - 'consensus/src/processes/difficulty.rs'
+      # Retain the literal Wallet and Services producer selectors alongside the broader consensus coverage.
+      - 'consensus/src/processes/transaction_validator/tx_validation_in_utxo_context.rs'
+      - 'consensus/src/model/stores/*pruning*'
       - 'consensus/src/processes/transaction_validator/**'
       - 'consensus/src/pipeline/body_processor/**'
       - 'consensus/src/model/stores/**'
@@ -61,7 +64,6 @@ on:
       - 'crypto/addresses/**'
       - 'kaspad/src/profile_report.rs'
       - 'kaspad/src/profile_report/**'
-      - 'cli/src/main.rs'
   pull_request:
     paths:
       - 'consensus/src/processes/coinbase.rs'

@@ -179,7 +179,7 @@ NODE_URL="ws://host.docker.internal:$BORSH_PORT"
 PROXY_URL="ws://host.docker.internal:$PROXY_PORT"
 
 start_wallet_miner() {
-    "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT" --threads 2 --target-bps "$MINER_TARGET_BPS" \
+    "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT" --threads "$WALLET_POW_THREADS" --target-bps "$MINER_TARGET_BPS" \
         --stats-port 0 >>"$work/miner.log" 2>&1 &
     wallet_miner_pid=$!
     pids+=("$wallet_miner_pid")
@@ -205,7 +205,7 @@ mine() { # seconds; retained controlled-profile rehearsal timing
     stop_wallet_miner
 }
 mine_public_funds() {
-    local deadline=$((SECONDS + 1800)) funded=0
+    local deadline=$((SECONDS + WALLET_POW_BUDGET)) funded=0
     start_wallet_miner
     while [ "$SECONDS" -lt "$deadline" ]; do
         kill -0 "$wallet_miner_pid" || fail "public-profile miner exited before funding matured"
@@ -226,7 +226,7 @@ PY
         sleep 5
     done
     stop_wallet_miner
-    [ "$funded" -eq 1 ] || fail "actual public-profile rewards did not mature within the 30-minute qualification budget"
+    [ "$funded" -eq 1 ] || fail "actual public-profile rewards did not mature within the ${WALLET_POW_BUDGET}s qualification budget"
     wait_public_pair funded
 }
 mine_payment() { # accepted txid; no assumed wall-time confirmation promise for the public candidate

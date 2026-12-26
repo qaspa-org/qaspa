@@ -3,6 +3,8 @@
 //! owned by the session's import lease.
 use super::streams::receive_before;
 use crate::ibd::{IBD_BATCH_SIZE, IbdFlow, UtxosetChunk};
+#[cfg(feature = "quhash-test-fixture")]
+use crate::quhash_test_fixture::{Boundary, Disconnect};
 use kaspa_consensus_core::errors::pruning::PruningImportError;
 use kaspa_consensus_core::{
     api::{QUHASH_EXPORT_CHUNK_SIZE, QUHASH_EXPORT_METADATA_SIZE, QuHashImport},
@@ -40,13 +42,23 @@ impl IbdFlow {
         }
         let ctx = self.ctx.clone();
         let installed = consensus.clone();
+        #[cfg(feature = "quhash-test-fixture")]
+        let barrier = Disconnect::receiver(&ctx, pruning_point).map(|probe| (probe, self.router.clone()));
         run_import(consensus, move || {
             import.finish(&|| {
+                #[cfg(feature = "quhash-test-fixture")]
+                if let Some((probe, router)) = &barrier {
+                    futures::executor::block_on(probe.disconnect(Boundary::DuringReset, router));
+                }
                 ctx.consensus_manager
                     .reset_consensus_generation(installed.utxo_set_generation())
                     .map_err(PruningImportError::UtxoSetImportError)
             })?;
             ctx.on_pruning_point_utxoset_override();
+            #[cfg(feature = "quhash-test-fixture")]
+            if let Some((probe, _)) = barrier {
+                probe.installed();
+            }
             Ok(())
         })
         .await
@@ -80,6 +92,10 @@ impl IbdFlow {
         })
         .await?;
         import = returned_import;
+        #[cfg(feature = "quhash-test-fixture")]
+        if let Some(probe) = Disconnect::receiver(&self.ctx, pruning_point) {
+            probe.disconnect(Boundary::BeforeFirstChunk, &self.router).await;
+        }
 
         let mut window = QuHashQueueWindow { remaining, chunks: 0 };
         while window.remaining != 0 {
@@ -144,6 +160,10 @@ impl IbdFlow {
                             Ok(import)
                         })
                         .await?;
+                        #[cfg(feature = "quhash-test-fixture")]
+                        if let Some(probe) = Disconnect::receiver(&self.ctx, pruning_point) {
+                            probe.disconnect(Boundary::AfterRows, &self.router).await;
+                        }
                         *deadline = Instant::now() + DEFAULT_TIMEOUT;
                     }
                     if grant_credit {

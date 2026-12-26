@@ -86,6 +86,20 @@ impl RequestPruningPointQuHashFlow {
         let worker_budget = budget.clone();
         let (sender, mut replies) = mpsc::channel(EXPORT_CHANNEL_CAPACITY);
         let is_quhash = matches!(request, ExportRequest::QuHash(..));
+        let row_limit = ROW_ENVELOPE_LIMIT;
+        #[cfg(feature = "quhash-test-fixture")]
+        let probe = crate::quhash_test_fixture::Disconnect::sender(&self.ctx, expected_pp);
+        #[cfg(feature = "quhash-test-fixture")]
+        let row_limit = if let Some(probe) = &probe {
+            match &request {
+                ExportRequest::QuHash((_, offset, _)) => probe.queue(*offset),
+                ExportRequest::Utxos((_, start, _)) => probe.rows(*start),
+            }
+            // Force an ordinary byte-driven split on the tiny fixture.
+            if probe.with_small_rows() { 2048 } else { row_limit }
+        } else {
+            row_limit
+        };
 
         let worker = spawn_blocking(move || {
             let _guard = worker_budget;
@@ -118,7 +132,7 @@ impl RequestPruningPointQuHashFlow {
                     &mut |data| send(make_message!(Payload::QuHashChunk, QuHashChunkMessage { data })),
                 ),
                 ExportRequest::Utxos((point, start, end)) => session.stream_pruning_point_utxo_range(point, start, end, &mut |rows| {
-                    export_utxo_chunks(rows, ROW_ENVELOPE_LIMIT, |chunk| send(make_message!(Payload::PruningPointUtxoSetChunk, chunk)))
+                    export_utxo_chunks(rows, row_limit, |chunk| send(make_message!(Payload::PruningPointUtxoSetChunk, chunk)))
                 }),
             };
             // Terminal messages follow the same credit rules as the next chunk. In particular, if the
@@ -135,7 +149,19 @@ impl RequestPruningPointQuHashFlow {
         });
 
         let router = &self.router;
-        let sent = send_windowed(is_quhash, &mut self.incoming_route, &mut replies, |msg| router.send_quhash_reply(msg)).await;
+        #[cfg(feature = "quhash-test-fixture")]
+        let probe = probe.as_ref();
+        let sent = send_windowed(is_quhash, &mut self.incoming_route, &mut replies, |msg| async move {
+            #[cfg(feature = "quhash-test-fixture")]
+            let barrier = probe.filter(|p| p.pause_after(&msg));
+            router.send_quhash_reply(msg).await?;
+            #[cfg(feature = "quhash-test-fixture")]
+            if let Some(p) = barrier {
+                p.wait_for_disconnect().await?;
+            }
+            Ok(())
+        })
+        .await;
         // Unblock a producer waiting for capacity before joining after any send error.
         drop(replies);
         let produced = worker.await.map_err(|e| ProtocolError::OtherOwned(format!("pruning-point export worker failed: {e}")))?;

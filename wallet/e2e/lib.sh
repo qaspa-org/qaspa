@@ -18,6 +18,18 @@ wallet_select_profile() {
         *) echo "unsupported wallet E2E profile: $1" >&2; return 2 ;;
     esac
     WALLET_PROFILE=$1
+    # Testnet3 averages about 600k trials per block. At 225k checks per
+    # second on one CPU the first 1,000 scores alone take about 45 minutes.
+    WALLET_POW_BUDGET=1800
+    WALLET_POW_THREADS=2
+    if [[ "$WALLET_PROFILE" == pq-testnet-3 ]]; then
+        WALLET_POW_BUDGET=3600
+        WALLET_POW_THREADS=${QASPA_WALLET_POW_THREADS:-2}
+        [[ "$WALLET_POW_THREADS" =~ ^[1-9][0-9]{0,2}$ && "$WALLET_POW_THREADS" -le 255 ]] || {
+            echo "QASPA_WALLET_POW_THREADS must be 1..255" >&2
+            return 2
+        }
+    fi
     export WALLET_PROFILE WALLET_ADDRESS_PREFIX
 }
 

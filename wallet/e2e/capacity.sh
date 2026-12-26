@@ -165,8 +165,8 @@ mine() {
         local score blocks=$1
         score=$(observe dag | "$OBSERVER_PYTHON" -c 'import json,sys; print(json.load(sys.stdin)["virtual_daa"])')
         if [ "$blocks" = 25 ]; then blocks=$((MATURITY + 10)); fi
-        timeout 1800 "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT" \
-            --threads 2 --target-bps 10 --stop-at-daa "$((score + blocks))" --stats-port 0 >>"$work/miner.log" 2>&1
+        timeout --kill-after=30 "$WALLET_POW_BUDGET" "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT" \
+            --threads "$WALLET_POW_THREADS" --target-bps 10 --stop-at-daa "$((score + blocks))" --stats-port 0 >>"$work/miner.log" 2>&1
         [ "$(observe synced)" = '{"synced": true}' ] || fail "capacity node has no live peer"
         return
     fi

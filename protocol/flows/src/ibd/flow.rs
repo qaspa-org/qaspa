@@ -133,6 +133,15 @@ impl IbdFlow {
                 negotiation_output.syncer_pruning_point,
             )
             .await?;
+        #[cfg(feature = "quhash-test-fixture")]
+        if let Some(probe) = crate::quhash_test_fixture::Disconnect::receiver(&self.ctx, negotiation_output.syncer_pruning_point) {
+            use crate::quhash_test_fixture::Branch;
+            probe.branch(match &ibd_type {
+                IbdType::DownloadHeadersProof => Branch::HeadersProof,
+                IbdType::PruningCatchUp { .. } => Branch::PruningCatchUp,
+                IbdType::Sync { .. } => Branch::Resume,
+            });
+        }
         match ibd_type {
             IbdType::Sync { highest_known_syncer_chain_hash, is_utxo_stable, is_pp_anticone_synced } => {
                 let pruning_point = session.async_pruning_point().await;

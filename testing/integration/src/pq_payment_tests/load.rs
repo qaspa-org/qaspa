@@ -3,8 +3,26 @@
 
 use super::*;
 use rayon::prelude::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub(super) fn pool() -> Arc<rayon::ThreadPool> {
+    let threads = std::thread::available_parallelism().unwrap().get().min(4);
+    Arc::new(rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap())
+}
+
+pub(super) fn solve_counted(header: &Header, pool: &rayon::ThreadPool, deadline: Instant) -> (u64, u64) {
+    // A parallel search visits nonces out of order. The winning nonce is not
+    // the attempt count. Include other workers' actual checks until they stop.
+    let checks = AtomicU64::new(0);
+    let nonce = search(header, pool, deadline, Some(&checks));
+    (nonce, checks.into_inner())
+}
 
 pub(crate) fn solve(header: &Header, pool: &rayon::ThreadPool, deadline: Instant) -> u64 {
+    search(header, pool, deadline, None)
+}
+
+fn search(header: &Header, pool: &rayon::ThreadPool, deadline: Instant, checks: Option<&AtomicU64>) -> u64 {
     let pow = kaspa_pow::State::new(header);
     let deadline = deadline.min(Instant::now() + Duration::from_secs(120));
     pool.install(|| {
@@ -12,7 +30,13 @@ pub(crate) fn solve(header: &Header, pool: &rayon::ThreadPool, deadline: Instant
         loop {
             assert!(Instant::now() < deadline, "funding or live PoW exceeded the search budget");
             let end = start.checked_add(262_144).expect("PoW nonce space exhausted");
-            if let Some(nonce) = (start..end).into_par_iter().find_any(|nonce| pow.check_pow(*nonce).0) {
+            if let Some(nonce) = (start..end).into_par_iter().find_any(|nonce| {
+                if let Some(checks) = checks {
+                    checks.fetch_add(1, Ordering::Relaxed);
+                }
+                pow.check_pow(*nonce).0
+            }) {
+                assert!(Instant::now() < deadline, "PoW search finished after the deadline");
                 return nonce;
             }
             start = end;
