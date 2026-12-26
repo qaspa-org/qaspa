@@ -351,7 +351,7 @@ export class StratumConnection extends EventEmitter {
   }
 
   close(): void {
-    this.socket.removeAllListeners();
+    // Keep the close listener so the server releases this connection's slot.
     this.socket.destroy();
   }
 
