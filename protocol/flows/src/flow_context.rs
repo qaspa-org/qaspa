@@ -484,6 +484,7 @@ impl FlowContext {
             return Err(RuleError::NoTransactions)?;
         }
         let hash = block.hash();
+        let pre_insert_sink = self.mining_manager().begin_virtual_acceptance_tracking(consensus).await;
         let BlockValidationFutures { block_task, virtual_state_task } = consensus.validate_and_insert_block(block.clone());
         if let Err(err) = block_task.await {
             warn!("Validation failed for block {}: {}", hash, err);
@@ -492,7 +493,7 @@ impl FlowContext {
         // Broadcast as soon as the block has been validated and inserted into the DAG
         self.hub.broadcast(make_message!(Payload::InvRelayBlock, InvRelayBlockMessage { hash: Some(hash.into()) }), None).await;
 
-        self.on_new_block(consensus, Default::default(), block, virtual_state_task).await;
+        self.on_new_block(consensus, Default::default(), block, virtual_state_task, pre_insert_sink).await;
         self.log_block_event(BlockLogEvent::Submit(hash));
 
         Ok(())
@@ -523,9 +524,10 @@ impl FlowContext {
         ancestor_batch: BlockProcessingBatch,
         block: Block,
         virtual_state_task: BlockValidationFuture,
+        pre_insert_sink: Hash,
     ) {
         let hash = block.hash();
-        let mut blocks = self.unorphan_blocks(consensus, hash).await;
+        let blocks = self.unorphan_blocks(consensus, hash).await;
 
         // Broadcast unorphaned blocks
         let msgs = blocks
@@ -534,28 +536,22 @@ impl FlowContext {
             .collect();
         self.hub.broadcast_many(msgs, None).await;
 
-        // Process blocks in topological order
-        blocks.sort_by(|a, b| a.0.header.blue_work.partial_cmp(&b.0.header.blue_work).unwrap());
-        // Use a ProcessQueue so we get rid of duplicates
-        let mut transactions_to_broadcast = ProcessQueue::new();
-        for (block, virtual_state_task) in ancestor_batch.zip().chain(once((block, virtual_state_task))).chain(blocks.into_iter()) {
-            // We only care about waiting for virtual to process the block at this point, before proceeding with post-processing
-            // actions such as updating the mempool. We know this will not err since `block_task` already completed w/o error
-            let _ = virtual_state_task.await;
-            // Duplicate submissions can succeed without validating the supplied body. Use the body consensus stored.
-            let block_hash = block.hash();
-            let transactions = match consensus.async_get_block_body(block_hash).await {
-                Ok(transactions) => transactions,
-                Err(err) => {
-                    debug!("Skipping mempool updates for block {}: {}", block_hash, err);
-                    continue;
-                }
-            };
-            if let Ok(txs) =
-                self.mining_manager().clone().handle_new_block_transactions(consensus, block.header.daa_score, transactions).await
-            {
-                transactions_to_broadcast.enqueue_chunk(txs.into_iter().map(|x| x.id()));
+        // Wait for virtual processing, then use consensus acceptance for the resulting state.
+        let mut virtual_processed = false;
+        let mut block_tx_count = 0;
+        for (block, task) in ancestor_batch.zip().chain(once((block, virtual_state_task))).chain(blocks) {
+            virtual_processed |= task.await.is_ok();
+            // Duplicate submissions need not validate the submitted body. Count only stored transactions.
+            match consensus.async_get_block_body(block.hash()).await {
+                Ok(transactions) => block_tx_count += transactions.len().saturating_sub(1) as u64,
+                Err(err) => debug!("Skipping transaction metrics for block {}: {}", block.hash(), err),
             }
+        }
+        self.mining_manager().record_block_transaction_count(block_tx_count);
+        let mut transactions_to_broadcast = ProcessQueue::new();
+        if virtual_processed {
+            let txs = self.mining_manager().clone().handle_virtual_acceptance(consensus, pre_insert_sink).await;
+            transactions_to_broadcast.enqueue_chunk(txs.into_iter().map(|tx| tx.id()));
         }
 
         // Transaction relay is disabled if the node is out of sync

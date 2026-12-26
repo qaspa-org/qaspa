@@ -148,6 +148,7 @@ impl<'a> TopologicalIndex<'a, IterTxId<'a>, IterTxId<'a>, TransactionId> for Poo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mempool::tx::RbfPolicy;
     use kaspa_consensus_core::{
         subnets::SUBNETWORK_ID_NATIVE,
         tx::{ScriptPublicKey, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput, UtxoEntry},
@@ -199,8 +200,8 @@ mod tests {
         ));
 
         let mut pool = TestPool::default();
-        pool.transactions.insert(id, MempoolTransaction::new(transaction, Priority::Low, 0));
-        pool.transactions.insert(unrelated.id(), MempoolTransaction::new(unrelated, Priority::Low, 0));
+        pool.transactions.insert(id, MempoolTransaction::new(transaction, Priority::Low, RbfPolicy::Allowed, 0));
+        pool.transactions.insert(unrelated.id(), MempoolTransaction::new(unrelated, Priority::Low, RbfPolicy::Allowed, 0));
 
         let mut grouped = GroupedOwnerTransactions::default();
         for script in [&sender, &recipient, &unmatched] {
