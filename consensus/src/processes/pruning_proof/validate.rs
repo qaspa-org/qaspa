@@ -488,7 +488,7 @@ mod tests {
     #[test]
     fn only_configured_genesis_may_have_no_declared_parents() {
         let consensus = TestConsensus::new(&Config::new(MAINNET_PARAMS));
-        let mut proof = consensus.get_pruning_point_proof().as_ref().clone();
+        let mut proof = consensus.get_pruning_point_proof().unwrap().as_ref().clone();
         let metadata = PruningProofMetadata::new(0.into());
         assert!(consensus.validate_pruning_proof(&proof, &metadata).is_ok());
 
