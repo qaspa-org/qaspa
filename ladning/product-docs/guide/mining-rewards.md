@@ -22,15 +22,15 @@ flowchart TD
 
 ## Read the balance
 
-For example, suppose the wallet reports these amounts in [sompi](/guide/glossary#wallets-and-payments).
+The wallet lists each output, then prints a summary in [sompi](/guide/glossary#wallets-and-payments). For example, if one reward is still waiting for maturity, you might see the following.
 
-| Field | Example | Meaning |
+| Where to look | Example amount | Meaning |
 | --- | ---: | --- |
-| `total` | 150,000,000 | 1.5 test coins in the wallet |
-| `immature` | 100,000,000 | 1 test coin still waiting for maturity |
-| `spendable` | 50,000,000 | 0.5 test coins available, including what you need for fees |
+| Output marked `immature` | 100,000,000 | This 1-coin reward is still waiting for maturity |
+| Summary `total` | 150,000,000 | 1.5 test coins in the wallet |
+| Summary `spendable` | 50,000,000 | 0.5 test coins available, including what you need for fees |
 
-This example illustrates a balance. Reward amounts and time between blocks vary.
+An output marked `reserved` is already set aside for a payment. It also stays out of `spendable`.
 
 ## Diagnose a missing reward
 
