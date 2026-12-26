@@ -612,17 +612,25 @@ fn miner_label(app: &str) -> &str {
     if app.len() > MAX_MINER_LABEL_BYTES { "other" } else { app }
 }
 
-fn worker_label(name: &str) -> &str {
-    let mut end = name.len().min(MAX_WORKER_LABEL_BYTES);
+// A dot separates authorization fields and cannot appear in a worker name on the wire.
+// Keep long names distinct without growing the Prometheus labels or activity keys.
+fn metric_worker_name(name: &str) -> String {
+    if name.len() <= MAX_WORKER_LABEL_BYTES {
+        return name.to_owned();
+    }
+    use blake2::{Blake2s256, Digest};
+    let digest = Blake2s256::digest(name.as_bytes());
+    let suffix = hex::encode(&digest[..16]);
+    let mut end = MAX_WORKER_LABEL_BYTES - 1 - suffix.len();
     while !name.is_char_boundary(end) {
         end -= 1;
     }
-    &name[..end]
+    format!("{}.{suffix}", &name[..end])
 }
 
 impl WorkerContext {
     fn label_values(&self) -> [&str; 5] {
-        [&self.instance_id, worker_label(&self.worker_name), miner_label(&self.miner), &self.wallet, &self.ip]
+        [&self.instance_id, &self.worker_name, miner_label(&self.miner), &self.wallet, &self.ip]
     }
 
     pub fn labels(&self) -> Vec<&str> {
@@ -630,7 +638,7 @@ impl WorkerContext {
     }
 
     fn activity_key(&self) -> String {
-        format!("{}:{}:{}", self.instance_id, worker_label(&self.worker_name), self.wallet)
+        format!("{}:{}:{}", self.instance_id, &self.worker_name, self.wallet)
     }
 
     /// Build Prometheus worker labels from a live Stratum connection.
@@ -647,7 +655,7 @@ impl WorkerContext {
     ) -> Self {
         Self {
             instance_id: instance_id.to_string(),
-            worker_name: worker_name.to_string(),
+            worker_name: metric_worker_name(worker_name),
             miner: resolve_miner_label(ctx, miner),
             wallet: ctx.wallet_addr.lock().clone(),
             // Host only — the ephemeral remote *port* changes on every reconnect, minting a fresh
@@ -1856,6 +1864,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn long_worker_names_keep_distinct_metrics_and_activity() {
+        init_metrics();
+        let worker = |suffix: &str| WorkerContext {
+            instance_id: "long-worker-test".to_owned(),
+            worker_name: metric_worker_name(&format!("{}{suffix}", "a".repeat(MAX_WORKER_LABEL_BYTES))),
+            miner: "test".to_owned(),
+            wallet: "same-wallet".to_owned(),
+            ip: "127.0.0.1".to_owned(),
+        };
+        let first = worker("one");
+        let second = worker("two");
+        assert_eq!(first.worker_name.len(), MAX_WORKER_LABEL_BYTES);
+        assert_eq!(worker("one").worker_name, first.worker_name);
+        assert_ne!(first.worker_name, second.worker_name);
+        assert_eq!(metric_worker_name(&"x".repeat(MAX_WORKER_LABEL_BYTES)), "x".repeat(MAX_WORKER_LABEL_BYTES));
+        record_share_found(&first, 1.0);
+        record_share_found(&second, 1.0);
+        assert_eq!(get_stats_json(&first.instance_id).await.workers.len(), 2);
+        record_disconnect(&first);
+        let stats = get_stats_json(&first.instance_id).await;
+        assert_eq!(stats.workers.len(), 1);
+        assert_eq!(stats.workers[0].worker, second.worker_name);
+        record_disconnect(&second);
+    }
+
+    #[tokio::test]
     async fn session_series_eviction_removes_children_and_preserves_lifetime_shares() {
         init_metrics();
         let mut worker = WorkerContext {
@@ -1876,7 +1910,7 @@ mod tests {
             record_stale_share(&worker);
         });
 
-        worker.worker_name = format!("{}é", "w".repeat(MAX_WORKER_LABEL_BYTES - 1));
+        worker.worker_name = metric_worker_name(&"é".repeat(MAX_WORKER_LABEL_BYTES));
         with_retained_series(&history, worker.label_values(), remove_worker_series, || {
             ensure_worker_session_metrics(&worker, 200.0);
         });
