@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 import doctor
 import services_report
@@ -277,6 +278,23 @@ class Contract(unittest.TestCase):
 
 
 class Process(unittest.TestCase):
+    def test_render_deadline_returns_an_incomplete_document(self):
+        make_result = doctor.result
+
+        def slow_result(facts, *args):
+            if facts["report"].get("schema") == services_report.SCHEMA:
+                time.sleep(2)
+                self.fail("result construction should have been interrupted")
+            return make_result(facts, *args)
+
+        started = time.monotonic()
+        with patch.object(doctor, "result", side_effect=slow_result):
+            output, code = doctor.render(healthy(), "pilot", started, started + 0.2, True)
+        doc = json.loads(output)
+        self.assertEqual((code, doc["schema"], doc["verdict"]), (12, doctor.SCHEMA, "incomplete"))
+        self.assertNotEqual(doc["observation"].get("schema"), services_report.SCHEMA)
+        self.assertEqual({c["cause"] for c in doc["checks"] if c["status"] == "unavailable"}, {"deadline"})
+
     def run_doctor(self, home, *args, timeout=60):
         return subprocess.run([sys.executable, "-I", "-B", str(HERE / "doctor.py"), "--home", str(home), "--layout", "pilot",
                                *args, "--", "127.0.0.1:1"], capture_output=True, text=True, timeout=timeout,

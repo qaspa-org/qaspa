@@ -56,21 +56,28 @@ def rpc(endpoint, command, params=None):
     return body
 
 
+def identity_hash(value):
+    # GetServerInfo sends RpcHash as hex (32 bytes); never retain an oversized field or a prefix of it.
+    if isinstance(value, str) and 0 < len(value) <= 64 and value.isascii():
+        return value.lower()
+    return None
+
+
 def node_view(index, endpoint, profile):
     try:
         dag = rpc(endpoint, "getBlockDagInfoRequest")
         server = rpc(endpoint, "getServerInfoRequest")
     except Exception as e:
         return {"index": index, "endpoint": endpoint, "status": "unavailable", "reason": type(e).__name__}
-    theirs = {"chain_id": str(server.get("pqChainId") or "").lower() or None,
-              "genesis_hash": str(server.get("genesisHash") or "").lower() or None,
+    theirs = {"chain_id": identity_hash(server.get("pqChainId")),
+              "genesis_hash": identity_hash(server.get("genesisHash")),
               "payment_version": int(server["pqPaymentVersion"]) if server.get("pqPaymentVersion") else None}
     expected = (profile.get("chain_id"), profile.get("genesis_hash"), 1)
+    observed = (theirs["chain_id"], theirs["genesis_hash"], theirs["payment_version"])
     return {"index": index, "endpoint": endpoint, "status": "ok", "network": dag.get("networkName"),
             "blocks": int(dag.get("blockCount") or 0), "virtual_daa": int(dag.get("virtualDaaScore") or 0),
             "pruning_point": dag.get("pruningPointHash") or "", "synced": bool(server.get("isSynced")),
-            "identity": {**theirs, "match": (theirs["chain_id"], theirs["genesis_hash"], theirs["payment_version"])
-                         == expected}}
+            "identity": {**theirs, "match": None not in observed and observed == expected}}
 
 
 def cursor_view(node, cursor):
