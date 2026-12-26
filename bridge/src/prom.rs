@@ -1,9 +1,11 @@
+use lru::LruCache;
 use prometheus::proto::MetricFamily;
 #[cfg(feature = "rkstratum_cpu_miner")]
 use prometheus::{Counter, register_counter};
 use prometheus::{CounterVec, Gauge, GaugeVec, register_counter_vec, register_gauge, register_gauge_vec};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::num::NonZeroUsize;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
@@ -15,6 +17,41 @@ use std::path::PathBuf;
 /// Worker labels for Prometheus metrics
 const WORKER_LABELS: &[&str] = &["instance", "worker", "miner", "wallet", "ip"];
 
+// Each retention cache has a process-wide budget across all bridge instances.
+// Each worker tuple can create ten children, so bound tuples rather than just individual label lengths.
+const SESSION_SERIES_LIMIT: NonZeroUsize = NonZeroUsize::new(512).unwrap();
+const MAX_MINER_LABEL_BYTES: usize = 128;
+const MAX_WORKER_LABEL_BYTES: usize = 128;
+const INVALID_SHARE_TYPES: [&str; 4] = ["stale", "duplicate", "invalid", "weak"];
+
+type SeriesHistory<const N: usize> = parking_lot::Mutex<LruCache<[String; N], ()>>;
+
+// Serialize eviction and metric updates so a concurrent writer cannot recreate an
+// evicted child outside the budget.
+fn with_retained_series<const N: usize>(
+    history: &SeriesHistory<N>,
+    labels: [&str; N],
+    evict: impl FnOnce(&[String; N]),
+    update: impl FnOnce(),
+) {
+    let mut history = history.lock();
+    let key = labels.map(str::to_owned);
+    if history.get(&key).is_none()
+        && let Some((old, ())) = history.push(key, ())
+    {
+        evict(&old);
+    }
+    update();
+}
+
+static WORKER_SERIES: OnceLock<SeriesHistory<5>> = OnceLock::new();
+static ERROR_SERIES: OnceLock<SeriesHistory<3>> = OnceLock::new();
+static BALANCE_SERIES: OnceLock<SeriesHistory<2>> = OnceLock::new();
+
+fn session_history<const N: usize>() -> SeriesHistory<N> {
+    parking_lot::Mutex::new(LruCache::new(SESSION_SERIES_LIMIT))
+}
+
 /// Invalid share type labels
 const INVALID_LABELS: &[&str] = &["instance", "worker", "miner", "wallet", "ip", "type"];
 
@@ -24,8 +61,7 @@ const BLOCK_LABELS: &[&str] = &["instance", "worker", "miner", "wallet", "ip", "
 /// Maximum number of recent mined-block series retained in `ks_mined_blocks_gauge`.
 ///
 /// Each mined block carries unique `hash`/`nonce`/`timestamp` labels, so without a cap the gauge
-/// grows one permanent series per block for the process lifetime — the only throughput-sensitive
-/// unbounded metric. Older series are evicted past this bound (see `remember_block_gauge_labels`);
+/// would grow one permanent series per block. Older series are evicted past this bound;
 /// the monotonic `ks_blocks_mined` counter preserves the true lifetime block total.
 pub const BLOCK_GAUGE_HISTORY_LIMIT: usize = 512;
 
@@ -37,6 +73,7 @@ const BALANCE_LABELS: &[&str] = &["instance", "wallet"];
 
 /// Share counter - number of valid shares found by worker
 static SHARE_COUNTER: OnceLock<CounterVec> = OnceLock::new();
+static SHARE_TOTAL: OnceLock<CounterVec> = OnceLock::new();
 
 /// Share difficulty counter - total difficulty of shares found by worker
 static SHARE_DIFF_COUNTER: OnceLock<CounterVec> = OnceLock::new();
@@ -85,9 +122,14 @@ static WORKER_START_TIME: OnceLock<GaugeVec> = OnceLock::new();
 /// Worker current difficulty gauge (current mining difficulty assigned to worker)
 static WORKER_CURRENT_DIFFICULTY: OnceLock<GaugeVec> = OnceLock::new();
 
-/// Worker last activity time - tracks when each worker last submitted a share
+/// Last activity recorded for a worker on authorization or share submission
 /// Key: "instance:worker:wallet", Value: Instant of last activity
-static WORKER_LAST_ACTIVITY: OnceLock<parking_lot::Mutex<HashMap<String, Instant>>> = OnceLock::new();
+type ActivityHistory = parking_lot::Mutex<LruCache<String, Instant>>;
+static WORKER_LAST_ACTIVITY: OnceLock<ActivityHistory> = OnceLock::new();
+
+fn worker_activity() -> &'static ActivityHistory {
+    WORKER_LAST_ACTIVITY.get_or_init(|| parking_lot::Mutex::new(LruCache::new(SESSION_SERIES_LIMIT)))
+}
 
 /// Bridge start time - tracks when the bridge started (for uptime calculation)
 static BRIDGE_START_TIME: OnceLock<Instant> = OnceLock::new();
@@ -116,6 +158,10 @@ pub fn init_metrics() {
     BRIDGE_START_TIME.get_or_init(Instant::now);
     SHARE_COUNTER.get_or_init(|| {
         register_counter_vec!("ks_valid_share_counter", "Number of shares found by worker over time", WORKER_LABELS).unwrap()
+    });
+
+    SHARE_TOTAL.get_or_init(|| {
+        register_counter_vec!("ks_valid_shares_total", "Lifetime valid shares by bridge instance", &["instance"]).unwrap()
     });
 
     SHARE_DIFF_COUNTER.get_or_init(|| {
@@ -564,13 +610,33 @@ pub struct WorkerContext {
 /// which split each worker across an empty and a populated series — unbounded label churn. The
 /// caller-provided `hint` is used only as a fallback when the connection has not reported an app.
 fn resolve_miner_label(ctx: &crate::stratum_context::StratumContext, hint: &str) -> String {
-    let app = ctx.remote_app.lock().clone();
-    if app.is_empty() { hint.to_string() } else { app }
+    let app = ctx.remote_app.lock();
+    miner_label(if app.is_empty() { hint } else { &app }).to_owned()
+}
+
+fn miner_label(app: &str) -> &str {
+    if app.len() > MAX_MINER_LABEL_BYTES { "other" } else { app }
+}
+
+fn worker_label(name: &str) -> &str {
+    let mut end = name.len().min(MAX_WORKER_LABEL_BYTES);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    &name[..end]
 }
 
 impl WorkerContext {
+    fn label_values(&self) -> [&str; 5] {
+        [&self.instance_id, worker_label(&self.worker_name), miner_label(&self.miner), &self.wallet, &self.ip]
+    }
+
     pub fn labels(&self) -> Vec<&str> {
-        vec![&self.instance_id, &self.worker_name, &self.miner, &self.wallet, &self.ip]
+        self.label_values().to_vec()
+    }
+
+    fn activity_key(&self) -> String {
+        format!("{}:{}:{}", self.instance_id, worker_label(&self.worker_name), self.wallet)
     }
 
     /// Build Prometheus worker labels from a live Stratum connection.
@@ -600,13 +666,29 @@ impl WorkerContext {
 
 /// Build Prometheus worker labels from a Stratum session (stable name, no empty `worker` label).
 pub fn worker_context(instance_id: &str, ctx: &crate::stratum_context::StratumContext, miner: impl Into<String>) -> WorkerContext {
-    let miner = miner.into();
-    WorkerContext {
-        instance_id: instance_id.to_string(),
-        worker_name: ctx.effective_worker_name(),
-        miner: resolve_miner_label(ctx, &miner),
-        wallet: ctx.wallet_addr.lock().clone(),
-        ip: ctx.remote_addr().to_string(),
+    WorkerContext::from_stratum(instance_id, ctx, &miner.into())
+}
+
+fn with_worker_series(worker: &WorkerContext, update: impl FnOnce()) {
+    with_retained_series(WORKER_SERIES.get_or_init(session_history), worker.label_values(), remove_worker_series, update);
+}
+
+fn remove_worker_series(labels: &[String; 5]) {
+    for counter in [&SHARE_COUNTER, &SHARE_DIFF_COUNTER, &DISCONNECT_COUNTER, &JOB_COUNTER] {
+        if let Some(counter) = counter.get() {
+            let _ = counter.remove_label_values(labels);
+        }
+    }
+    if let Some(counter) = INVALID_COUNTER.get() {
+        let [instance, worker, miner, wallet, ip] = labels.each_ref().map(String::as_str);
+        for kind in INVALID_SHARE_TYPES {
+            let _ = counter.remove_label_values(&[instance, worker, miner, wallet, ip, kind]);
+        }
+    }
+    for gauge in [&WORKER_CURRENT_DIFFICULTY, &WORKER_START_TIME] {
+        if let Some(gauge) = gauge.get() {
+            let _ = gauge.remove_label_values(labels);
+        }
     }
 }
 
@@ -624,65 +706,55 @@ pub fn record_block_not_confirmed_blue(worker: &WorkerContext) {
 
 /// Record a valid share found
 pub fn record_share_found(worker: &WorkerContext, share_diff: f64) {
-    if let Some(counter) = SHARE_COUNTER.get() {
-        counter.with_label_values(&worker.labels()).inc();
+    if let Some(counter) = SHARE_TOTAL.get() {
+        counter.with_label_values(&[&worker.instance_id]).inc();
     }
-    if let Some(counter) = SHARE_DIFF_COUNTER.get() {
-        counter.with_label_values(&worker.labels()).inc_by(share_diff);
-    }
-    // Update last activity time for this worker
-    update_worker_activity(worker);
+    with_worker_series(worker, || {
+        if let Some(counter) = SHARE_COUNTER.get() {
+            counter.with_label_values(&worker.labels()).inc();
+        }
+        if let Some(counter) = SHARE_DIFF_COUNTER.get() {
+            counter.with_label_values(&worker.labels()).inc_by(share_diff);
+        }
+        // Update last activity time for this worker
+        update_worker_activity(worker);
+    });
 }
 
-/// Record a stale share
+/// Record a stale share.
 pub fn record_stale_share(worker: &WorkerContext) {
-    if let Some(counter) = INVALID_COUNTER.get() {
-        let mut labels = worker.labels();
-        labels.push("stale");
-        counter.with_label_values(&labels).inc();
-    }
-    // Update activity time - worker is still connected even if share is stale
-    update_worker_activity(worker);
+    record_bad_share(worker, "stale");
 }
 
-/// Record a duplicate share
+/// Record a duplicate share.
 pub fn record_dupe_share(worker: &WorkerContext) {
-    if let Some(counter) = INVALID_COUNTER.get() {
-        let mut labels = worker.labels();
-        labels.push("duplicate");
-        counter.with_label_values(&labels).inc();
-    }
-    // Update activity time - worker is still connected even if share is duplicate
-    update_worker_activity(worker);
+    record_bad_share(worker, "duplicate");
 }
 
-/// Record an invalid share
+/// Record an invalid share.
 pub fn record_invalid_share(worker: &WorkerContext) {
-    if let Some(counter) = INVALID_COUNTER.get() {
-        let mut labels = worker.labels();
-        labels.push("invalid");
-        counter.with_label_values(&labels).inc();
-    }
-    // Update activity time - worker is still connected even if share is invalid
-    update_worker_activity(worker);
+    record_bad_share(worker, "invalid");
 }
 
-/// Record a weak share
+/// Record a weak share.
 pub fn record_weak_share(worker: &WorkerContext) {
-    if let Some(counter) = INVALID_COUNTER.get() {
-        let mut labels = worker.labels();
-        labels.push("weak");
-        counter.with_label_values(&labels).inc();
-    }
-    // Update activity time - worker is still connected even if share is weak
-    update_worker_activity(worker);
+    record_bad_share(worker, "weak");
+}
+
+fn record_bad_share(worker: &WorkerContext, kind: &str) {
+    with_worker_series(worker, || {
+        if let Some(counter) = INVALID_COUNTER.get() {
+            let mut labels = worker.labels();
+            labels.push(kind);
+            counter.with_label_values(&labels).inc();
+        }
+        update_worker_activity(worker);
+    });
 }
 
 /// Helper function to update worker activity time
 fn update_worker_activity(worker: &WorkerContext) {
-    let key = format!("{}:{}:{}", worker.instance_id, worker.worker_name, worker.wallet);
-    let activity_map = WORKER_LAST_ACTIVITY.get_or_init(|| parking_lot::Mutex::new(HashMap::new()));
-    activity_map.lock().insert(key, Instant::now());
+    worker_activity().lock().put(worker.activity_key(), Instant::now());
 }
 
 /// Record a `ks_mined_blocks_gauge` label set and evict the oldest series once the history limit
@@ -728,21 +800,23 @@ pub fn record_block_found(worker: &WorkerContext, nonce: u64, bluescore: u64, ha
 
 /// Record a disconnect
 pub fn record_disconnect(worker: &WorkerContext) {
-    if let Some(counter) = DISCONNECT_COUNTER.get() {
-        counter.with_label_values(&worker.labels()).inc();
-    }
+    with_worker_series(worker, || {
+        if let Some(counter) = DISCONNECT_COUNTER.get() {
+            counter.with_label_values(&worker.labels()).inc();
+        }
 
-    // Remove worker from activity tracking immediately on disconnect
-    let key = format!("{}:{}:{}", worker.instance_id, worker.worker_name, worker.wallet);
-    let activity_map = WORKER_LAST_ACTIVITY.get_or_init(|| parking_lot::Mutex::new(HashMap::new()));
-    activity_map.lock().remove(&key);
+        // Remove worker from activity tracking immediately on disconnect
+        worker_activity().lock().pop(&worker.activity_key());
+    });
 }
 
 /// Record a new job sent
 pub fn record_new_job(worker: &WorkerContext) {
-    if let Some(counter) = JOB_COUNTER.get() {
-        counter.with_label_values(&worker.labels()).inc();
-    }
+    with_worker_series(worker, || {
+        if let Some(counter) = JOB_COUNTER.get() {
+            counter.with_label_values(&worker.labels()).inc();
+        }
+    });
 }
 
 /// Record network stats
@@ -813,7 +887,15 @@ fn get_web_status_config() -> WebStatusConfig {
 /// Record a worker error
 pub fn record_worker_error(instance_id: &str, wallet: &str, error: &str) {
     if let Some(counter) = ERROR_BY_WALLET.get() {
-        counter.with_label_values(&[instance_id, wallet, error]).inc();
+        let labels = [instance_id, wallet, error];
+        with_retained_series(
+            ERROR_SERIES.get_or_init(session_history),
+            labels,
+            |old| {
+                let _ = counter.remove_label_values(old);
+            },
+            || counter.with_label_values(&labels).inc(),
+        );
     }
 }
 
@@ -823,7 +905,15 @@ pub fn record_balances(instance_id: &str, balances: &[(String, u64)]) {
         for (address, balance) in balances {
             // Convert from sompi to KAS (divide by 100000000)
             let balance_kas = *balance as f64 / 100_000_000.0;
-            gauge.with_label_values(&[instance_id, address]).set(balance_kas);
+            let labels = [instance_id, address];
+            with_retained_series(
+                BALANCE_SERIES.get_or_init(session_history),
+                labels,
+                |old| {
+                    let _ = gauge.remove_label_values(old);
+                },
+                || gauge.with_label_values(&labels).set(balance_kas),
+            );
         }
     }
 }
@@ -854,7 +944,8 @@ fn filter_metric_families_for_instance(metric_families: Vec<MetricFamily>, insta
     out
 }
 
-/// Register counter/gauge time series for a worker (idempotent).
+/// Initialize session series under the retention lock. Lifetime block series
+/// are created only when a block is recorded, so authorization cannot grow them.
 fn init_worker_counter_series(worker: &WorkerContext) {
     if let Some(counter) = SHARE_COUNTER.get() {
         counter.with_label_values(&worker.labels()).inc_by(0.0);
@@ -863,20 +954,11 @@ fn init_worker_counter_series(worker: &WorkerContext) {
         counter.with_label_values(&worker.labels()).inc_by(0.0);
     }
     if let Some(counter) = INVALID_COUNTER.get() {
-        for error_type in &["stale", "duplicate", "invalid", "weak"] {
+        for error_type in INVALID_SHARE_TYPES {
             let mut labels = worker.labels();
             labels.push(error_type);
             counter.with_label_values(&labels).inc_by(0.0);
         }
-    }
-    if let Some(counter) = BLOCK_COUNTER.get() {
-        counter.with_label_values(&worker.labels()).inc_by(0.0);
-    }
-    if let Some(counter) = BLOCK_ACCEPTED_COUNTER.get() {
-        counter.with_label_values(&worker.labels()).inc_by(0.0);
-    }
-    if let Some(counter) = BLOCK_NOT_CONFIRMED_BLUE_COUNTER.get() {
-        counter.with_label_values(&worker.labels()).inc_by(0.0);
     }
     if let Some(counter) = DISCONNECT_COUNTER.get() {
         counter.with_label_values(&worker.labels()).inc_by(0.0);
@@ -900,19 +982,21 @@ pub fn ensure_worker_session_metrics(worker: &WorkerContext, session_start_unix:
         return;
     }
 
-    init_worker_counter_series(worker);
+    with_worker_series(worker, || {
+        init_worker_counter_series(worker);
 
-    if let Some(gauge) = WORKER_START_TIME.get() {
-        let metric = gauge.with_label_values(&worker.labels());
-        if metric.get() <= 0.0 {
-            metric.set(session_start_unix);
+        if let Some(gauge) = WORKER_START_TIME.get() {
+            let metric = gauge.with_label_values(&worker.labels());
+            if metric.get() <= 0.0 {
+                metric.set(session_start_unix);
+            }
         }
-    }
 
-    update_worker_activity(worker);
+        update_worker_activity(worker);
+    });
 }
 
-/// Initialize worker counters (set to 0 to create the metric)
+/// Initialize the worker session counters and gauges if absent.
 pub fn init_worker_counters(worker: &WorkerContext) {
     let start_time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as f64;
     ensure_worker_session_metrics(worker, start_time);
@@ -921,11 +1005,13 @@ pub fn init_worker_counters(worker: &WorkerContext) {
 /// Update the current mining difficulty for a worker.
 /// Does not refresh dashboard activity — jobs alone must not keep 0-share workers "online".
 pub fn update_worker_difficulty(worker: &WorkerContext, difficulty: f64) {
-    init_worker_counter_series(worker);
+    with_worker_series(worker, || {
+        init_worker_counter_series(worker);
 
-    if let Some(gauge) = WORKER_CURRENT_DIFFICULTY.get() {
-        gauge.with_label_values(&worker.labels()).set(difficulty);
-    }
+        if let Some(gauge) = WORKER_CURRENT_DIFFICULTY.get() {
+            gauge.with_label_values(&worker.labels()).set(difficulty);
+        }
+    });
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1234,6 +1320,12 @@ async fn get_stats_json_filtered(instance_id: Option<&str>) -> StatsResponse {
             }
         }
 
+        if name == "ks_valid_shares_total" {
+            for metric in family.get_metric() {
+                stats.totalShares = stats.totalShares.saturating_add(metric.get_counter().value() as u64);
+            }
+        }
+
         // Parse share counter
         if name == "ks_valid_share_counter" {
             for metric in family.get_metric() {
@@ -1244,7 +1336,6 @@ async fn get_stats_json_filtered(instance_id: Option<&str>) -> StatsResponse {
                     let count = metric.get_counter().value() as u64;
                     let entry = worker_stats.entry(key.clone()).or_insert_with(|| new_worker_info(instance, worker_key, wallet));
                     entry.shares = entry.shares.saturating_add(count);
-                    stats.totalShares = stats.totalShares.saturating_add(count);
                 }
             }
         }
@@ -1354,7 +1445,7 @@ async fn get_stats_json_filtered(instance_id: Option<&str>) -> StatsResponse {
     const WORKER_INACTIVITY_TIMEOUT: Duration = Duration::from_secs(300); // 5 minutes
     const WORKER_IDLE_THRESHOLD: Duration = Duration::from_secs(60); // 1 minute for idle status
     let now = Instant::now();
-    let activity_map = WORKER_LAST_ACTIVITY.get_or_init(|| parking_lot::Mutex::new(HashMap::new()));
+    let activity_map = worker_activity();
     let current_time_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
 
     // Clean up old entries and filter active workers
@@ -1387,7 +1478,7 @@ async fn get_stats_json_filtered(instance_id: Option<&str>) -> StatsResponse {
             }
 
             // Check if worker has been active recently
-            if let Some(&last_activity) = activity.get(&key) {
+            if let Some(&last_activity) = activity.peek(&key) {
                 // Check if duration is valid (handles clock adjustments)
                 if let Some(duration) = now.checked_duration_since(last_activity) {
                     if duration <= WORKER_INACTIVITY_TIMEOUT {
@@ -1405,12 +1496,12 @@ async fn get_stats_json_filtered(instance_id: Option<&str>) -> StatsResponse {
                         active_workers.push(worker);
                     } else {
                         // Remove stale entries (no activity for > 5 minutes)
-                        activity.remove(&key);
+                        activity.pop(&key);
                     }
                 } else {
                     // Clock went backwards or instant is in the future - treat as active
                     // Update to current time to prevent issues
-                    activity.insert(key.clone(), now);
+                    activity.put(key.clone(), now);
                     worker.last_seen = Some(current_time_secs);
                     worker.status = Some("online".to_string());
                     active_workers.push(worker);
@@ -1426,7 +1517,7 @@ async fn get_stats_json_filtered(instance_id: Option<&str>) -> StatsResponse {
                     // Otherwise, assume they're disconnected
                     if elapsed_secs < 60 && worker.shares > 0 {
                         // Very new worker - give them a chance
-                        activity.insert(key.clone(), now);
+                        activity.put(key.clone(), now);
                         worker.last_seen = Some(current_time_secs);
                         worker.status = Some("online".to_string());
                         active_workers.push(worker);
@@ -1720,6 +1811,47 @@ mod tests {
         assert!(retained.iter().any(|b| b.hash == latest_hash));
     }
 
+    #[tokio::test]
+    async fn session_series_eviction_removes_children_and_preserves_lifetime_shares() {
+        init_metrics();
+        let mut worker = WorkerContext {
+            instance_id: "session-eviction-test".to_string(),
+            worker_name: "old-worker".to_string(),
+            miner: "oversized-app".repeat(512),
+            wallet: "test-wallet".to_string(),
+            ip: "127.0.0.1".to_string(),
+        };
+        let old_labels = worker.label_values().map(str::to_owned);
+        assert_eq!(old_labels[2], "other");
+
+        // Use a private one-entry history to exercise eviction without evicting other tests' workers.
+        let history = parking_lot::Mutex::new(LruCache::new(NonZeroUsize::MIN));
+        with_retained_series(&history, worker.label_values(), remove_worker_series, || {
+            ensure_worker_session_metrics(&worker, 100.0);
+            record_share_found(&worker, 8192.0);
+            record_stale_share(&worker);
+        });
+
+        worker.worker_name = format!("{}é", "w".repeat(MAX_WORKER_LABEL_BYTES - 1));
+        with_retained_series(&history, worker.label_values(), remove_worker_series, || {
+            ensure_worker_session_metrics(&worker, 200.0);
+        });
+        assert_eq!(worker.label_values()[1].len(), MAX_WORKER_LABEL_BYTES - 1);
+
+        let families = filter_metric_families_for_instance(prometheus::gather(), &worker.instance_id);
+        assert!(families.iter().any(|family| family.name() == "ks_worker_start_time"));
+        for family in families {
+            assert!(!family.name().starts_with("ks_blocks_"), "authorization must not create lifetime block counters");
+            for metric in family.get_metric() {
+                assert!(!metric.get_label().iter().any(|label| label.name() == "worker" && label.value() == old_labels[1]));
+            }
+        }
+        let stats = get_stats_json(&worker.instance_id).await;
+        assert_eq!(stats.totalShares, 1);
+        assert_eq!(stats.workers.len(), 1);
+        assert_eq!(stats.workers[0].worker, worker.label_values()[1]);
+    }
+
     #[test]
     fn worker_session_metric_reinitialization_preserves_accounting() {
         init_metrics();
@@ -1742,16 +1874,16 @@ mod tests {
 
         let key = format!("{}:{}:{}", worker.instance_id, worker.worker_name, worker.wallet);
         let activity = WORKER_LAST_ACTIVITY.get().unwrap();
-        assert!(!activity.lock().contains_key(&key));
+        assert!(!activity.lock().contains(&key));
         record_new_job(&worker);
         update_worker_difficulty(&worker, 8192.0);
-        assert!(!activity.lock().contains_key(&key));
+        assert!(!activity.lock().contains(&key));
 
         ensure_worker_session_metrics(&worker, 200.0);
         assert_eq!(start.get(), 100.0);
         assert_eq!(difficulty.get(), 8192.0);
         assert_eq!(shares.get(), 1.0);
-        assert!(activity.lock().contains_key(&key));
+        assert!(activity.lock().contains(&key));
         record_disconnect(&worker);
     }
 
