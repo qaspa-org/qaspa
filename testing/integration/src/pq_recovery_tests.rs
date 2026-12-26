@@ -4,6 +4,7 @@
 //! network throughput measurement, a hardware test, or Wallet H4 evidence.
 //! The MuHash case joins its actual imported state to an ordinary restored CLI wallet.
 
+mod history;
 pub(crate) mod quhash;
 use crate::common::daemon::Daemon;
 use crate::profile_evidence;
@@ -192,6 +193,10 @@ struct Seed {
     old_block: Hash,
     historical_payment_block: Hash,
     historical_payment_id: Hash,
+    historical_payment_hash: Hash,
+    first_block: Hash,
+    first_point: Option<Hash>,
+    history_sha256: Option<String>,
     historical_payment_coinbase_id: Hash,
     historical_payment_accepting_block: Hash,
     reward: RpcUtxosByAddressesEntry,
@@ -251,6 +256,7 @@ async fn seed(
     filler: Address,
     blocks: u64,
     budget: Duration,
+    mut journal: Option<history::Journal>,
 ) -> Seed {
     tokio::task::spawn_blocking(move || {
         let params = profile.params();
@@ -284,6 +290,7 @@ async fn seed(
         let mut reward = None;
         let mut sink = params.genesis.hash;
         let mut first_point = None;
+        let mut first_block = None;
         for height in 1..=blocks {
             assert!(started.elapsed() < budget, "valid prefix exceeded its declared budget at block {height}");
             let payout = match height {
@@ -291,7 +298,9 @@ async fn seed(
                 3 => history_script.clone(),
                 _ => filler_script.clone(),
             };
-            let selected = if height == history_payment_height {
+            let replay = journal.as_mut().and_then(|journal| journal.replay(height));
+            let replaying = replay.is_some();
+            let selected = if height == history_payment_height && !replaying {
                 let (outpoint, entry) = history_funding.take().unwrap();
                 let tx = Transaction::new(
                     0,
@@ -313,11 +322,17 @@ async fn seed(
             } else {
                 vec![]
             };
-            let selected_id = selected.first().map(Transaction::id);
-            let mut block = source
-                .build_block_template(MinerData::new(payout, vec![]), Box::new(FixedSelector(selected)), TemplateBuildMode::Standard)
-                .unwrap()
-                .block;
+            let mut block = replay.unwrap_or_else(|| {
+                source
+                    .build_block_template(
+                        MinerData::new(payout, vec![]),
+                        Box::new(FixedSelector(selected)),
+                        TemplateBuildMode::Standard,
+                    )
+                    .unwrap()
+                    .block
+            });
+            let selected_id = (height == history_payment_height).then(|| block.transactions[1].id());
             assert_eq!(block.header.blue_score, height);
             assert_eq!(block.header.direct_parents(), &[sink]);
             assert_eq!(block.transactions.len(), if selected_id.is_some() { 2 } else { 1 });
@@ -325,13 +340,26 @@ async fn seed(
                 let payment = block.transactions.iter().find(|tx| tx.id() == id).unwrap();
                 assert!(!payment.is_coinbase());
                 assert_eq!(payment.payload, HISTORICAL_PAYLOAD);
+                if replaying {
+                    let (outpoint, entry) = history_funding.take().unwrap();
+                    assert_eq!(payment.inputs.len(), 1);
+                    assert_eq!(payment.inputs[0].previous_outpoint, outpoint);
+                    assert_eq!(payment.outputs, [TransactionOutput::new(entry.amount - FEE, filler_script.clone())]);
+                }
             }
             assert!(block.transactions[0].is_coinbase());
             if pool.is_none() {
                 block.header.timestamp = params.genesis.timestamp + height * params.target_time_per_block();
             }
-            solve(&mut block.header, pool.as_ref());
+            if replaying {
+                assert!(kaspa_pow::State::new(&block.header).check_pow(block.header.nonce).0);
+            } else {
+                solve(&mut block.header, pool.as_ref());
+            }
             sink = block.header.hash;
+            if height == 1 {
+                first_block = Some(sink);
+            }
             let outpoint = (height == 2).then(|| {
                 assert_eq!(block.transactions[0].outputs.len(), 1);
                 assert_eq!(block.transactions[0].outputs[0].value, 4_400_000_000);
@@ -339,26 +367,34 @@ async fn seed(
                 TransactionOutpoint::new(block.transactions[0].id(), 0)
             });
             if let Some(id) = selected_id {
-                historical_payment = Some((sink, id, block.transactions[0].id()));
+                historical_payment =
+                    Some((sink, id, block.transactions[0].id(), kaspa_consensus_core::hashing::tx::hash(&block.transactions[1])));
             }
             if height == history_payment_height + 1 {
                 historical_payment_accepting_block = Some(sink);
             }
             let history_outpoint = (height == 4).then(|| {
                 assert_eq!(block.transactions[0].outputs.len(), 1);
-                assert_eq!(block.transactions[0].outputs[0].script_public_key, history_script);
+                if !replaying {
+                    assert_eq!(block.transactions[0].outputs[0].script_public_key, history_script);
+                }
+                assert_ne!(block.transactions[0].outputs[0].script_public_key, owner_script);
+                assert_ne!(block.transactions[0].outputs[0].script_public_key, filler_script);
                 TransactionOutpoint::new(block.transactions[0].id(), 0)
             });
             let block = block.to_immutable();
             let source_validation = source.validate_and_insert_block(block.clone()).virtual_state_task;
-            let archive_validation = archive.validate_and_insert_block(block).virtual_state_task;
+            let archive_validation = archive.validate_and_insert_block(block.clone()).virtual_state_task;
             let (left, right) = futures::executor::block_on(async { futures::join!(source_validation, archive_validation) });
             assert_eq!(left.unwrap(), BlockStatus::StatusUTXOValid);
             assert_eq!(right.unwrap(), BlockStatus::StatusUTXOValid);
+            if let Some(journal) = &mut journal {
+                journal.accepted(&block, blocks, started.elapsed());
+            }
             if let Some(outpoint) = history_outpoint {
                 let entry = source.get_virtual_utxos(None, 10, false).into_iter().find(|(key, _)| *key == outpoint).unwrap().1;
                 assert!(entry.is_coinbase);
-                assert_eq!(entry.script_public_key, history_script);
+                assert_eq!(entry.script_public_key, block.transactions[0].outputs[0].script_public_key);
                 history_funding = Some((outpoint, entry));
             }
             if let Some(outpoint) = outpoint {
@@ -372,7 +408,7 @@ async fn seed(
                 });
                 old_block = Some(sink);
             }
-            if profile.uses_quhash() && height == params.pruning_depth() + params.finality_depth() + 200 {
+            if profile.uses_quhash() && height == params.pruning_depth() + params.finality_depth() + history::SEGMENT {
                 let observed = Instant::now();
                 while source.pruning_point() == params.genesis.hash
                     || !source.is_pruning_utxoset_stable()
@@ -385,6 +421,30 @@ async fn seed(
                 assert_eq!(source.get_header(point).unwrap().blue_score, params.finality_depth());
                 eprintln!("QUHASH_FIRST_POINT point={point} sink={sink} height={height} elapsed_ms={}", started.elapsed().as_millis());
                 first_point = Some(point);
+                if let Some(journal) = &mut journal
+                    && let Some(pause) = journal.pause.take()
+                {
+                    let (historical_payment_block, historical_payment_id, historical_payment_coinbase_id, historical_payment_hash) =
+                        historical_payment.unwrap();
+                    let first = Seed {
+                        historical_payment_hash,
+                        first_point,
+                        first_block: first_block.unwrap(),
+                        history_sha256: Some(journal.finish()),
+                        sink,
+                        old_block: old_block.unwrap(),
+                        historical_payment_block,
+                        historical_payment_id,
+                        historical_payment_coinbase_id,
+                        historical_payment_accepting_block: historical_payment_accepting_block.unwrap(),
+                        reward: reward.clone().unwrap(),
+                        blocks: height,
+                        elapsed: started.elapsed(),
+                    };
+                    let (resume, wait) = tokio::sync::oneshot::channel();
+                    assert!(pause.send((first, resume)).is_ok());
+                    wait.blocking_recv().expect("first-point observer stopped before validation");
+                }
             }
             if height % 10_000 == 0 || height == blocks {
                 if profile.uses_quhash() {
@@ -412,8 +472,13 @@ async fn seed(
             }
             assert_eq!(source.get_header(source.pruning_point()).unwrap().blue_score, params.finality_depth() * 2);
         }
-        let (historical_payment_block, historical_payment_id, historical_payment_coinbase_id) = historical_payment.unwrap();
+        let (historical_payment_block, historical_payment_id, historical_payment_coinbase_id, historical_payment_hash) =
+            historical_payment.unwrap();
         Seed {
+            historical_payment_hash,
+            first_point,
+            first_block: first_block.unwrap(),
+            history_sha256: journal.map(|j| j.finish()),
             sink,
             old_block: old_block.unwrap(),
             historical_payment_block,
@@ -453,6 +518,7 @@ async fn assert_archived_payment(client: &GrpcClient, result: &Seed) {
         .unwrap();
     assert!(!payment.is_coinbase());
     assert_eq!(payment.payload, HISTORICAL_PAYLOAD);
+    assert_eq!(kaspa_consensus_core::hashing::tx::hash(&payment), result.historical_payment_hash);
     let history = client.get_virtual_chain_from_block(result.historical_payment_block, true, None).await.unwrap();
     assert!(history.removed_chain_block_hashes.is_empty());
     let accepted = history
@@ -627,7 +693,8 @@ async fn run_calibration(profile: PqProfile) {
     let owner = address(profile, &PaymentKey::generate_for_suite(profile.payment_suite()).unwrap());
     let filler = address(profile, &PaymentKey::generate_for_suite(profile.payment_suite()).unwrap());
     let seconds = if profile.uses_quhash() { 3600 } else { 15 * 60 };
-    let result = seed(profile, manager(&source), manager(&archive), owner.clone(), filler, 10_000, Duration::from_secs(seconds)).await;
+    let result =
+        seed(profile, manager(&source), manager(&archive), owner.clone(), filler, 10_000, Duration::from_secs(seconds), None).await;
     for rpc in [&source_rpc, &archive_rpc] {
         identity(rpc, &params).await;
         checkpoint(rpc, result.sink, &owner, &result.reward, Duration::from_secs(60)).await;
@@ -654,13 +721,19 @@ async fn run_calibration(profile: PqProfile) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "explicit full 1.08M-depth profile plus finality sample; 330-minute budget"]
 async fn pq_full_depth_pruning_archive_ibd_reopen_and_spend() {
-    qualify_full_depth(PqProfile::Devnet1).await;
+    qualify_full_depth(PqProfile::Devnet1, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "explicit private two-point native-clock recovery, real wallet and PoW, multi-day budget"]
 async fn pq_quhash_full_depth_archive_ibd_reopen_and_spend() {
-    qualify_full_depth(PqProfile::Testnet3).await;
+    qualify_full_depth(PqProfile::Testnet3, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit private history production only, no receiver qualification"]
+async fn pq_quhash_prepare_native_history() {
+    qualify_full_depth(PqProfile::Testnet3, true).await;
 }
 
 fn budgets(profile: PqProfile) -> (Duration, Duration) {
@@ -672,7 +745,7 @@ fn budgets(profile: PqProfile) -> (Duration, Duration) {
     }
 }
 
-async fn qualify_full_depth(profile: PqProfile) {
+async fn qualify_full_depth(profile: PqProfile, prepare_only: bool) {
     assert!(!profile.is_public(), "the public genesis does not have the controlled full-depth historical epoch");
     kaspa_alloc::init_allocator_with_default_settings();
     // Match the actual kaspa-p2p-flows crate target so a stalled proof or
@@ -681,13 +754,13 @@ async fn qualify_full_depth(profile: PqProfile) {
     assert!(log::log_enabled!(target: "kaspa_p2p_flows::ibd::flow", log::Level::Info), "IBD stage diagnostics must be enabled");
     // Keep ownership outside Timeout: on a budget failure the named future is
     // dropped during panic, allowing DaemonDirectory to preserve diagnostics.
-    let mut scenario = Box::pin(run_full_depth(profile));
+    let mut scenario = Box::pin(run_full_depth(profile, prepare_only));
     let (full_budget, _) = budgets(profile);
     let completed = tokio::time::timeout(full_budget, scenario.as_mut()).await;
     assert!(completed.is_ok(), "full-depth recovery exceeded its declared {}-minute budget", full_budget.as_secs() / 60);
 }
 
-async fn run_full_depth(profile: PqProfile) {
+async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
     let (full_budget, seed_budget) = budgets(profile);
     let params = profile.params();
     assert!(!params.skip_proof_of_work);
@@ -716,11 +789,22 @@ async fn run_full_depth(profile: PqProfile) {
     assert_ne!(source.args.read().appdir, archive.args.read().appdir);
     let source_rpc = source.start().await;
     let archive_rpc = archive.start().await;
+    let history = if profile.uses_quhash() { Some(history::History::open(&source, &params, blocks).await) } else { None };
+    let legacy_work = (!profile.uses_quhash()).then(|| tempfile::tempdir().unwrap());
     let wallet = if matches!(profile, PqProfile::Devnet1 | PqProfile::Testnet3) {
-        let receipt = PathBuf::from(std::env::var("QASPA_RECOVERY_WALLET_RECEIPT").expect("public joined receipt path is required"));
+        let receipt = if prepare_only {
+            history.as_ref().unwrap().attempt.join("unused-receipt.json")
+        } else {
+            PathBuf::from(std::env::var("QASPA_RECOVERY_WALLET_RECEIPT").expect("public joined receipt path is required"))
+        };
         assert!(receipt.is_absolute() && !receipt.exists());
-        let work = tempfile::tempdir().unwrap();
-        let prepared = recovery_wallet_phase(&source, work.path(), "prepare", vec![]).await;
+        let (work, prepared) = if let Some(h) = &history {
+            (h.attempt.clone(), h.manifest["prepared"].clone())
+        } else {
+            let work = legacy_work.as_ref().unwrap().path().to_owned();
+            let prepared = recovery_wallet_phase(&source, &work, "prepare", vec![]).await;
+            (work, prepared)
+        };
         assert_eq!(prepared["profile"], profile.name());
         Some((work, prepared, receipt))
     } else {
@@ -731,9 +815,43 @@ async fn run_full_depth(profile: PqProfile) {
         Some((_, prepared, _)) => Address::try_from(prepared["payout"].as_str().unwrap()).unwrap(),
         None => address(profile, key.as_ref().unwrap()),
     };
-    let filler = address(profile, &PaymentKey::generate_for_suite(profile.payment_suite()).unwrap());
-    let recipient = address(profile, &PaymentKey::generate_for_suite(profile.payment_suite()).unwrap());
-    let result = seed(profile, manager(&source), manager(&archive), owner.clone(), filler.clone(), blocks, seed_budget).await;
+    let destination = |role: &str| {
+        if let Some(h) = &history {
+            Address::try_from(h.manifest[role].as_str().unwrap()).unwrap()
+        } else {
+            address(profile, &PaymentKey::generate_for_suite(profile.payment_suite()).unwrap())
+        }
+    };
+    let filler = destination("filler");
+    let recipient = destination("recipient");
+    let mut journal = history.as_ref().map(history::History::journal);
+    let first_review = if let Some(journal) = &mut journal
+        && !prepare_only
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        journal.pause = Some(tx);
+        Some(rx)
+    } else {
+        None
+    };
+    let mut producer =
+        Box::pin(seed(profile, manager(&source), manager(&archive), owner.clone(), filler.clone(), blocks, seed_budget, journal));
+    if let Some(first_review) = first_review {
+        let (first, resume) = tokio::select! {
+            snapshot=first_review=>snapshot.expect("native history ended before first-point handoff"),
+            _=&mut producer=>panic!("first pruning sample was skipped"),
+        };
+        let history = history.as_ref().unwrap();
+        for rpc in [&source_rpc, &archive_rpc] {
+            checkpoint(rpc, first.sink, &owner, &first.reward, Duration::from_secs(300)).await;
+        }
+        assert_archived_payment(&archive_rpc, &first).await;
+        assert!(history_is_pruned(&source, &source_rpc, first.old_block).await);
+        assert!(history_is_pruned(&source, &source_rpc, first.historical_payment_block).await);
+        quhash::observe_first(history, &source, &source_rpc, &params, &owner, &first).await;
+        resume.send(()).unwrap();
+    }
+    let result = producer.await;
     for rpc in [&source_rpc, &archive_rpc] {
         identity(rpc, &params).await;
         checkpoint(rpc, result.sink, &owner, &result.reward, Duration::from_secs(5 * 60)).await;
@@ -796,6 +914,29 @@ async fn run_full_depth(profile: PqProfile) {
         HISTORICAL_PAYLOAD.len()
     );
 
+    if let Some(history) = &history {
+        history.verify_archive(&archive, &result).await;
+        assert!(history_is_pruned(&source, &source_rpc, result.first_point.unwrap()).await);
+        let evidence = serde_json::json!({
+            "history_sha256":result.history_sha256,"source":history.manifest["inputs"],
+            "first_block":result.first_block.to_string(),"first_pruning_point":result.first_point.unwrap().to_string(),
+            "second_pruning_point":pruning_point.to_string(),"second_score":pruning_header.blue_score,
+            "blocks":result.blocks,"sink":result.sink.to_string(),"reward":result.reward,"owner":owner.to_string(),
+            "historical_id":result.historical_payment_id.to_string(),"historical_hash":result.historical_payment_hash.to_string(),
+            "historical_payload_hex":faster_hex::hex_string(HISTORICAL_PAYLOAD),
+            "historical_block":result.historical_payment_block.to_string(),
+            "historical_acceptance":result.historical_payment_accepting_block.to_string(),
+            "archive_reopened_blocks_verified":result.blocks,
+            "replayed_blocks":history.replay_blocks
+        });
+        history.checkpoint("archive-reopened", &evidence);
+        if prepare_only {
+            eprintln!("QUHASH_HISTORY_PREPARED {evidence}");
+            source_rpc.disconnect().await.unwrap();
+            archive_rpc.disconnect().await.unwrap();
+            return;
+        }
+    }
     let mut recovered = Daemon::new_random_with_args(args(profile, false), 64);
     let directory = recovered.args.read().appdir.clone();
     assert_ne!(directory, source.args.read().appdir);
@@ -807,7 +948,7 @@ async fn run_full_depth(profile: PqProfile) {
     eprintln!("PQ_RECOVERY_IBD begin: fresh_sink={} target={}", params.genesis.hash, result.sink);
     recovered_rpc.add_peer(format!("127.0.0.1:{}", source.p2p_port).try_into().unwrap(), false).await.unwrap();
     let (mut recovered, recovered_rpc) = if profile.uses_quhash() {
-        quhash::interrupt(recovered, recovered_rpc, &params, pruning_point, &owner, source.p2p_port).await
+        quhash::interrupt(recovered, recovered_rpc, &params, pruning_point, &owner, source.p2p_port, history.as_ref().unwrap()).await
     } else {
         (recovered, recovered_rpc)
     };
@@ -822,11 +963,21 @@ async fn run_full_depth(profile: PqProfile) {
         result.sink, result.reward.outpoint.transaction_id
     );
     resume_history(&recovered_rpc, pruning_point, result.sink, "recovered", &result).await;
+    if let Some(history) = &history {
+        history.checkpoint(
+            "second-installed",
+            &serde_json::json!({
+                "history_sha256":result.history_sha256,"sink":result.sink.to_string(),"point":pruning_point.to_string(),
+                "generation":manager(&recovered).consensus().unguarded_session().utxo_set_generation(),
+                "owner":owner.to_string(),"reward":result.reward
+            }),
+        );
+    }
     recovered_rpc.disconnect().await.unwrap();
     drop(recovered_rpc);
     recovered = recovered.reopen(64);
     assert_eq!(recovered.args.read().appdir, directory);
-    let recovered_rpc = recovered.start().await;
+    let mut recovered_rpc = recovered.start().await;
     identity(&recovered_rpc, &params).await;
     assert!(recovered_rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
     checkpoint(&recovered_rpc, result.sink, &owner, &result.reward, Duration::from_secs(60)).await;
@@ -840,6 +991,15 @@ async fn run_full_depth(profile: PqProfile) {
         let source_view = quhash::readback(&source, pruning_point, result.sink).await;
         let restored = quhash::readback(&recovered, pruning_point, result.sink).await;
         assert_eq!(source_view, restored);
+        let next = quhash::compare_next(&source_rpc, &recovered_rpc, &owner).await;
+        history.as_ref().unwrap().checkpoint(
+            "second-receiver-reopened",
+            &serde_json::json!({
+                "history_sha256":result.history_sha256,"state":restored,"next":next,"offline":true,
+                "owner":owner.to_string(),"reward":result.reward,
+                "generation":manager(&recovered).consensus().unguarded_session().utxo_set_generation()
+            }),
+        );
         Some(restored)
     } else if wallet.is_some() {
         Some(muhash_pruning_readback(&recovered, profile, pruning_point, result.sink).await)
@@ -909,7 +1069,7 @@ async fn run_full_depth(profile: PqProfile) {
     let (txid, value, transaction) = if let Some((work, prepared, _)) = &wallet {
         let payment = recovery_wallet_phase(
             &recovered,
-            work.path(),
+            work.as_path(),
             "spend",
             vec![
                 "--recipient".into(),
@@ -1025,7 +1185,7 @@ async fn run_full_depth(profile: PqProfile) {
         let witness_hex = transaction.inputs[0].signature_script.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
         let accepted = recovery_wallet_phase(
             &recovered,
-            work.path(),
+            work.as_path(),
             "accepted",
             vec!["--node-full-hash".into(), full_hash.to_string(), "--node-witness".into(), witness_hex],
         )
@@ -1037,7 +1197,7 @@ async fn run_full_depth(profile: PqProfile) {
         let (change_address, change_amount) = change.as_ref().unwrap();
         let schema =
             if profile.uses_quhash() { "qaspa.quhash-joined-wallet-recovery.v1" } else { "qaspa.muhash-joined-wallet-recovery.v1" };
-        let receipt = serde_json::json!({
+        let mut receipt = serde_json::json!({
             "schema": schema,
             "source": prepared["source"],
             "source_tree": prepared["source_tree"],
@@ -1067,6 +1227,32 @@ async fn run_full_depth(profile: PqProfile) {
             },
             "scope": "same full-depth prefix, independently accepted pruning header and persisted-map reconstruction, clean encrypted-wallet restore, real CLI journal and continued accepted spend; no wallet-side proof protocol or public deployment claim",
         });
+        if profile.uses_quhash() {
+            recovered_rpc.disconnect().await.unwrap();
+            drop(recovered_rpc);
+            recovered = recovered.reopen(64);
+            assert_eq!(recovered.args.read().appdir, directory);
+            recovered_rpc = recovered.start().await;
+            identity(&recovered_rpc, &params).await;
+            assert!(recovered_rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
+            assert_eq!(recovered_rpc.get_block_dag_info().await.unwrap().sink, final_sink);
+            assert!(recovered_rpc.get_utxos_by_addresses(vec![owner.clone()]).await.unwrap().is_empty());
+            recovered_rpc.add_peer(format!("127.0.0.1:{}", source.p2p_port).try_into().unwrap(), false).await.unwrap();
+            eventually(
+                Duration::from_secs(60),
+                || async {
+                    recovered_rpc.get_server_info().await.unwrap().is_synced && source_rpc.get_server_info().await.unwrap().is_synced
+                },
+                "post-payment node did not reconnect",
+            )
+            .await;
+            receipt["accepted_change_spend"] =
+                quhash::spend_change(&recovered, &recovered_rpc, &source_rpc, work.as_path(), &filler, &accepted).await;
+            receipt["history_sha256"] = serde_json::json!(result.history_sha256);
+            receipt["replayed_blocks"] = serde_json::json!(history.as_ref().unwrap().replay_blocks);
+            history.as_ref().unwrap().checkpoint("wallet-complete", &receipt);
+            eprintln!("PQ_QUHASH_CHANGE_SPEND {}", receipt["accepted_change_spend"]);
+        }
         std::fs::write(receipt_path, serde_json::to_vec_pretty(&receipt).unwrap()).unwrap();
         eprintln!(
             "{} PASS: reward={} txid={txid} sink={final_sink} profile={}",

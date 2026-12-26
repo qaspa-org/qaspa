@@ -168,6 +168,16 @@ def spend(args):
         [f"pq send {args.recipient} 300000000 1000000", r"^operation [0-9a-f]{16}-[0-9]+ submitted"],
         ["pq keys list", "batch 1"],
     ])
+    operation = payment_operation(args, output)
+    return save(work, "spend.json", {
+        "prepared": prepared, "continued_backup_sha256": continued_hash,
+        "restored_into_fresh_home": True, "old_key_retained_retired": True,
+        "discovered_outpoint": args.outpoint, "discovered_amount": args.reward_amount,
+        "discovered_reward_daa": daa, "operation": operation,
+    })
+
+
+def payment_operation(args, output):
     operation = match(OPERATION, output).groupdict()
     assert operation["state"] == "submitted"
     operation["inputs"] = operation["inputs"].split(",")
@@ -180,20 +190,40 @@ def spend(args):
     operation["change_address"] = match(
         r"^\s+batch 1 Change (" + ADDRESS + r") allocated to " + re.escape(operation["id"]) + r"$", output
     ).group(1)
-    return save(work, "spend.json", {
-        "prepared": prepared, "continued_backup_sha256": continued_hash,
-        "restored_into_fresh_home": True, "old_key_retained_retired": True,
-        "discovered_outpoint": args.outpoint, "discovered_amount": args.reward_amount,
-        "discovered_reward_daa": daa, "operation": operation,
-    })
+    return operation
+
+
+def respend(args):
+    assert PROFILE == "pq-testnet-3"
+    work = args.work
+    first = json.loads((work / "spend.json").read_text())
+    assert first["prepared"]["profile"] == PROFILE
+    original = first["operation"]
+    assert args.outpoint == original["txid"] + ":1" and args.reward_amount == original["change"]
+    assert re.fullmatch(ADDRESS, args.recipient)
+    output = session(work, "respend", work / "restored", args.endpoint, [
+        ["pq open joined", "opened joined"],
+        ["pq balance", "^balance total="],
+        [f"pq send {args.recipient} 300000000 1000000", r"^operation [0-9a-f]{16}-[0-9]+ submitted"],
+        ["pq keys list", "batch 1"],
+    ])
+    utxos = re.findall(r"^utxo (\S+) ([0-9]+) (\S+) daa=([0-9]+)[ \t]*([^\n]*)", output, re.M)
+    assert len(utxos) == 1
+    outpoint, amount, address, _, flags = utxos[0]
+    assert (outpoint, int(amount), address, flags.strip()) == (args.outpoint, args.reward_amount, original["change_address"], "")
+    operation = payment_operation(args, output)
+    for field in ["id", "txid", "change_address"]:
+        assert operation[field] != original[field]
+    return save(work, "respend.json", {"operation": operation, "prepared": first["prepared"]})
 
 
 def accepted(args):
     work = args.work
-    result = json.loads((work / "spend.json").read_text())
+    filename = "respend.json" if args.phase == "respend-accepted" else "spend.json"
+    result = json.loads((work / filename).read_text())
     assert result["prepared"]["profile"] == PROFILE
     original = result["operation"]
-    output = session(work, "accepted", work / "restored", args.endpoint, [
+    output = session(work, args.phase, work / "restored", args.endpoint, [
         ["pq open joined", "opened joined"],
         [f"pq status {original['id']}", r"^operation [0-9a-f]{16}-[0-9]+ accepted"],
     ])
@@ -216,7 +246,8 @@ def accepted(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=["prepare", "spend", "accepted"])
+    phases = {"prepare": prepare, "spend": spend, "accepted": accepted, "respend": respend, "respend-accepted": accepted}
+    parser.add_argument("phase", choices=phases)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--endpoint", required=True)
     parser.add_argument("--recipient")
@@ -226,7 +257,7 @@ def main():
     parser.add_argument("--node-witness")
     args = parser.parse_args()
     assert args.work.is_absolute() and args.work.is_dir()
-    print(json.dumps({"prepare": prepare, "spend": spend, "accepted": accepted}[args.phase](args), sort_keys=True))
+    print(json.dumps(phases[args.phase](args), sort_keys=True))
 
 
 if __name__ == "__main__":

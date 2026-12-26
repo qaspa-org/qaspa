@@ -12,8 +12,14 @@ use ml_dsa::{EncodedVerifyingKey, Keypair, MlDsa44, MlDsa87, MlDsaParams, Seed, 
 use zeroize::Zeroizing;
 
 /// Legacy ML-DSA-44 compatibility constants. Profile-aware code uses PaymentSuite.
-pub const PAYMENT_SUITE: u8 = PaymentSuite::Mldsa44.suite_byte();
-pub const PAYMENT_SEED_VERSION: u8 = PaymentSuite::Mldsa44.material_version();
+// The historical bundle verifier reads these two numeric literals without
+// running the candidate. Keep them tied to the typed contract at compile time.
+pub const PAYMENT_SUITE: u8 = 1;
+pub const PAYMENT_SEED_VERSION: u8 = 1;
+const _: () = {
+    assert!(PAYMENT_SUITE == PaymentSuite::Mldsa44.suite_byte());
+    assert!(PAYMENT_SEED_VERSION == PaymentSuite::Mldsa44.material_version());
+};
 pub const PAYMENT_SEED_LEN: usize = 32;
 pub const PAYMENT_CONTEXT: &[u8] = PaymentSuite::Mldsa44.signing_context();
 

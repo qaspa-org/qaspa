@@ -35,6 +35,12 @@ pub fn executable_profile(args: &crate::args::Args) -> std::io::Result<Value> {
         "semaphore_trace": cfg!(feature = "semaphore-trace"),
         "debug_assertions": cfg!(debug_assertions)
     });
+    // A short-depth harness binary must never be mistaken for a release build,
+    // even when the invocation itself uses the ordinary profile.
+    #[cfg(feature = "quhash-test-fixture")]
+    {
+        report["build_features"]["quhash_test_fixture"] = json!(true);
+    }
     Ok(report)
 }
 

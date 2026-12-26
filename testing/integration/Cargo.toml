@@ -72,6 +72,7 @@ workflow-perf-monitor.workspace = true
 workflow-core.workspace = true
 
 [dev-dependencies]
+sha2.workspace = true
 criterion.workspace = true
 kaspa-p2p-lib.workspace = true
 kaspa-quhash.workspace = true
