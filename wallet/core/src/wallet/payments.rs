@@ -2104,6 +2104,7 @@ mod tests {
             let store = LocalStore::at_folder(dir.path().to_str().unwrap());
             let args = CreateArgs::new(Some("gate".into()), Some("gate".into()), EncryptionKind::XChaCha20Poly1305, None, false);
             store.create(&secret, args).await.unwrap();
+            store.commit(&secret).await.unwrap();
             let wallet = Wallet::try_with_rpc(None, Arc::new(store), Some(PqProfile::Testnet3.network_id())).unwrap();
             let path = dir.path().join("gate.wallet");
             let original = std::fs::read(&path).unwrap();

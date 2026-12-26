@@ -351,12 +351,16 @@ pub(super) async fn spend_change(
                 .count(),
             1
         );
+        let block = peer.get_block(containing, true).await.unwrap();
+        let stored = block.transactions.into_iter().map(|rpc| Transaction::try_from(rpc).unwrap()).find(|tx| tx.id() == id).unwrap();
+        assert_eq!(kaspa_consensus_core::hashing::tx::hash(&stored), hash);
         for (index, address) in [&recipient, &next_change].into_iter().enumerate() {
             let rows = peer.get_utxos_by_addresses(vec![address.clone()]).await.unwrap();
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].outpoint.transaction_id, id);
             assert_eq!(rows[0].outpoint.index, index as u32);
             assert_eq!(rows[0].utxo_entry.amount, expected[index].value);
+            assert!(!rows[0].utxo_entry.is_coinbase);
             assert_eq!(rows[0].utxo_entry.script_public_key, expected[index].script_public_key);
         }
     }
@@ -368,8 +372,10 @@ pub(super) async fn spend_change(
         vec!["--node-full-hash".into(), hash.to_string(), "--node-witness".into(), witness],
     )
     .await;
+    assert_eq!(accepted["prepared"], first["prepared"]);
     assert_eq!(accepted["operation"], respend["operation"]);
     assert_eq!(accepted["accepted"], true);
+    assert_eq!(accepted["journal_reopened_after_submission"], true);
     serde_json::json!({"operation":operation,"containing_block":containing.to_string(),"selected_sink":accepting.to_string(),"reopened_journal_accepted":true})
 }
 

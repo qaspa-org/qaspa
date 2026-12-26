@@ -1130,6 +1130,9 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
         )
         .await;
         assert_eq!(&payment["prepared"], prepared);
+        assert_eq!(payment["discovered_outpoint"], reward_outpoint);
+        assert_eq!(payment["discovered_amount"], result.reward.utxo_entry.amount);
+        assert_eq!(payment["discovered_reward_daa"], result.reward.utxo_entry.block_daa_score.to_string());
         let operation = &payment["operation"];
         let txid: Hash = operation["txid"].as_str().unwrap().parse().unwrap();
         let pending = recovered_rpc.get_mempool_entry(txid, false, false).await.unwrap();
@@ -1298,6 +1301,7 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
                 quhash::spend_change(&recovered, &recovered_rpc, &source_rpc, work.as_path(), &filler, &accepted).await;
             receipt["history_sha256"] = serde_json::json!(result.history_sha256);
             receipt["replayed_blocks"] = serde_json::json!(history.as_ref().unwrap().replay_blocks);
+            history.as_ref().unwrap().check_artifacts(result.blocks).await;
             history.as_ref().unwrap().checkpoint("wallet-complete", &receipt);
             eprintln!("PQ_QUHASH_CHANGE_SPEND {}", receipt["accepted_change_spend"]);
         }
