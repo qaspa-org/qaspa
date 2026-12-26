@@ -4,12 +4,13 @@
 
 | Start here | Read only what you need |
 |---|---|
+| [Цель для автономной реализации](GOAL.ru.md) | Готовое поручение от начала разработки до сквозной приёмки, включая порядок продолжения при сбое |
 | [Решения владельца и рекомендации](OWNER.ru.md) | Что команда решает сама, где остаётся реальный выбор, варианты и стоимость |
 | [Assign parallel work](PARALLEL.md) | First assignments, dependencies, shared edits, review budgets and minimum retests |
 | [Resolve an engineering choice](ENGINEERING.md) | Who owns each definition, reviewed defaults, current source differences and worked resource bounds |
 | [Choose an implementation guide](#execution-order) | Thirteen code-level guides, shared evidence and exclusions |
 
-**This is a plan.** No network or protocol number is assigned here. Shell examples run from the Qaspa root unless the guide names a different working directory. An example command does not establish a test result. No product decision is required to start the engineering work once implementation is authorized.
+**This is a plan.** No network or protocol number is assigned here. Shell examples run from the Qaspa root unless the guide names a different working directory. An example command does not establish a test result. When assigned the full goal, continue from the first ready work to integrated private verification without another product decision between steps.
 
 The first public Testnet has **one** trusted profile with **one ML-DSA-87 signature per input** and **one QuHash state commitment from fresh genesis**. Existing Devnet1 and Testnet2 keep 44 and MuHash. Keep their keys, receipts, fixtures, ABI and directory meanings. Preserve the historical signed payload contract wherever it already applies. No live migration, simultaneous competing public histories, operator algorithm switch, Mainnet state choice or monetary carry-over. A future faster signer needs its own reviewed upgrade path under D19. A new signing default cannot change the authorization of an existing unspent output.
 
@@ -145,7 +146,7 @@ Next owner / evidence they may use / actions still blocked
 
 - A build is not a test, an ignored test is not a pass and a zero-match filter proves nothing. Confirm exact case names with `--list` before `--exact`. Use a matching `--ignored` when required. Preserve compiler and command failures. Record any unsupported target and run the supported target before claiming qualification.
 - For a mismatch, pin the input and checkpoint, stop publication and compare the first differing stage. Identity → I, signed bytes → C1–C3, admission → C4–C6, record → Q1, persisted data → Q2, order → Q3, proof/export/install → Q4, peer flow → Q5, execution/time → Q6, payout → N, custody → W, projection → S, release → E. Re-run the smallest reproducer and each affected integrated case.
-- If the proposed work needs a new protocol value, altered approval boundary, bypass, legacy rewrite, reset, different public algorithm or change to ownership rights, record the exact unresolved decision and stop that dependency. Continue independent checks. Unknown behavior must not be accepted by default.
+- For an unassigned technical value use [the existing allocation process](ENGINEERING.md#identity-and-version-allocation) and proceed once reviewed. If the work requires an altered approval boundary, bypass, legacy rewrite, public reset, different public algorithm or change to ownership rights, record the exact unresolved decision and stop that dependency. Continue independent checks. Unknown behavior must not be accepted by default.
 - Review the combined tree with `git diff --check BASE HEAD` and `git diff --numstat BASE HEAD` using actual commit IDs. Assign mixed files by hunk, count retained copied code once, separate generated data and record actual additions/deletions. Re-estimate remaining work after the first durable DB reopen, resumed two-node sync and real 87 reward spend. Replace estimated rows only for work already measured.
 
 **Budget reconciliation.** Q1–Q6 total 11,950 changed lines, C1–C6 total 3,230, I totals 1,180, W/N/S together total 3,100 and the integrated harness totals 1,210. These add to **20,670**, including 9,165 implementation/configuration and 11,505 verification lines. The [scenario range](../TESTNET_87_QUHASH.md#5-changed-line-budget) is 12,905–31,945. The additional instructions, handoff checks and experiment repetitions describe the same scope. They are not additive source estimates. Report any newly discovered engineering work outside those assumptions before treating this as a revised forecast.

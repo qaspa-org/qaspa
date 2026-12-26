@@ -1,6 +1,6 @@
 # MVP B — Execution Start and Parallel Assignments
 
-**26 December 2026 · First public Testnet.** Use the [execution instructions](testnet-87/README.md) and [ML-DSA-87 and QuHash plan](TESTNET_87_QUHASH.md). The earlier ownership and source snapshots below retain their historical context. Verify current assignments and dependencies before editing.
+**26 December 2026 · First public Testnet.** Use the [complete assignment](testnet-87/GOAL.ru.md), [execution instructions](testnet-87/README.md) and [ML-DSA-87 and QuHash plan](TESTNET_87_QUHASH.md). The earlier ownership and source snapshots below retain their historical context. Verify current assignments and dependencies before editing.
 
 **Updated:** 9 December 2026. Master source snapshot `f294ded87468b69edb025a2bca72f7e541f284b6` already includes Mining #34 (`d0412f4e`), Wallet #37 (`8956a469`) and Services #35 (`3504f693`). Sync #29 and Core #33 are merged. All follow-ups use master; never re-merge the original feature branches after squash.
 

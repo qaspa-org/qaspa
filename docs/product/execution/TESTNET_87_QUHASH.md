@@ -1,6 +1,6 @@
 # First public Testnet with ML-DSA-87 and QuHash
 
-**[Кратко для владельца](testnet-87/OWNER.ru.md)** · [Dispatch parallel work](testnet-87/PARALLEL.md) · [Engineering decisions](testnet-87/ENGINEERING.md) · [13 implementation guides](testnet-87/README.md)
+**[Цель для запуска реализации](testnet-87/GOAL.ru.md)** · **[Кратко для владельца](testnet-87/OWNER.ru.md)** · [Dispatch parallel work](testnet-87/PARALLEL.md) · [Engineering decisions](testnet-87/ENGINEERING.md) · [13 implementation guides](testnet-87/README.md)
 
 26 December 2026 · **Owner-selected target, implementation and release qualification pending** · Source inspected at `4f119ef7656389c36c768b7f0d12c69f07b0d431`
 
@@ -32,7 +32,7 @@ The first public Qaspa Testnet will require **one ML-DSA-87 signature per spent 
 
 These are review slices under existing P0–P3 and H0–H7 responsibilities. They allocate neither new protocol numbers nor additional release gates. C owns consensus and signing, N owns network and mining, W and S retain their wallet and Services ownership. Integration owns the common fixtures, combined receipt and handoff. The numbers in the final section count each responsibility once.
 
-Use the [dependency table](testnet-87/PARALLEL.md#dependency-graph) for the exact start conditions, code ownership and checks. It replaces the old numbered run order. The critical joins are as follows.
+Complete all the work as a single assignment through verified private E2E. Do not stop at the first review group or wait for another product decision between groups. Use the [dependency table](testnet-87/PARALLEL.md#dependency-graph) for the exact start conditions, code ownership and checks. It replaces the old numbered run order. The critical joins are as follows.
 
 1. Start donor primitives, format decisions, identity preparation, legacy storage controls and consumer fixtures concurrently on one audited base. Engineers can resolve ordinary definition choices under [D01–D19](testnet-87/ENGINEERING.md#authority-by-subject).
 2. After the empty root exists, build the isolated profile and payment context alongside the local record adapter. Develop signing and policy alongside storage. Prepare peer encodings before the full importer exists.

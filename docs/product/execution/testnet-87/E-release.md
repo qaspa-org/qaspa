@@ -77,6 +77,16 @@ Use `testnet/deploy/pq-testnet-2/` as a **read-only example for the existing net
 
 Run the H-series in that order on the same candidate. Local mocks can unblock isolated parser work. They cannot satisfy a later handoff. Check the stronger conditions in [N](N-mining.md), [W](W-wallet.md) and [S](S-services.md). Compare selected-chain hashes and DAA at a common checkpoint before comparing amounts. Freeze or capture coherent observations during reorg tests. A mismatch requires locating the first differing producer, preserving both observations and invalidating all consumers of that result.
 
+### Same-source wallet and Services
+
+Check the actual workflows at intake. On the inspected base the following differences matter for autonomous execution.
+
+1. In `mining-network.yml` retain the controlled H3 handoff from a successful whole run on the required SHA. If the profile gains a distinct artifact name, change the lookup and all consumers with it. In `wallet-stage-b.yml` the candidate must consume that producer through [the qualified wrapper](W-wallet.md). Require both H4 and the bound supplement. A stand-in can only diagnose readiness.
+2. In `services-live-chain.yml` the `live` job uses combined mode for a push or manual dispatch on `master`. Other refs can take sibling mode, read historical PR heads and finish with `H5_JOIN=NOT_RUN` without failing that step. Inspect the actual status file, H4 manifest, producer SHA, run IDs, coverage and browser results. A green job in sibling mode cannot prove a combined result.
+3. During implementation, exercise [the actual H5 consumer](S-services.md) on a copy of the qualified H4 output from the integrated revision. Keep the production and pilot rules intact. For the candidate, compare the retained node marker to the compiled profile's actual admission revision. The current global constant extraction cannot be assumed to select the right row. Reject wrong-profile, replay, missing supplement and stale-source inputs before resuming the copy.
+4. Also run the separate `integrated` three-node job. It builds a wallet CLI and runs its own scenario without consuming H4. It cannot replace the H4-backed comparison. Where those two exercises use distinct chains, reconcile each internally with its own ledger, never by comparing balances between them.
+5. Recheck required checks and actual trigger paths on the final source. Reuse an existing eligible run. If a required same-source producer did not run, use the supported non-publishing path on the selected source, in Mining → Wallet → Services order. If coverage is missing, adapt the existing workflow for that candidate and verify the changed revision. Do not rely on merging unverified code to discover whether the money path works. After ordinary integration, verify the required combined result at the actual resulting revision. Never relabel a PR rehearsal as that result.
+
 ## E4 · Rehearse the actual network and archive roles
 
 1. Inventory the required three or more independently operated nodes. Record operator control of updates, access and recovery, hosting/provider, network paths, dates and versions. Record template production, miners and hardware concentration separately. Multiple containers on one host provide process isolation only.

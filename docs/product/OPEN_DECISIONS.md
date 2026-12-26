@@ -18,6 +18,8 @@ The recommendations below record the accepted engineering direction, including t
 
 **The first public Testnet targets ML-DSA-87 per input and QuHash from a fresh independent genesis.** This supersedes the first operational Testnet choice of ML-DSA-44 and MuHash below, including its earlier rehearsal order. Follow the [integration plan](execution/TESTNET_87_QUHASH.md). The previous calendar window needs reassessment against this work.
 
+**Implementation scope confirmed on 26 December.** The owner selected [one complete implementation through end-to-end qualification](execution/testnet-87/GOAL.ru.md). Start ready work in parallel. Continue through integration, actual reward spending, wallet recovery, Services, full-depth recovery, sustained load and install verification. The first estimates are review groupings with no additional owner checkpoint between them. Resolve ordinary implementation choices autonomously. This instruction does not authorize a private prefix of the public chain, public deployment, new spending or changes to launch requirements.
+
 - Preserve the closed pilot and `pq-testnet-2` as separate historical profiles. Do not migrate their databases, balances, backups or identities. Qualify the new pair together before opening one public network.
 - Keep strict PQ payments, change and rewards, covered keys, solo-first mining, signed native payload, independent archives and the existing release process. No signature groups or live algorithm switch.
 - A failed qualification holds launch. No automatic fallback. Mainnet keeps 87 as its default. The monetary commitment, assurance statement, final parameters, date and deployment remain separate decisions.
