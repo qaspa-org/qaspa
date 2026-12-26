@@ -49,6 +49,7 @@ pub(crate) fn decode(text: &str) -> Result<Address, AddressError> {
 
 #[cfg(test)]
 mod tests {
+    use alloc::format;
     extern crate std;
 
     use super::*;

@@ -38,10 +38,13 @@ pub use self::wasm::*;
 
 mod bech32;
 mod payment;
+pub mod payment_contract;
+pub use payment_contract::PaymentSuite;
 
 #[cfg(test)]
 mod qaspa_prefix_alias_tests {
     use super::{Address, Prefix, Version};
+    use alloc::string::String;
 
     #[test]
     fn qaspa_prefixes_are_accepted_as_aliases() {
