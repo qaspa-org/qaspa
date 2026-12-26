@@ -12,7 +12,8 @@ use crate::{Action, Begin, Config, OpArgs, Running, UnitAction, atomic_tmp, begi
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -225,7 +226,7 @@ fn inspect_host_with(config: &Config, unit: Result<BTreeMap<String, String>, Str
     if foreign.is_empty() { Ok(record) } else { Err(foreign) }
 }
 
-/// Review 4907728792: an install interrupted inside `write_atomic` of the marker leaves only its staging file. That is
+/// Review 4907728792: an install interrupted during marker creation leaves only its staging file. That is
 /// resumable for the recorded installation when the staging file is the directory's only entry, a regular file, and
 /// holds a prefix of this installation's marker; any other content stays foreign.
 fn marker_staged(appdir: &Path, id: &str) -> bool {
@@ -944,7 +945,12 @@ fn appdir_unprepared(appdir: &Path) -> bool {
     fs::symlink_metadata(appdir).is_ok_and(|m| m.is_dir()) && !appdir.join(MARKER).exists() && !dir_has_entries(appdir)
 }
 
-fn prepare_appdir(config: &Config, id: &str) -> Result<(), String> {
+fn prepare_appdir(config: &Config, record: &Value) -> Result<(), String> {
+    // Recheck after placement. A completed install must never enter the data directory preparation path.
+    if record["stage"] == "final" {
+        return completed_data(config, Some(record));
+    }
+
     let (uid, gid) = ensure_user()?;
     if let Some(parent) = config.appdir.parent() {
         fs::create_dir_all(parent).map_err(io(parent.display()))?;
@@ -957,9 +963,27 @@ fn prepare_appdir(config: &Config, id: &str) -> Result<(), String> {
         fs::set_permissions(&config.appdir, fs::Permissions::from_mode(0o750)).map_err(io("appdir mode"))?;
     }
     let marker = config.appdir.join(MARKER);
-    if !marker.exists() {
-        write_atomic(&marker, format!("{id}\n").as_bytes(), 0o444).map_err(io(marker.display()))?;
+    if marker.exists() {
+        return owned_data(config, record);
     }
+    let id = record["id"].as_str().unwrap_or_default();
+    write_data_marker(&config.appdir, id).map_err(io(marker.display()))
+}
+
+fn write_data_marker(appdir: &Path, id: &str) -> std::io::Result<()> {
+    let marker = appdir.join(MARKER);
+    let tmp = atomic_tmp(&marker);
+    // Preserve interrupted install recovery without opening the old staging entry for writing.
+    if marker_staged(appdir, id) {
+        fs::remove_file(&tmp)?;
+    }
+    // The service user owns this directory. Refuse occupied staging entries and use the descriptor for chmod.
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    writeln!(file, "{id}")?;
+    file.set_permissions(fs::Permissions::from_mode(0o444))?;
+    file.sync_all()?;
+    fs::rename(&tmp, marker)?;
+    fs::File::open(appdir)?.sync_all()?;
     Ok(())
 }
 
@@ -1266,7 +1290,7 @@ pub async fn install(from: &Path, expect_seal: &str, expect_commit: &str, op_id:
             fault("reserved");
         }
         let node_bin = place_node_bin(&art)?;
-        prepare_appdir(&config, &id)?;
+        prepare_appdir(&config, &record)?;
         record["artifact"] = artifact_json(&art, &node_bin);
         let max = record["max_node_db_version"].as_u64().unwrap_or(0).max(art.db_version);
         record["max_node_db_version"] = max.into();
@@ -1718,7 +1742,33 @@ mod tests {
         assert!(dir_has_entries(&dir.join("state")) && !dir_has_entries(&config.appdir), "nothing written");
         fs::write(config.appdir.join(MARKER), format!("{}\n", record["id"].as_str().unwrap())).unwrap();
         assert!(completed_data(&config, Some(&record)).is_ok());
+        assert_eq!(prepare_appdir(&config, &record), Ok(()));
+        fs::remove_file(config.appdir.join(MARKER)).unwrap();
+        assert!(prepare_appdir(&config, &record).unwrap_err().contains("no marker"));
+        assert!(!dir_has_entries(&config.appdir), "reinstall did not recreate the marker");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn data_marker_writer_refuses_unrecognized_staging_and_resumes_its_own() {
+        let appdir = std::env::temp_dir().join(format!("qaspa-operator-marker-write-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&appdir);
+        fs::create_dir(&appdir).unwrap();
+        let marker = appdir.join(MARKER);
+        let tmp = atomic_tmp(&marker);
+        fs::write(&tmp, b"existing entry").unwrap();
+        let mode = fs::metadata(&tmp).unwrap().permissions().mode();
+        assert_eq!(write_data_marker(&appdir, "id-1").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&tmp).unwrap(), b"existing entry");
+        assert_eq!(fs::metadata(&tmp).unwrap().permissions().mode(), mode);
+        assert!(!marker.exists());
+
+        fs::write(&tmp, b"id-").unwrap();
+        write_data_marker(&appdir, "id-1").unwrap();
+        assert_eq!(fs::read(&marker).unwrap(), b"id-1\n");
+        assert_eq!(fs::metadata(&marker).unwrap().permissions().mode() & 0o777, 0o444);
+        assert!(!tmp.exists());
+        let _ = fs::remove_dir_all(&appdir);
     }
 
     /// Review 4911462545: a dangling symlink (or any unreadable entry) at the unit path is an existing entry without the
