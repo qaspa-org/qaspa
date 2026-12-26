@@ -143,7 +143,7 @@ mod tests {
 
     use crate::{Address, Prefix, Version};
     use js_sys::Object;
-    use wasm_bindgen::{__rt::IntoJsResult, JsValue, convert::IntoWasmAbi};
+    use wasm_bindgen::{__rt::IntoJsResult, JsValue};
     use wasm_bindgen_test::wasm_bindgen_test;
     use workflow_wasm::{extensions::ObjectExtension, serde::from_value, serde::to_value};
 
@@ -175,12 +175,10 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
-    fn test_wasm_serde_object() {
-        let expected = Address::constructor("kaspa:qpauqsvk7yf9unexwmxsnmg547mhyga37csh0kj53q6xxgl24ydxjsgzthw5j").unwrap();
-        let wasm_js_value: JsValue = expected.clone().into_abi().into();
-
-        let actual = from_value(wasm_js_value).unwrap();
-        assert_eq!(expected, actual);
+    fn test_wasm_serde_rejects_numeric_addresses() {
+        for value in [JsValue::from(42), JsValue::from(-42), JsValue::from(1.5), JsValue::from(u64::MAX)] {
+            assert!(from_value::<Address>(value).is_err());
+        }
     }
 
     #[wasm_bindgen_test]
