@@ -373,7 +373,7 @@ impl VirtualStateProcessor {
         // Empty the channel before sending the new message. If pruning processor is busy, this step makes sure
         // the internal channel does not grow with no need (since we only care about the most recent message)
         let _consume = self.pruning_receiver.try_iter().count();
-        self.pruning_sender.send(PruningProcessingMessage::Process { sink_ghostdag_data: compact_sink_ghostdag_data }).unwrap();
+        self.pruning_sender.send(PruningProcessingMessage::Process).unwrap();
 
         // Emit notifications
         let accumulated_diff = Arc::new(accumulated_diff);

@@ -8,7 +8,7 @@ use crate::{
     model::{
         services::reachability::{MTReachabilityService, ReachabilityService},
         stores::{
-            ghostdag::{CompactGhostdagData, GhostdagStoreReader},
+            ghostdag::GhostdagStoreReader,
             headers::HeaderStoreReader,
             past_pruning_points::PastPruningPointsStoreReader,
             pruning::PruningStoreReader,
@@ -31,6 +31,7 @@ use kaspa_consensus_core::{
     blockhash::ORIGIN,
     blockstatus::BlockStatus::StatusHeaderOnly,
     config::Config,
+    errors::consensus::ConsensusError,
     muhash::MuHashExtensions,
     pruning::{PruningPointProof, PruningPointTrustedData},
     trusted::ExternalGhostdagData,
@@ -41,7 +42,7 @@ use kaspa_database::prelude::{BatchDbWriter, DB, MemoryWriter, StoreResultExt};
 use kaspa_hashes::Hash;
 use kaspa_muhash::MuHash;
 use kaspa_utils::iter::IterExtensions;
-use parking_lot::RwLockUpgradableReadGuard;
+use parking_lot::{Mutex, MutexGuard, RwLockUpgradableReadGuard};
 use rocksdb::WriteBatch;
 use std::{
     collections::{VecDeque, hash_map::Entry::Vacant},
@@ -55,7 +56,7 @@ use std::{
 
 pub enum PruningProcessingMessage {
     Exit,
-    Process { sink_ghostdag_data: CompactGhostdagData },
+    Process,
 }
 
 /// A processor dedicated for moving the pruning point and pruning any possible data in its past
@@ -77,6 +78,8 @@ pub struct PruningProcessor {
 
     // Pruning lock
     pruning_lock: SessionLock,
+    // Keeps the pruning point fixed even when the worker yields the pruning lock.
+    pruning_point_update: Mutex<()>,
 
     // Config
     config: Arc<Config>,
@@ -112,6 +115,7 @@ impl PruningProcessor {
             pruning_proof_manager: services.pruning_proof_manager.clone(),
             parents_manager: services.parents_manager.clone(),
             pruning_lock,
+            pruning_point_update: Mutex::new(()),
             config,
             is_consensus_exiting,
         }
@@ -120,83 +124,59 @@ impl PruningProcessor {
     pub fn worker(self: &Arc<Self>) {
         // On start-up, check if any pruning workflows require recovery. We wait for the first processing message to arrive
         // in order to make sure the node is already connected and receiving blocks before we start background recovery operations
-        let mut recovered = false;
-        while let Ok(PruningProcessingMessage::Process { sink_ghostdag_data }) = self.receiver.recv() {
-            if !recovered {
-                if !self.recover_pruning_workflows_if_needed() {
-                    // Recovery could fail for several reasons:
-                    // (a) Consensus has exited while it was undergoing
-                    // (b) Consensus is in a transitional state
-                    // (c) Consensus is no longer in a transitional state per-se but has yet to catch up on sufficient block data
-                    // For (a), the best course of measure is to exit the loop
-                    // For (b)+(c), it is to attempt it again
-                    // Continuing the loop satisfies both since if consensus exited the next iteration of the loop will exit as well
-                    continue;
-                }
-                recovered = true;
+        while let Ok(PruningProcessingMessage::Process) = self.receiver.recv() {
+            let _point_guard = self.pruning_point_update.lock();
+            // Catch-up can leave recovery work even after startup. Retry on the next virtual update
+            // if IBD is still in progress or virtual has not reached the required pruning depth.
+            if self.recover_pruning_workflows_if_needed() {
+                self.advance_pruning_point_if_possible();
             }
-            self.advance_pruning_point_if_possible(sink_ghostdag_data);
         }
     }
 
+    pub(crate) fn try_lock_pruning_point_update(&self) -> Option<MutexGuard<'_, ()>> {
+        // Catch-up runs in a pruning read session. Waiting here could deadlock with a worker
+        // holding the update lock while waiting for exclusive pruning permission.
+        self.pruning_point_update.try_lock()
+    }
+
     fn recover_pruning_workflows_if_needed(&self) -> bool {
-        // returns true if recovery was completed successfully or was not needed
         let pruning_point_read = self.pruning_point_store.read();
         let pruning_point = pruning_point_read.pruning_point().unwrap();
         let retention_checkpoint = pruning_point_read.retention_checkpoint().unwrap();
         let retention_period_root = pruning_point_read.retention_period_root().unwrap();
         let pruning_meta_read = self.pruning_meta_stores.read();
         let pruning_utxoset_position = pruning_meta_read.utxoset_position().unwrap();
-        drop(pruning_point_read);
+        if pruning_meta_read.is_in_transitional_ibd_state() {
+            return false;
+        }
         drop(pruning_meta_read);
-
-        debug!(
-            "[PRUNING PROCESSOR] recovery check: current pruning point: {}, retention checkpoint: {:?}, pruning utxoset position: {:?}",
-            pruning_point, retention_checkpoint, pruning_utxoset_position
-        );
+        drop(pruning_point_read);
 
         // This indicates the node crashed during a former pruning point move and we need to recover
         if pruning_utxoset_position != pruning_point {
             info!("Recovering pruning utxo-set from {} to the pruning point {}", pruning_utxoset_position, pruning_point);
             if !self.advance_pruning_utxoset(pruning_utxoset_position, pruning_point) {
-                info!("Interrupted while advancing the pruning point UTXO set: Process is exiting");
+                debug!("Pruning point UTXO advancement deferred");
                 return false;
             }
         }
-        // The following two checks are implicitly checked in advance_pruning_utxoset, and hence can theoretically
-        // be skipped if that function was called. As these checks are cheap, we  perform them regardless
-        // as to not complicate the logic.
-
-        // If the latest pruning point is the result of an IBD catchup, it is guaranteed that the headers selected tip
-        // is pruning_depth on top of it
-        // but crucially it is not guaranteed *virtual* is of sufficient depth above it
-        // internally the pruning process checks this process for virtual and fails otherwise
-        // for this reason, pruning is held until virtual has advanced enough.
         if !self.confirm_pruning_depth_below_virtual(pruning_point) {
             return false;
         }
-        let pruning_meta_read = self.pruning_meta_stores.read();
-
-        // don't prune if in a transitional ibd state.
-        if pruning_meta_read.is_in_transitional_ibd_state() {
-            return false;
-        }
-
-        drop(pruning_meta_read);
-        trace!(
-            "retention_checkpoint: {:?} | retention_period_root: {} | pruning_point: {}",
-            retention_checkpoint, retention_period_root, pruning_point
-        );
 
         // This indicates the node crashed or was forced to stop during a former data prune operation hence
         // we need to complete it
-        if retention_checkpoint != retention_period_root {
-            self.prune(pruning_point, retention_period_root);
+        if !self.config.is_archival && retention_checkpoint != retention_period_root {
+            return self.prune(pruning_point, retention_period_root);
         }
         true
     }
 
-    fn advance_pruning_point_if_possible(&self, sink_ghostdag_data: CompactGhostdagData) {
+    fn advance_pruning_point_if_possible(&self) {
+        // A queued notification may predate catch-up. Read the current sink under the update lock.
+        let sink = self.virtual_stores.read().state.get().unwrap().ghostdag_data.selected_parent;
+        let sink_ghostdag_data = self.ghostdag_store.get_compact_data(sink).unwrap();
         let pruning_point_read = self.pruning_point_store.upgradable_read();
         let (current_pruning_point, current_index) = pruning_point_read.pruning_point_and_index().unwrap();
         let new_pruning_points = self.pruning_point_manager.next_pruning_points(sink_ghostdag_data, current_pruning_point);
@@ -232,7 +212,7 @@ impl PruningProcessor {
 
             // Advance the pruning point utxoset to the state of the new pruning point using chain-block UTXO diffs
             if !self.advance_pruning_utxoset(current_pruning_point, new_pruning_point) {
-                info!("Interrupted while advancing the pruning point UTXO set: Process is exiting");
+                debug!("Pruning point UTXO advancement deferred");
                 return;
             }
             info!("Updated the pruning point UTXO set");
@@ -303,19 +283,20 @@ impl PruningProcessor {
         info!("Pruning point UTXO commitment was verified correctly (sanity test)");
     }
 
-    fn prune(&self, new_pruning_point: Hash, retention_period_root: Hash) {
+    fn prune(&self, new_pruning_point: Hash, retention_period_root: Hash) -> bool {
         if self.config.is_archival {
             warn!("The node is configured as an archival node -- avoiding data pruning. Note this might lead to heavy disk usage.");
-            return;
+            return true;
         }
 
         info!("Header and Block pruning: preparing proof and anticone data...");
 
+        let data = match self.pruning_proof_manager.get_pruning_point_anticone_and_trusted_data() {
+            Ok(data) => data,
+            Err(ConsensusError::PruningPointInsufficientDepth) => return false,
+            Err(err) => panic!("could not prepare pruning point trusted data: {err}"),
+        };
         let proof = self.pruning_proof_manager.get_pruning_point_proof();
-        let data = self
-            .pruning_proof_manager
-            .get_pruning_point_anticone_and_trusted_data()
-            .expect("insufficient depth error is unexpected here");
 
         let genesis = self.past_pruning_points_store.get(0).unwrap();
 
@@ -470,7 +451,7 @@ impl PruningProcessor {
                 if self.is_consensus_exiting.load(Ordering::Relaxed) {
                     drop(prune_guard);
                     info!("Header and Block pruning interrupted: Process is exiting");
-                    return;
+                    return false;
                 }
                 prune_guard.blocking_yield();
                 lock_acquire_time = Instant::now();
@@ -596,6 +577,7 @@ impl PruningProcessor {
             self.db.write(batch).unwrap();
             drop(pruning_point_write);
         }
+        true
     }
 
     /// Adjusts the retention period root to latest pruning point sample that covers the retention period.
@@ -702,5 +684,30 @@ impl PruningProcessor {
             built_data.ghostdag_blocks.iter().map(|gd| gd.hash).collect::<BlockHashSet>()
         );
         info!("Trusted data was rebuilt successfully following pruning");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{config::ConfigBuilder, consensus::test_consensus::TestConsensus, model::stores::pruning::PruningStore};
+    use kaspa_consensus_core::config::params::MAINNET_PARAMS;
+
+    #[tokio::test]
+    async fn prune_defers_without_advancing_checkpoint_when_virtual_is_shallow() {
+        let config = ConfigBuilder::new(MAINNET_PARAMS).skip_proof_of_work().build();
+        let consensus = TestConsensus::new(&config);
+        let handles = consensus.init();
+        let point: Hash = 1u64.into();
+        let status = consensus.add_empty_utxo_valid_block_with_parents(point, vec![config.genesis.hash]).await.unwrap();
+        assert!(status.has_block_body());
+        consensus.shutdown(handles);
+
+        // Set up an already published point whose anticone has not finalized yet.
+        let processor = &consensus.pruning_processor;
+        let _point_guard = processor.pruning_point_update.lock();
+        processor.pruning_point_store.write().set(point, 1).unwrap();
+        assert!(!processor.prune(point, point));
+        assert_eq!(processor.pruning_point_store.read().retention_checkpoint().unwrap(), config.genesis.hash);
     }
 }
