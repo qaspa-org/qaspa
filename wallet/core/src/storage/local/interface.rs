@@ -156,7 +156,9 @@ impl LocalStoreInner {
         let payload = Payload::default();
         let cache =
             Arc::new(RwLock::new(Cache::from_payload(wallet_title, args.user_hint, payload, wallet_secret, args.encryption_kind)?));
-        let transactions: Arc<dyn TransactionRecordStore> = if !is_web() {
+        let transactions: Arc<dyn TransactionRecordStore> = if store.is_resident() {
+            Arc::new(memory::TransactionStore::default())
+        } else if !is_web() {
             Arc::new(fsio::TransactionStore::new(folder, &filename))
         } else {
             Arc::new(indexdb::TransactionStore::new(&filename))
@@ -1154,6 +1156,57 @@ mod tests {
             let err = store.close().await.expect_err("must fail when wallet is not open");
             assert!(matches!(err, Error::WalletNotOpen));
 
+            Ok(())
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn resident_transaction_history_stays_in_session() -> Result<()> {
+        futures::executor::block_on(async {
+            let dir = tempfile::tempdir()?;
+            let store = LocalStore::try_new(true)?;
+            *store.location.lock().unwrap() = Some(Arc::new(Location::new(dir.path().to_str().unwrap())));
+            let secret = Secret::from("test");
+            let args = || CreateArgs::new(None, None, EncryptionKind::XChaCha20Poly1305, None, false);
+
+            store.create(&secret, args()).await?;
+            assert_eq!(Interface::location(&store)?, StorageDescriptor::Resident);
+            let binding = Binding::Account(AccountId([1; 32].into()));
+            let network = NetworkId::new(NetworkType::Devnet);
+            let record = TransactionRecord {
+                id: [2; 32].into(),
+                unixtime_msec: Some(10),
+                value: 1,
+                binding: binding.clone(),
+                block_daa_score: 2,
+                network_id: network,
+                transaction_data: TransactionData::Incoming { utxo_entries: vec![], aggregate_input_value: 1 },
+                note: None,
+                metadata: None,
+            };
+            let history = store.as_transaction_record_store()?;
+            history.store(&[&record]).await?;
+            history.store_transaction_note(&binding, &network, record.id, Some("private note".into())).await?;
+            history.store_transaction_metadata(&binding, &network, record.id, Some("private metadata".into())).await?;
+            let page = history.load_range(&binding, &network, Some(vec![TransactionKind::Incoming]), 0..1).await?;
+            assert_eq!(page.total, 1);
+            assert_eq!(page.transactions[0].note.as_deref(), Some("private note"));
+            assert_eq!(page.transactions[0].metadata.as_deref(), Some("private metadata"));
+            let other_network = NetworkId::new(NetworkType::Simnet);
+            assert!(matches!(history.load_single(&binding, &other_network, &record.id).await, Err(Error::NoRecordsFound)));
+            let other_binding = Binding::Account(AccountId([3; 32].into()));
+            assert!(matches!(history.load_single(&other_binding, &network, &record.id).await, Err(Error::NoRecordsFound)));
+
+            drop(history);
+            store.close().await?;
+            assert!(dir.path().read_dir()?.next().is_none(), "resident history must create no files or directories");
+
+            store.create(&secret, args()).await?;
+            let history = store.as_transaction_record_store()?;
+            assert!(matches!(history.load_single(&binding, &network, &record.id).await, Err(Error::NoRecordsFound)));
+            assert_eq!(history.load_range(&binding, &network, None, 0..1).await?.total, 0);
+            store.close().await?;
             Ok(())
         })
     }
