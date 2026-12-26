@@ -10,7 +10,7 @@ use crate::{
             tx::{DoubleSpend, MempoolTransaction},
             utxo_set::MempoolOutpointSpenders,
         },
-        tx::Priority,
+        tx::{Priority, RbfPolicy},
     },
     model::{TransactionIdSet, topological_index::TopologicalIndex},
 };
@@ -101,9 +101,10 @@ impl TransactionsPool {
         transaction: MutableTransaction,
         virtual_daa_score: u64,
         priority: Priority,
+        rbf_policy: RbfPolicy,
         transaction_size: usize,
     ) -> RuleResult<&MempoolTransaction> {
-        let transaction = MempoolTransaction::new(transaction, priority, virtual_daa_score);
+        let transaction = MempoolTransaction::new(transaction, priority, rbf_policy, virtual_daa_score);
         let id = transaction.id();
         self.add_mempool_transaction(transaction, transaction_size)?;
         Ok(self.get(&id).unwrap())
