@@ -1,5 +1,7 @@
 # ML-DSA-87 per-input payment engineering companion
 
+**Detailed steps** · [Execution order](testnet-87/README.md) · [C1–C3 signing, message trace and VM](testnet-87/C1-C3-signing.md) · [C4–C6 admission, fee example and tests](testnet-87/C4-C6-admission.md) · [Profile binding](testnet-87/I-identity.md)
+
 [Public Testnet integration plan](TESTNET_87_QUHASH.md) · [QuHash transfer guide](TESTNET_QUHASH_PORT.md)
 
 **Planning baseline:** `4f119ef7656389c36c768b7f0d12c69f07b0d431`.

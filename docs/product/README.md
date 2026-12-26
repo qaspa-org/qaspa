@@ -1,6 +1,6 @@
 # Qaspa Product Plan — Execution Map
 
-**26 December 2026 · First public Testnet.** Start with the [ML-DSA-87 and QuHash plan](execution/TESTNET_87_QUHASH.md) for the updated engineering sequence, measured source comparison, estimates and qualification. Keep the 44/MuHash profiles separate.
+**26 December 2026 · First public Testnet.** Start with the [ML-DSA-87 and QuHash plan](execution/TESTNET_87_QUHASH.md) for the updated engineering sequence, measured source comparison, estimates and qualification. Use the [step-by-step instructions](execution/testnet-87/README.md) to assign and review work. Keep the 44/MuHash profiles separate.
 
 **Planning snapshot:** 8 December 2026. Live implementation state is in [STATUS.md](STATUS.md); release gates are rolled up in [LAUNCH_READINESS_CHECKLIST.md](LAUNCH_READINESS_CHECKLIST.md); the residual LOC and acceptance ledger is [REMAINING_WORK_LEDGER.md](REMAINING_WORK_LEDGER.md).
 
@@ -159,7 +159,7 @@ P1–P3 sum to **6,600–14,000 changed handwritten implementation/test/configur
 
 Do not add this breakdown on top of the earlier broad 8–16.5k combined reference. It replaces that historical estimate. Copied upstream code, generated bindings, lockfile churn, broad formatting and these product-plan pages are excluded. Review, hardware and hosting time/cost are separate from LOC.
 
-The current residual estimate is **900–2,500 LOC to Public Testnet**, plus a provisional **300–900 LOC** of Mainnet-only simulation/monitoring/operational work. Conditional pool implementation and UTXO commitment replacement are excluded unless separately selected. See the ledger for package-level ranges, confidence, exact PR evidence and acceptance criteria. Re-estimate after the current Wallet/Mining/Services integration and independent identity/genesis prototype; a scope change must name which existing package gains work instead of silently counting the same foundation twice.
+The **900–2,500 LOC** Public Testnet remainder was a historical estimate before selection of ML-DSA-87 and QuHash. Use the [26 December profile budget](execution/TESTNET_87_QUHASH.md#5-changed-line-budget) and [implementation instructions](execution/testnet-87/README.md). The scopes overlap. Do not add the older amount to the new one. The provisional 300–900 LOC Mainnet-only operations allowance and any separately chosen pool work remain outside this profile budget.
 
 ## 7. Source snapshots and neighboring work
 

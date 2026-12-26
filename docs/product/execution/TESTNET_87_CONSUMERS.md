@@ -1,5 +1,7 @@
 # ML-DSA-87 Testnet consumer integration
 
+**Detailed steps** · [Execution order](testnet-87/README.md) · [W wallet](testnet-87/W-wallet.md) · [N mining](testnet-87/N-mining.md) · [S Services](testnet-87/S-services.md) · [E release](testnet-87/E-release.md)
+
 [Public Testnet integration plan](TESTNET_87_QUHASH.md) · [QuHash transfer guide](TESTNET_QUHASH_PORT.md)
 
 **Planning baseline:** `4f119ef76`, 26 December 2026. This is an engineering companion for the owner's revised first public Testnet direction: ML-DSA-87 authorization per input and QuHash from a fresh independent genesis. It does not implement that direction, select identifiers, reopen Mainnet choices or authorize publication. The existing ML-DSA-44/MuHash pilot profiles, keys, backups, databases and receipts remain usable with their original meanings.

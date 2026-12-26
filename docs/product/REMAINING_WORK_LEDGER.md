@@ -14,7 +14,7 @@
 
 | Milestone / option | Remaining handwritten LOC | Confidence | Included / excluded |
 |---|---:|---:|---|
-| **Public Testnet — Stage B** | **900–2,500** | 5/10 | Residual implementation, focused tests and configuration in the existing P0–P3 packages. Does not count existing PR code again. |
+| **Historical Public Testnet — Stage B before the 26 December amendment** | **900–2,500** | 5/10 | Residual implementation, focused tests and configuration in the existing P0–P3 packages. Does not count existing PR code again. |
 | **Additional Mainnet operations/economics preparation** | **300–900** | 4/10 | Historical allowance for economic simulations, launch/security monitoring and public-network operational hardening after Testnet evidence; not an updated estimate of all open work. |
 | **Required pre-Mainnet root wallet (D08–D10/G4)** | **1,610–3,260** | 7/10 | Owner-selected [root wallet increment](execution/PQ_ROOT_WALLET_PLAN.md); existing #90 wallet/recovery work not counted twice. Extra RQ-15 lifetime continuation, if necessary, is not estimated here. |
 | **Combined known additional allowance (operations + root only)** | **1,910–4,160** | 4/10 | Arithmetic subtotal of the two preceding rows, not total Mainnet remainder; excludes conditional/additional decisions and current unqualified workstreams. |
@@ -22,7 +22,7 @@
 | UTXO commitment replacement, historical conditional allowance | +1,500–4,000+ | 3/10 | Pre-#90 estimate only. T32 candidate already exists in #90; do not add this as its current remaining code. Re-estimate only a selected residual or different scheme. |
 | Later Stage A receiver unlinkability | 1,860–4,050 | 5/10 | Existing P4 estimate; after Stage B, not a Testnet/Mainnet B prerequisite. |
 
-The Testnet row estimates the residual work across the packages below. Their endpoint totals are approximate (about 900–2,500 LOC); the range is not a deadline or a measured code count.
+The Testnet row and counting rules below describe the historical residual estimate. The [current profile budget](execution/TESTNET_87_QUHASH.md#5-changed-line-budget) includes transferred source once and replaces the overlapping estimate.
 
 **Counting rules**
 - Count only remaining changed handwritten implementation, focused tests and configuration. Count shared work once, under its owning package.
@@ -44,7 +44,7 @@ The Testnet row estimates the residual work across the packages below. Their end
 | **P3-01–P3-05 / G8 — Services and integrated E2E** | 100–200 | 7 | S | Critical before Testnet | #35 merged at `3504f693`; final H5 join PASS on `d41d5f26`, Chromium 7/7; #55 owns remaining original Services acceptance and extends recovery/three-node E2E; current harness and CI-result defects are recorded in STATUS. | Qualify #55 on current master-derived source and final combined candidate; compare exact node/SQL/REST/Socket/browser state through restart/reorg. |
 | **P3-06–P3-08 / G9 — Release bundle and operations** | 150–350 | 6 | S + Release operator; Integration | Critical before public launch | #55 implements controlled bundle, preflight and clean-install/recovery harness; two Linux builds succeeded, but comparison/install failed on the recorded source; the recovery-balance correction is implemented and not yet qualified (STATUS). | Verify exact artifacts, clean install, supported config, measured operator recovery and post-recovery payment; public instructions and release authorization remain separate. |
 
-**Total:** rounded **900–2,500 LOC** for the Public Testnet implementation remainder. The largest uncertainty is P2 identity/genesis and the extent of P2-08/P3 integration corrections. The largest non-code dependencies are independent review, physical hardware (for miner-facing qualification), independent operators and real network measurements.
+**Historical total.** The 900–2,500 LOC allowance predates the new payment and state choices. Do not add it to the [current estimate](execution/TESTNET_87_QUHASH.md#5-changed-line-budget). Hardware, operator time and actual qualification runs remain separate from source line counts.
 
 ## 3. Public Testnet acceptance order
 

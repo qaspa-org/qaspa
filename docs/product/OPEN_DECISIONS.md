@@ -342,17 +342,18 @@ The owner has accepted the engineering direction; the remaining work is to speci
 
 1. Define strict-PQ enforcement across every monetary output/spend path, including coinbase and legacy paths.
 2. Freeze the explicit Chain ID construction/commitment, fresh genesis, allocation and public consensus parameters.
-3. Qualify the selected suite for the network (44 for the first operational Testnet, 87 for Mainnet), signing mode and context, chain-bound preimage, dependency lifecycle and RNG profile against the intended security claim.
+3. Qualify ML-DSA-87 per input for the first public Testnet and separately for the intended Mainnet profile. Cover signing mode and context, chain-bound preimage, dependency lifecycle and RNG profile against the intended security claim. Preserve ML-DSA-44 qualification for the historical profiles only.
 4. Review and freeze the compact PQ output/commitment, address encoding, serialization, suite/version identifiers and opcode allocation against the selected upstream baseline.
 5. Qualify class-aware mempool bounds, mass/fees and real relay for that final compact output/witness; provisional sizes are not fixed parameters.
 6. Prove ordinary PQ wallet key persistence, backup/restore and reward maturity/spending.
 7. Specify upgrade/version allocation and activation rules that preserve B outputs and existing funds. Do not accept unknown validation semantics merely to reserve future extensibility. See [D19](DECISION_REGISTER.md#d19--pq-suite-versioning-and-future-migration-path).
+8. Qualify QuHash from the fresh public Testnet genesis with the [record, ordered state, storage, recovery and peer tests](execution/testnet-87/README.md). Mainnet state selection remains separate.
 
 **Owner decisions still open before genesis** (engineering cannot close these alone):
 
-- [D07](DECISION_REGISTER.md#d07--monetary-parameters-and-all-reward-paths): supply, emission schedule, block rate, maturity and launch difficulty. Current code carries Kaspa's values.
+- [D07](DECISION_REGISTER.md#d07--monetary-parameters-and-all-reward-paths) covers the network-specific supply, emission schedule, block rate, maturity and launch difficulty. Separate approved Testnet assumptions from final launch inputs and Mainnet monetary choices.
 - [D17](DECISION_REGISTER.md#d17--pow-security-and-confirmation-policy): record the accepted kHeavyHash direction's launch-risk assumptions, confirmation guidance and limits; any change of PoW/trust model needs separate approval.
-- [D18](DECISION_REGISTER.md#d18--pq-throughput-bandwidth-and-reward-consolidation-budget) covers the sustained workload, reward consolidation and node budget for the selected signing format. Use the [current owner decision list](#decisions-still-requiring-the-owner) for the remaining state and signature choices.
+- [D18](DECISION_REGISTER.md#d18--pq-throughput-bandwidth-and-reward-consolidation-budget) covers the sustained workload, reward consolidation and node budget for the selected signing format. Use the [current owner decision list](#decisions-still-requiring-the-owner) for open items and the [26 December amendment](#public-testnet-amendment-of-26-december-2026) for the selected Testnet pair.
 
 ### Before Stage A enablement
 
@@ -362,4 +363,4 @@ The owner has accepted the engineering direction; the remaining work is to speci
 4. Verify that B UTXOs remain spendable, B backups still recover B funds, and updated backups recover the newly generated A keys and payments.
 5. Complete independent receiver-privacy review and the Stage A acceptance gates, including the explicit limits on historical and transaction-graph privacy.
 
-Independent cryptographic review and reproducible release evidence remain required; owner selection or AI review does not replace them. Deferred invoice features do not block Stage B, while shared PQ security, consensus, wallet recovery and mining requirements do. Use [DECISION_REGISTER.md](DECISION_REGISTER.md) for exact remaining fields/closure evidence and the [phase map](README.md) for implementation order and estimates.
+Complete and label the [owner-assigned internal cryptographic review](DECISION_REGISTER.md#1b-owner-assigned-cryptographic-review) and supply reproducible release evidence. The owner decision alone closes neither obligation. Deferred invoice features do not block Stage B, while shared PQ security, consensus, wallet recovery and mining requirements do. Use [DECISION_REGISTER.md](DECISION_REGISTER.md) for exact remaining fields/closure evidence and the [phase map](README.md) for implementation order and estimates.
