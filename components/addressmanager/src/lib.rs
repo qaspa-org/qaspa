@@ -39,6 +39,15 @@ struct ExtendHelper {
     external_port: u16,
 }
 
+fn canonical_discovered_address(mut address: NetAddress) -> Option<NetAddress> {
+    address.ip = address.ip.0.to_canonical().into();
+    if address.ip.is_loopback() || address.ip.is_unspecified() {
+        debug!("[Address manager] skipping local address {}", address.ip);
+        return None;
+    }
+    Some(address)
+}
+
 #[derive(Error, Debug)]
 pub enum UpnpError {
     #[error(transparent)]
@@ -259,10 +268,9 @@ impl AddressManager {
     }
 
     pub fn add_address(&mut self, address: NetAddress) {
-        if address.ip.is_loopback() || address.ip.is_unspecified() {
-            debug!("[Address manager] skipping local address {}", address.ip);
+        let Some(address) = canonical_discovered_address(address) else {
             return;
-        }
+        };
 
         if self.address_store.has(address) {
             return;
@@ -355,7 +363,7 @@ mod address_store_with_cache {
     };
 
     use crate::{
-        MAX_ADDRESSES, MAX_CONNECTION_FAILED_COUNT, NetAddress,
+        MAX_ADDRESSES, MAX_CONNECTION_FAILED_COUNT, NetAddress, canonical_discovered_address,
         stores::{
             AddressKey,
             address_store::{AddressesStore, DbAddressesStore, Entry},
@@ -372,8 +380,12 @@ mod address_store_with_cache {
             // We manage the cache ourselves on this level, so we disable the inner builtin cache
             let db_store = DbAddressesStore::new(db, CachePolicy::Empty);
             let mut addresses = HashMap::new();
-            for (key, entry) in db_store.iterator().flatten() {
-                addresses.insert(key, entry);
+            // Recheck addresses saved before admission canonicalized IPv4-mapped IPv6.
+            for (key, mut entry) in db_store.iterator().flatten() {
+                if let Some(address) = canonical_discovered_address(entry.address) {
+                    entry.address = address;
+                    addresses.insert(key, entry);
+                }
             }
 
             Self { db_store, addresses }
@@ -532,6 +544,38 @@ mod address_store_with_cache {
         use kaspa_utils::networking::IpAddress;
         use rv::{dist::Uniform, misc::ks_test as one_way_ks_test, traits::Cdf};
         use std::net::{IpAddr, Ipv6Addr};
+
+        #[test]
+        fn test_discovered_address_policy_on_load_and_admission() {
+            let db = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+            let mut legacy_store = DbAddressesStore::new(db.1.clone(), CachePolicy::Empty);
+            let blocked = [
+                "127.0.0.1:16111",
+                "0.0.0.0:16111",
+                "[::1]:16111",
+                "[::]:16111",
+                "[::ffff:127.0.0.2]:16111",
+                "[::ffff:0.0.0.0]:16111",
+            ];
+            for addr in blocked.into_iter().chain(["[::ffff:192.168.1.2]:16112"]) {
+                let address: NetAddress = addr.parse().unwrap();
+                legacy_store.set(address.into(), Entry { connection_failed_count: 1, address }).unwrap();
+            }
+
+            let mut config = Config::new(SIMNET_PARAMS);
+            config.disable_upnp = true;
+            let (manager, _) = AddressManager::new(Arc::new(config), db.1, Arc::new(TickService::default()));
+            let mut manager = manager.lock();
+            let existing = "192.168.1.2:16112".parse().unwrap();
+            assert_eq!(manager.get_all_addresses(), vec![existing]);
+
+            for addr in blocked.into_iter().chain(["[::ffff:192.168.1.3]:16113", "192.168.1.3:16113", "[2001:db8::1]:16114"]) {
+                manager.add_address(addr.parse().unwrap());
+            }
+            let expected = HashSet::from([existing, "192.168.1.3:16113".parse().unwrap(), "[2001:db8::1]:16114".parse().unwrap()]);
+            assert_eq!(manager.iterate_addresses().collect::<HashSet<_>>(), expected);
+            assert_eq!(manager.iterate_prioritized_random_addresses(HashSet::new()).collect::<HashSet<_>>(), expected);
+        }
 
         #[test]
         fn test_weighted_iterator() {
