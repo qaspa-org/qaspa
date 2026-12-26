@@ -51,6 +51,23 @@ class CheckTest(unittest.TestCase):
                 services[name]["environment"]["KASPAD_HOST_2"] = "127.0.0.1:26210"
         self.assertEqual(self.errors(standby), [])
 
+    def test_database_parameters_cannot_redirect_the_connection(self):
+        for service in ("migrate", "indexer", "api"):
+            url = self.rendered["services"][service]["environment"]["DATABASE_URL"]
+            for extra in ("&host=127.0.0.1&port=5432", "&port=5432", "&dbname=other", "&hostaddr=10.0.0.1", "&%68ost=10.0.0.1",
+                          "&service=other", "&options=-csearch_path%3Dother"):
+                self.refused("not supported", (service, "environment", "DATABASE_URL", url + extra))
+
+    def test_images_of_different_commits(self):
+        for service in ("migrate", "indexer", "api", "socket", "explorer"):
+            def other(services):
+                services[service]["image"] = services[service]["image"].replace("a" * 40, "b" * 40)
+            self.assertTrue(any("different commits" in error for error in self.errors(other)), service)
+
+        def not_the_api(services):
+            services["migrate"]["image"] = "other/api:" + "a" * 40
+        self.assertIn("migrate and api must use the same image", self.errors(not_the_api))
+
     def test_mixed_networks(self):
         for service in ("indexer", "api", "socket"):
             self.refused("ADDRESS_PROFILE", (service, "environment", "ADDRESS_PROFILE", "pq-devnet-1"))

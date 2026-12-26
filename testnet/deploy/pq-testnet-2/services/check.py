@@ -9,7 +9,7 @@ import ipaddress
 import json
 import re
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 PROFILE = "pq-testnet-2"
 GENESIS = "b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4"
@@ -18,6 +18,7 @@ ADDRESS_PREFIX = "qaspa-test2"
 DATABASE = "qaspa_testnet2"
 NODE_PORT = 16210
 OTHER_NODE_PORTS = {16110: "Mainnet", 16510: "Simnet", 16610: "Devnet"}
+DATABASE_PARAMETERS = {"sslmode"}  # others, such as host or port, override the address in front of them
 SERVICES = ("postgres", "migrate", "indexer", "api", "socket", "explorer")
 
 
@@ -85,6 +86,9 @@ def check(config):
             if target is None:
                 fail(f"{name}: {key} is not a PostgreSQL URL")
                 continue
+            parameters = {key for key, _ in parse_qsl(urlsplit(url).query, keep_blank_values=True)} - DATABASE_PARAMETERS
+            if parameters:
+                fail(f"{name}: {key} has parameters that are not supported: {', '.join(sorted(parameters))}")
             host, port, database_name = target
             if not is_loopback(host) or str(port) not in published or database_name != DATABASE:
                 fail(f"{name}: {key} points to {host}:{port}/{database_name}, not to this project's {DATABASE}")
@@ -159,10 +163,15 @@ def check(config):
             if is_loopback(url.hostname) and origin.hostname and not is_loopback(origin.hostname):
                 fail(f"explorer: {key} is a loopback address, but the page is opened from {origin.hostname}")
 
-    for name in ("api", "indexer", "socket", "explorer"):
-        tag = (services[name].get("image") or "").rpartition(":")[2]
+    # one commit everywhere, the migrations included
+    tags = {name: (services[name].get("image") or "").rpartition(":")[2] for name in SERVICES if name != "postgres"}
+    for name, tag in tags.items():
         if not re.fullmatch(r"[0-9a-f]{40}", tag):
             fail(f"{name}: QASPA_SERVICES_SHA must be a full commit hash")
+    if len(set(tags.values())) > 1:
+        fail("the images are from different commits: " + ", ".join(f"{name} {tag[:12]}" for name, tag in tags.items()))
+    if services["migrate"].get("image") != services["api"].get("image"):
+        fail("migrate and api must use the same image")
     return errors
 
 
