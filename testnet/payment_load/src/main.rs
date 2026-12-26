@@ -78,7 +78,14 @@ async fn main() -> anyhow::Result<ExitCode> {
                 // Keep the sender: a closed channel is not a stop.
                 std::future::pending::<()>().await
             });
-            let outcome = run(settings, key, stopped).await?;
+            let outcome = match run(settings, key, stopped).await {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    // Nothing to report: leave no empty directory in the way of the next attempt.
+                    let _ = fs::remove_dir(&args.out);
+                    return Err(error);
+                }
+            };
             let report = serde_json::to_string_pretty(&outcome.report)?;
             fs::write(args.out.join("payments.csv"), outcome.payments_csv)?;
             fs::write(args.out.join("report.json"), format!("{report}\n"))?;
