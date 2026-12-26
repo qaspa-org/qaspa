@@ -6,7 +6,7 @@
 //!
 
 use crate::deterministic::AccountId;
-use crate::encryption::{Decrypted, EncryptionKind};
+use crate::encryption::{Decrypted, Encrypted, EncryptionKind};
 use crate::result::Result;
 use borsh::{BorshDeserialize, BorshSerialize};
 use dashmap::DashMap;
@@ -16,6 +16,7 @@ use kaspa_utils::hex::ToHex;
 use kaspa_wallet_keys::secret::Secret;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use workflow_log::log_debug;
 use workflow_store::fs;
@@ -212,6 +213,9 @@ impl borsh::BorshDeserialize for EphemeralKeyEntry {
 const STALE_ENTRY_MAX_AGE_DAA: u64 = 200_000;
 pub struct EphemeralKeyStore {
     account_id: AccountId,
+    // Serializes key access and mutation with session revocation.
+    revoked: Mutex<bool>,
+    persistence: async_lock::Mutex<()>,
 
     /// In-memory cache (decrypted keys)
     keys: DashMap<TransactionOutpoint, EphemeralKeyData>,
@@ -228,19 +232,62 @@ pub struct EphemeralKeyStore {
 
     /// Dirty flag for persistence
     modified: AtomicBool,
+    // A failed or cancelled write must leave its snapshot eligible for retry.
+    saving: AtomicBool,
 }
 
 impl EphemeralKeyStore {
     pub fn new(account_id: AccountId) -> Self {
         Self {
             account_id,
+            revoked: Mutex::new(false),
+            persistence: async_lock::Mutex::new(()),
             keys: DashMap::new(),
             statuses: DashMap::new(),
             delegations: DashMap::new(),
             created_daa_scores: DashMap::new(),
             valid_until_daa: DashMap::new(),
             modified: AtomicBool::new(false),
+            saving: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn new_revoked(account_id: AccountId) -> Self {
+        let mut store = Self::new(account_id);
+        *store.revoked.get_mut().unwrap() = true;
+        store
+    }
+
+    /// Revoke every handle to this store and wipe its plaintext. Preserve any
+    /// unsaved entries as ciphertext before clearing the store. With no disk
+    /// backing, preserve all entries.
+    pub(crate) async fn revoke(&self, secret: &Secret, has_disk_storage: bool) -> Result<Option<Encrypted>> {
+        let _persistence = self.persistence.lock().await;
+        let mut revoked = self.revoked.lock().unwrap();
+        if *revoked {
+            return Ok(None);
+        }
+        let snapshot = if self.is_modified() || (!has_disk_storage && !self.is_empty()) {
+            Some(Self::encrypt_entries(self.snapshot_entries(), secret)?)
+        } else {
+            None
+        };
+        *revoked = true;
+        self.clear_entries();
+        self.mark_saved();
+        self.saving.store(false, Ordering::SeqCst);
+        Ok(snapshot)
+    }
+
+    pub(crate) fn restore_snapshot(&self, snapshot: &Encrypted, secret: &Secret) -> Result<()> {
+        let entries: Decrypted<Vec<EphemeralKeyEntry>> = snapshot.decrypt(secret)?;
+        self.load_entries(entries.0);
+        self.modified.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn encrypt_entries(entries: Vec<EphemeralKeyEntry>, secret: &Secret) -> Result<Encrypted> {
+        Decrypted::new(entries).encrypt(secret, EncryptionKind::XChaCha20Poly1305)
     }
 
     /// Returns the account ID this store belongs to
@@ -274,6 +321,10 @@ impl EphemeralKeyStore {
         delegation_id: Option<u64>,
         valid_until_daa: Option<u64>,
     ) -> Result<()> {
+        let revoked = self.revoked.lock().unwrap();
+        if *revoked {
+            return Err(crate::error::Error::AccountLocked);
+        }
         self.keys.insert(outpoint, data);
         self.statuses.insert(outpoint, EphemeralKeyStatus::Pending { added_daa_score: created_daa_score });
         self.delegations.insert(outpoint, (master_anchor, delegation_id));
@@ -285,6 +336,10 @@ impl EphemeralKeyStore {
 
     /// Retrieves an ephemeral key
     pub async fn get(&self, outpoint: &TransactionOutpoint) -> Option<EphemeralKeyData> {
+        let revoked = self.revoked.lock().unwrap();
+        if *revoked {
+            return None;
+        }
         self.keys.get(outpoint).map(|r| (*r).clone())
     }
 
@@ -300,6 +355,10 @@ impl EphemeralKeyStore {
 
     /// Removes an ephemeral key
     pub async fn remove(&self, outpoint: &TransactionOutpoint) -> Result<()> {
+        let revoked = self.revoked.lock().unwrap();
+        if *revoked {
+            return Err(crate::error::Error::AccountLocked);
+        }
         self.keys.remove(outpoint);
         self.statuses.remove(outpoint);
         self.delegations.remove(outpoint);
@@ -311,6 +370,10 @@ impl EphemeralKeyStore {
 
     /// Confirms an ephemeral key (UTXO has sufficient confirmations)
     pub fn confirm(&self, outpoint: &TransactionOutpoint, daa_score: u64) {
+        let revoked = self.revoked.lock().unwrap();
+        if *revoked {
+            return;
+        }
         self.statuses.entry(*outpoint).and_modify(|status| {
             *status = EphemeralKeyStatus::Confirmed { confirmed_daa_score: daa_score };
         });
@@ -319,6 +382,10 @@ impl EphemeralKeyStore {
 
     /// Force set status (used by delegation/orphan logic)
     pub fn set_status(&self, outpoint: TransactionOutpoint, status: EphemeralKeyStatus) {
+        let revoked = self.revoked.lock().unwrap();
+        if *revoked {
+            return;
+        }
         self.statuses.insert(outpoint, status);
         self.modified.store(true, Ordering::SeqCst);
     }
@@ -330,6 +397,10 @@ impl EphemeralKeyStore {
 
     /// Marks an entry as removed in a reorg-safe manner
     pub async fn mark_removed(&self, outpoint: &TransactionOutpoint, current_daa_score: u64) -> Result<()> {
+        let revoked = self.revoked.lock().unwrap();
+        if *revoked {
+            return Err(crate::error::Error::AccountLocked);
+        }
         let valid_until = self.valid_until_daa.get(outpoint).and_then(|v| *v.value());
         let status = self.statuses.get(outpoint).map(|s| s.clone()).unwrap_or_default();
 
@@ -361,6 +432,10 @@ impl EphemeralKeyStore {
 
     /// Best-effort cleanup based on DAA heights
     pub fn cleanup_expired(&self, current_daa_score: u64) {
+        let revoked = self.revoked.lock().unwrap();
+        if *revoked {
+            return;
+        }
         let mut to_remove = vec![];
         for entry in self.statuses.iter() {
             let outpoint = *entry.key();
@@ -413,11 +488,19 @@ impl EphemeralKeyStore {
 
     /// Returns true if the store has been modified since last save
     pub fn is_modified(&self) -> bool {
-        self.modified.load(Ordering::SeqCst)
+        self.modified.load(Ordering::SeqCst) || self.saving.load(Ordering::SeqCst)
     }
 
     /// Returns all entries as a vector (for serialization)
     pub fn entries(&self) -> Vec<EphemeralKeyEntry> {
+        let revoked = self.revoked.lock().unwrap();
+        if *revoked {
+            return Vec::new();
+        }
+        self.snapshot_entries()
+    }
+
+    fn snapshot_entries(&self) -> Vec<EphemeralKeyEntry> {
         self.keys
             .iter()
             .map(|r| {
@@ -434,6 +517,13 @@ impl EphemeralKeyStore {
 
     /// Loads entries into the store (for deserialization)
     pub fn load_entries(&self, entries: Vec<EphemeralKeyEntry>) {
+        let revoked = self.revoked.lock().unwrap();
+        if !*revoked {
+            self.insert_entries(entries);
+        }
+    }
+
+    fn insert_entries(&self, entries: Vec<EphemeralKeyEntry>) {
         for entry in entries {
             self.keys.insert(entry.outpoint, entry.data);
             self.statuses.insert(entry.outpoint, entry.status);
@@ -441,16 +531,22 @@ impl EphemeralKeyStore {
             self.created_daa_scores.insert(entry.outpoint, entry.created_daa_score);
             self.valid_until_daa.insert(entry.outpoint, entry.valid_until_daa);
         }
-        self.modified.store(false, Ordering::SeqCst);
+        self.mark_saved();
+        self.saving.store(false, Ordering::SeqCst);
     }
 
     /// Marks the store as saved
-    pub fn mark_saved(&self) {
+    fn mark_saved(&self) {
         self.modified.store(false, Ordering::SeqCst);
     }
 
     /// Clears all keys (zeroizing memory)
     pub fn clear(&self) {
+        let _guard = self.revoked.lock().unwrap();
+        self.clear_entries();
+    }
+
+    fn clear_entries(&self) {
         for mut entry in self.keys.iter_mut() {
             entry.value_mut().zeroize();
         }
@@ -477,31 +573,30 @@ impl EphemeralKeyStore {
     /// * `network_id` - Current network
     /// * `wallet_secret` - Secret for encryption
     pub async fn save_to_storage(&self, wallet_folder: &str, network_id: NetworkId, wallet_secret: &Secret) -> Result<()> {
-        if !self.is_modified() {
-            return Ok(());
-        }
+        let _persistence = self.persistence.lock().await;
+        let encrypted = {
+            let revoked = self.revoked.lock().unwrap();
+            if *revoked || !self.is_modified() {
+                return Ok(());
+            }
+            let encrypted = Self::encrypt_entries(self.snapshot_entries(), wallet_secret)?;
+            self.saving.store(true, Ordering::SeqCst);
+            self.mark_saved();
+            encrypted
+        };
+        self.write_snapshot(wallet_folder, network_id, &encrypted).await?;
+        self.saving.store(false, Ordering::SeqCst);
+        log_debug!("Saved {} ephemeral keys for account {}", self.len(), self.account_id.to_hex());
+        Ok(())
+    }
 
+    pub(crate) async fn write_snapshot(&self, wallet_folder: &str, network_id: NetworkId, encrypted: &Encrypted) -> Result<()> {
         let path = Self::storage_path(wallet_folder, &self.account_id, network_id);
-
-        // Ensure directory exists
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).await?;
         }
-
-        // Serialize entries
-        let entries = self.entries();
-
-        // Encrypt
-        let decrypted = Decrypted::new(entries);
-        let encrypted = decrypted.encrypt(wallet_secret, EncryptionKind::XChaCha20Poly1305)?;
-        let bytes = borsh::to_vec(&encrypted)?;
-
-        // Write to file
+        let bytes = borsh::to_vec(encrypted)?;
         fs::write(&path, bytes.as_slice()).await?;
-
-        self.mark_saved();
-        log_debug!("Saved {} ephemeral keys for account {}", self.len(), self.account_id.to_hex());
-
         Ok(())
     }
 
@@ -515,14 +610,20 @@ impl EphemeralKeyStore {
     /// # Returns
     /// Number of keys loaded
     pub async fn load_from_storage(&self, wallet_folder: &str, network_id: NetworkId, wallet_secret: &Secret) -> Result<usize> {
+        let _persistence = self.persistence.lock().await;
+        if *self.revoked.lock().unwrap() {
+            return Err(crate::error::Error::AccountLocked);
+        }
         let path = Self::storage_path(wallet_folder, &self.account_id, network_id);
 
         // Load and authenticate the complete disk snapshot before mutating memory.
         // A transient read/decrypt/deserialize failure must not discard keys already
-        // present in memory (e.g. keys retained across a lock/unlock cycle).
+        // present in memory.
         if !fs::exists(&path).await? {
-            self.clear();
-            self.modified.store(false, Ordering::SeqCst);
+            let _guard = self.revoked.lock().unwrap();
+            self.clear_entries();
+            self.mark_saved();
+            self.saving.store(false, Ordering::SeqCst);
             log_debug!("No ephemeral keys file for account {}", self.account_id.to_hex());
             return Ok(0);
         }
@@ -535,8 +636,9 @@ impl EphemeralKeyStore {
         let count = entries.len();
 
         // Only replace the current in-memory snapshot after the disk snapshot is valid.
-        self.clear();
-        self.load_entries(entries);
+        let _guard = self.revoked.lock().unwrap();
+        self.clear_entries();
+        self.insert_entries(entries);
 
         log_debug!("Loaded {} ephemeral keys for account {}", count, self.account_id.to_hex());
         Ok(count)
@@ -561,7 +663,7 @@ impl EphemeralKeyStore {
 
 impl Drop for EphemeralKeyStore {
     fn drop(&mut self) {
-        self.clear();
+        self.clear_entries();
     }
 }
 
@@ -579,7 +681,11 @@ impl EphemeralKeyProvider for EphemeralKeyStore {
     }
 
     async fn get_ephemeral_entry(&self, outpoint: &TransactionOutpoint) -> Option<(EphemeralKeyData, Option<u64>)> {
-        let key = self.get(outpoint).await?;
+        let revoked = self.revoked.lock().unwrap();
+        if *revoked {
+            return None;
+        }
+        let key = self.keys.get(outpoint).map(|r| (*r).clone())?;
         let delegation = self.delegation_metadata(outpoint).and_then(|(_, id)| id);
         Some((key, delegation))
     }
