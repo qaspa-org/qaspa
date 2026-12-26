@@ -6,7 +6,7 @@ This guide starts a node on the public test network, `pq-testnet-2`, with Docker
 
 > **This is a test network.** Its coins have no value. The network can be reset at any time, and balances are then lost. Nothing carries over to Mainnet.
 
-> **The network has not started yet.** The addresses of the first nodes will be published in [JOIN.md](../../testnet/deploy/pq-testnet-2/JOIN.md). Until then a node starts, but has nobody to connect to.
+> **The network has not started yet.** The addresses of the first nodes will be published in [JOIN.md](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md). Until then a node starts, but has nobody to connect to.
 
 ## What you need
 
@@ -21,7 +21,7 @@ If `docker` says "permission denied", put `sudo` in front of the commands below.
 
 ## 1. Start the node
 
-Replace `NODE1_IP` and `NODE2_IP` with the addresses from [JOIN.md](../../testnet/deploy/pq-testnet-2/JOIN.md).
+Replace `NODE1_IP` and `NODE2_IP` with the addresses from [JOIN.md](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md).
 
 ```sh
 docker network create qaspa
