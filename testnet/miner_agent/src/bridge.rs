@@ -23,7 +23,8 @@ use kaspa_math::{Uint256, Uint320};
 use kaspa_pow::matrix::Matrix;
 use kaspa_rpc_core::{RpcExtraData, api::rpc::RpcApi};
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
+use std::future::pending;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -32,6 +33,7 @@ use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{self, error::TryRecvError};
+use tokio::time::{Instant, sleep_until, timeout_at};
 use tracing::{debug, info, warn};
 
 /// This client's own identity; it does not impersonate an ASIC family.
@@ -40,6 +42,12 @@ pub const CLIENT_IDENTITY: &str = concat!("miner-agent/", env!("CARGO_PKG_VERSIO
 const SCALE: u128 = 1_000_000_000_000_000_000;
 const BATCH: u64 = 4_096;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+// The bundled Bridge sends decimal u64 IDs (at most 20 bytes). Allow short opaque IDs too.
+const MAX_JOB_ID_BYTES: usize = 128;
+const MAX_PENDING_SUBMISSIONS: usize = 64;
+// Leave time for the Bridge to submit a block to its node and reconcile a lost node reply.
+const SUBMISSION_TIMEOUT: Duration = Duration::from_secs(60);
+const SUBMISSION_TIMEOUT_REASON: &str = "the Bridge did not answer a submission in time";
 const FIXTURE_LABEL: &str = "network-valid fixture block through the node-template oracle: not a CPU share at ASIC \
                              difficulty, not physical-device qualification, not a mature or spendable reward";
 
@@ -110,7 +118,7 @@ impl NoncePrefix {
 /// A Bridge job in the generic layout.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BridgeJob {
-    pub job_id: String,
+    pub job_id: Arc<str>,
     pub pre_pow_hash: Hash,
     pub timestamp: u64,
 }
@@ -119,9 +127,12 @@ pub struct BridgeJob {
 pub fn parse_notify(params: &[Value]) -> anyhow::Result<BridgeJob> {
     ensure!(params.len() == 3, "expected [job_id, [u64; 4], timestamp], got {} params", params.len());
     let job_id = match &params[0] {
-        Value::String(id) if !id.is_empty() => id.clone(),
-        Value::Number(id) if id.is_u64() => id.to_string(),
-        other => bail!("job id {other} is not a string or unsigned integer"),
+        Value::String(id) if !id.is_empty() => {
+            ensure!(id.len() <= MAX_JOB_ID_BYTES, "job id exceeds {MAX_JOB_ID_BYTES} bytes");
+            Arc::from(id.as_str())
+        }
+        Value::Number(id) if id.is_u64() => Arc::from(id.to_string()),
+        _ => bail!("job id is not a nonempty string or unsigned integer"),
     };
     let words = params[1].as_array().filter(|w| w.len() == 4).context("pre-PoW hash is not an array of four words")?;
     let mut bytes = [0u8; 32];
@@ -175,7 +186,7 @@ pub fn submit_outcome(frame: &Value) -> Outcome {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Submitted {
-    pub job_id: String,
+    pub job_id: Arc<str>,
     pub nonce: u64,
     pub network_valid: bool,
     pub block_hash: Option<Hash>,
@@ -185,7 +196,7 @@ pub struct Submitted {
 #[derive(Debug, Default)]
 pub struct Correlator {
     last_id: u64,
-    pending: HashMap<u64, Submitted>,
+    pending: BTreeMap<u64, (Instant, Submitted)>,
 }
 
 impl Correlator {
@@ -194,16 +205,24 @@ impl Correlator {
         self.last_id
     }
 
-    pub fn submit(&mut self, submitted: Submitted) -> u64 {
-        let id = self.request_id();
-        self.pending.insert(id, submitted);
-        id
+    fn submit(&mut self, id: u64, deadline: Instant, submitted: Submitted) {
+        debug_assert!(self.has_capacity());
+        self.pending.insert(id, (deadline, submitted));
+    }
+
+    fn has_capacity(&self) -> bool {
+        self.pending.len() < MAX_PENDING_SUBMISSIONS
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        // Request IDs and deadlines both increase in send order, even when replies arrive out of order.
+        self.pending.first_key_value().map(|(_, (deadline, _))| *deadline)
     }
 
     /// The response for a pending submission; unknown, repeated or non-submit IDs resolve nothing.
     pub fn resolve(&mut self, frame: &Value) -> Option<(u64, Submitted, Outcome)> {
         let id = frame.get("id")?.as_u64()?;
-        let submitted = self.pending.remove(&id)?;
+        let (_, submitted) = self.pending.remove(&id)?;
         Some((id, submitted, submit_outcome(frame)))
     }
 
@@ -312,6 +331,13 @@ pub struct BridgeCounters {
     pub accepted: AtomicU64,
     pub rejected: AtomicU64,
     pub unanswered: AtomicU64,
+}
+
+async fn wait_for_deadline(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => sleep_until(deadline).await,
+        None => pending().await,
+    }
 }
 
 fn evidence(session: u64, event: &str, mut fields: Value) {
@@ -435,7 +461,7 @@ impl Session {
                     evidence(
                         self.id,
                         "response",
-                        json!({"request_id": request, "job_id": submitted.job_id, "nonce": format!("{:016x}", submitted.nonce),
+                        json!({"request_id": request, "job_id": submitted.job_id.as_ref(), "nonce": format!("{:016x}", submitted.nonce),
                                "accepted": accepted, "reason": reason, "network_valid": submitted.network_valid,
                                "block_hash": submitted.block_hash.map(|h| h.to_string())}),
                     );
@@ -550,61 +576,79 @@ impl BridgeMiner {
         info!("Bridge session {id}: authorized as {identity}");
         evidence(id, "authorized", json!({"identity": identity, "client": CLIENT_IDENTITY}));
 
+        let mut next_batch = Instant::now();
         loop {
             if self.stopped() {
                 return Ok(());
             }
             // Apply everything the Bridge sent, in order, before the next batch.
-            loop {
+            let deadline = loop {
+                let deadline = session.correlator.deadline();
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    self.close(session, SUBMISSION_TIMEOUT_REASON);
+                    return Ok(());
+                }
                 let frame = match session.backlog.pop_front() {
                     Some(frame) => frame,
                     None => match rx.try_recv() {
                         Ok(frame) => frame,
-                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Empty) => break deadline,
                         Err(TryRecvError::Disconnected) => {
                             self.close(session, "the Bridge closed the connection");
                             return Ok(());
                         }
                     },
                 };
-                match session.handle(frame, &self.counters, &self.stats) {
-                    Some(Followup::NewJob) => {
-                        if let (Some(oracle), Some(work)) = (oracle.as_deref_mut(), session.work.as_mut()) {
-                            let matched = match oracle.match_job(&work.job).await {
-                                Ok(matched) => matched,
-                                Err(error) if error.is::<IdentityMismatch>() => return Err(error),
-                                Err(error) => {
-                                    warn!("Node oracle unavailable: {error:#}");
-                                    None
+                let followup = session.handle(frame, &self.counters, &self.stats);
+                let deadline = session.correlator.deadline();
+                let finished = tokio::select! {
+                    result = async {
+                        match followup {
+                            Some(Followup::NewJob) => {
+                                if let (Some(oracle), Some(work)) = (oracle.as_deref_mut(), session.work.as_mut()) {
+                                    let matched = match oracle.match_job(&work.job).await {
+                                        Ok(matched) => matched,
+                                        Err(error) if error.is::<IdentityMismatch>() => return Err(error),
+                                        Err(error) => {
+                                            warn!("Node oracle unavailable: {error:#}");
+                                            None
+                                        }
+                                    };
+                                    evidence(
+                                        id,
+                                        "job",
+                                        json!({"job_id": work.job.job_id.as_ref(), "oracle_match": matched.is_some(),
+                                               "network_bits": matched.as_ref().map(|m| format!("{:08x}", m.header.bits))}),
+                                    );
+                                    work.network = matched;
                                 }
-                            };
-                            evidence(
-                                id,
-                                "job",
-                                json!({"job_id": work.job.job_id, "oracle_match": matched.is_some(),
-                                       "network_bits": matched.as_ref().map(|m| format!("{:08x}", m.header.bits))}),
-                            );
-                            work.network = matched;
+                            }
+                            Some(Followup::BlockAccepted(hash)) => {
+                                if let Some(oracle) = oracle.as_deref_mut() {
+                                    let present = oracle.node_has_block(hash).await;
+                                    evidence(
+                                        id,
+                                        "node_block",
+                                        json!({"block_hash": hash.to_string(), "node_has_block": present.as_ref().ok(),
+                                               "error": present.as_ref().err().map(|e| format!("{e:#}")), "label": FIXTURE_LABEL}),
+                                    );
+                                }
+                            }
+                            None => {}
                         }
-                    }
-                    Some(Followup::BlockAccepted(hash)) => {
-                        if let Some(oracle) = oracle.as_deref_mut() {
-                            let present = oracle.node_has_block(hash).await;
-                            evidence(
-                                id,
-                                "node_block",
-                                json!({"block_hash": hash.to_string(), "node_has_block": present.as_ref().ok(),
-                                       "error": present.as_ref().err().map(|e| format!("{e:#}")), "label": FIXTURE_LABEL}),
-                            );
-                        }
-                    }
-                    None => {}
+                        Ok::<_, anyhow::Error>(())
+                    } => { result?; true }
+                    _ = wait_for_deadline(deadline) => false,
+                };
+                if !finished {
+                    self.close(session, SUBMISSION_TIMEOUT_REASON);
+                    return Ok(());
                 }
-            }
+            };
 
-            let share_target = session.share_target;
-            let prefix = session.prefix;
-            let Some(work) = session.work.as_mut().filter(|work| !work.paused) else {
+            // Keep processing the socket when the submission window is full or mining is rate limited.
+            let ready = session.correlator.has_capacity() && session.work.as_ref().is_some_and(|work| !work.paused);
+            if !ready || Instant::now() < next_batch {
                 tokio::select! {
                     frame = rx.recv() => match frame {
                         Some(frame) => session.backlog.push_back(frame),
@@ -613,10 +657,18 @@ impl BridgeMiner {
                             return Ok(());
                         }
                     },
+                    _ = sleep_until(next_batch), if ready => {}
+                    _ = wait_for_deadline(deadline) => {
+                        self.close(session, SUBMISSION_TIMEOUT_REASON);
+                        return Ok(());
+                    }
                     _ = self.stop_notify.notified() => {}
                 }
                 continue;
-            };
+            }
+            let share_target = session.share_target;
+            let prefix = session.prefix;
+            let work = session.work.as_mut().expect("ready work");
             let network_target = work.network.as_ref().map(|network| network.target);
             let target = network_target.map_or(share_target, |network| network.max(share_target));
             let found = work.search(prefix, target, &self.stats);
@@ -633,19 +685,36 @@ impl BridgeMiner {
             // A network-valid block ends this job: the Bridge's next template follows it.
             work.paused = network_valid;
             let submitted = Submitted { job_id: job_id.clone(), nonce, network_valid, block_hash };
-            let request = session.correlator.submit(submitted);
-            send(&mut writer, request, "mining.submit", json!([identity, job_id, prefix.submit_hex(nonce)])).await?;
+            let request = session.correlator.request_id();
+            let reply_deadline = Instant::now() + SUBMISSION_TIMEOUT;
+            let send_deadline = deadline.unwrap_or(reply_deadline);
+            if Instant::now() >= send_deadline {
+                self.close(session, SUBMISSION_TIMEOUT_REASON);
+                return Ok(());
+            }
+            let params = json!([identity, job_id.as_ref(), prefix.submit_hex(nonce)]);
+            match timeout_at(send_deadline, send(&mut writer, request, "mining.submit", params)).await {
+                Ok(Ok(())) => session.correlator.submit(request, reply_deadline, submitted),
+                Ok(Err(error)) => {
+                    self.close(session, &format!("{error:#}"));
+                    return Ok(());
+                }
+                Err(_) => {
+                    self.close(session, "timed out while sending a Bridge submission");
+                    return Ok(());
+                }
+            }
             self.counters.submitted.fetch_add(1, Ordering::AcqRel);
             evidence(
                 id,
                 "submit",
-                json!({"request_id": request, "job_id": job_id, "nonce": format!("{nonce:016x}"),
+                json!({"request_id": request, "job_id": job_id.as_ref(), "nonce": format!("{nonce:016x}"),
                        "submitted_nonce": prefix.submit_hex(nonce), "nonce_prefix": prefix.hex(),
                        "network_valid": network_valid, "block_hash": block_hash.map(|h| h.to_string()),
                        "note": "candidate only; acceptance is the response to this request id"}),
             );
             if let Some(bps) = self.config.target_bps {
-                self.wait_or_stop(Duration::from_secs_f64(1.0 / bps.clamp(0.001, 1000.0))).await;
+                next_batch = Instant::now() + Duration::from_secs_f64(1.0 / bps.clamp(0.001, 1000.0));
             }
         }
     }
@@ -774,6 +843,32 @@ mod tests {
     }
 
     #[test]
+    fn notify_bounds_job_id_bytes_and_preserves_unsigned_ids() {
+        let parse_id = |id| parse_notify(&[id, json!([1, 2, 3, 4]), json!(5)]).map(|job| job.job_id);
+        let max = "é".repeat(MAX_JOB_ID_BYTES / 2);
+        assert_eq!(&*parse_id(json!(max)).unwrap(), max.as_str());
+        assert!(parse_id(json!(max + "x")).is_err());
+        assert_eq!(&*parse_id(json!(u64::MAX)).unwrap(), u64::MAX.to_string().as_str());
+    }
+
+    #[test]
+    fn a_matching_reply_reopens_the_submission_window() {
+        let mut correlator = Correlator::default();
+        let deadline = Instant::now() + SUBMISSION_TIMEOUT;
+        for nonce in 0..MAX_PENDING_SUBMISSIONS as u64 {
+            assert!(correlator.has_capacity());
+            let id = correlator.request_id();
+            correlator.submit(id, deadline, Submitted { job_id: "job".into(), nonce, network_valid: false, block_hash: None });
+        }
+        assert!(!correlator.has_capacity());
+        assert!(correlator.resolve(&json!({"id": MAX_PENDING_SUBMISSIONS + 1, "result": true})).is_none());
+        assert!(!correlator.has_capacity());
+        assert!(correlator.resolve(&json!({"id": MAX_PENDING_SUBMISSIONS, "result": false})).is_some());
+        assert!(correlator.has_capacity());
+        assert_eq!(correlator.deadline(), Some(deadline));
+    }
+
+    #[test]
     fn bridge_target_has_the_2_224_base_and_differs_from_the_pool_test_base() {
         let max = bridge_max_target();
         assert_eq!(max, (Uint256::from_u64(1) << 224) - Uint256::from_u64(1));
@@ -796,19 +891,24 @@ mod tests {
         let mut correlator = Correlator::default();
         let subscribe = correlator.request_id();
         let submitted = |job: &str, nonce| Submitted { job_id: job.into(), nonce, network_valid: false, block_hash: None };
-        let a = correlator.submit(submitted("1", 10));
-        let b = correlator.submit(submitted("1", 11));
+        let now = Instant::now();
+        let a = correlator.request_id();
+        correlator.submit(a, now, submitted("1", 10));
+        let b = correlator.request_id();
+        correlator.submit(b, now + Duration::from_secs(1), submitted("1", 11));
         assert!(subscribe < a && a < b);
         assert!(correlator.resolve(&json!({"id": subscribe, "result": true})).is_none(), "not a submission");
         assert!(correlator.resolve(&json!({"id": 999, "result": true})).is_none(), "unknown id");
         assert!(correlator.resolve(&json!({"id": null, "result": true})).is_none());
         // Out of order: b first.
         assert_eq!(correlator.resolve(&json!({"id": b, "result": true})), Some((b, submitted("1", 11), Outcome::Accepted)));
+        assert_eq!(correlator.deadline(), Some(now), "a newer reply does not extend the oldest deadline");
         let (id, job, outcome) = correlator.resolve(&json!({"id": a, "error": [23, "Invalid difficulty", null]})).unwrap();
         assert_eq!((id, job.nonce), (a, 10));
         assert!(matches!(outcome, Outcome::Rejected(reason) if reason.contains("Invalid difficulty")));
         assert!(correlator.resolve(&json!({"id": b, "result": true})).is_none(), "a repeated response resolves nothing");
         assert_eq!(correlator.unanswered(), 0);
+        assert_eq!(correlator.deadline(), None);
         assert!(matches!(submit_outcome(&json!({"id": 1, "result": false})), Outcome::Rejected(_)));
         assert!(matches!(submit_outcome(&json!({"id": 1, "result": true, "error": [20, "x", null]})), Outcome::Rejected(_)));
     }
