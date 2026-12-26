@@ -269,7 +269,7 @@ mod tests {
 
     #[test]
     fn read_only_write_failures_preserve_the_reopened_state_and_both_views() {
-        let directory = get_kaspa_tempdir();
+        let directory = get_kaspa_tempdir().expect("failed to create test directory");
         let path = directory.path().to_owned();
         {
             let db = ConnBuilder::default().with_files_limit(10).with_db_path(path.clone()).build().unwrap();

@@ -454,6 +454,7 @@ mod tests {
             master_level: 2,
             request_id: [0xBB; 32],
             delegations: vec![rec],
+            authorization_signature: Vec::new(),
         };
         let json = serde_json::to_vec(&resp).expect("json");
         let mut summary = KaspaMasterDelegationSummary::default();

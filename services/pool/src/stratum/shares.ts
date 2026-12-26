@@ -9,7 +9,7 @@
 import { PowValidator, type ShareValidationResult } from './pow';
 import { getErrorMessage } from '../utils/errors';
 import logger from '../utils/logger';
-import { redisJobCache, createJobInfo, type JobInfo as RedisJobInfo } from './redis-job-cache';
+import { redisJobCache, createJobInfo } from './redis-job-cache';
 import { getInstanceId, isInstanceIdInitialized } from '../instance-identity';
 import { poolMetrics } from '../monitoring/metrics';
 
@@ -21,13 +21,9 @@ export interface ShareSubmission {
   extranonce1?: string;
 }
 
-export interface ShareResult {
-  valid: boolean;
-  isBlock: boolean;
-  hash?: string;
-  hashValue?: bigint;
-  error?: string;
-}
+export type ShareResult =
+  | { valid: false; isBlock: false; error: string }
+  | { valid: true; isBlock: boolean; hash: string; hashValue?: bigint };
 
 export interface JobInfo {
   prePoWHash: string;
@@ -56,11 +52,11 @@ export class ShareValidator {
   registerJob(jobId: string, info: JobInfo): void {
     this.jobCache.set(jobId, info);
 
-    // Sync to Redis for multi-instance with retry
+    // Store once so a delayed retry cannot move a job into a newer generation.
     if (this.multiInstanceEnabled && isInstanceIdInitialized()) {
       const redisInfo = createJobInfo(info.prePoWHash, info.bits, info.timestamp);
-      this.syncJobToRedisWithRetry(jobId, redisInfo, 3).catch((error: unknown) => {
-        logger.error(`Redis job sync failed after retries (jobId: ${jobId}): ${String(error)}`);
+      redisJobCache.setJob(jobId, redisInfo).catch((error: unknown) => {
+        logger.error(`Redis job sync failed (jobId: ${jobId}): ${String(error)}`);
         poolMetrics.crossInstanceJobLookups.inc({ result: 'sync_failed' });
       });
     }
@@ -94,32 +90,23 @@ export class ShareValidator {
    * Get a registered job (async - includes Redis lookup for multi-instance)
    */
   async getJobAsync(jobId: string): Promise<JobInfo | undefined> {
-    // Check local cache first
-    const local = this.jobCache.get(jobId);
-    if (local) return local;
+    if (!this.multiInstanceEnabled) {
+      return this.jobCache.get(jobId);
+    }
 
-    // Try Redis for multi-instance
-    if (this.multiInstanceEnabled) {
-      try {
-        const redisJob = await redisJobCache.getJob(jobId);
-        if (redisJob) {
-          // Convert RedisJobInfo to JobInfo and cache locally
-          const jobInfo: JobInfo = {
-            prePoWHash: redisJob.prePoWHash,
-            bits: redisJob.bits,
-            timestamp: redisJob.timestamp,
-            isStale: redisJob.isStale,
-          };
-          this.jobCache.set(jobId, jobInfo);
-          poolMetrics.crossInstanceJobLookups.inc({ result: 'hit' });
-          logger.debug(`Job ${jobId} fetched from Redis (instance: ${redisJob.instanceId})`);
-          return jobInfo;
-        }
-        poolMetrics.crossInstanceJobLookups.inc({ result: 'miss' });
-      } catch (error) {
-        poolMetrics.crossInstanceJobLookups.inc({ result: 'error' });
-        logger.warn(`Redis job lookup failed: ${String(error)}`);
+    // Always check shared freshness: local caches may miss stale notifications.
+    try {
+      const owner = this.jobCache.has(jobId) ? getInstanceId() : undefined;
+      const redisJob = await redisJobCache.getJob(jobId, owner);
+      if (redisJob) {
+        poolMetrics.crossInstanceJobLookups.inc({ result: 'hit' });
+        logger.debug(`Job ${jobId} fetched from Redis (instance: ${redisJob.instanceId})`);
+        return redisJob;
       }
+      poolMetrics.crossInstanceJobLookups.inc({ result: 'miss' });
+    } catch (error) {
+      poolMetrics.crossInstanceJobLookups.inc({ result: 'error' });
+      logger.warn(`Redis job lookup failed: ${String(error)}`);
     }
 
     return undefined;
@@ -272,8 +259,8 @@ export class ShareValidator {
     this.markStaleLocally(jobId);
 
     // Sync to Redis for multi-instance (fire-and-forget)
-    if (this.multiInstanceEnabled) {
-      redisJobCache.markStale(jobId).catch((error: unknown) => {
+    if (this.multiInstanceEnabled && isInstanceIdInitialized()) {
+      redisJobCache.markStale(jobId, getInstanceId()).catch((error: unknown) => {
         logger.warn(`Redis markStale failed: ${String(error)}`);
       });
     }
@@ -285,7 +272,7 @@ export class ShareValidator {
   markAllStale(): void {
     this.markStaleLocally(null);
 
-    // Broadcast to all instances via Redis Pub/Sub (fire-and-forget)
+    // Persist shared invalidation and notify other instances (fire-and-forget).
     if (this.multiInstanceEnabled) {
       redisJobCache.markAllStale().catch((error: unknown) => {
         logger.warn(`Redis markAllStale failed: ${String(error)}`);
@@ -293,32 +280,9 @@ export class ShareValidator {
     }
   }
 
-  /**
-   * Sync job to Redis with retry logic
-   */
-  private async syncJobToRedisWithRetry(
-    jobId: string,
-    info: RedisJobInfo,
-    maxRetries: number
-  ): Promise<void> {
-    let lastError: unknown;
-    for (let attempt = 1; attempt <= maxRetries; attempt++) {
-      try {
-        await redisJobCache.setJob(jobId, info);
-        if (attempt > 1) {
-          logger.debug(`Redis job sync succeeded on attempt ${attempt} (jobId: ${jobId})`);
-        }
-        return;
-      } catch (error) {
-        lastError = error;
-        if (attempt < maxRetries) {
-          // Exponential backoff: 50ms, 100ms, 200ms
-          const delay = 50 * Math.pow(2, attempt - 1);
-          await new Promise((resolve) => setTimeout(resolve, delay));
-        }
-      }
-    }
-    throw lastError;
+  /** Apply a notification locally without publishing it again. */
+  handleStaleNotification(jobId: string | null): void {
+    this.markStaleLocally(jobId);
   }
 
   /**

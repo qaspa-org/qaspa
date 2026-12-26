@@ -1,5 +1,5 @@
 use crate::prelude::DB;
-use std::sync::Weak;
+use std::{io, sync::Weak};
 use tempfile::TempDir;
 
 #[derive(Default)]
@@ -41,29 +41,37 @@ impl Drop for DbLifetime {
     }
 }
 
-/// Creates a uniquely named directory directly under the OS temporary root.
+/// Creates a randomly named directory directly in the OS temporary root.
 /// The root must prevent other users from replacing entries owned by this process.
-pub fn get_kaspa_tempdir() -> TempDir {
+pub fn get_kaspa_tempdir() -> io::Result<TempDir> {
     let mut builder = tempfile::Builder::new();
-    builder.prefix("rusty-kaspa-");
-    #[cfg(unix)]
+    builder.prefix("rusty-kaspa-").rand_bytes(12);
+    #[cfg(all(unix, not(target_os = "wasi")))]
     {
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    builder.tempdir_in(std::env::temp_dir()).unwrap()
+    builder.tempdir()
 }
 
-/// Creates a DB in a uniquely named directory directly under the OS temporary root.
-/// Callers must keep the `TempDbLifetime` guard for as long as they wish the DB to exist.
+/// Creates a temporary DB, returning errors from temp directory creation.
+/// Callers must keep the `DbLifetime` guard for as long as they wish the DB to exist.
+#[macro_export]
+macro_rules! try_create_temp_db {
+    ($conn_builder: expr) => {{
+        $crate::utils::get_kaspa_tempdir().map(|db_tempdir| {
+            let db_path = db_tempdir.path().to_owned();
+            let db = $conn_builder.with_db_path(db_path).build().unwrap();
+            ($crate::utils::DbLifetime::new(db_tempdir, std::sync::Arc::downgrade(&db)), db)
+        })
+    }};
+}
+
+/// Creates a temporary DB, panicking on setup errors.
+/// Callers must keep the `DbLifetime` guard for as long as they wish the DB to exist.
 #[macro_export]
 macro_rules! create_temp_db {
-    ($conn_builder: expr) => {{
-        let db_tempdir = $crate::utils::get_kaspa_tempdir();
-        let db_path = db_tempdir.path().to_owned();
-        let db = $conn_builder.with_db_path(db_path).build().unwrap();
-        ($crate::utils::DbLifetime::new(db_tempdir, std::sync::Arc::downgrade(&db)), db)
-    }};
+    ($conn_builder: expr) => {{ $crate::try_create_temp_db!($conn_builder).expect("failed to create temporary database directory") }};
 }
 
 /// Creates a DB within the provided directory path.
@@ -94,14 +102,30 @@ macro_rules! load_existing_db {
     }};
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, unix, not(target_os = "wasi")))]
 mod tests {
     use super::get_kaspa_tempdir;
-    use std::os::unix::fs::PermissionsExt;
+    use std::{env, fs, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn temporary_directories_are_private_and_independent() {
+        let root = fs::canonicalize(env::temp_dir()).unwrap();
+        let first = get_kaspa_tempdir().unwrap();
+        let second = get_kaspa_tempdir().unwrap();
+        let path = first.path().to_owned();
+
+        assert_eq!(fs::canonicalize(&path).unwrap().parent(), Some(root.as_path()));
+        assert_ne!(first.path(), second.path());
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+
+        first.close().unwrap();
+        assert!(!path.exists());
+        assert!(second.path().is_dir());
+    }
 
     #[test]
     fn database_tempdir_is_private_and_directly_under_temp_root() {
-        let dir = get_kaspa_tempdir();
+        let dir = get_kaspa_tempdir().unwrap();
         let path = dir.path().canonicalize().unwrap();
         assert_eq!(path.parent().unwrap(), std::env::temp_dir().canonicalize().unwrap());
         assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);

@@ -9,6 +9,7 @@ use itertools::Itertools;
 use kaspa_consensus_core::{
     BlockHashMap, BlockHashSet, BlockLevel, HashMapCustomHasher, KType,
     blockhash::{BlockHashes, ORIGIN},
+    errors::pruning::PruningImportResult,
     header::Header,
     pruning::PruningPointProof,
 };
@@ -146,7 +147,7 @@ impl PruningProofManager {
     /// collecting the headers in `future(root) ∩ past(tip)` for each level.
     /// Temporary stores are used during construction, and headers are shared (via arcs)
     /// across levels in the final proof.
-    pub(crate) fn build_pruning_point_proof(&self, pp: Hash) -> PruningPointProof {
+    pub(crate) fn build_pruning_point_proof(&self, pp: Hash) -> PruningImportResult<PruningPointProof> {
         let descriptor = self.pruning_point_store.read().pruning_proof_descriptor().optional().unwrap();
         if let Some(descriptor) = descriptor.as_ref() {
             // Use a locally built descriptor (when it matches the current pruning point) for fast reconstruction.
@@ -164,30 +165,30 @@ impl PruningProofManager {
             }
             false => {
                 // General case
-                self.calc_new_proof(pp, descriptor.as_deref())
+                self.calc_new_proof(pp, descriptor.as_deref())?
             }
         };
 
-        let proof = self.proof_from_descriptor(&new_descriptor);
+        let proof = self.proof_from_descriptor(&new_descriptor)?;
         self.pruning_point_store.write().set_pruning_proof_descriptor(new_descriptor).unwrap();
 
-        proof
+        Ok(proof)
     }
 
     /// Reconstructs the pruning proof described by `descriptor` by loading headers from storage
     /// and collecting, per level, the blocks in `future(root) ∩ past(tip)`.
     ///
     /// Uses a local header-arc cache to deduplicate headers shared across levels.
-    fn proof_from_descriptor(&self, descriptor: &PruningProofDescriptor) -> PruningPointProof {
+    fn proof_from_descriptor(&self, descriptor: &PruningProofDescriptor) -> PruningImportResult<PruningPointProof> {
         // The pruning proof can contain many duplicate headers (across levels), so we use a local cache in order
         // to make sure we hold a single Arc per header
         let mut cache: BlockHashMap<Arc<Header>> = BlockHashMap::with_capacity(4 * self.pruning_proof_m as usize);
         let mut get_header = |hash| cache.entry(hash).or_insert_with_key(|&hash| self.headers_store.get_header(hash).unwrap()).clone();
 
-        let (_db_lifetime, temp_db) = kaspa_database::create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let (_db_lifetime, temp_db) = kaspa_database::try_create_temp_db!(ConnBuilder::default().with_files_limit(10))?;
         let cache_policy = CachePolicy::Count(2 * self.pruning_proof_m as usize);
 
-        (0..=self.max_block_level)
+        let proof = (0..=self.max_block_level)
             .map(|level| {
                 let level_idx = level as usize;
                 let tip = descriptor.tips[level_idx];
@@ -250,13 +251,18 @@ impl PruningProofManager {
                 );
                 headers.into()
             })
-            .collect()
+            .collect();
+        Ok(proof)
     }
 
     /// Computes level-proof contexts for all levels, processing levels from high to low to satisfy
     /// MLS inter-level constraints, and aggregates the results into a pruning-proof descriptor.
-    fn calc_new_proof(&self, pp: Hash, prev_descriptor: Option<&PruningProofDescriptor>) -> PruningProofDescriptor {
-        let (_db_lifetime, temp_db) = kaspa_database::create_temp_db!(ConnBuilder::default().with_files_limit(10));
+    fn calc_new_proof(
+        &self,
+        pp: Hash,
+        prev_descriptor: Option<&PruningProofDescriptor>,
+    ) -> PruningImportResult<PruningProofDescriptor> {
+        let (_db_lifetime, temp_db) = kaspa_database::try_create_temp_db!(ConnBuilder::default().with_files_limit(10))?;
         let pp_header = self.headers_store.get_header_with_block_level(pp).unwrap();
 
         let mut level_proof_ctxs: Vec<Option<LevelProofContext>> = vec![None; (self.max_block_level + 1).into()];
@@ -290,7 +296,7 @@ impl PruningProofManager {
 
         let (tips, roots, counts) = level_proof_ctxs.into_iter().map(Option::unwrap).map(|l| (l.tip, l.root, l.count)).multiunzip();
 
-        PruningProofDescriptor::new(pp, tips, roots, counts)
+        Ok(PruningProofDescriptor::new(pp, tips, roots, counts))
     }
 
     /// Computes a level-proof context by incrementally expanding the level relations subgraph and

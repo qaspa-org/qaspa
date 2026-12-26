@@ -125,6 +125,9 @@ def url_check(parsed):
     if len(hosts) != 1 or not (hosts[0] in LOCAL_HOSTS or hosts[0].startswith("/")):
         problems.append(f"host {host!r} is not this host (127.0.0.1, localhost or a unix socket): the free space of "
                         "the database cannot be checked")
+    address = parsed["hostaddr"].value if "hostaddr" in parsed else ""   # libpq connects here, whatever host says
+    if address and address not in LOCAL_HOSTS:
+        problems.append(f"hostaddr {address!r} is not this host: the free space of the database cannot be checked")
     if problems:
         return check("connection", "fail", "DATABASE_URL " + "; ".join(problems))
     return check("connection", "ok", "DATABASE_URL: local server, no field the operation cannot pass on")
@@ -202,6 +205,22 @@ def read_env_file(path):
     return env
 
 
+def read_pilot_env(home):
+    """The pilot.env values the upgrade needs, as pilot.sh gets them: the file is shell code that bash sources, so
+    $QASPA_HOME, quotes and comments mean what they mean there."""
+    path = Path(home) / "pilot.env"
+    if not path.exists():
+        return {}
+    names = ("PILOT_INSTANCE", "UPGRADE_PG_DATA_FS", "UPGRADE_PG_WAL_FS", "PILOT_CATCHUP_SECONDS")
+    r = subprocess.run(["bash", "-c", '. "$1" >/dev/null || exit; shift; for n; do printf "%s\\0" "${!n-}"; done', "pilot.env",
+                        str(path), *names], capture_output=True, text=True, timeout=30,
+                       env={"PATH": os.environ.get("PATH", os.defpath), "QASPA_HOME": str(home)})
+    values = r.stdout.split("\0")[:-1]
+    if r.returncode != 0 or len(values) != len(names):
+        raise OSError(f"{path} cannot be read as shell code: {r.stderr.strip() or f'exit {r.returncode}'}")
+    return {name: value for name, value in zip(names, values) if value}
+
+
 def operation_states(home):
     states = {}
     for path in sorted((home / "upgrades").glob("*/state.json")):
@@ -245,7 +264,10 @@ def rename_exchange_check(home):
     libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
     if not hasattr(libc, "renameat2"):
         return check("rename_exchange", "fail", "this C library has no renameat2 (Linux only)")
-    probe = Path(tempfile.mkdtemp(prefix=".rename-exchange-", dir=home))
+    try:
+        probe = Path(tempfile.mkdtemp(prefix=".rename-exchange-", dir=home))
+    except OSError as e:
+        return check("rename_exchange", "fail", f"{home}: cannot create a probe directory: {e.strerror}")
     try:
         (probe / "a").mkdir()
         (probe / "b").mkdir()
@@ -261,15 +283,37 @@ def rename_exchange_check(home):
         shutil.rmtree(probe, ignore_errors=True)
 
 
-def own_backend_ports(run):
-    """Local TCP ports of this installation's service processes (and their children): their sessions are not foreign
-    (plan 4.5). Unix-socket sessions cannot be matched and count as foreign."""
-    pids = set()
-    for pidfile in Path(run).glob("*.pid"):
-        try:
-            pids.add(int(pidfile.read_text().strip()))
-        except (OSError, ValueError):
-            pass
+def own_pid(pidfile):
+    """The pid of a service ops.sh started, or None if its .id record does not name that live process: after a crash or
+    a reboot the pid may belong to another program (ops.sh: proc_identity, service_state)."""
+    try:
+        name, pid, boot, start = pidfile.with_suffix(".id").read_text().split()
+        fields = Path(f"/proc/{int(pid)}/stat").read_text().rsplit(") ", 1)[1].split()
+        now = Path("/proc/sys/kernel/random/boot_id").read_text().strip(), fields[19]
+        same = name == pidfile.stem and pid == pidfile.read_text().strip() and now == (boot, start)
+        return int(pid) if same else None
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def loopback_ports(ss_output, pids, server_port):
+    """Local ports of the loopback connections from `pids` to server_port, from `ss -Htnp`."""
+    ports = set()
+    for line in ss_output.splitlines():
+        parts = line.split()
+        if len(parts) < 6 or not any(int(p) in pids for p in re.findall(r"pid=(\d+)", parts[-1])):
+            continue
+        (address, port), (peer, peer_port) = (end.rsplit(":", 1) for end in parts[3:5])
+        if peer_port == str(server_port) and all(a.strip("[]").removeprefix("::ffff:") in ("127.0.0.1", "::1")
+                                                 for a in (address, peer)):
+            ports.add(int(port))
+    return ports
+
+
+def own_backend_ports(run, server_port):
+    """Local TCP ports of the connections of this installation's service processes (and their children) to PostgreSQL:
+    their sessions are not foreign (plan 4.5). Unix-socket sessions cannot be matched and count as foreign."""
+    pids = {pid for pid in map(own_pid, Path(run).glob("*.pid")) if pid is not None}
     parents = {}
     for stat in Path("/proc").glob("[0-9]*/stat"):
         try:
@@ -284,12 +328,11 @@ def own_backend_ports(run):
         out = subprocess.run(["ss", "-Htnp"], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.TimeoutExpired):
         return set()
-    ports = set()
-    for line in out.splitlines():
-        parts = line.split()
-        if len(parts) >= 6 and any(int(p) in pids for p in re.findall(r"pid=(\d+)", parts[-1])):
-            ports.add(int(parts[3].rsplit(":", 1)[1]))
-    return ports
+    return loopback_ports(out, pids, server_port)
+
+
+def quoted(identifier):
+    return '"' + identifier.replace('"', '""') + '"'
 
 
 def database_checks(url, home, pilot_env, installed, candidate, strict=False, facts=None):
@@ -308,8 +351,8 @@ def database_checks(url, home, pilot_env, installed, candidate, strict=False, fa
         out.append(schema_check(max(applied, default=0), applied, installed, candidate))
         if facts is not None:
             facts["schema"] = max(applied, default=0)
-        missing = [what for ok, what in ((createdb == "t", f"ALTER ROLE {role} CREATEDB"),
-                                         (owner == "t", f"ALTER DATABASE {database} OWNER TO {role}")) if not ok]
+        missing = [what for ok, what in ((createdb == "t", f"ALTER ROLE {quoted(role)} CREATEDB"),
+                                         (owner == "t", f"ALTER DATABASE {quoted(database)} OWNER TO {quoted(role)}")) if not ok]
         out.append(check("role", "fail", "the services role lacks rights; as a superuser run: " + "; ".join(missing))
                    if missing else check("role", "ok", f"{role} has CREATEDB and owns {database}"))
         role_settings = [r for (r,) in conn.query(
@@ -321,8 +364,8 @@ def database_checks(url, home, pilot_env, installed, candidate, strict=False, fa
             "WHERE s.setdatabase = $1::oid AND s.setrole = 0 AND p.context IS DISTINCT FROM 'user' "
             "AND p.name IS NOT NULL", (oid,))]
         out.append(properties_check(role_settings, unsettable, tablespace))
-        prev_left = [n for (n,) in conn.query("SELECT datname FROM pg_database WHERE datname LIKE $1 ORDER BY 1",
-                                              (database.replace("_", r"\_") + r"\_\_prev\_%",))]
+        prev_left = [n for (n,) in conn.query("SELECT datname FROM pg_database WHERE starts_with(datname, $1) "
+                                              "ORDER BY 1", (f"{database}__prev_",))]
         out.append(names_check(database, prev_left))
         try:
             with pgconn.Connection(url, dbname="postgres", connect_timeout=10) as service:
@@ -344,6 +387,7 @@ def database_checks(url, home, pilot_env, installed, candidate, strict=False, fa
             "SELECT pid, usename, coalesce(host(client_addr), 'local'), coalesce(client_port, -1), application_name "
             "FROM pg_stat_activity WHERE datname = current_database() AND backend_type = 'client backend' "
             "AND pid <> pg_backend_pid() ORDER BY pid")
+        server_port = conn.query("SELECT inet_server_port()")[0][0]   # none on a unix socket
     if archive_mode != "off" or slots:
         out.append(check("wal", "fail", "WAL would not be released: " + "; ".join(
             ([f"archive_mode = {archive_mode}"] if archive_mode != "off" else []) +
@@ -357,14 +401,20 @@ def database_checks(url, home, pilot_env, installed, candidate, strict=False, fa
         out.append(check("space", "fail", f"set {' and '.join(unset)} in pilot.env to a path on the PostgreSQL data / "
                                           "WAL file system (the services role cannot read data_directory)"))
     else:
-        volumes = {}
+        volumes, unreadable = {}, []
         for role, path in paths.items():
-            st, dev = os.statvfs(path), os.stat(path).st_dev
-            volumes[role] = (dev, st.f_bavail * st.f_frsize, st.f_blocks * st.f_frsize)
-        dump = home / "backups/latest.dump"
-        d = dump.stat().st_size if dump.exists() else int(int(size) * DUMP_RATIO)
-        out.append(space_check(int(size), r, int(max_wal) + int(wal_keep), d, volumes))
-    ports = own_backend_ports(home / "run")
+            try:
+                st, dev = os.statvfs(path), os.stat(path).st_dev
+                volumes[role] = (dev, st.f_bavail * st.f_frsize, st.f_blocks * st.f_frsize)
+            except OSError as e:
+                unreadable.append(f"{path}: {e.strerror}")
+        if unreadable:
+            out.append(check("space", "fail", "the free space cannot be read: " + "; ".join(unreadable)))
+        else:
+            dump = home / "backups/latest.dump"
+            d = dump.stat().st_size if dump.exists() else int(int(size) * DUMP_RATIO)
+            out.append(space_check(int(size), r, int(max_wal) + int(wal_keep), d, volumes))
+    ports = own_backend_ports(home / "run", server_port) if server_port else set()
     others = [f"pid {pid} {user}@{addr}:{port} {app or '-'}" for pid, user, addr, port, app in foreign
               if not (addr in ("127.0.0.1", "::1") and int(port) in ports)]
     if others:
@@ -383,7 +433,6 @@ def run_check(home, candidate, strict=False, facts=None):
     readers = home / "upgrade.readers"
     out.append(readers_check(readers.read_text() if readers.exists() else None, cand["version"]))
     env = read_env_file(home / "services.env")
-    pilot_env = read_env_file(home / "pilot.env") if (home / "pilot.env").exists() else {}
     url = env.get("DATABASE_URL", "")
     try:
         out.append(url_check(pgconn.fields(url)))
@@ -391,8 +440,8 @@ def run_check(home, candidate, strict=False, facts=None):
         out.append(check("connection", "fail", f"DATABASE_URL: {e}"))
     if out[-1]["status"] == "ok":
         try:
-            out += database_checks(url, home, pilot_env, installed, cand, strict, facts)
-        except pgconn.Refused as e:
+            out += database_checks(url, home, read_pilot_env(home), installed, cand, strict, facts)
+        except (pgconn.Refused, OSError) as e:
             out.append(check("database", "fail", str(e)))
     else:
         out.append(check("database", "not_run", "the connection check failed"))
@@ -616,7 +665,7 @@ def prepare_locked(home, candidate, facts):
     journal.write()
     fsync_dir(home / "upgrades")
     env = read_env_file(home / "services.env")
-    pilot_env = read_env_file(home / "pilot.env") if (home / "pilot.env").exists() else {}
+    pilot_env = read_pilot_env(home)
     url = env["DATABASE_URL"]
     try:
         journal.mark("tool", "intent")

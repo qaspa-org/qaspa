@@ -308,7 +308,7 @@ pub trait ConsensusApi: Send + Sync {
         unimplemented!()
     }
 
-    fn get_pruning_point_proof(&self) -> Arc<PruningPointProof> {
+    fn get_pruning_point_proof(&self) -> PruningImportResult<Arc<PruningPointProof>> {
         unimplemented!()
     }
 

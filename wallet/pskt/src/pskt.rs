@@ -467,8 +467,21 @@ impl PSKT<Finalizer> {
 }
 
 impl PSKT<Extractor> {
+    /// Extracts the transaction without executing scripts.
+    ///
+    /// Returns an error if final signatures or UTXO entries are missing, there are no inputs,
+    /// or an input or output amount is zero.
     pub fn extract_tx_unchecked(self, params: &Params) -> Result<MutableTransaction<Transaction>, ExtractError> {
         let tx = self.populated_unsigned_tx()?;
+        if tx.tx.inputs.is_empty() {
+            return Err(ExtractError::NoInputs);
+        }
+        if let Some(index) = tx.entries.iter().position(|entry| entry.as_ref().is_some_and(|entry| entry.amount == 0)) {
+            return Err(ExtractError::ZeroInputAmount(index));
+        }
+        if let Some(index) = tx.tx.outputs.iter().position(|output| output.value == 0) {
+            return Err(ExtractError::ZeroOutputAmount(index));
+        }
         let entries = tx.entries;
         let mut tx = tx.tx;
         tx.inputs.iter_mut().zip(self.inner_pskt.inputs).try_for_each(|(dest, src)| {
@@ -564,6 +577,12 @@ pub enum ExtractError {
     TxScriptError(#[from] TxScriptError),
     #[error(transparent)]
     TxNotFinalized(#[from] TxNotFinalized),
+    #[error("Transaction has no inputs")]
+    NoInputs,
+    #[error("Input {0} has a zero amount")]
+    ZeroInputAmount(usize),
+    #[error("Output {0} has a zero amount")]
+    ZeroOutputAmount(usize),
 }
 
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
@@ -792,5 +811,52 @@ mod tests {
         assert_eq!(reconstructed.lock_time, original.lock_time);
         assert_eq!(reconstructed.inputs.iter().map(|input| input.sequence).collect::<Vec<_>>(), [u64::MAX, 42]);
         assert_eq!(reconstructed.id(), original.id());
+    }
+
+    fn transaction(input_amount: Option<u64>, output_amount: u64) -> Inner {
+        let script_public_key = ScriptPublicKey::from_vec(0, vec![]);
+        Inner {
+            inputs: vec![Input {
+                utxo_entry: input_amount.map(|amount| UtxoEntry::new(amount, script_public_key.clone(), 0, false)),
+                ..Default::default()
+            }],
+            outputs: vec![OutputBuilder::default().amount(output_amount).script_public_key(script_public_key).build().unwrap()],
+            ..Default::default()
+        }
+    }
+
+    fn finalized(inner: Inner) -> PSKT<Extractor> {
+        PSKT::<Finalizer>::from(inner)
+            .finalize_sync(|inner| Ok::<_, &'static str>(vec![vec![0]; inner.inputs.len()]))
+            .unwrap()
+            .extractor()
+            .unwrap()
+    }
+
+    #[test]
+    fn extraction_rejects_invalid_mass_inputs_before_script_validation() {
+        let mut no_inputs = transaction(Some(1_000), 500);
+        no_inputs.inputs.clear();
+        for (inner, expected) in [
+            (transaction(Some(1_000), 0), ExtractError::ZeroOutputAmount(0)),
+            (transaction(Some(0), 500), ExtractError::ZeroInputAmount(0)),
+            (transaction(None, 500), ExtractError::MissingUtxoEntry(MissingUtxoEntry(0))),
+            (no_inputs, ExtractError::NoInputs),
+        ] {
+            // Invalid imported PSKTs bypass the finalizer's UTXO checks.
+            let mut inner = inner;
+            for input in &mut inner.inputs {
+                input.final_script_sig = Some(vec![0]);
+            }
+            let pskt = PSKT::<Extractor>::from(inner);
+            assert_eq!(pskt.clone().extract_tx_unchecked(&MAINNET_PARAMS).unwrap_err(), expected);
+            assert_eq!(pskt.extract_tx(&MAINNET_PARAMS).unwrap_err(), expected);
+        }
+    }
+
+    #[test]
+    fn unchecked_extraction_retains_storage_mass_for_positive_amounts() {
+        let tx = finalized(transaction(Some(1_000), 500)).extract_tx_unchecked(&MAINNET_PARAMS).unwrap();
+        assert_eq!(tx.tx.mass(), 1_000_000_000);
     }
 }

@@ -15,6 +15,9 @@ use crate::error::Error;
 use crate::result::Result;
 
 const DOMAIN_MLDSA_DELEGATION_REQUEST_ID: &[u8] = b"mldsa-delegation-request";
+const DOMAIN_MLDSA_DELEGATION_AUTHORIZATION: &[u8] = b"mldsa-delegation-authorization-v3";
+// Earlier importers accepted response versions 1 and 2 without a batch signature.
+pub(crate) const DELEGATION_AUTHORIZED_RESPONSE_VERSION: u8 = 3;
 
 pub(crate) mod serde_hex_array_32 {
     use faster_hex::{hex_decode, hex_string};
@@ -305,8 +308,8 @@ pub struct MasterDelegationRequestBodyV1 {
     pub request_id: [u8; 32],
 }
 
-/// Canonical signable body for a delegation response batch.
-#[derive(Clone, Debug, Serialize, Deserialize, BorshSerialize, BorshDeserialize, PartialEq, Eq)]
+/// Offline delegation response, retaining the legacy prefix for decoding old files.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct MasterDelegationResponseBodyV1 {
     pub version: u8,
@@ -316,6 +319,44 @@ pub struct MasterDelegationResponseBodyV1 {
     #[serde(with = "serde_hex_array_32")]
     pub request_id: [u8; 32],
     pub delegations: Vec<DelegationRecordV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "serde_base64_bytes")]
+    pub authorization_signature: Vec<u8>,
+}
+
+impl BorshSerialize for MasterDelegationResponseBodyV1 {
+    fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        BorshSerialize::serialize(&self.version, writer)?;
+        BorshSerialize::serialize(&self.master_anchor, writer)?;
+        BorshSerialize::serialize(&self.master_level, writer)?;
+        BorshSerialize::serialize(&self.request_id, writer)?;
+        BorshSerialize::serialize(&self.delegations, writer)?;
+        if self.version == DELEGATION_AUTHORIZED_RESPONSE_VERSION {
+            BorshSerialize::serialize(&self.authorization_signature, writer)?;
+        }
+        Ok(())
+    }
+}
+
+impl BorshDeserialize for MasterDelegationResponseBodyV1 {
+    fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        let version = u8::deserialize_reader(reader)?;
+        let master_anchor = <[u8; 32]>::deserialize_reader(reader)?;
+        let master_level = u8::deserialize_reader(reader)?;
+        let request_id = <[u8; 32]>::deserialize_reader(reader)?;
+        let delegations = Vec::deserialize_reader(reader)?;
+        let authorization_signature =
+            if version == DELEGATION_AUTHORIZED_RESPONSE_VERSION { Vec::deserialize_reader(reader)? } else { Vec::new() };
+        Ok(Self { version, master_anchor, master_level, request_id, delegations, authorization_signature })
+    }
+}
+
+/// Commit to the checked request ID, which covers the exact NetworkId (including
+/// its suffix), master identity, creation time, and ordered delegation headers.
+pub(crate) fn delegation_authorization_hash(request_id: &[u8; 32]) -> [u8; 32] {
+    let hash = Params::new().hash_length(32).key(DOMAIN_MLDSA_DELEGATION_AUTHORIZATION).hash(request_id);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(hash.as_bytes());
+    out
 }
 
 /// Hash delegation header using the same domain separation as on-chain delegation records.
@@ -771,6 +812,7 @@ Ut omnis magnam et accusamus earum rem impedit provident eum commodi repellat qu
             master_level: MlDsaLevel::Level2 as u8,
             request_id,
             delegations: vec![record],
+            authorization_signature: Vec::new(),
         };
 
         let response_borsh = borsh::to_vec(&response).expect("borsh response");

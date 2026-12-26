@@ -11,6 +11,7 @@ import {
   Generator,
   PendingTransaction,
   type IGeneratorSettingsObject,
+  type IGetVirtualChainFromBlockResponse,
   type IPaymentOutput,
 } from 'kaspa-wasm';
 import { Mutex } from 'async-mutex';
@@ -23,6 +24,7 @@ import {
   type TransactionOutput,
   type TransactionResult,
   type TransactionInfo,
+  type ReservePayout,
 } from '../domain/wallet.interface';
 import {
   filterMatureCoinbase,
@@ -49,29 +51,9 @@ const DEFAULT_CONFIRMATION_TIMEOUT_MS = 60000;
  */
 const CONFIRMATION_CHECK_INTERVAL_MS = 2000;
 
-/**
- * Max age for pending transaction tracking (10 minutes)
- * After this time, entries are cleaned up
- */
-const PENDING_TX_MAX_AGE_MS = 600000;
-
-// =============================================================================
-// TYPES
-// =============================================================================
-
-/**
- * Information about a pending transaction for UTXO tracking
- */
-interface PendingTxInfo {
-  /** UTXO outpoints used as inputs (format: "txId:index") */
-  inputOutpoints: Set<string>;
-  /** Timestamp when transaction was submitted */
-  submittedAt: number;
-}
-
-// =============================================================================
-// KASPA WALLET ADAPTER
-// =============================================================================
+// Bound each scan so an unavailable or pruned anchor never blocks settlement of other payouts.
+const MAX_CHAIN_PAGES = 64;
+const TRANSIENT_TRACKING_MS = 600000;
 
 export class KaspaWalletAdapter implements Wallet {
   readonly networkId: string;
@@ -80,19 +62,11 @@ export class KaspaWalletAdapter implements Wallet {
   private readonly address: string;
   private readonly rpc: RpcClient;
   private readonly config: WalletConfig;
-
-  /** Mutex to prevent concurrent transactions (double-spend protection) */
   private readonly txMutex = new Mutex();
-
-  /** Whether wallet is initialized */
   private initialized = false;
 
-  /**
-   * Pending transactions tracking for UTXO-based confirmation verification.
-   * Maps txId -> info about input UTXOs used.
-   * Used to verify transaction confirmation by checking if inputs were spent.
-   */
-  private readonly pendingTransactions = new Map<string, PendingTxInfo>();
+  // Convenience tracking for non-payout callers. Payouts supply their persisted anchor.
+  private readonly transactionAnchors = new Map<string, { hash: string; expiresAt: number }>();
 
   constructor(
     rpc: RpcClient,
@@ -181,17 +155,19 @@ export class KaspaWalletAdapter implements Wallet {
 
   async sendTransaction(
     outputs: TransactionOutput[],
-    priorityFee = 0n
+    priorityFee = 0n,
+    reservePayout?: ReservePayout
   ): Promise<TransactionResult> {
     // Use mutex to prevent concurrent transactions
     return this.txMutex.runExclusive(async () => {
-      return this.sendTransactionInternal(outputs, priorityFee);
+      return this.sendTransactionInternal(outputs, priorityFee, reservePayout);
     });
   }
 
   private async sendTransactionInternal(
     outputs: TransactionOutput[],
-    priorityFee: bigint
+    priorityFee: bigint,
+    reservePayout?: ReservePayout
   ): Promise<TransactionResult> {
     if (outputs.length === 0) {
       return { success: false, error: 'No outputs provided' };
@@ -201,6 +177,10 @@ export class KaspaWalletAdapter implements Wallet {
     const validOutputs = outputs.filter((o) => o.amount >= DUST_THRESHOLD);
     const skippedCount = outputs.length - validOutputs.length;
 
+    if (reservePayout && skippedCount > 0) {
+      return { success: false, error: 'Payout batch contains dust outputs' };
+    }
+
     if (skippedCount > 0) {
       logger.warn(`Skipping ${String(skippedCount)} dust outputs`);
     }
@@ -209,6 +189,7 @@ export class KaspaWalletAdapter implements Wallet {
       return { success: false, error: 'All outputs are dust' };
     }
 
+    let submissionStarted = false;
     try {
       // 1. Get spendable UTXOs
       const utxos = await this.getSpendableUtxos();
@@ -271,6 +252,12 @@ export class KaspaWalletAdapter implements Wallet {
 
       // Note: generator.next() returns Promise<any> in SDK types, but actually returns
       // PendingTransaction | undefined. We cast to unknown first for safety.
+      const { sink } = await this.rpc.getBlockDagInfo();
+      for (const [id, anchor] of this.transactionAnchors) {
+        if (anchor.expiresAt <= Date.now()) this.transactionAnchors.delete(id);
+      }
+
+      let payoutSubmitted = false;
       let pendingRaw: unknown;
       while ((pendingRaw = await generator.next()) != null) {
         const pending = pendingRaw as PendingTransaction;
@@ -278,21 +265,31 @@ export class KaspaWalletAdapter implements Wallet {
         // Sign the transaction
         pending.sign([this.privateKey]);
 
-        // Extract input UTXOs before submit for confirmation tracking
-        const inputOutpoints = this.extractInputOutpoints(pending);
-
-        // Submit to network using PendingTransaction.submit()
+        // Only the final transaction contains the payout outputs. Earlier
+        // generator transactions consolidate funds back to the wallet.
+        const kind = pending.type;
+        if (reservePayout) {
+          if (kind === 'final') {
+            submissionStarted = true;
+            await reservePayout(pending.id, sink);
+          } else if (kind !== 'batch') {
+            throw new Error('Unrecognized payout transaction type');
+          }
+        }
+        submissionStarted = true;
         const txId = await pending.submit(this.rpc);
+        if (kind === 'final') payoutSubmitted = true;
         txIds.push(txId);
         totalFees += pending.feeAmount;
 
-        // Track pending transaction for UTXO-based confirmation verification
-        this.pendingTransactions.set(txId, {
-          inputOutpoints,
-          submittedAt: Date.now(),
-        });
+        if (!reservePayout) {
+          this.transactionAnchors.set(txId, { hash: sink, expiresAt: Date.now() + TRANSIENT_TRACKING_MS });
+        }
+        logger.info(`Transaction submitted (txId: ${txId})`);
+      }
 
-        logger.info(`Transaction submitted (txId: ${txId}, inputs: ${String(inputOutpoints.size)})`);
+      if (reservePayout && !payoutSubmitted) {
+        return { success: false, error: 'No final payout transaction generated' };
       }
 
       if (txIds.length === 0) {
@@ -314,7 +311,7 @@ export class KaspaWalletAdapter implements Wallet {
 
       poolMetrics.walletTransactionsTotal.labels({ status: 'failed' }).inc();
 
-      return { success: false, error: message };
+      return { success: false, error: message, submissionStarted };
     }
   }
 
@@ -344,101 +341,52 @@ export class KaspaWalletAdapter implements Wallet {
     return info?.status ?? TransactionStatus.NOT_FOUND;
   }
 
-  async getTransactionInfo(txId: string): Promise<TransactionInfo | null> {
-    // Periodic cleanup of old pending tx tracking entries
-    this.cleanupPendingTransactions();
+  async getTransactionInfo(txId: string, confirmationAnchor?: string): Promise<TransactionInfo | null> {
+    if (!/^[a-f0-9]{64}$/i.test(txId)) return null;
+
+    const transient = this.transactionAnchors.get(txId);
+    let startHash = confirmationAnchor ??
+      (transient && transient.expiresAt > Date.now() ? transient.hash : undefined);
+    if (!startHash) {
+      try {
+        await this.rpc.getMempoolEntry({ transactionId: txId, includeOrphanPool: false, filterTransactionPool: false });
+        return { txId, status: TransactionStatus.PENDING };
+      } catch {
+        return { txId, status: TransactionStatus.NOT_FOUND };
+      }
+    }
 
     try {
-      // Check if transaction is a valid hash format
-      if (!txId || txId.length !== 64) {
-        return null;
-      }
-
-      // Step 1: Check mempool - if in mempool, definitely PENDING
-      const isInMempool = await this.checkMempool(txId);
-      if (isInMempool) {
-        return { txId, status: TransactionStatus.PENDING };
-      }
-
-      // Step 2: If not in mempool, use UTXO tracking to verify confirmation
-      // This prevents false positives where tx is not yet propagated or was rejected
-      const pendingInfo = this.pendingTransactions.get(txId);
-
-      if (pendingInfo && pendingInfo.inputOutpoints.size > 0) {
-        // We have tracking info - check if input UTXOs were spent
-        const inputsStillPresent = await this.hasOutpointsInUtxos(pendingInfo.inputOutpoints);
-
-        if (!inputsStillPresent) {
-          // Input UTXOs are gone - transaction was confirmed
-          // Remove from pending tracking
-          this.pendingTransactions.delete(txId);
-          logger.debug(`Transaction confirmed via UTXO tracking: ${txId}`);
-          return { txId, status: TransactionStatus.CONFIRMED };
+      for (let page = 0; page < MAX_CHAIN_PAGES; page++) {
+        const view: IGetVirtualChainFromBlockResponse = await this.rpc.getVirtualChainFromBlock({
+          startHash,
+          includeAcceptedTransactionIds: true,
+        });
+        // A later page must continue the same selected chain.
+        if (page > 0 && view.removedChainBlockHashes.length > 0) break;
+        const accepted = view.acceptedTransactionIds.find(ids => ids.acceptedTransactionIds.includes(txId));
+        if (accepted) {
+          const { block } = await this.rpc.getBlock({
+            hash: accepted.acceptingBlockHash,
+            includeTransactions: false,
+          });
+          return {
+            txId,
+            status: TransactionStatus.CONFIRMED,
+            blockHash: accepted.acceptingBlockHash,
+            blockDaaScore: block.header.daaScore,
+          };
         }
-
-        // Input UTXOs still present - transaction not yet confirmed
-        // Could be: still propagating, or rejected
-        // Keep returning PENDING to allow retry
-        logger.debug(`Transaction inputs still present, assuming PENDING: ${txId}`);
-        return { txId, status: TransactionStatus.PENDING };
+        const next = view.addedChainBlockHashes.at(-1);
+        if (!next || next === startHash) break;
+        startHash = next;
       }
-
-      // Step 3: No tracking info (tx submitted before restart or from external source)
-      // This is a fallback for backwards compatibility
-      // We cannot reliably determine status without tracking info
-      // Return NOT_FOUND to indicate we don't know the status
-      logger.debug(`No tracking info for tx ${txId}, returning NOT_FOUND`);
-      return { txId, status: TransactionStatus.NOT_FOUND };
     } catch (error) {
-      const message = getErrorMessage(error);
-      logger.error(`Failed to get transaction info: ${message}`);
-      return { txId, status: TransactionStatus.NOT_FOUND };
+      logger.warn(`Cannot read acceptance for ${txId}: ${getErrorMessage(error)}`);
     }
-  }
 
-  /**
-   * Check if transaction is in mempool
-   */
-  private async checkMempool(txId: string): Promise<boolean> {
-    try {
-      const mempool = await this.rpc.getMempoolEntries({ includeOrphanPool: false, filterTransactionPool: false });
-
-      // Extract transaction IDs from mempool response
-      // kaspa-wasm may use different structures, so we try multiple approaches
-      const mempoolTxIds: string[] = [];
-
-      // Type-safe extraction from various possible response formats
-      const response = mempool as unknown as Record<string, unknown>;
-
-      // Try 'entries' array (common kaspa-wasm format)
-      const entries = (response.entries ?? response.mempoolEntries) as unknown[];
-      if (Array.isArray(entries)) {
-        for (const entry of entries) {
-          const e = entry as Record<string, unknown>;
-          // Try direct transactionId
-          if (typeof e.transactionId === 'string') {
-            mempoolTxIds.push(e.transactionId);
-          }
-          // Try nested entry.transaction.id
-          const entryObj = e.entry as Record<string, unknown> | undefined;
-          const txObj = entryObj?.transaction as Record<string, unknown> | undefined;
-          if (typeof txObj?.id === 'string') {
-            mempoolTxIds.push(txObj.id);
-          }
-          // Try transaction.id directly
-          const directTx = e.transaction as Record<string, unknown> | undefined;
-          if (typeof directTx?.id === 'string') {
-            mempoolTxIds.push(directTx.id);
-          }
-        }
-      }
-
-      return mempoolTxIds.includes(txId);
-    } catch {
-      // If mempool check fails, return false (not in mempool)
-      logger.debug(`Mempool check failed for ${txId}`);
-      return false;
-    }
+    // A missing or unreadable transaction is not evidence of failure.
+    return { txId, status: TransactionStatus.PENDING };
   }
 
   async waitForConfirmation(
@@ -497,78 +445,6 @@ export class KaspaWalletAdapter implements Wallet {
       blockDaaScore: BigInt(e.blockDaaScore ?? 0),
       isCoinbase: e.isCoinbase ?? false,
     };
-  }
-
-  /**
-   * Extract input UTXO outpoints from a PendingTransaction
-   * Used for UTXO-based transaction confirmation tracking
-   */
-  private extractInputOutpoints(pending: PendingTransaction): Set<string> {
-    const outpoints = new Set<string>();
-
-    try {
-      // getUtxoEntries returns array of UTXO entries used by transaction
-      const utxoEntries = pending.getUtxoEntries();
-
-      for (const entry of utxoEntries) {
-        const e = entry as {
-          outpoint?: { transactionId?: string; index?: number };
-        };
-
-        if (e.outpoint?.transactionId !== undefined && e.outpoint?.index !== undefined) {
-          outpoints.add(`${e.outpoint.transactionId}:${String(e.outpoint.index)}`);
-        }
-      }
-    } catch (error) {
-      logger.warn(`Failed to extract input outpoints: ${getErrorMessage(error)}`);
-    }
-
-    return outpoints;
-  }
-
-  /**
-   * Check if any of the given outpoints are still in our current UTXOs
-   * Returns true if at least one outpoint is found (meaning tx NOT confirmed)
-   */
-  private async hasOutpointsInUtxos(outpoints: Set<string>): Promise<boolean> {
-    if (outpoints.size === 0) return false;
-
-    try {
-      const currentUtxos = await this.getUtxos();
-      const currentOutpoints = new Set(
-        currentUtxos.map((u) => `${u.txId}:${String(u.outputIndex)}`)
-      );
-
-      for (const outpoint of outpoints) {
-        if (currentOutpoints.has(outpoint)) {
-          return true; // Found at least one - tx not confirmed
-        }
-      }
-
-      return false; // None found - inputs were spent, tx confirmed
-    } catch (error) {
-      logger.warn(`Failed to check outpoints in UTXOs: ${getErrorMessage(error)}`);
-      return true; // On error, assume not confirmed (safe default)
-    }
-  }
-
-  /**
-   * Cleanup old pending transaction entries
-   */
-  private cleanupPendingTransactions(): void {
-    const now = Date.now();
-    const expiredTxIds: string[] = [];
-
-    for (const [txId, info] of this.pendingTransactions.entries()) {
-      if (now - info.submittedAt > PENDING_TX_MAX_AGE_MS) {
-        expiredTxIds.push(txId);
-      }
-    }
-
-    for (const txId of expiredTxIds) {
-      this.pendingTransactions.delete(txId);
-      logger.debug(`Cleaned up expired pending tx tracking: ${txId}`);
-    }
   }
 }
 

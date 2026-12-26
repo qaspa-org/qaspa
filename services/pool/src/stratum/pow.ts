@@ -83,11 +83,7 @@ export class PowValidator {
       const hash = hashBigInt.toString(16).padStart(64, '0');
       logger.debug(`PoW result: hash=${hash.substring(0, 16)}..., meetsNetworkTarget=${String(meetsNetworkTarget)}`);
 
-      // Calculate miner target from difficulty
-      // For testing: use MAX / difficulty for easier share finding
-      // Production should use: calculateTarget(minerDifficulty)
-      const MAX_TARGET = 2n ** 256n - 1n;
-      const minerTarget = MAX_TARGET / BigInt(Math.max(minerDifficulty, 1));
+      const minerTarget = calculateTarget(minerDifficulty);
 
       // Share is valid if hash <= minerTarget
       const meetsShareTarget = hashBigInt <= minerTarget;

@@ -41,7 +41,7 @@ if [[ -d "${PG_BACKUP_DIR}" ]]; then
 
     if [[ -z "${PG_LATEST}" ]]; then
         send_alert "No PostgreSQL backup found!" "critical"
-        ((ERRORS++))
+        ((++ERRORS))
     else
         # Get file age in hours (macOS compatible)
         if [[ "$(uname)" == "Darwin" ]]; then
@@ -54,7 +54,7 @@ if [[ -d "${PG_BACKUP_DIR}" ]]; then
 
         if [[ ${PG_AGE_HOURS} -gt ${MAX_PG_AGE_HOURS} ]]; then
             send_alert "PostgreSQL backup is ${PG_AGE_HOURS} hours old (threshold: ${MAX_PG_AGE_HOURS}h)" "critical"
-            ((ERRORS++))
+            ((++ERRORS))
         else
             log "PostgreSQL backup OK (${PG_AGE_HOURS}h old): $(basename ${PG_LATEST})"
         fi
@@ -62,7 +62,7 @@ if [[ -d "${PG_BACKUP_DIR}" ]]; then
         # Verify integrity
         if ! gunzip -t "${PG_LATEST}" 2>/dev/null; then
             send_alert "PostgreSQL backup is corrupted: $(basename ${PG_LATEST})" "critical"
-            ((ERRORS++))
+            ((++ERRORS))
         else
             log "PostgreSQL backup integrity: OK"
         fi
@@ -76,12 +76,12 @@ if [[ -d "${PG_BACKUP_DIR}" ]]; then
 
         if [[ ${BACKUP_SIZE} -lt 1024 ]]; then
             send_alert "PostgreSQL backup suspiciously small: ${BACKUP_SIZE} bytes" "warning"
-            ((WARNINGS++))
+            ((++WARNINGS))
         fi
     fi
 else
     send_alert "PostgreSQL backup directory not found: ${PG_BACKUP_DIR}" "critical"
-    ((ERRORS++))
+    ((++ERRORS))
 fi
 
 # Check Redis backups
@@ -89,11 +89,16 @@ log "Checking Redis backups..."
 REDIS_BACKUP_DIR="${BACKUP_DIR}/redis"
 
 if [[ -d "${REDIS_BACKUP_DIR}" ]]; then
-    REDIS_LATEST=$(find "${REDIS_BACKUP_DIR}" -name "redis_*" -type f 2>/dev/null | xargs ls -t 2>/dev/null | head -1 || echo "")
+    REDIS_LATEST=""
+    for snapshot in "${REDIS_BACKUP_DIR}"/redis_*.json.gz; do
+        if [[ -f "${snapshot}" && ( -z "${REDIS_LATEST}" || "${snapshot}" -nt "${REDIS_LATEST}" ) ]]; then
+            REDIS_LATEST="${snapshot}"
+        fi
+    done
 
     if [[ -z "${REDIS_LATEST}" ]]; then
         send_alert "No Redis backup found!" "warning"
-        ((WARNINGS++))
+        ((++WARNINGS))
     else
         if [[ "$(uname)" == "Darwin" ]]; then
             FILE_TIME=$(stat -f %m "${REDIS_LATEST}")
@@ -105,9 +110,13 @@ if [[ -d "${REDIS_BACKUP_DIR}" ]]; then
 
         if [[ ${REDIS_AGE_HOURS} -gt ${MAX_REDIS_AGE_HOURS} ]]; then
             send_alert "Redis backup is ${REDIS_AGE_HOURS} hours old (threshold: ${MAX_REDIS_AGE_HOURS}h)" "warning"
-            ((WARNINGS++))
+            ((++WARNINGS))
         else
             log "Redis backup OK (${REDIS_AGE_HOURS}h old): $(basename ${REDIS_LATEST})"
+        fi
+        if ! gunzip -c "${REDIS_LATEST}" | jq -es 'length == 1 and (.[0] | type == "array")' >/dev/null; then
+            send_alert "Redis backup is invalid: $(basename "${REDIS_LATEST}")" "critical"
+            ((++ERRORS))
         fi
     fi
 else
@@ -126,7 +135,7 @@ if [[ -n "${S3_BUCKET:-}" ]]; then
 
     if [[ ${S3_PG_COUNT} -eq 0 ]]; then
         send_alert "No PostgreSQL backups in S3!" "critical"
-        ((ERRORS++))
+        ((++ERRORS))
     fi
 fi
 

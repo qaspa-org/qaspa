@@ -101,8 +101,8 @@ for path in sorted((home / "upgrades").glob("*/state.json")):
             print(f"  WARNING: upgrade {op}: the rollback window ended at {utc(end)}, its __prev_ copy and *.prev-{op} "
                   f"files still use space: {tool} cleanup --home {home} {op}")
     elif state in ("RESTORED", "RESTORED_STOPPED"):
-        print(f"  upgrade {op} {state}: __failed_{op} and *.failed-{op} kept for inspection; remove them with "
-              f"{tool} cleanup --home {home} {op}")
+        print(f"  upgrade {op} {state}: __failed_{op} and *.failed-{op} kept for inspection, if the operation got far enough to "
+              f"make them; remove them with {tool} cleanup --home {home} {op}")
     else:
         print(f"  WARNING: upgrade {op} is {state}, not finished: {tool} recover --home {home} {op}")
 PY

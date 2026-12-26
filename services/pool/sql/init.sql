@@ -87,6 +87,10 @@ CREATE INDEX IF NOT EXISTS idx_shares_blocks ON shares(is_block) WHERE is_block 
 -- Partition shares by date for better performance (optional)
 -- CREATE TABLE shares_2024_01 PARTITION OF shares FOR VALUES FROM ('2024-01-01') TO ('2024-02-01');
 
+CREATE TABLE IF NOT EXISTS accepted_share_claims (
+    pow_hash BYTEA PRIMARY KEY
+);
+
 -- =============================================================================
 -- BLOCKS
 -- =============================================================================
@@ -146,6 +150,7 @@ CREATE TABLE IF NOT EXISTS stealth_payouts (
 
     -- Transaction info
     transaction_id VARCHAR(255),
+    confirmation_anchor VARCHAR(64),
     output_index INTEGER,
     block_hash VARCHAR(255),
     block_daa_score BIGINT,
@@ -159,7 +164,7 @@ CREATE TABLE IF NOT EXISTS stealth_payouts (
     created_at TIMESTAMP NOT NULL DEFAULT NOW(),
     confirmed_at TIMESTAMP,
 
-    CONSTRAINT chk_stealth_payout_status CHECK (status IN ('PENDING', 'BROADCASTING', 'CONFIRMED', 'FAILED')),
+    CONSTRAINT chk_stealth_payout_status CHECK (status IN ('PENDING', 'BROADCASTING', 'CONFIRMED', 'FAILED', 'CANCELLED')),
     CONSTRAINT chk_view_tag_range CHECK (view_tag >= 0 AND view_tag <= 255),
     CONSTRAINT chk_ephemeral_pubkey_len CHECK (LENGTH(ephemeral_pubkey) = 33),
     CONSTRAINT chk_destination_pubkey_len CHECK (LENGTH(destination_pubkey) = 32)

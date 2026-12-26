@@ -335,22 +335,22 @@ impl PruningProofManager {
         }
     }
 
-    pub fn get_pruning_point_proof(&self) -> Arc<PruningPointProof> {
+    pub fn get_pruning_point_proof(&self) -> PruningImportResult<Arc<PruningPointProof>> {
         let pp = self.pruning_point_store.read().pruning_point().unwrap();
         let mut cache_lock = self.cached_proof.lock();
         if let Some(cache) = cache_lock.clone()
             && cache.pruning_point == pp
         {
-            return cache.data;
+            return Ok(cache.data);
         }
-        let proof = Arc::new(self.build_pruning_point_proof(pp));
+        let proof = Arc::new(self.build_pruning_point_proof(pp)?);
         info!(
             "Built headers proof with overall {} headers ({} unique)",
             proof.iter().map(|l| l.len()).sum::<usize>(),
             proof.iter().flatten().unique_by(|h| h.hash).count()
         );
         cache_lock.replace(CachedPruningPointData { pruning_point: pp, data: proof.clone() });
-        proof
+        Ok(proof)
     }
 
     pub fn get_pruning_point_anticone_and_trusted_data(&self) -> ConsensusResult<Arc<PruningPointTrustedData>> {

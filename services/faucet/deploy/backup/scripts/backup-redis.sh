@@ -36,73 +36,73 @@ log "Starting Redis backup..."
 log "Redis: ${REDIS_HOST}:${REDIS_PORT}/${REDIS_DB}"
 
 # Build redis-cli command
-REDIS_CLI="redis-cli -h ${REDIS_HOST} -p ${REDIS_PORT}"
+REDIS_CLI=(redis-cli -e -h "${REDIS_HOST}" -p "${REDIS_PORT}")
 if [[ -n "${REDIS_PASSWORD}" ]]; then
-    REDIS_CLI="${REDIS_CLI} -a ${REDIS_PASSWORD}"
+    REDIS_CLI+=(-a "${REDIS_PASSWORD}")
 fi
 
 # Trigger BGSAVE
 log "Triggering BGSAVE..."
-${REDIS_CLI} BGSAVE 2>/dev/null
+"${REDIS_CLI[@]}" BGSAVE 2>/dev/null
 
 # Wait for BGSAVE to complete (max 60 seconds)
 log "Waiting for BGSAVE to complete..."
 WAIT_COUNT=0
 while [[ ${WAIT_COUNT} -lt 60 ]]; do
-    BGSAVE_STATUS=$(${REDIS_CLI} INFO persistence 2>/dev/null | grep rdb_bgsave_in_progress | cut -d: -f2 | tr -d '\r')
+    BGSAVE_STATUS=$("${REDIS_CLI[@]}" INFO persistence 2>/dev/null | grep rdb_bgsave_in_progress | cut -d: -f2 | tr -d '\r')
     if [[ "${BGSAVE_STATUS}" == "0" ]]; then
         break
     fi
     sleep 1
-    ((WAIT_COUNT++))
+    ((++WAIT_COUNT))
 done
 
 log "BGSAVE completed"
 
 # Export keys as JSON (works for remote Redis)
 log "Exporting keys to JSON..."
-OUTPUT_FILE="${BACKUP_DIR}/${BACKUP_FILE}.json"
+OUTPUT_FILE=$(mktemp "${BACKUP_DIR}/.redis-snapshot.XXXXXXXX")
+trap 'rm -f -- "${OUTPUT_FILE}" "${OUTPUT_FILE}.gz"' EXIT
 
 echo "[" > "${OUTPUT_FILE}"
 FIRST=true
 
-${REDIS_CLI} -n ${REDIS_DB} --scan --pattern "*" 2>/dev/null | while read -r key; do
-    if [[ -z "${key}" ]]; then continue; fi
-
-    TYPE=$(${REDIS_CLI} -n ${REDIS_DB} TYPE "${key}" 2>/dev/null | tail -1)
-    TTL=$(${REDIS_CLI} -n ${REDIS_DB} TTL "${key}" 2>/dev/null | tail -1)
+# In standard output mode SCAN emits one Redis-quoted key per line,
+# including for empty keys or keys containing newlines and NUL bytes.
+LC_ALL=C "${REDIS_CLI[@]}" -n "${REDIS_DB}" --no-raw --scan 2>/dev/null |
+    while IFS= read -r key; do
+    TYPE=$("${REDIS_CLI[@]}" -n "${REDIS_DB}" --quoted-input TYPE "${key}" 2>/dev/null)
+    TTL=$("${REDIS_CLI[@]}" -n "${REDIS_DB}" --quoted-input TTL "${key}" 2>/dev/null)
 
     # NOTE: For hash/set/list/zset types, values are base64 encoded to handle
     # special characters (commas, newlines, quotes) safely
     case ${TYPE} in
         string)
-            VALUE=$(${REDIS_CLI} -n ${REDIS_DB} GET "${key}" 2>/dev/null | tail -1)
-            # Escape JSON special characters for string type
-            VALUE=$(echo "${VALUE}" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g')
+            VALUE=$("${REDIS_CLI[@]}" -n "${REDIS_DB}" --quoted-input GET "${key}" 2>/dev/null)
             ENCODING="plain"
             ;;
         hash)
             # Store as JSON array of [field, value, field, value, ...]
-            RAW_VALUE=$(${REDIS_CLI} -n ${REDIS_DB} HGETALL "${key}" 2>/dev/null)
-            VALUE=$(echo -n "${RAW_VALUE}" | base64 | tr -d '\n')
+            RAW_VALUE=$("${REDIS_CLI[@]}" -n "${REDIS_DB}" --quoted-input HGETALL "${key}" 2>/dev/null)
+            VALUE=$(printf '%s' "${RAW_VALUE}" | base64 | tr -d '\n')
             ENCODING="base64"
             ;;
         set)
             # Store as base64-encoded newline-separated values
-            RAW_VALUE=$(${REDIS_CLI} -n ${REDIS_DB} SMEMBERS "${key}" 2>/dev/null)
-            VALUE=$(echo -n "${RAW_VALUE}" | base64 | tr -d '\n')
+            RAW_VALUE=$("${REDIS_CLI[@]}" -n "${REDIS_DB}" --quoted-input SMEMBERS "${key}" 2>/dev/null)
+            VALUE=$(printf '%s' "${RAW_VALUE}" | base64 | tr -d '\n')
             ENCODING="base64"
             ;;
         list)
             # Store as base64-encoded newline-separated values
-            RAW_VALUE=$(${REDIS_CLI} -n ${REDIS_DB} LRANGE "${key}" 0 -1 2>/dev/null)
-            VALUE=$(echo -n "${RAW_VALUE}" | base64 | tr -d '\n')
+            RAW_VALUE=$("${REDIS_CLI[@]}" -n "${REDIS_DB}" --quoted-input LRANGE "${key}" 0 -1 2>/dev/null)
+            VALUE=$(printf '%s' "${RAW_VALUE}" | base64 | tr -d '\n')
             ENCODING="base64"
             ;;
         zset)
             # Store as base64-encoded: member1\nscore1\nmember2\nscore2...
-            RAW_VALUE=$(${REDIS_CLI} -n ${REDIS_DB} ZRANGE "${key}" 0 -1 WITHSCORES 2>/dev/null)
-            VALUE=$(echo -n "${RAW_VALUE}" | base64 | tr -d '\n')
+            RAW_VALUE=$("${REDIS_CLI[@]}" -n "${REDIS_DB}" --quoted-input ZRANGE "${key}" 0 -1 WITHSCORES 2>/dev/null)
+            VALUE=$(printf '%s' "${RAW_VALUE}" | base64 | tr -d '\n')
             ENCODING="base64"
             ;;
         *)
@@ -116,22 +116,22 @@ ${REDIS_CLI} -n ${REDIS_DB} --scan --pattern "*" 2>/dev/null | while read -r key
         echo "," >> "${OUTPUT_FILE}"
     fi
 
-    # Escape key for JSON
-    ESCAPED_KEY=$(echo "${key}" | sed 's/\\/\\\\/g; s/"/\\"/g')
-    # For plain encoding, escape value; for base64, value is already safe
-    if [[ "${ENCODING}" == "plain" ]]; then
-        ESCAPED_VALUE=$(echo "${VALUE}" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g' | tr -d '\n\r')
-    else
-        ESCAPED_VALUE="${VALUE}"
-    fi
-    echo "{\"key\":\"${ESCAPED_KEY}\",\"type\":\"${TYPE}\",\"ttl\":${TTL},\"encoding\":\"${ENCODING}\",\"value\":\"${ESCAPED_VALUE}\"}" >> "${OUTPUT_FILE}"
+    # Keep the legacy plain key for names that needed no Redis escaping.
+    # Redis-quoted keys carry an explicit encoding so restore can decode bytes.
+    jq -cn --arg key "${key}" --arg type "${TYPE}" --argjson ttl "${TTL}" \
+        --arg encoding "${ENCODING}" --arg value "${VALUE}" '
+        {$type, $ttl, $encoding, $value} +
+        (if $key | test("^\"[A-Za-z0-9:._-]+\"$") then {key: $key[1:-1]}
+         else {key: $key, key_encoding: "redis-quoted"} end)
+    ' >> "${OUTPUT_FILE}"
 done
 
 echo "]" >> "${OUTPUT_FILE}"
 
-# Compress
-gzip "${OUTPUT_FILE}"
+jq -es 'length == 1 and (.[0] | type == "array")' "${OUTPUT_FILE}" >/dev/null
 BACKUP_FILE="${BACKUP_FILE}.json.gz"
+gzip -c "${OUTPUT_FILE}" > "${OUTPUT_FILE}.gz"
+mv -- "${OUTPUT_FILE}.gz" "${BACKUP_DIR}/${BACKUP_FILE}"
 
 BACKUP_SIZE=$(du -h "${BACKUP_DIR}/${BACKUP_FILE}" | cut -f1)
 log "Backup created: ${BACKUP_FILE} (${BACKUP_SIZE})"

@@ -121,6 +121,7 @@ impl UtxoContext {
     }
 
     /// Performs a scan of the given addresses and registers them in the context for event notifications.
+    /// The call fails if another context on this processor already tracks any of the addresses.
     #[wasm_bindgen(js_name = "trackAddresses")]
     pub async fn track_addresses(&self, addresses: AddressOrStringArrayT, optional_current_daa_score: Option<BigInt>) -> Result<()> {
         let current_daa_score = if let Some(big_int) = optional_current_daa_score {
