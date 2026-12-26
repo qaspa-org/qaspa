@@ -14,6 +14,9 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const RPC_TIMEOUT: Duration = Duration::from_secs(5);
+// Observations only read metadata, DAG summaries and peer lists. Allow headroom for
+// tips and peers without using the general client's budget for full blocks.
+const RPC_MAX_RESPONSE_SIZE: usize = 1024 * 1024;
 /// `systemctl show` answers in milliseconds; past this the manager is stuck and the answer is unknown (#127).
 pub const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(5);
 const UNIT_PROPERTIES: &str = "LoadState,ActiveState,SubState,UnitFileState,Result,MainPID,InvocationID,NRestarts,ExecMainStatus,ActiveEnterTimestamp,ActiveEnterTimestampMonotonic,Job,FragmentPath";
@@ -250,7 +253,8 @@ pub async fn chain_view(rpc_url: &str, profile: &str) -> Value {
     // runs out of the budget is unavailable on its own (review 4907401994), as a detail query error already is.
     let deadline = tokio::time::Instant::now() + RPC_TIMEOUT;
     let result = tokio::time::timeout_at(deadline, async {
-        let client = GrpcClient::connect(rpc_url.to_owned()).await.map_err(|e| e.to_string())?;
+        let client =
+            GrpcClient::connect_with_response_limit(rpc_url.to_owned(), RPC_MAX_RESPONSE_SIZE).await.map_err(|e| e.to_string())?;
         match client.get_server_info().await {
             Ok(info) => Ok((client, info)),
             Err(e) => {

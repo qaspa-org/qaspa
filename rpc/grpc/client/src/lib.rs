@@ -85,7 +85,23 @@ impl GrpcClient {
     pub const DIRECT_MODE_LISTENER_ID: ListenerId = 0;
 
     pub async fn connect(url: String) -> Result<GrpcClient> {
-        Self::connect_with_args(NotificationMode::Direct, url, None, false, None, false, None, Default::default()).await
+        Self::connect_with_response_limit(url, RPC_MAX_MESSAGE_SIZE).await
+    }
+
+    /// Connects with a per-response size limit in bytes, including decompressed responses and the initial GetInfo.
+    pub async fn connect_with_response_limit(url: String, max_response_size: usize) -> Result<GrpcClient> {
+        Self::connect_with_options(
+            NotificationMode::Direct,
+            url,
+            None,
+            false,
+            None,
+            false,
+            None,
+            Default::default(),
+            max_response_size,
+        )
+        .await
     }
 
     /// Connects to a gRPC server.
@@ -122,6 +138,31 @@ impl GrpcClient {
         timeout_duration: Option<u64>,
         counters: Arc<TowerConnectionCounters>,
     ) -> Result<GrpcClient> {
+        Self::connect_with_options(
+            notification_mode,
+            url,
+            subscription_context,
+            reconnect,
+            connection_event_sender,
+            override_handle_stop_notify,
+            timeout_duration,
+            counters,
+            RPC_MAX_MESSAGE_SIZE,
+        )
+        .await
+    }
+
+    async fn connect_with_options(
+        notification_mode: NotificationMode,
+        url: String,
+        subscription_context: Option<SubscriptionContext>,
+        reconnect: bool,
+        connection_event_sender: Option<Sender<ConnectionEvent>>,
+        override_handle_stop_notify: bool,
+        timeout_duration: Option<u64>,
+        counters: Arc<TowerConnectionCounters>,
+        max_response_size: usize,
+    ) -> Result<GrpcClient> {
         let schema = Regex::new(r"^grpc://").unwrap();
         if !schema.is_match(&url) {
             return Err(Error::GrpcAddressSchema(url));
@@ -132,6 +173,7 @@ impl GrpcClient {
             override_handle_stop_notify,
             timeout_duration.unwrap_or(REQUEST_TIMEOUT_DURATION),
             counters,
+            max_response_size,
         )
         .await?;
         let converter = Arc::new(RpcCoreConverter::new());
@@ -443,6 +485,8 @@ struct Inner {
     // temporary hack to override the handle_stop_notify flag
     override_handle_stop_notify: bool,
 
+    max_response_size: usize,
+
     // bandwidth counters
     counters: Arc<TowerConnectionCounters>,
 }
@@ -457,6 +501,7 @@ impl Inner {
         override_handle_stop_notify: bool,
         timeout_duration: u64,
         counters: Arc<TowerConnectionCounters>,
+        max_response_size: usize,
     ) -> Self {
         let resolver: DynResolver = match server_features.handle_message_id {
             true => Arc::new(IdResolver::new()),
@@ -482,6 +527,7 @@ impl Inner {
             connection_event_sender,
             override_handle_stop_notify,
             counters,
+            max_response_size,
         }
     }
 
@@ -492,14 +538,21 @@ impl Inner {
         override_handle_stop_notify: bool,
         timeout_duration: u64,
         counters: Arc<TowerConnectionCounters>,
+        max_response_size: usize,
     ) -> Result<Arc<Self>> {
         // Request channel
         let (request_sender, request_receiver) = async_channel::unbounded();
 
         // Try to connect to the server
-        let (stream, server_features) =
-            Inner::try_connect(url.clone(), request_sender.clone(), request_receiver.clone(), timeout_duration, counters.clone())
-                .await?;
+        let (stream, server_features) = Inner::try_connect(
+            url.clone(),
+            request_sender.clone(),
+            request_receiver.clone(),
+            timeout_duration,
+            counters.clone(),
+            max_response_size,
+        )
+        .await?;
 
         // create the inner object
         let inner = Arc::new(Inner::new(
@@ -511,6 +564,7 @@ impl Inner {
             override_handle_stop_notify,
             timeout_duration,
             counters,
+            max_response_size,
         ));
 
         // Start the request timeout cleaner
@@ -530,6 +584,7 @@ impl Inner {
         request_receiver: KaspadRequestReceiver,
         request_timeout: u64,
         counters: Arc<TowerConnectionCounters>,
+        max_response_size: usize,
     ) -> Result<(Streaming<KaspadResponse>, ServerFeatures)> {
         // gRPC endpoint
         #[cfg(not(feature = "heap"))]
@@ -568,7 +623,7 @@ impl Inner {
         client = client
             .send_compressed(CompressionEncoding::Gzip)
             .accept_compressed(CompressionEncoding::Gzip)
-            .max_decoding_message_size(RPC_MAX_MESSAGE_SIZE);
+            .max_decoding_message_size(max_response_size);
 
         // Prepare a request receiver stream
         let stream_receiver = request_receiver.clone();
@@ -622,6 +677,7 @@ impl Inner {
             self.request_receiver.clone(),
             self.timeout_duration,
             self.counters.clone(),
+            self.max_response_size,
         )
         .await?;
 
