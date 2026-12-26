@@ -43,6 +43,9 @@ export interface TransactionOutput {
   scriptPublicKey?: string;
 }
 
+/** Commit the final payout reservation before the wallet may submit it. */
+export type ReservePayout = (txId: string, confirmationAnchor: string) => Promise<void>;
+
 /**
  * Result of a transaction operation
  */
@@ -55,6 +58,8 @@ export interface TransactionResult {
   txId?: string;
   /** Error message if failed */
   error?: string;
+  /** Submission or its durable reservation was attempted. Do not rebuild. */
+  submissionStarted?: boolean;
   /** Transaction fees paid in sompi */
   feesPaid?: bigint;
 }
@@ -117,11 +122,13 @@ export interface WalletWriter {
    *
    * @param outputs - Transaction outputs to send
    * @param priorityFee - Optional priority fee in sompi
+   * @param reservePayout - Optional durable reservation for the final payout transaction
    * @returns Transaction result with txId(s)
    */
   sendTransaction(
     outputs: TransactionOutput[],
-    priorityFee?: bigint
+    priorityFee?: bigint,
+    reservePayout?: ReservePayout
   ): Promise<TransactionResult>;
 
   /**
@@ -149,9 +156,10 @@ export interface TransactionTracker {
    * Get detailed transaction info
    *
    * @param txId - Transaction ID
+   * @param confirmationAnchor - Selected chain block recorded before submission
    * @returns Transaction info or null if not found
    */
-  getTransactionInfo(txId: string): Promise<TransactionInfo | null>;
+  getTransactionInfo(txId: string, confirmationAnchor?: string): Promise<TransactionInfo | null>;
 
   /**
    * Wait for transaction confirmation

@@ -161,6 +161,7 @@ export class PayoutsApiService {
             confirmedAmount += amount;
             break;
           case 'FAILED':
+          case 'CANCELLED':
             failed += count;
             break;
         }
