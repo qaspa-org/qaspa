@@ -1291,6 +1291,33 @@ mod tests {
         assert!(validate_and_insert_mutable_transaction(&mining_manager, consensus.as_ref(), too_big_tx.clone()).is_err());
     }
 
+    #[test]
+    fn test_evict_preserves_incoming_ancestors() {
+        let consensus = Arc::new(ConsensusMock::new());
+        let mut config = Config::build_default(TARGET_TIME_PER_BLOCK, false, MAX_BLOCK_MASS);
+        config.stealth_only_inputs = false;
+        config.stealth_only_outputs = false;
+        config.maximum_transaction_count = 3;
+        let mining_manager = MiningManager::with_config(config, None, Arc::new(MiningCounters::default()));
+        let funding = create_and_add_funding_transactions(&consensus, 2);
+        let fee = DEFAULT_MINIMUM_RELAY_TRANSACTION_FEE;
+        let grandparent = create_funded_transaction(once(&funding[0]), vec![0], None, fee);
+        let parent = create_funded_transaction(once(&grandparent), vec![0], None, fee);
+        let unrelated = create_funded_transaction(once(&funding[1]), vec![0], None, 2 * fee);
+        let incoming = create_funded_transaction(once(&parent), vec![0], None, 3 * fee);
+
+        // Both ready transactions are eligible by fee, but the cheaper one is an ancestor.
+        for tx in [&grandparent, &parent, &unrelated, &incoming] {
+            validate_and_insert_mutable_transaction(&mining_manager, consensus.as_ref(), MutableTransaction::from_tx(tx.clone()))
+                .unwrap();
+        }
+
+        for tx in [&grandparent, &parent, &incoming] {
+            assert!(mining_manager.has_transaction(&tx.id(), TransactionQuery::TransactionsOnly));
+        }
+        assert!(!mining_manager.has_transaction(&unrelated.id(), TransactionQuery::All));
+    }
+
     fn validate_and_insert_mutable_transaction(
         mining_manager: &MiningManager,
         consensus: &dyn ConsensusApi,
