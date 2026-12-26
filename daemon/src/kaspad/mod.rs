@@ -137,6 +137,8 @@ impl TryFrom<KaspadConfig> for Vec<String> {
         };
         if args.enable_grpc {
             argv.push(grpc_listen_flag.as_str());
+        } else {
+            argv.push("--nogrpc");
         }
 
         let perf_metrics_interval_sec = format!("--perf-metrics-interval-sec={}", args.perf_metrics_interval_sec.unwrap_or(1));
@@ -146,6 +148,39 @@ impl TryFrom<KaspadConfig> for Vec<String> {
         }
 
         Ok(argv.into_iter().map(String::from).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rpc_disabled_passes_nogrpc_without_listen_flags() {
+        let mut config = KaspadConfig::new("kaspad", NetworkId::new(NetworkType::Mainnet), false);
+        config.enable_grpc = false;
+        config.enable_borsh_rpc = false;
+        config.enable_json_rpc = false;
+        config.is_grpc_public = true;
+
+        let argv = Kaspad::new(config).try_argv().unwrap();
+
+        assert!(argv.iter().any(|arg| arg == "--nogrpc"));
+        assert!(!argv.iter().any(|arg| arg.starts_with("--rpclisten")));
+    }
+
+    #[test]
+    fn grpc_enabled_keeps_configured_bind_address() {
+        let network = NetworkId::new(NetworkType::Mainnet);
+        for (is_public, host) in [(false, "127.0.0.1"), (true, "0.0.0.0")] {
+            let mut config = KaspadConfig::new("kaspad", network, false);
+            config.is_grpc_public = is_public;
+
+            let argv = Kaspad::new(config).try_argv().unwrap();
+
+            assert!(argv.contains(&format!("--rpclisten={host}:{}", network.default_rpc_port())));
+            assert!(!argv.iter().any(|arg| arg == "--nogrpc"));
+        }
     }
 }
 
