@@ -77,6 +77,7 @@ kaspa-p2p-lib.workspace = true
 rand = { workspace = true, features = ["small_rng"] }
 tokio = { workspace = true, features = ["rt", "macros", "process"] }
 tokio-stream.workspace = true
+tonic.workspace = true
 kaspa-txscript-errors.workspace = true
 kaspa-wrpc-client.workspace = true
 
