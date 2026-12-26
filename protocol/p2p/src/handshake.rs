@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::convert::model::version::validate_user_agent;
 use crate::pb::{ReadyMessage, VerackMessage, VersionMessage, kaspad_message::Payload};
 use crate::{IncomingRoute, KaspadMessagePayloadType, Router};
 use crate::{common::ProtocolError, dequeue_with_timeout, make_message};
@@ -28,6 +29,7 @@ impl<'a> KaspadHandshake<'a> {
         debug!("starting receive version flow");
 
         let version_message = dequeue_with_timeout!(version_receiver, Payload::Version, Duration::from_secs(4))?;
+        validate_user_agent(&version_message.user_agent)?;
         debug!("accepted version message: {version_message:?}");
 
         let verack_message = make_message!(Payload::Verack, VerackMessage {});

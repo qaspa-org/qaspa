@@ -1,3 +1,4 @@
+use crate::convert::error::ConversionError;
 use kaspa_consensus_core::subnets::SubnetworkId;
 use kaspa_core::{
     kaspad_env::{name, version},
@@ -5,8 +6,15 @@ use kaspa_core::{
 };
 use kaspa_utils::networking::{NetAddress, PeerId};
 
-/// Maximum allowed length for the user agent field in a version message `VersionMessage`.
+/// Maximum allowed length in bytes for the user agent field in a `VersionMessage`.
 pub const MAX_USER_AGENT_LEN: usize = 256;
+
+pub(crate) fn validate_user_agent(user_agent: &str) -> Result<(), ConversionError> {
+    if user_agent.len() > MAX_USER_AGENT_LEN {
+        return Err(ConversionError::UserAgentTooLong(MAX_USER_AGENT_LEN));
+    }
+    Ok(())
+}
 
 pub struct Version {
     pub protocol_version: u32,

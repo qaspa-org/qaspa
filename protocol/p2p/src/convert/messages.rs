@@ -3,7 +3,7 @@ use super::{
     header::Versioned,
     model::{
         trusted::{TrustedDataEntry, TrustedDataPackage},
-        version::Version,
+        version::{Version, validate_user_agent},
     },
     option::TryIntoOptionEx,
 };
@@ -46,16 +46,17 @@ impl From<Version> for protowire::VersionMessage {
 impl TryFrom<protowire::VersionMessage> for Version {
     type Error = ConversionError;
     fn try_from(msg: protowire::VersionMessage) -> Result<Self, Self::Error> {
+        validate_user_agent(&msg.user_agent)?;
         Ok(Self {
             protocol_version: msg.protocol_version,
             services: msg.services,
             timestamp: msg.timestamp as u64,
             address: msg.address.map(TryInto::try_into).transpose()?,
             id: PeerId::from_slice(&msg.id)?,
-            user_agent: msg.user_agent.clone(),
+            user_agent: msg.user_agent,
             disable_relay_tx: msg.disable_relay_tx,
             subnetwork_id: msg.subnetwork_id.map(TryInto::try_into).transpose()?,
-            network: msg.network.clone(),
+            network: msg.network,
         })
     }
 }
@@ -249,5 +250,21 @@ impl TryFrom<protowire::RequestAntipastMessage> for (Hash, Hash) {
     type Error = ConversionError;
     fn try_from(msg: protowire::RequestAntipastMessage) -> Result<Self, Self::Error> {
         Ok((msg.block_hash.try_into_ex()?, msg.context_hash.try_into_ex()?))
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+    use crate::convert::model::version::MAX_USER_AGENT_LEN;
+
+    #[test]
+    fn peer_user_agent_limit_applies_to_utf8_bytes() {
+        let within_limit = "é".repeat(MAX_USER_AGENT_LEN / "é".len());
+        let version = protowire::VersionMessage { id: vec![0; 16], user_agent: within_limit.clone(), ..Default::default() };
+        assert_eq!(Version::try_from(version.clone()).unwrap().user_agent, within_limit);
+
+        let over_limit = protowire::VersionMessage { user_agent: within_limit + "x", ..version };
+        assert!(matches!(Version::try_from(over_limit), Err(ConversionError::UserAgentTooLong(MAX_USER_AGENT_LEN))));
     }
 }
