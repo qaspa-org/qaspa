@@ -13,6 +13,8 @@ use kaspa_rpc_core::{RpcResult, notify::connection::ChannelConnection};
 use kaspa_rpc_core::{api::connection::DynRpcConnection, api::rpc::RpcApi, *};
 use std::sync::{Arc, Mutex};
 
+type StartNotifyHook = Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = RpcResult<()>> + Send>> + Send + Sync>;
+
 pub type RpcCoreNotifier = Notifier<Notification, ChannelConnection>;
 
 impl From<Arc<RpcCoreMock>> for Rpc {
@@ -26,6 +28,7 @@ pub struct RpcCoreMock {
     core_notifier: Arc<RpcCoreNotifier>,
     _sync_receiver: Receiver<()>,
     fee_estimate: Mutex<Option<RpcFeeEstimate>>,
+    start_notify_hook: Mutex<Option<StartNotifyHook>>,
 }
 
 impl RpcCoreMock {
@@ -42,7 +45,13 @@ impl RpcCoreMock {
             policies,
             Some(sync_sender),
         ));
-        Self { core_notifier, _sync_receiver: sync_receiver, ctl: RpcCtl::new(), fee_estimate: Mutex::new(None) }
+        Self {
+            core_notifier,
+            _sync_receiver: sync_receiver,
+            ctl: RpcCtl::new(),
+            fee_estimate: Mutex::new(None),
+            start_notify_hook: Mutex::new(None),
+        }
     }
 
     pub fn core_notifier(&self) -> Arc<RpcCoreNotifier> {
@@ -72,6 +81,18 @@ impl RpcCoreMock {
 
     pub fn ctl(&self) -> RpcCtl {
         self.ctl.clone()
+    }
+
+    pub fn mock_set_start_notify_hook<F, Fut>(&self, hook: F)
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = RpcResult<()>> + Send + 'static,
+    {
+        *self.start_notify_hook.lock().unwrap() = Some(Arc::new(move || Box::pin(hook())));
+    }
+
+    pub fn mock_clear_start_notify_hook(&self) {
+        *self.start_notify_hook.lock().unwrap() = None;
     }
 
     pub fn mock_set_fee_estimate(&self, estimate: RpcFeeEstimate) {
@@ -454,6 +475,10 @@ impl RpcApi for RpcCoreMock {
     }
 
     async fn start_notify(&self, id: ListenerId, scope: Scope) -> RpcResult<()> {
+        let hook = self.start_notify_hook.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook().await?;
+        }
         self.core_notifier.try_start_notify(id, scope)?;
         Ok(())
     }

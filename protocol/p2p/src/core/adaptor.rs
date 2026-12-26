@@ -4,6 +4,7 @@ use crate::core::hub::Hub;
 use crate::{Router, core::connection_handler::ConnectionHandler};
 use kaspa_utils::networking::NetAddress;
 use kaspa_utils_tower::counters::TowerConnectionCounters;
+use std::net::SocketAddr;
 use std::ops::Deref;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,6 +18,14 @@ use super::peer::PeerKey;
 #[tonic::async_trait]
 pub trait ConnectionInitializer: Sync + Send {
     async fn initialize_connection(&self, new_router: Arc<Router>) -> Result<(), ProtocolError>;
+
+    /// Perform the final admission check and register the peer while holding any policy guard.
+    /// Implementations must invoke `register` exactly once on success and never on rejection.
+    /// The callback is synchronous and must not be retained or called after this method returns.
+    fn finalize_connection(&self, _router: &Router, register: &mut dyn FnMut()) -> Result<(), ProtocolError> {
+        register();
+        Ok(())
+    }
 }
 
 /// The main object to create for managing a fully-fledged Kaspa P2P peer
@@ -72,6 +81,11 @@ impl Adaptor {
     /// Connect to a new peer (no retries)
     pub async fn connect_peer(&self, peer_address: String) -> Result<PeerKey, ConnectionError> {
         self.connection_handler.connect_with_retry(peer_address, 1, Default::default()).await.map(|r| r.key())
+    }
+
+    /// Connect to a peer explicitly configured by the local operator as permanent.
+    pub async fn connect_permanent_peer(&self, address: SocketAddr) -> Result<PeerKey, ConnectionError> {
+        self.connection_handler.connect(address.to_string(), true).await.map(|router| router.key())
     }
 
     /// Connect to a new peer (with params controlling retry behavior)
