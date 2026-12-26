@@ -255,7 +255,10 @@ pub trait Interface: Send + Sync + AnySync {
     /// rename the currently open wallet (title or the filename)
     async fn rename(&self, wallet_secret: &Secret, title: Option<&str>, filename: Option<&str>) -> Result<()>;
 
-    /// change the secret of the currently open wallet
+    /// Changes the secret of the currently open wallet.
+    ///
+    /// The local store rotates encrypted sidecars before acknowledging success. If it returns
+    /// `WalletStorageUncertain`, reopen the profile to reconcile an interrupted write.
     async fn change_secret(&self, old_wallet_secret: &Secret, new_wallet_secret: &Secret) -> Result<()>;
 
     /// checks if the wallet storage is present

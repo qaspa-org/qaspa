@@ -726,8 +726,20 @@ impl Wallet {
         Ok(MasterDelegationApplyResponse { applied, skipped, missing_accounts })
     }
 
+    pub(crate) fn local_store_session(&self) -> Result<Option<Arc<storage::local::interface::LocalStoreInner>>> {
+        self.store().as_ref().downcast_ref::<LocalStore>().ok().map(LocalStore::inner).transpose()
+    }
+
     async fn save_delegations(&self, wallet_secret: &Secret) -> Result<()> {
-        if let Ok(descriptor) = self.store().location()
+        let session = self.local_store_session()?;
+        let (_writer, descriptor) = if let Some(session) = &session {
+            let writer = session.writer().await?;
+            session.authenticate_sidecar_secret(wallet_secret)?;
+            (Some(writer), session.location())
+        } else {
+            (None, self.store().location())
+        };
+        if let Ok(descriptor) = descriptor
             && let Some(wallet_folder) = descriptor.data_root()
             && let Ok(network_id) = self.network_id()
         {
