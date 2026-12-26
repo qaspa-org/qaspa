@@ -1,13 +1,13 @@
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::response::Response;
-use futures::{SinkExt, StreamExt};
+use futures::{SinkExt, Stream, StreamExt};
 use kaspa_grpc_client::GrpcClient;
 use kaspa_rpc_core::api::rpc::RpcApi;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::interval;
 use tracing::{debug, error, info, warn};
 
@@ -69,7 +69,7 @@ pub async fn handler(State(state): State<AppState>, Query(query): Query<DagWsQue
 }
 
 async fn handle_socket(socket: WebSocket, state: AppState, node_id: String) {
-    let (mut sender, mut receiver) = socket.split();
+    let (mut sender, receiver) = socket.split();
 
     info!("WebSocket client connected to /ws/dag for node {}", node_id);
 
@@ -142,16 +142,16 @@ async fn handle_socket(socket: WebSocket, state: AppState, node_id: String) {
 
     // Channel for messages from polling task to WebSocket sender
     let (msg_tx, mut msg_rx) = mpsc::channel::<DagWsMessage>(100);
-    // Channel to signal subscription
-    let (sub_tx, mut sub_rx) = mpsc::channel::<bool>(1);
+    // Polling starts once per connection.
+    let (sub_tx, sub_rx) = oneshot::channel();
 
     // Polling task
-    let poll_client = client.clone();
+    let poll_client = &client;
     let poll_msg_tx = msg_tx.clone();
-    let poll_task = tokio::spawn(async move {
+    let poll = async move {
         // Wait for subscription
         info!("DAG WS poll task: waiting for subscription signal");
-        if sub_rx.recv().await.is_none() {
+        if sub_rx.await.is_err() {
             info!("DAG WS poll task: subscription channel closed, exiting");
             return;
         }
@@ -261,10 +261,10 @@ async fn handle_socket(socket: WebSocket, state: AppState, node_id: String) {
                 }
             }
         }
-    });
+    };
 
     // Sender task - forwards messages to WebSocket
-    let send_task = tokio::spawn(async move {
+    let send = async move {
         while let Some(msg) = msg_rx.recv().await {
             if let Ok(json) = serde_json::to_string(&msg) {
                 debug!("DAG WS sender: sending message");
@@ -278,9 +278,26 @@ async fn handle_socket(socket: WebSocket, state: AppState, node_id: String) {
                 }
             }
         }
-    });
+    };
 
-    // Handle incoming messages
+    // These futures are owned by select: when any finishes, the others are dropped
+    // before disconnecting the gRPC client.
+    tokio::select! {
+        _ = receive_messages(receiver, msg_tx, sub_tx) => {},
+        _ = send => {},
+        _ = poll => {},
+    }
+    let _ = client.disconnect().await;
+
+    info!("WebSocket client disconnected from /ws/dag");
+}
+
+async fn receive_messages(
+    mut receiver: impl Stream<Item = Result<Message, axum::Error>> + Unpin,
+    msg_tx: mpsc::Sender<DagWsMessage>,
+    activation: oneshot::Sender<()>,
+) {
+    let mut activation = Some(activation);
     while let Some(msg) = receiver.next().await {
         match msg {
             Ok(Message::Text(text)) => {
@@ -289,9 +306,12 @@ async fn handle_socket(socket: WebSocket, state: AppState, node_id: String) {
                     Ok(client_msg) => match client_msg {
                         ClientMessage::Subscribe { scopes } => {
                             info!("DAG WS client subscribed to {:?}", scopes);
-                            let _ = sub_tx.send(true).await;
-                            let _ = msg_tx.send(DagWsMessage::Subscribed { scopes }).await;
-                            info!("DAG WS subscription signal sent");
+                            if msg_tx.send(DagWsMessage::Subscribed { scopes }).await.is_err() {
+                                break;
+                            }
+                            if let Some(tx) = activation.take() {
+                                let _ = tx.send(());
+                            }
                         }
                     },
                     Err(e) => {
@@ -313,20 +333,31 @@ async fn handle_socket(socket: WebSocket, state: AppState, node_id: String) {
             _ => {}
         }
     }
-
-    // Cleanup
-    poll_task.abort();
-    send_task.abort();
-    let _ = poll_task.await;
-    let _ = send_task.await;
-    let _ = client.disconnect().await;
-
-    info!("WebSocket client disconnected from /ws/dag");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn subscriptions_are_acknowledged_until_close() {
+        let subscribe =
+            |scope: &str| Ok(Message::Text(serde_json::json!({"type": "Subscribe", "scopes": [scope]}).to_string().into()));
+        let frames = futures::stream::iter([subscribe("block_added"), subscribe("virtual_chain_changed"), Ok(Message::Close(None))])
+            .chain(futures::stream::pending());
+        let (msg_tx, mut msg_rx) = mpsc::channel(2);
+        let (sub_tx, sub_rx) = oneshot::channel();
+
+        tokio::time::timeout(Duration::from_secs(1), receive_messages(frames, msg_tx, sub_tx))
+            .await
+            .expect("receive loop should exit on close");
+
+        assert!(sub_rx.await.is_ok());
+        for expected in ["block_added", "virtual_chain_changed"] {
+            assert!(matches!(msg_rx.recv().await, Some(DagWsMessage::Subscribed { scopes }) if scopes == [expected]));
+        }
+        assert!(msg_rx.recv().await.is_none());
+    }
 
     // ==================== is_chain_block logic tests ====================
 
