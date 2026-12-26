@@ -16,10 +16,10 @@ use kaspa_consensus_core::{
     subnets::SUBNETWORK_ID_NATIVE,
     tx::{PopulatedTransaction, SignableTransaction, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput},
 };
-use kaspa_grpc_client::GrpcClient;
+use kaspa_grpc_client::{GrpcClient, REQUEST_TIMEOUT_DURATION};
 use kaspa_hashes::Hash;
 use kaspa_mldsa::PaymentKey;
-use kaspa_rpc_core::{RpcUtxosByAddressesEntry, api::rpc::RpcApi};
+use kaspa_rpc_core::{RpcUtxosByAddressesEntry, api::rpc::RpcApi, notify::mode::NotificationMode};
 use kaspa_txscript::pay_to_address_script;
 use kaspa_wallet_core::tx::{MassCalculator, PqPaymentSigner, SignerT};
 use parking_lot::Mutex;
@@ -43,6 +43,10 @@ const CHANGE_DEPTH: u64 = 100;
 const POLL: Duration = Duration::from_millis(500);
 /// How long the rest of the chain may take to read after the last payment.
 const CATCH_UP: Duration = Duration::from_secs(60);
+/// How long an answer may take. All coins of an address come in one answer: after an hour of payments that is more than
+/// 100,000 coins, which can need longer than the client's default over an SSH tunnel.
+const ANSWER: Duration = Duration::from_millis(REQUEST_TIMEOUT_DURATION);
+const COINS_ANSWER: Duration = Duration::from_secs(120);
 const FAILURES_IN_A_ROW: usize = 5;
 
 pub struct Settings {
@@ -85,8 +89,12 @@ pub fn check_private(url: &str) -> anyhow::Result<()> {
 }
 
 /// Connect without transparent reconnects, so that every connection proves the network again.
-async fn connect(url: &str, profile: PqProfile) -> anyhow::Result<GrpcClient> {
-    let client = GrpcClient::connect(url.to_owned()).await.with_context(|| format!("cannot connect to {url}"))?;
+async fn connect(url: &str, profile: PqProfile, answer: Duration) -> anyhow::Result<GrpcClient> {
+    let timeout = Some(answer.as_millis() as u64);
+    let client =
+        GrpcClient::connect_with_args(NotificationMode::Direct, url.to_owned(), None, false, None, false, timeout, Default::default())
+            .await
+            .with_context(|| format!("cannot connect to {url}"))?;
     let check = async {
         let info = client.get_server_info().await?;
         let params = profile.params();
@@ -215,7 +223,7 @@ async fn observe(
         }
         let page = async {
             if client.is_none() {
-                client = Some(connect(&url, profile).await?);
+                client = Some(connect(&url, profile, ANSWER).await?);
             }
             let client = client.as_ref().expect("connected above");
             if stopping && target.is_none() {
@@ -313,10 +321,15 @@ pub async fn run(settings: Settings, key: PaymentKey, stop: watch::Receiver<bool
 
     let mut clients = Vec::new();
     for url in &settings.nodes {
-        clients.push(Arc::new(connect(url, settings.profile).await?));
+        clients.push(Arc::new(connect(url, settings.profile, ANSWER).await?));
     }
     let node = clients[0].clone();
-    let mut coins = spendable(&node, &payer, &params).await?;
+    let mut coins = {
+        let client = connect(&settings.nodes[0], settings.profile, COINS_ANSWER).await?;
+        let coins = spendable(&client, &payer, &params).await;
+        let _ = client.disconnect().await;
+        coins?
+    };
     let needed = coins_needed(settings.payments);
     if coins.len() < needed {
         bail!("{payer} has {} spendable coins, but {} payments need {needed}", coins.len(), settings.payments);
@@ -375,7 +388,7 @@ pub async fn run(settings: Settings, key: PaymentKey, stop: watch::Receiver<bool
     for (index, url) in settings.nodes.iter().enumerate() {
         let compared = async {
             // The first connections may be long gone if a node was restarted.
-            let client = connect(url, settings.profile).await?;
+            let client = connect(url, settings.profile, COINS_ANSWER).await?;
             let info = client.get_server_info().await?;
             let differences = compare_coins(&client, index, vec![payer.clone(), settings.recipient.clone()], &ledger).await?;
             let _ = client.disconnect().await;
