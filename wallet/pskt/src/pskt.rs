@@ -21,6 +21,7 @@ use kaspa_consensus_core::{
     tx::{MutableTransaction, SignableTransaction, Transaction, TransactionId, TransactionInput, TransactionOutput},
 };
 use kaspa_txscript::{TxScriptEngine, caches::Cache};
+use kaspa_txscript_errors::TxScriptError;
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -462,6 +463,22 @@ impl PSKT<Extractor> {
     }
 
     pub fn extract_tx(self, params: &Params) -> Result<MutableTransaction<Transaction>, ExtractError> {
+        // Check supplied scripts before cloning the unsigned transaction, calculating
+        // mass, or executing any input. Wallet UTXOs did not pass node validation.
+        let check_size = |len, max| {
+            if len > max { Err(TxScriptError::ScriptSize(len, max)) } else { Ok(()) }
+        };
+        for input in &self.inputs {
+            let sig = input.final_script_sig.as_ref().ok_or(TxNotFinalized {})?;
+            check_size(sig.len(), params.max_signature_script_len)?;
+            if let Some(entry) = &input.utxo_entry {
+                check_size(entry.script_public_key.script().len(), params.max_script_public_key_len)?;
+            }
+        }
+        for output in &self.outputs {
+            check_size(output.script_public_key.script().len(), params.max_script_public_key_len)?;
+        }
+
         let tx = self.extract_tx_unchecked(params)?;
         use kaspa_consensus_core::tx::VerifiableTransaction;
         {
@@ -502,7 +519,7 @@ pub enum FinalizeError<E> {
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
 pub enum ExtractError {
     #[error(transparent)]
-    TxScriptError(#[from] kaspa_txscript_errors::TxScriptError),
+    TxScriptError(#[from] TxScriptError),
     #[error(transparent)]
     TxNotFinalized(#[from] TxNotFinalized),
 }
@@ -513,10 +530,36 @@ pub struct TxNotFinalized {}
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use kaspa_consensus_core::config::params::MAINNET_PARAMS;
+    use kaspa_consensus_core::tx::{ScriptPublicKey, UtxoEntry};
+    use kaspa_txscript::opcodes::codes::OpTrue;
 
-    // #[test]
-    // fn it_works() {
-    //     let result = add(2, 2);
-    //     assert_eq!(result, 4);
-    // }
+    #[test]
+    fn checked_extraction_enforces_configured_script_sizes() {
+        let params = Params { max_script_public_key_len: 10, max_signature_script_len: 10, ..MAINNET_PARAMS };
+        let make_pskt = |utxo_len, output_len, sig_len| PSKT::<Extractor> {
+            inner_pskt: Inner {
+                inputs: vec![Input {
+                    utxo_entry: Some(UtxoEntry::new(200, ScriptPublicKey::new(0, vec![OpTrue; utxo_len].into()), 0, false)),
+                    final_script_sig: Some(vec![OpTrue; sig_len]),
+                    ..Default::default()
+                }],
+                outputs: vec![Output {
+                    amount: 100,
+                    script_public_key: ScriptPublicKey::new(0, vec![OpTrue; output_len].into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            role: Default::default(),
+        };
+        assert!(make_pskt(1, 10, 0).extract_tx(&params).is_ok());
+        for (utxo_len, output_len, sig_len) in [(11, 10, 0), (1, 11, 0), (1, 10, 11)] {
+            assert!(matches!(
+                make_pskt(utxo_len, output_len, sig_len).extract_tx(&params),
+                Err(ExtractError::TxScriptError(TxScriptError::ScriptSize(11, 10)))
+            ));
+        }
+    }
 }
