@@ -154,6 +154,34 @@ async fn rotation_waits_for_an_active_delegation_without_expiry_which_stays_revo
     assert!(wallet.list_delegations_for_master(*new_anchor.as_bytes()).await.unwrap().is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delegation_cache_isolated_across_wallet_creation() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = populate(create_wallet(Arc::new(LocalStore::at_folder(dir.path().to_str().unwrap()))).await).await;
+    let secret = secret();
+    let anchor = *f.anchor.as_bytes();
+    let delegation = f.wallet.link_stealth_to_master(&secret, f.stealth_id, anchor, 0, None).await.expect("link");
+    f.wallet.close().await.expect("close original wallet");
+
+    let wallet = reopen(dir.path()).await;
+    assert_eq!(wallet.list_delegations_for_master(anchor).await.unwrap()[0].0, delegation);
+    wallet.close().await.expect("close after loading delegations");
+    assert!(wallet.list_delegations_for_master(anchor).await.unwrap().is_empty());
+
+    let new_secret = Secret::from("new-wallet-test-secret");
+    let args = WalletCreateArgs::new(Some("fresh".into()), Some("fresh".into()), EncryptionKind::XChaCha20Poly1305, None, false);
+    wallet.create_wallet(&new_secret, args).await.expect("create fresh wallet");
+    assert!(wallet.is_open());
+    assert!(wallet.list_delegations_for_master(anchor).await.unwrap().is_empty());
+
+    let guard = wallet.guard();
+    let guard = guard.lock().await;
+    wallet.open(&secret, Some(FILENAME.into()), WalletOpenArgs::default(), &guard).await.expect("reopen original wallet");
+    let records = wallet.list_delegations_for_master(anchor).await.unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].0, delegation);
+}
+
 /// A loaded and selected master is replaced by an object of the new key in the same state; the old object is locked
 /// and can no longer be resolved by its anchor.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

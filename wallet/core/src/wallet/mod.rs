@@ -833,9 +833,15 @@ impl Wallet {
     }
 
     pub async fn close(self: &Arc<Wallet>) -> Result<()> {
-        if self.is_open() {
+        let was_open = self.is_open();
+        if was_open {
             self.reset(true).await?;
             self.store().close().await?;
+        }
+
+        self.delegation_store().clear();
+
+        if was_open {
             self.notify(Events::WalletClose).await?;
         }
 
@@ -924,6 +930,8 @@ impl Wallet {
         let was_open = self.is_open();
 
         self.store().open(wallet_secret, OpenArgs::new(filename)).await?;
+        // The previous profile is no longer open, even if hydration or delegation loading fails.
+        self.delegation_store().clear();
         let masters_created = self.hydrate_mldsa_masters(wallet_secret).await?;
         if masters_created {
             self.inner.store.commit(wallet_secret).await?;
