@@ -2,10 +2,10 @@
 
 ## 1. Concept
 
-- The **master** is kept offline and signs delegations. The anchor (`master_anchor`) = BLAKE2b-256(pubkey) with the domain `mldsa-anchor`.
+- The **master** is kept offline and signs delegations. The anchor (`master_anchor`) is `BLAKE2b-256("mldsa-anchor" || master_pubkey_bytes)`: here the domain string is hashed before the key bytes.
 - **Delegation** = the master's signature over a stealth branch header (`DelegationRecordHeaderV1`): anchor, account_id, spend/scan pubkey, DAA window, nonce, status.
 - **Request/Response**: `delegation_request.json` (unsigned request) → offline signing → `delegation_response.json` (the same, with signatures).
-- **Checksum**: `request_id = BLAKE2b-256("mldsa-delegation-request" || borsh(body without request_id))`. The offline side must recompute and compare it.
+- **Checksum**: `request_id` is a keyed BLAKE2b hash with a 32-byte output. Take the Borsh body of the request, keep its 32-byte `request_id` field and set it to zero. Hash these bytes with the domain string `mldsa-delegation-request` as the BLAKE2b **key**, not as a prefix. The offline side must recompute and compare it (`calc_request_id` in `wallet/core/src/message.rs`).
 
 ## 2. The "first delegation" flow (online → offline → online)
 
