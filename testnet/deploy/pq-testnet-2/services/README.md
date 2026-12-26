@@ -14,6 +14,7 @@ Everything listens on `127.0.0.1`. The indexer, the API and the Socket.IO server
 ## Start
 
 The node must run with `utxoindex = true` and hold the chain from genesis (`archival = true` from the first block).
+It must also have at least one peer and a recent block: a node without peers never reports itself synced, and the indexer and the Socket.IO server wait (`lagging`, "No eligible endpoint") until it does. So on a new network connect the nodes and start mining first.
 
 ```sh
 cp .env.example .env && chmod 600 .env   # fill in QASPA_SERVICES_SHA, QASPA_PG_DIR and PG_PASSWORD

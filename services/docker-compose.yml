@@ -155,7 +155,7 @@ services:
       qaspad:
         condition: service_started
     healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/ping"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/ping"]
       interval: 10s
       timeout: 5s
       retries: 3
