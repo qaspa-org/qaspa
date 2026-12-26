@@ -232,7 +232,7 @@ impl Miner {
                         if !line.is_empty() {
                             if let Some((time, kind, text)) = super::daemon_log::fields(line) {
                                 match kind {
-                                    "WARN" => {
+                                    "WARN " => {
                                         term.writeln(format!("{time} | {}", style(text).yellow()));
                                     }
                                     "ERROR" => {
