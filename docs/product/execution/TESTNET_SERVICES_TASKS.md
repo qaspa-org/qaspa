@@ -2,9 +2,9 @@
 
 26 December 2026 · [Deployment checklist](PQ_TESTNET_2_CUTOVER.md) · [PostgreSQL storage investigation](INDEXER_STORAGE_RESEARCH.md)
 
-**Start the storage investigation early.** Capture the placement recommendation before Testnet backfill. The eight tasks below can proceed on fixtures or an isolated local stack. Explorer and the indexer are already deployed. Leave the running system untouched. No server access, new wallet, final images, proxy deployment or PostgreSQL backup scheduler is required.
+**Start the storage investigation early.** Decide how to expand storage without stopping the writer before Testnet backfill. Start with the [local prototype](#storage-prototype) and use fixtures for the [Explorer delay scenarios](INDEXER_STORAGE_RESEARCH.md#explorer-during-a-delay). The eight tasks below can proceed on fixtures or an isolated local stack. Explorer and the indexer are already deployed. Leave the running system untouched. No server access, new wallet, final images, proxy deployment or PostgreSQL backup scheduler is required.
 
-These findings come from reading master `4f119ef7656389c36c768b7f0d12c69f07b0d431`. Confirm them on the working revision. Start with 01–05 and prioritize 07 among the remaining three. Do 02 and 03 in sequence because they touch the same page. Recheck [#304](https://github.com/qaspa-org/qaspa/pull/304) and any newer package changes before 08.
+These findings come from reading master `4f119ef7656389c36c768b7f0d12c69f07b0d431`. Confirm them on the working revision. After the placement recommendation, prioritize 07 and the storage prototype. Group the Explorer work with 01–05. Do 02 and 03 in sequence because they touch the same page. Recheck [#304](https://github.com/qaspa-org/qaspa/pull/304) and any newer package changes before 08.
 
 | Work item | Code | Tests | Total changed lines | Active hours |
 |---|---:|---:|---:|---:|
@@ -19,6 +19,17 @@ These findings come from reading master `4f119ef7656389c36c768b7f0d12c69f07b0d43
 | **Eight tasks** | **565–1,210** | **810–1,535** | **1,375–2,745** | **32–63** |
 
 Estimates cover additions and deletions excluding documentation and generated files. The storage study is separate. For each item first reproduce the symptom locally. Supply the SHA, test command, before/after result and a screenshot for UI changes. Reuse existing checks. If an issue is already covered, report the evidence and skip redundant work.
+
+## Storage prototype
+
+Additional estimates for isolated work, outside the eight-task total. Allow 12–24 hours for the [inventory and database rehearsal](INDEXER_STORAGE_RESEARCH.md#isolated-rehearsal) including the initial placement decision. No long-range forecast needed. Then estimate the following code separately.
+
+| Deliverable | Code | Tests | Total changed lines | Active hours |
+|---|---:|---:|---:|---:|
+| Simulated [automatic expansion](INDEXER_STORAGE_RESEARCH.md#automatic-expansion) with persisted state, cost limits and a fake provider | 180–320 | 180–350 | 360–670 | 8–16 |
+| [Slow history and recovery](INDEXER_STORAGE_RESEARCH.md#explorer-during-a-delay) across API and Explorer beyond 03 and 06 | 120–250 | 150–300 | 270–550 | 6–12 |
+
+Return a replayable incident log, a failure case with no duplicate resize and a browser recording or screenshots of history recovering in place. Reuse 03 for tab errors and 06 for network isolation. Exclude paid provider calls, real host changes, schema migrations and a separate history service. Estimate any live integration after the provider and filesystem are known.
 
 ## 01 · Use the complete output sum
 
