@@ -19,7 +19,10 @@ use tokio::sync::mpsc::{Receiver as MpscReceiver, Sender as MpscSender, channel 
 use tokio::sync::oneshot::{Sender as OneshotSender, channel as oneshot_channel};
 use tonic::Streaming;
 
-use super::peer::{PeerKey, PeerProperties};
+use super::{
+    outgoing_route::OutgoingRoute,
+    peer::{PeerKey, PeerProperties},
+};
 
 pub struct IncomingRoute {
     rx: MpscReceiver<KaspadMessage>,
@@ -132,7 +135,7 @@ pub struct Router {
     routing_map_by_id: RwLock<HashMap<u32, MpscSender<KaspadMessage>>>,
 
     /// The outgoing route for sending messages to this peer
-    outgoing_route: MpscSender<KaspadMessage>,
+    outgoing_route: OutgoingRoute,
 
     /// A channel sender for internal event management. Used to send information from each router to a central hub object
     hub_sender: MpscSender<HubEvent>,
@@ -173,12 +176,12 @@ fn message_summary(msg: &KaspadMessage) -> impl Debug {
 }
 
 impl Router {
-    pub(crate) async fn new(
+    pub(super) async fn new(
         net_address: SocketAddr,
         is_outbound: bool,
         hub_sender: MpscSender<HubEvent>,
         mut incoming_stream: Streaming<KaspadMessage>,
-        outgoing_route: MpscSender<KaspadMessage>,
+        outgoing_route: OutgoingRoute,
     ) -> Arc<Self> {
         let (start_sender, start_receiver) = oneshot_channel();
         let (shutdown_sender, mut shutdown_receiver) = oneshot_channel();
@@ -401,12 +404,16 @@ impl Router {
 
     /// Enqueues a locally-originated message to be sent to the network peer
     pub async fn enqueue(&self, msg: KaspadMessage) -> Result<(), ProtocolError> {
-        assert!(msg.payload.is_some(), "Kaspad P2P message should always have a value");
-        match self.outgoing_route.try_send(msg) {
-            Ok(_) => Ok(()),
-            Err(TrySendError::Closed(_)) => Err(ProtocolError::ConnectionClosed),
-            Err(TrySendError::Full(_)) => Err(ProtocolError::OutgoingRouteCapacityReached(self.to_string())),
-        }
+        self.outgoing_route.send(self.net_address, msg)
+    }
+
+    /// Waits for the peer's block-response slot before invoking the response builder.
+    pub async fn enqueue_block_response<F, Fut>(&self, build: F) -> Result<(), ProtocolError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<KaspadMessage, ProtocolError>>,
+    {
+        self.outgoing_route.send_block_response(self.net_address, build).await
     }
 
     /// Based on the type of the protocol error, tries sending a reject message before shutting down the connection
@@ -439,6 +446,8 @@ impl Router {
                 return false;
             }
         }
+
+        self.outgoing_route.close_block_responses();
 
         // Drop all flow senders
         self.routing_map_by_type.write().clear();
