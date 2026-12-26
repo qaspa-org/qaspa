@@ -1,6 +1,6 @@
 use std::{
     cmp::Reverse,
-    collections::{BinaryHeap, HashSet, hash_map::Entry::Vacant},
+    collections::{BinaryHeap, HashMap, HashSet, hash_map::Entry::Vacant},
     sync::Arc,
 };
 
@@ -41,6 +41,22 @@ use crate::{
 
 use super::PruningProofManager;
 
+fn validate_trusted_selected_parents(headers: &[Arc<Header>], trusted_gd_map: &BlockHashMap<GhostdagData>) -> PruningImportResult<()> {
+    // ORIGIN marks a selected parent outside the retained history. Every other link
+    // must point to a retained direct parent with strictly less header blue work.
+    let work_by_hash: HashMap<_, _> = headers.iter().map(|header| (header.hash, header.blue_work)).collect();
+    for header in headers {
+        let Some(gd) = trusted_gd_map.get(&header.hash) else { continue };
+        let parent = gd.selected_parent;
+        if parent != ORIGIN
+            && (!header.direct_parents().contains(&parent) || !work_by_hash.get(&parent).is_some_and(|work| *work < header.blue_work))
+        {
+            return Err(PruningImportError::InvalidTrustedSelectedParent(header.hash, parent));
+        }
+    }
+    Ok(())
+}
+
 impl PruningProofManager {
     pub fn apply_proof(&self, proof: PruningPointProof, trusted_set: &[TrustedBlock]) -> PruningImportResult<()> {
         // Following validation of a pruning proof, various consensus storages must be updated
@@ -78,6 +94,7 @@ impl PruningProofManager {
             level_proof.sort_by(|a, b| a.blue_work.cmp(&b.blue_work));
         });
 
+        validate_trusted_selected_parents(&expanded_proof[0], &trusted_gd_map)?;
         self.populate_reachability_and_headers(&expanded_proof);
 
         // sanity check
@@ -253,6 +270,43 @@ impl PruningProofManager {
             // Drop
             drop(reachability_write);
             drop(reachability_relations_write);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trusted_selected_parent_must_be_a_retained_direct_parent() {
+        let parent = Hash::from_u64_word(1);
+        let unrelated = Hash::from_u64_word(2);
+        let child = Hash::from_u64_word(3);
+        let missing = Hash::from_u64_word(4);
+        let equal_work = Hash::from_u64_word(5);
+        let mut child_header = Header::from_precomputed_hash(child, vec![parent, missing, equal_work]);
+        child_header.blue_work = 1u64.into();
+        let mut equal_work_header = Header::from_precomputed_hash(equal_work, vec![]);
+        equal_work_header.blue_work = child_header.blue_work;
+        let headers = [
+            Arc::new(Header::from_precomputed_hash(parent, vec![])),
+            Arc::new(Header::from_precomputed_hash(unrelated, vec![])),
+            Arc::new(equal_work_header),
+            Arc::new(child_header),
+        ];
+        let mut trusted = BlockHashMap::new();
+        for selected_parent in [ORIGIN, parent] {
+            trusted.insert(child, GhostdagData::new_with_selected_parent(selected_parent, 1));
+            validate_trusted_selected_parents(&headers, &trusted).unwrap();
+        }
+
+        for selected_parent in [unrelated, missing, equal_work] {
+            trusted.insert(child, GhostdagData::new_with_selected_parent(selected_parent, 1));
+            assert!(matches!(
+                validate_trusted_selected_parents(&headers, &trusted),
+                Err(PruningImportError::InvalidTrustedSelectedParent(h, p)) if h == child && p == selected_parent
+            ));
         }
     }
 }

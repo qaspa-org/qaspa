@@ -98,6 +98,9 @@ pub enum PruningImportError {
 
     #[error("got trusted block {0} in the future of the pruning point {1}")]
     TrustedBlockInPruningPointFuture(Hash, Hash),
+
+    #[error("trusted block {0} has invalid selected parent {1}")]
+    InvalidTrustedSelectedParent(Hash, Hash),
 }
 
 #[derive(Error, Debug, Clone)]

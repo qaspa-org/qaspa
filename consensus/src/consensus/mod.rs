@@ -460,7 +460,7 @@ impl Consensus {
         let window = match self.services.window_manager.block_window(ghostdag_data, WindowType::VaryingWindow(window_size)) {
             Ok(w) => w,
             Err(RuleError::InsufficientDaaWindowSize(s)) => return Err(DifficultyError::InsufficientWindowData(s).into()),
-            Err(e) => panic!("unexpected error: {e}"),
+            Err(e) => return Err(ConsensusError::GeneralOwned(e.to_string())),
         };
         Ok(self.services.window_manager.estimate_network_hashes_per_second(window)?)
     }
