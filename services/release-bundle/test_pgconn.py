@@ -186,7 +186,7 @@ class NoUrlInArgv(unittest.TestCase):
         return found
 
     def test_documented_steps_and_scripts_pass_no_url_in_argv(self):
-        for name in ("RUNBOOK.md", "PILOT.md", "pilot.sh", "ops.sh"):
+        for name in ("RUNBOOK.md", "PILOT.md", "pilot.sh", "ops.sh", "rehearse.sh"):
             self.assertEqual(self.commands_given_a_url((HERE / name).read_text()), [], name)
 
     def test_the_check_finds_a_url_in_argv(self):
