@@ -224,6 +224,18 @@ def validate(schema, value, at=""):
 
 
 class Contract(unittest.TestCase):
+    def test_wrong_chain_reason_is_escaped_only_in_text(self):
+        chain_id = "ab\r\ncd\x1bef\x9b\u2028"
+        facts = with_(healthy(), "/report/nodes/0/identity", {"chain_id": chain_id, "match": False})
+        doc, code = doctor.result(facts, "pilot", time.monotonic())
+        self.assertEqual((doc["verdict"], code), ("fail", 11))
+        row = next(c for c in json.loads(json.dumps(doc))["checks"] if c["id"] == "services.nodes")
+        self.assertTrue(row["reason"].endswith(chain_id))
+        rendered = doctor.text(doc).splitlines()
+        self.assertEqual(next(line for line in rendered if line.startswith("services.nodes")),
+                         r"services.nodes             fail            node 1 127.0.0.1:16610 serves chain ab\r\ncd\x1bef\x9b\u2028")
+        self.assertEqual(rendered[-1], "doctor: fail (exit 11)")
+
     def test_output_matches_the_contract_for_every_verdict(self):
         schema = json.loads((CONTRACTS / "doctor.v1.schema.json").read_text())
         variants = [healthy(), with_(healthy(), "/disk/volumes/0/available_bytes", GIB // 2),
