@@ -19,9 +19,17 @@ async fn test_client_server_sanity_check() {
     let server = create_server(rpc_core_service.clone());
     assert!(!server.has_connections(), "server should have no client when just started");
 
-    let client = create_client(server.serve_address()).await;
+    let url = format!("grpc://localhost:{}", server.serve_address().port);
+    let client = GrpcClient::connect_with_response_limit(url.clone(), 1024 * 1024).await.unwrap();
     assert_eq!(server.active_connections().len(), 1, "the client failed to connect to the server");
     assert!(client.handle_message_id() && client.handle_stop_notify(), "the client failed to collect server features");
+
+    // The mock sends a normal GetInfo response. A tiny budget must reject it during connect.
+    let rejected = GrpcClient::connect_with_response_limit(url, 1).await;
+    assert!(matches!(
+        rejected,
+        Err(kaspa_grpc_client::error::Error::TonicStatus(status)) if status.code() == tonic::Code::OutOfRange
+    ));
 
     // Stop the fake service
     rpc_core_service.join().await;
