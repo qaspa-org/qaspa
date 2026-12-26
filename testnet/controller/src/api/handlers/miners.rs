@@ -131,6 +131,7 @@ pub async fn create_miner(
             container.id.clone(),
             crate::state::MinerState {
                 id: container.id.clone(),
+                docker_id: container.docker_id,
                 name: container.name.clone(),
                 container_name: container.container_name.clone(),
                 status: "created".to_string(),
