@@ -120,6 +120,34 @@ fn pin(params: &Params, blocks: u64) -> Value {
     })
 }
 
+// Confirm both public provenance and the encrypted offline file before
+// opening an attempt directory. Never regenerate keys on an existing prefix.
+fn check_manifest(root: &Path, manifest: &Value, inputs: &Value) -> Result<(), &'static str> {
+    let wallet = root.join("wallet");
+    let backup = wallet.join("offline/covering.wallet");
+    if manifest["inputs"] != *inputs {
+        return Err("history binary, profile or provenance changed");
+    }
+    let prepared = &manifest["prepared"];
+    if prepared["profile"] != PqProfile::Testnet3.name()
+        || prepared["network_id"] != PqProfile::Testnet3.network_id().to_string()
+        || prepared["original_home_removed_before_reward"] != true
+        || prepared["initial_key_count"] != 5
+        || wallet.join("origin").try_exists().unwrap()
+    {
+        return Err("wallet preparation is inconsistent with the pinned profile");
+    }
+    for key in ["source", "source_tree", "cli_sha256", "wallet_driver_sha256", "cli_session_sha256"] {
+        if prepared[key] != inputs[key] {
+            return Err("wallet preparation tools changed");
+        }
+    }
+    if !fs::symlink_metadata(&backup).is_ok_and(|meta| meta.is_file()) || prepared["initial_backup_sha256"] != digest(&backup) {
+        return Err("offline backup changed");
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub(super) struct History {
     root: PathBuf,
@@ -159,18 +187,8 @@ impl History {
             publish(&path, &serde_json::to_vec_pretty(&metadata).unwrap());
         }
         let manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(manifest["inputs"], inputs, "history binary, profile or provenance changed");
+        check_manifest(&root, &manifest, &inputs).unwrap();
         let prepared = &manifest["prepared"];
-        assert_eq!(prepared["profile"], PqProfile::Testnet3.name());
-        assert_eq!(prepared["network_id"], PqProfile::Testnet3.network_id().to_string());
-        assert_eq!(prepared["original_home_removed_before_reward"], true);
-        assert_eq!(prepared["initial_key_count"], 5);
-        assert!(!wallet.join("origin").try_exists().unwrap());
-        assert!(fs::symlink_metadata(&backup).unwrap().is_file());
-        for key in ["source", "source_tree", "cli_sha256", "wallet_driver_sha256", "cli_session_sha256"] {
-            assert_eq!(prepared[key], inputs[key]);
-        }
-        assert_eq!(prepared["initial_backup_sha256"], digest(&backup));
         let mut anchor = digest(&path);
         let mut replay_blocks = 0;
         let mut segments = fs::read_dir(&root)
@@ -436,6 +454,36 @@ mod tests {
         header.finalize();
         let tx = Transaction::new(0, vec![], vec![], height, SUBNETWORK_ID_NATIVE, 0, HISTORICAL_PAYLOAD.to_vec());
         Block::new(header, vec![tx])
+    }
+
+    #[test]
+    fn quhash_history_replay_checks_identity_and_offline_backup_before_use() {
+        let (_directory, state) = fixture();
+        let backup = state.root.join("wallet/offline/covering.wallet");
+        fs::create_dir_all(backup.parent().unwrap()).unwrap();
+        publish(&backup, b"opaque fixture for checking backup identity");
+        let profile = PqProfile::Testnet3;
+        let inputs = json!({
+            "source":"test-source","source_tree":"test-tree","cli_sha256":"cli",
+            "wallet_driver_sha256":"driver","cli_session_sha256":"session",
+            "effective_profile":profile_evidence::effective_profile(&profile.params())
+        });
+        let mut prepared = inputs.clone();
+        prepared["initial_key_count"] = json!(5);
+        prepared["profile"] = json!(profile.name());
+        prepared["network_id"] = json!("testnet-3");
+        prepared["original_home_removed_before_reward"] = json!(true);
+        prepared["initial_backup_sha256"] = json!(digest(&backup));
+        let bytes = serde_json::to_vec_pretty(&json!({"inputs":inputs, "prepared":prepared})).unwrap();
+        let manifest: Value = serde_json::from_slice(&bytes).unwrap();
+        check_manifest(&state.root, &manifest, &inputs).unwrap();
+        for key in ["source", "source_tree", "cli_sha256", "wallet_driver_sha256", "cli_session_sha256", "effective_profile"] {
+            let mut different = inputs.clone();
+            different[key] = json!("foreign");
+            assert_eq!(check_manifest(&state.root, &manifest, &different), Err("history binary, profile or provenance changed"));
+        }
+        fs::write(&backup, b"changed backup").unwrap();
+        assert_eq!(check_manifest(&state.root, &manifest, &inputs), Err("offline backup changed"));
     }
 
     #[test]

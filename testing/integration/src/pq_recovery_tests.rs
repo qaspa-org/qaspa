@@ -983,9 +983,13 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
         assert!(archive_rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
         quhash::interrupt(recovered, recovered_rpc, &params, pruning_point, &owner, source.p2p_port, history).await
     } else {
-        recovered_rpc.add_peer(format!("127.0.0.1:{}", source.p2p_port).try_into().unwrap(), false).await.unwrap();
         (recovered, recovered_rpc)
     };
+    // Capture the offline instance before reconnect. A successful fresh
+    // proof after discarding our checkpoint would not demonstrate resume.
+    let offline_instance = manager(&recovered).consensus().weak_consensus();
+    let offline_generation = manager(&recovered).consensus().unguarded_session().utxo_set_generation();
+    recovered_rpc.add_peer(format!("127.0.0.1:{}", source.p2p_port).try_into().unwrap(), false).await.unwrap();
     // Header sync, pruning-state import and retained bodies share this wait.
     // Its deadline is still bounded by the remaining full_budget.
     checkpoint(&recovered_rpc, result.sink, &owner, &result.reward, Duration::from_secs(120 * 60)).await;
@@ -1000,11 +1004,13 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
     let installed_generation = manager(&recovered).consensus().unguarded_session().utxo_set_generation();
     if let Some(history) = &history {
         assert!(archive_rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
+        assert!(offline_instance.ptr_eq(&manager(&recovered).consensus().weak_consensus()));
+        assert_eq!(offline_generation, installed_generation);
         history.checkpoint(
             "second-installed",
             &serde_json::json!({
                 "history_sha256":result.history_sha256,"sink":result.sink.to_string(),"point":pruning_point.to_string(),
-                "generation":installed_generation,
+                "generation":installed_generation,"same_reopened_instance":true,"resumed_generation":offline_generation,
                 "owner":owner.to_string(),"reward":result.reward
             }),
         );
@@ -1029,11 +1035,12 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
         let source_view = quhash::readback(&source, pruning_point, result.sink).await;
         let restored = quhash::readback(&recovered, pruning_point, result.sink).await;
         assert_eq!(source_view, restored);
+        let index = quhash::verify_index(&recovered_rpc, &owner, &restored).await;
         let next = quhash::compare_next(&source_rpc, &recovered_rpc, &owner).await;
         history.as_ref().unwrap().checkpoint(
             "second-receiver-reopened",
             &serde_json::json!({
-                "history_sha256":result.history_sha256,"state":restored,"next":next,"offline":true,
+                "history_sha256":result.history_sha256,"state":restored,"next":next,"index":index,"offline":true,
                 "owner":owner.to_string(),"reward":result.reward,
                 "generation":manager(&recovered).consensus().unguarded_session().utxo_set_generation()
             }),

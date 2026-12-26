@@ -402,6 +402,55 @@ fn verifies_persisted_skipped_prefix_active_index_and_exact_live_record() {
     verify().unwrap();
 }
 
+// Dropping a peer's async task does not stop an already running blocking
+// install. The worker owns the lease and must still honor the reset result.
+#[tokio::test]
+async fn cancelled_waiter_cannot_release_an_inflight_quhash_reset() {
+    let config = ConfigBuilder::new(PqProfile::Testnet3.params()).build();
+    let point = config.genesis.hash;
+    for reset_succeeds in [false, true] {
+        let consensus = TestConsensus::new(&config);
+        consensus.set_pruning_utxoset_stable_flag(false);
+        let generation = consensus.utxo_set_generation();
+        let mut import = consensus.open_quhash_import(point).unwrap();
+        import.begin_queue(&encode_metadata(&Cursor::initial())).unwrap();
+        let (entered, ready) = async_channel::bounded(1);
+        let (release, gate) = async_channel::bounded(1);
+        let (result, finished) = tokio::sync::oneshot::channel();
+        let waiter = tokio::spawn(async move {
+            tokio::task::spawn_blocking(move || {
+                let installed = import.finish(&|| {
+                    entered.send_blocking(()).unwrap();
+                    gate.recv_blocking().unwrap();
+                    if reset_succeeds { Ok(()) } else { Err(PruningImportError::UtxoSetImportError("detached reset failure".into())) }
+                });
+                result.send(installed).unwrap();
+            })
+            .await
+            .unwrap();
+        });
+        ready.recv().await.unwrap();
+        waiter.abort();
+        assert!(waiter.await.unwrap_err().is_cancelled());
+        assert!(matches!(consensus.open_quhash_import(point), Err(PruningImportError::InvalidQuHash("another import is active"))));
+        assert!(!consensus.is_pruning_utxoset_stable());
+        assert_eq!(consensus.quhash_import_progress().unwrap(), Some((point, 0, None)));
+        release.send(()).await.unwrap();
+        let installed = finished.await.unwrap();
+        assert_eq!(consensus.is_pruning_utxoset_stable(), reset_succeeds);
+        assert_eq!(super::has_checkpoint(&consensus.db).unwrap(), !reset_succeeds);
+        if reset_succeeds {
+            installed.unwrap();
+        } else {
+            assert!(matches!(installed, Err(PruningImportError::UtxoSetImportError(msg)) if msg == "detached reset failure"));
+            consensus.open_quhash_import(point).unwrap().finish(&|| Ok(())).unwrap();
+        }
+        assert_eq!(generation, consensus.utxo_set_generation());
+        assert!(consensus.is_pruning_utxoset_stable());
+        assert_eq!(consensus.quhash_import_progress().unwrap(), None);
+    }
+}
+
 // Run the first half in this same test executable, exit without destructors,
 // then reopen the existing column family and retry the synchronous reset.
 #[test]

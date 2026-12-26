@@ -6,11 +6,60 @@ use kaspa_consensus_core::{
     quhash::{MAX_FRAME_EVENTS, hash_utxo},
 };
 use kaspa_quhash::{
-    Event, EventKind,
+    Event, EventKind, Hash384,
     wire::{FrameDecoder, Position, open_cursor},
 };
 use sha2::{Digest, Sha256};
 use std::{cell::Cell, collections::HashMap};
+
+// Native consensus keys and script-index keys have different orderings.
+// Compare the same complete record digests in sorted order. This is bounded
+// by the private fixture and is independent of the ordered queue opening.
+fn sorted_records(mut digests: Vec<[u8; Hash384::SIZE]>) -> String {
+    digests.sort_unstable();
+    assert!(digests.windows(2).all(|pair| pair[0] != pair[1]), "duplicate live record");
+    let mut hash = Sha256::new();
+    for digest in digests {
+        hash.update(digest);
+    }
+    format!("{:x}", hash.finalize())
+}
+
+pub(crate) async fn verify_index(rpc: &GrpcClient, payout: &Address, expected: &serde_json::Value) -> serde_json::Value {
+    let version = pay_to_address_script(payout).unwrap().version();
+    let count = expected["virtual_record_count"].as_u64().unwrap() as usize;
+    assert!((1..=4_000_000).contains(&count));
+    let mut digests = Vec::with_capacity(count);
+    let mut cursor = None;
+    let mut pages = 0usize;
+    let mut amount = 0u64;
+    let sink = rpc.get_block_dag_info().await.unwrap().sink;
+    assert_eq!(sink.to_string(), expected["sink"].as_str().unwrap());
+    loop {
+        let page = rpc.get_utxos_by_script_version(version, cursor, Some(2048)).await.unwrap();
+        pages += 1;
+        assert!(!page.entries.is_empty() && page.entries.len() <= 2048);
+        for row in page.entries {
+            let outpoint = TransactionOutpoint::from(row.outpoint);
+            let entry = UtxoEntry::from(row.utxo_entry);
+            assert_eq!(entry.script_public_key.version(), version);
+            amount = amount.checked_add(entry.amount).unwrap();
+            digests.push(*hash_utxo(&outpoint, &entry).as_bytes());
+            assert!(digests.len() <= count, "index cursor replayed records");
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(digests.len(), count);
+    assert_eq!(amount, expected["virtual_atoms"].as_u64().unwrap());
+    let digest = tokio::task::spawn_blocking(move || sorted_records(digests)).await.unwrap();
+    assert_eq!(digest, expected["sorted_virtual_records_sha256"].as_str().unwrap());
+    assert_eq!(rpc.get_coin_supply().await.unwrap().circulating_sompi, amount);
+    assert_eq!(rpc.get_block_dag_info().await.unwrap().sink, sink);
+    serde_json::json!({"pages":pages,"records":count,"atoms":amount,"sorted_records_sha256":digest})
+}
 
 pub(crate) async fn readback(node: &Daemon, point: Hash, sink: Hash) -> serde_json::Value {
     let manager = manager(node);
@@ -87,8 +136,10 @@ pub(crate) async fn readback(node: &Daemon, point: Hash, sink: Hash) -> serde_js
             }
         }
         assert!(records > 0);
+        assert!(events.values().flatten().all(|e| e.kind() == EventKind::Spend), "unmatched live outputs");
+        drop(events);
         let mut live_hash = Sha256::new();
-        let mut live_records = 0;
+        let mut digests = Vec::new();
         let mut live_amount = 0u64;
         let mut cursor = None;
         loop {
@@ -98,20 +149,22 @@ pub(crate) async fn readback(node: &Daemon, point: Hash, sink: Hash) -> serde_js
             }
             for (outpoint, entry) in rows {
                 assert_ne!(Some(outpoint), cursor);
-                live_hash.update(hash_utxo(&outpoint, &entry).as_bytes());
+                let digest = hash_utxo(&outpoint, &entry);
+                live_hash.update(digest.as_bytes());
+                digests.push(*digest.as_bytes());
+                assert!(digests.len() <= 4_000_000);
                 live_amount = live_amount.checked_add(entry.amount).unwrap();
-                live_records += 1;
-                assert!(live_records <= 4_000_000);
                 cursor = Some(outpoint);
             }
         }
+        let live_records = digests.len();
         assert!(live_records > 0 && live_amount > 0);
-        assert!(events.values().flatten().all(|e| e.kind() == EventKind::Spend), "unmatched live outputs");
+        let sorted_hash = sorted_records(digests);
         check();
         serde_json::json!({
             "queue_sha256":format!("{:x}",frames_hash.finalize()),"ordered_records_sha256":format!("{:x}",records_hash.finalize()),
             "virtual_records_sha256":format!("{:x}",live_hash.finalize()),"virtual_record_count":live_records,
-            "virtual_atoms":live_amount,
+            "virtual_atoms":live_amount,"sorted_virtual_records_sha256":sorted_hash,
             "scheme":"quhash-combined-v1","pruning_point":point.to_string(),"accepted_header_commitment":root.to_string(),
             "sink":sink.to_string(),"persisted_records":records,"verified_frames":position.verified_frames,
             "events":position.cursor.length,"skipped_prefix":position.cursor.skip,"pruning_utxoset_stable":true,
@@ -210,7 +263,6 @@ pub(super) async fn interrupt(
         }),
     );
     eprintln!("QUHASH_RESUME point={point} complete_queue=true first_incomplete_bucket={next}");
-    rpc.add_peer(format!("127.0.0.1:{port}").try_into().unwrap(), false).await.unwrap();
     (node, rpc)
 }
 
@@ -370,11 +422,12 @@ pub(super) async fn observe_first(
     assert!(history_is_pruned(&observer, &rpc, first.historical_payment_block).await);
     resume_history(&rpc, point, first.sink, "first-reopened", first).await;
     assert_eq!(readback(&observer, point, first.sink).await, expected);
+    let index = verify_index(&rpc, owner, &expected).await;
     let next = compare_next(source_rpc, &rpc, owner).await;
     history.checkpoint("first-receiver-reopened",&serde_json::json!({
         "history_sha256":first.history_sha256,"blocks":first.blocks,"reward":first.reward,
         "mode":"headers-proof","initial_generation":initial_generation,"same_instance":false,
-        "owner":owner.to_string(),"state":expected,"next":next,
+        "owner":owner.to_string(),"state":expected,"next":next,"index":index,
         "installed_generation":generation,"reopened_generation":manager(&observer).consensus().unguarded_session().utxo_set_generation(),
         "offline":true,"earlier_bodies_absent":true
     }));

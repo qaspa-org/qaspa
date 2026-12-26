@@ -6,7 +6,10 @@ mod interrupt;
 use super::*;
 use crate::{
     pq_payment_tests::{load::solve, testnet3::Backup},
-    pq_recovery_tests::{address, quhash::readback},
+    pq_recovery_tests::{
+        address,
+        quhash::{readback, verify_index},
+    },
 };
 use kaspa_consensus_core::{
     block::Block,
@@ -198,6 +201,9 @@ async fn run(catch_up: bool) {
         "index reset missed reward outputs",
     )
     .await;
+    let indexed = verify_index(&receiver_rpc, &payout, &expected).await;
+    assert_eq!(indexed, verify_index(&source_rpc, &payout, &expected).await);
+    eprintln!("QUHASH_INDEX catch_up={catch_up} sink={sink} index={indexed}");
     let left = source_rpc.get_block_template(payout.clone(), vec![1]).await.unwrap().block;
     let right = receiver_rpc.get_block_template(payout.clone(), vec![2]).await.unwrap().block;
     assert_eq!(left.header.parents_by_level, right.header.parents_by_level);
