@@ -18,6 +18,9 @@ use crate::model::{
 
 use super::traversal_manager::DagTraversalManager;
 
+// The nine samples requested on 10 BPS networks span at most 255 blue score steps.
+const MAX_BLOCK_LOCATOR_PARENT_READS: usize = 512;
+
 #[derive(Clone)]
 pub struct SyncManager<
     S: RelationsStoreReader,
@@ -201,6 +204,7 @@ impl<
         Ok(hashes_between)
     }
 
+    /// Samples the selected parent chain from `high` toward `low`. The count or parent read budget may truncate it.
     pub fn create_block_locator_from_pruning_point(
         &self,
         high: Hash,
@@ -210,8 +214,12 @@ impl<
         if !self.reachability_service.is_chain_ancestor_of(low, high) {
             return Err(SyncManagerError::LocatorLowHashNotInHighHashChain(low, high));
         }
+        if limit == Some(0) {
+            return Ok(Vec::new());
+        }
 
         let low_bs = self.ghostdag_store.get_blue_score(low).unwrap();
+        let mut remaining_parent_reads = MAX_BLOCK_LOCATOR_PARENT_READS;
         let mut current = high;
         let mut step = 1;
         let mut locator = Vec::new();
@@ -228,8 +236,7 @@ impl<
                 break;
             }
 
-            // Calculate blue score of previous block to include ensuring the
-            // final block is `low`.
+            // Calculate the previous sample's blue score without targeting below `low`.
             let next_bs = if current_gd.blue_score < step || current_gd.blue_score - step < low_bs {
                 low_bs
             } else {
@@ -237,12 +244,52 @@ impl<
             };
 
             // Walk down current's selected parent chain to the appropriate ancestor
-            current = self.traversal_manager.lowest_chain_block_above_or_equal_to_blue_score(current, next_bs);
+            let Some(next) =
+                self.traversal_manager.lowest_chain_block_above_or_equal_to_blue_score(current, next_bs, &mut remaining_parent_reads)
+            else {
+                break;
+            };
+            current = next;
 
             // Double the distance between included hashes
-            step *= 2;
+            step = step.saturating_mul(2);
         }
 
         Ok(locator)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{config::ConfigBuilder, consensus::test_consensus::TestConsensus};
+    use kaspa_consensus_core::{api::ConsensusApi, config::params::MAINNET_PARAMS};
+
+    #[tokio::test]
+    async fn pruning_point_locator_keeps_only_completed_samples_within_budget() {
+        let config = ConfigBuilder::new(MAINNET_PARAMS).skip_proof_of_work().build();
+        let consensus = TestConsensus::new(&config);
+        let wait_handles = consensus.init();
+        let genesis = config.genesis.hash;
+        let mut parent = genesis;
+        for index in 1..=520u64 {
+            let hash = index.into();
+            consensus.add_header_only_block_with_parents(hash, vec![parent]).await.unwrap();
+            parent = hash;
+        }
+
+        tokio::task::spawn_blocking(move || {
+            let expected: Vec<Hash> = [520u64, 519, 517, 513, 505, 489, 457, 393, 265, 9].into_iter().map(Hash::from).collect();
+            assert_eq!(consensus.create_block_locator_from_pruning_point(parent, usize::MAX).unwrap(), expected);
+            assert_eq!(consensus.create_block_locator_from_pruning_point(parent, 9).unwrap(), expected[..9]);
+            assert!(consensus.create_block_locator_from_pruning_point(parent, 0).unwrap().is_empty());
+            assert_eq!(
+                consensus.create_block_locator_from_pruning_point(2u64.into(), 9).unwrap(),
+                vec![2u64.into(), 1u64.into(), genesis]
+            );
+            consensus.shutdown(wait_handles);
+        })
+        .await
+        .unwrap();
     }
 }

@@ -135,15 +135,22 @@ impl<T: GhostdagStoreReader, U: ReachabilityStoreReader, V: RelationsStoreReader
         Ok(output)
     }
 
-    pub fn lowest_chain_block_above_or_equal_to_blue_score(&self, high: Hash, blue_score: u64) -> Hash {
+    /// Returns `None` when another parent read is needed but the caller's shared budget is exhausted.
+    pub(super) fn lowest_chain_block_above_or_equal_to_blue_score(
+        &self,
+        high: Hash,
+        blue_score: u64,
+        remaining_parent_reads: &mut usize,
+    ) -> Option<Hash> {
         let high_gd = self.ghostdag_store.get_compact_data(high).unwrap();
         assert!(high_gd.blue_score >= blue_score);
 
         let mut current = high;
         let mut current_gd = high_gd;
 
-        while current != self.genesis_hash {
+        while current != self.genesis_hash && current_gd.blue_score > blue_score {
             assert!(!current.is_origin(), "there's no such known block");
+            *remaining_parent_reads = remaining_parent_reads.checked_sub(1)?;
             let selected_parent_gd = self.ghostdag_store.get_compact_data(current_gd.selected_parent).unwrap();
             if selected_parent_gd.blue_score < blue_score {
                 break;
@@ -153,6 +160,6 @@ impl<T: GhostdagStoreReader, U: ReachabilityStoreReader, V: RelationsStoreReader
             current_gd = selected_parent_gd;
         }
 
-        current
+        Some(current)
     }
 }
