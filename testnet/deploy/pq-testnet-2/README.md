@@ -1,5 +1,7 @@
 # pq-testnet-2 nodes in Docker
 
+**Project operators** · Open the [pq-testnet-2 deployment checklist](../../../docs/product/execution/PQ_TESTNET_2_CUTOVER.md) before starting the archives or switching Services. It links to the pre-server tasks and PostgreSQL storage investigation.
+
 To join the network with your own node, read [JOIN.md](JOIN.md). This page is for the project's own hosts.
 
 Run Qaspa `pq-testnet-2` nodes and a solo miner on our own servers. This is for the closed Testnet rehearsal and the first archive nodes. It is not the public release package and does not make a launch decision. Public seeds, the release bundle, Services and the checks in [the launch checklist](../../../docs/product/LAUNCH_READINESS_CHECKLIST.md#2-before-a-public-testnet) are still separate.
