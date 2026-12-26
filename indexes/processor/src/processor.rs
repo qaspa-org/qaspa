@@ -34,7 +34,7 @@ pub struct Processor {
 
     recv_channel: CollectorNotificationReceiver<ConsensusNotification>,
 
-    /// Best-effort кэш anchor_hint (outpoint → 4 байта anchor в hex)
+    /// Best-effort anchor_hint cache (outpoint → 4 anchor bytes in hex)
     stealth_anchor_cache: Arc<StealthAnchorHintCache>,
 
     /// Has this collector been started?
@@ -54,17 +54,17 @@ impl Processor {
         }
     }
 
-    /// Внешний хук для регистрации anchor_hint по outpoint.
+    /// External hook to register an anchor_hint by outpoint.
     pub fn register_anchor_hint(&self, txid: RpcTransactionId, index: u32, anchor_hint: [u8; 4]) {
         self.stealth_anchor_cache.insert(txid, index, anchor_hint);
     }
 
-    /// Получить anchor_hint, если он был зарегистрирован.
+    /// Get the anchor_hint if it was registered.
     pub fn anchor_hint(&self, txid: &RpcTransactionId, index: u32) -> Option<String> {
         self.stealth_anchor_cache.get(txid, index)
     }
 
-    /// Доступ к кэшу (например, для RPC‑слоя).
+    /// Access to the cache (for example, for the RPC layer).
     pub fn stealth_anchor_cache(&self) -> Arc<StealthAnchorHintCache> {
         self.stealth_anchor_cache.clone()
     }
@@ -148,7 +148,7 @@ impl Collector<Notification> for Processor {
     }
 }
 
-/// Лёгкий in-memory кэш anchor_hint (outpoint → 4 байта anchor в hex).
+/// Lightweight in-memory anchor_hint cache (outpoint → 4 anchor bytes in hex).
 #[derive(Debug, Default)]
 pub struct StealthAnchorHintCache {
     map: DashMap<(RpcTransactionId, u32), String>,

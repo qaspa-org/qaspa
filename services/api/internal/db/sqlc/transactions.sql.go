@@ -15,7 +15,7 @@ const getAcceptedTransactionCount = `-- name: GetAcceptedTransactionCount :one
 SELECT COUNT(*)::bigint FROM transactions WHERE is_accepted = true
 `
 
-// Общее количество принятых транзакций
+// Total number of accepted transactions
 func (q *Queries) GetAcceptedTransactionCount(ctx context.Context) (int64, error) {
 	row := q.db.QueryRow(ctx, getAcceptedTransactionCount)
 	var column_1 int64
@@ -30,7 +30,7 @@ WHERE transaction_id = $1
 ORDER BY block_hash
 `
 
-// Получение block hashes для транзакции
+// Get the block hashes of a transaction
 func (q *Queries) GetTransactionBlockHashes(ctx context.Context, transactionID string) ([]string, error) {
 	rows, err := q.db.Query(ctx, getTransactionBlockHashes, transactionID)
 	if err != nil {
@@ -82,7 +82,7 @@ type GetTransactionByIDRow struct {
 // =============================================================================
 // TRANSACTIONS QUERIES
 // =============================================================================
-// Получение транзакции по ID
+// Get a transaction by ID
 func (q *Queries) GetTransactionByID(ctx context.Context, transactionID string) (*GetTransactionByIDRow, error) {
 	row := q.db.QueryRow(ctx, getTransactionByID, transactionID)
 	var i GetTransactionByIDRow
@@ -117,7 +117,7 @@ type GetTransactionCountsRow struct {
 	CoinbaseCount int64 `json:"coinbase_count"`
 }
 
-// Количество regular и coinbase транзакций
+// Number of regular and coinbase transactions
 func (q *Queries) GetTransactionCounts(ctx context.Context) (*GetTransactionCountsRow, error) {
 	row := q.db.QueryRow(ctx, getTransactionCounts)
 	var i GetTransactionCountsRow
@@ -143,7 +143,7 @@ type GetTransactionCountsByDateRow struct {
 	CoinbaseCount int64 `json:"coinbase_count"`
 }
 
-// Количество транзакций за конкретную дату
+// Number of transactions on a given date
 func (q *Queries) GetTransactionCountsByDate(ctx context.Context, date pgtype.Date) (*GetTransactionCountsByDateRow, error) {
 	row := q.db.QueryRow(ctx, getTransactionCountsByDate, date)
 	var i GetTransactionCountsByDateRow
@@ -173,7 +173,7 @@ type GetTransactionCountsByDaysRow struct {
 	CoinbaseCount int64       `json:"coinbase_count"`
 }
 
-// Количество транзакций по дням за последние N дней
+// Number of transactions by day for the last N days
 func (q *Queries) GetTransactionCountsByDays(ctx context.Context, days int32) ([]*GetTransactionCountsByDaysRow, error) {
 	rows, err := q.db.Query(ctx, getTransactionCountsByDays, days)
 	if err != nil {
@@ -214,7 +214,7 @@ type GetTransactionInputsRow struct {
 	SigOpCount            int32  `json:"sig_op_count"`
 }
 
-// Получение inputs для транзакции
+// Get the inputs of a transaction
 func (q *Queries) GetTransactionInputs(ctx context.Context, transactionID string) ([]*GetTransactionInputsRow, error) {
 	rows, err := q.db.Query(ctx, getTransactionInputs, transactionID)
 	if err != nil {
@@ -278,7 +278,7 @@ type GetTransactionOutputsRow struct {
 	AnchorHint             pgtype.Text `json:"anchor_hint"`
 }
 
-// Получение outputs для транзакции с stealth data
+// Get the outputs of a transaction with stealth data
 func (q *Queries) GetTransactionOutputs(ctx context.Context, transactionID string) ([]*GetTransactionOutputsRow, error) {
 	rows, err := q.db.Query(ctx, getTransactionOutputs, transactionID)
 	if err != nil {
@@ -320,7 +320,7 @@ WHERE transaction_id = ANY($1::text[])
 ORDER BY transaction_id, block_hash
 `
 
-// Batch получение block hashes для нескольких транзакций
+// Batch get of block hashes for several transactions
 func (q *Queries) GetTransactionsBlockHashes(ctx context.Context, txIds []string) ([]*TransactionBlock, error) {
 	rows, err := q.db.Query(ctx, getTransactionsBlockHashes, txIds)
 	if err != nil {
@@ -368,7 +368,7 @@ type GetTransactionsByIDsRow struct {
 	BlockTime               pgtype.Int8 `json:"block_time"`
 }
 
-// Batch получение транзакций по ID
+// Batch get of transactions by ID
 func (q *Queries) GetTransactionsByIDs(ctx context.Context, txIds []string) ([]*GetTransactionsByIDsRow, error) {
 	rows, err := q.db.Query(ctx, getTransactionsByIDs, txIds)
 	if err != nil {
@@ -421,7 +421,7 @@ type GetTransactionsInputsRow struct {
 	SigOpCount            int32  `json:"sig_op_count"`
 }
 
-// Batch получение inputs для нескольких транзакций
+// Batch get of inputs for several transactions
 func (q *Queries) GetTransactionsInputs(ctx context.Context, txIds []string) ([]*GetTransactionsInputsRow, error) {
 	rows, err := q.db.Query(ctx, getTransactionsInputs, txIds)
 	if err != nil {
@@ -488,7 +488,7 @@ type GetTransactionsOutputsRow struct {
 	AnchorHint             pgtype.Text `json:"anchor_hint"`
 }
 
-// Batch получение outputs для нескольких транзакций с stealth data
+// Batch get of outputs for several transactions with stealth data
 func (q *Queries) GetTransactionsOutputs(ctx context.Context, txIds []string) ([]*GetTransactionsOutputsRow, error) {
 	rows, err := q.db.Query(ctx, getTransactionsOutputs, txIds)
 	if err != nil {
@@ -543,7 +543,7 @@ type ResolvePreviousOutpointRow struct {
 	ScriptType             string      `json:"script_type"`
 }
 
-// Получение amount и address для previous outpoint
+// Get the amount and address of a previous outpoint
 func (q *Queries) ResolvePreviousOutpoint(ctx context.Context, arg ResolvePreviousOutpointParams) (*ResolvePreviousOutpointRow, error) {
 	row := q.db.QueryRow(ctx, resolvePreviousOutpoint, arg.TransactionID, arg.OutputIndex)
 	var i ResolvePreviousOutpointRow

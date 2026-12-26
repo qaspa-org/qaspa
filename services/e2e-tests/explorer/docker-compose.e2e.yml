@@ -1,5 +1,5 @@
-# E2E тесты для Qaspa Explorer
-# Подключается к уже запущенному testnet
+# E2E tests for Qaspa Explorer
+# Connects to an already running testnet
 
 services:
   # schema migrations are owned by the API; the indexer refuses to start without them
@@ -14,7 +14,7 @@ services:
       - qaspa_testnet_net
     restart: "no"
 
-  # db-filler для индексации блоков: the Rust writer (services/indexer/rust), the only indexer writer. It accepts only
+  # db-filler for block indexing: the Rust writer (services/indexer/rust), the only indexer writer. It accepts only
   # a pq-devnet-1 node: the testnet stack's nodes (testnet/compose/docker-compose.devnet.yml) must run --pq-devnet.
   db-filler:
     build:
@@ -38,7 +38,7 @@ services:
       - qaspa_testnet_net
     restart: unless-stopped
 
-  # REST API для доступа к данным
+  # REST API for data access
   rest-api:
     build:
       context: ../../api

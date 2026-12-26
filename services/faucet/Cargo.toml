@@ -8,7 +8,7 @@ repository = "https://github.com/qaspa/faucet"
 license = "MIT"
 
 [dependencies]
-# Kaspa (path для разработки)
+# Kaspa (path for development)
 kaspa-wrpc-client = { path = "../../rpc/wrpc/client" }
 kaspa-rpc-core = { path = "../../rpc/core" }
 kaspa-consensus-core = { path = "../../consensus/core" }
