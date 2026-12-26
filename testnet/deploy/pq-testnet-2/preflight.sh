@@ -10,9 +10,9 @@
 # 2. The images were built from that commit: their revision label, and the commit hash compiled into kaspad.
 # 3. The node's effective profile: `docker compose run node` with the mounted kaspad.toml and the Compose environment,
 #    i.e. exactly what `docker compose up` would start, printed by `kaspad --print-pq-profile` and compared with the
-#    pq-testnet-2 entry of this checkout's shared fixture. If this source defines an admission contract version, the
-#    image must report the same one.
-# 4. kaspad.toml values that Compose depends on (RPC listeners, no externalip, yes, unsaferpc or enabled reset-db);
+#    pq-testnet-2 entry of this checkout's shared fixture. Unsafe RPC must be disabled. If this source defines an
+#    admission contract version, the image must report the same one.
+# 4. kaspad.toml values that Compose depends on (RPC listeners, no externalip, yes or enabled reset-db);
 #    EXTERNAL_IP in .env.
 # 5. With --mining: `docker compose run miner miner-agent --check-payout` decodes PAYOUT_ADDRESS with the standard
 #    decoder and requires a pq-testnet-2 PQ reward address.
@@ -108,7 +108,6 @@ if "yes" in config:
 if config.get("reset-db") is True:
     sys.exit("PREFLIGHT FAIL: kaspad.toml enables reset-db: remove it before starting this deployment")
 PY
-grep -Eq '^[[:space:]]*unsaferpc[[:space:]]*=[[:space:]]*true' "$toml" && fail "kaspad.toml sets unsaferpc: never on a node with public or shared RPC"
 # RPC must listen on the container's interfaces at the ports Compose expects: the miner and nginx reach the node over
 # the Compose network, which a container-loopback listener refuses. Exposure is decided by Compose port publishing.
 rpc_value() { sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"([^\"]*)\".*/\1/p" "$toml"; }
@@ -159,6 +158,9 @@ try:
     actual = json.load(open(sys.argv[2]))
 except ValueError:
     sys.exit('PREFLIGHT FAIL: kaspad --print-pq-profile did not print JSON')
+unsafe_rpc = actual.get('unsafe_rpc')
+if unsafe_rpc is not False:
+    sys.exit(f'PREFLIGHT FAIL: unsafe RPC (unsaferpc): effective {unsafe_rpc!r}, expected False')
 identity = actual['identity']
 checks = {
     'profile': (identity['profile_name'], fixture['profile']),

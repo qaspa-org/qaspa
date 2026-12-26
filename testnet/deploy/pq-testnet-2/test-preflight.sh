@@ -77,7 +77,11 @@ set_toml '^pq-testnet = true$' '';                             expect_fail "toml
 set_toml '^pq-testnet = true$' 'testnet = true\nnetsuffix = 10'; expect_fail "toml selects legacy testnet-10" "kaspad refused the configuration"
 set_toml '^archival = true' 'archval = true';                  expect_fail "unknown key in toml" "unknown field"
 
-set_toml '^nodnsseed = true$' 'nodnsseed = true\nunsaferpc = true'; expect_fail "unsaferpc" "sets unsaferpc"
+# The preflight must reject the parsed setting regardless of TOML key spelling.
+for key in 'unsaferpc' '"unsaferpc"' "'unsaferpc'" '"unsaferp\\u0063"'; do
+    set_toml '^nodnsseed = true$' "nodnsseed = true\n$key = true"
+    expect_fail "$key enabled" "unsafe RPC (unsaferpc): effective True, expected False"
+done
 set_toml '^nodnsseed = true$' 'nodnsseed = true\nyes = true';       expect_fail "yes" "sets yes"
 printf '\n%s\n' '"ye\u0073" = true' >>kaspad.toml;                 expect_fail "escaped yes key" "sets yes"
 printf "\n'yes' = false\n" >>kaspad.toml;                          expect_fail "quoted yes key is disallowed even when false" "sets yes"
