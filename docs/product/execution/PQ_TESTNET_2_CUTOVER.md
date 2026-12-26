@@ -4,7 +4,7 @@
 
 ## Where to start
 
-**Hosts available.** Follow [Artem’s closed Contabo runbook](CONTABO_TESTNET_RUNBOOK.md) in order. Start with a restricted rehearsal. Use this checklist as the evidence ledger. For outstanding work use [Artem's eight local tasks](TESTNET_SERVICES_TASKS.md) and [the PostgreSQL storage investigation](INDEXER_STORAGE_RESEARCH.md). Explorer and the indexer already run. Preserve the current deployment and prepare a separate Testnet database. The initial design uses one primary indexer source. A second archive does not automatically provide failover for every client.
+**Hosts available.** [План для Артёма](CONTABO_TESTNET_RU.md) · Follow [Artem’s closed Contabo runbook](CONTABO_TESTNET_RUNBOOK.md) in order. Start with a restricted rehearsal. Use this checklist as the evidence ledger. For outstanding work use [Artem's eight local tasks](TESTNET_SERVICES_TASKS.md) and [the PostgreSQL storage investigation](INDEXER_STORAGE_RESEARCH.md). Explorer and the indexer already run. Preserve the current deployment and prepare a separate Testnet database. The initial design uses one primary indexer source. A second archive does not automatically provide failover for every client.
 
 **On deployment day**, use this page alongside the [host commands](../../../testnet/deploy/pq-testnet-2/README.md). Check the selected revision of the instructions against the binaries actually being deployed. Keep a private copy of the execution record for each attempt. Never use the closed rehearsal as evidence of public topology.
 

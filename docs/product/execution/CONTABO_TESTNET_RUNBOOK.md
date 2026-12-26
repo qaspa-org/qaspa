@@ -1,6 +1,6 @@
 # Artem's Contabo runbook for the closed Testnet rehearsal
 
-26 December 2026 · [Full checklist and IDs](PQ_TESTNET_2_CUTOVER.md) · [Disk and load worksheet](INDEXER_STORAGE_RESEARCH.md) · [Public readiness §2](../LAUNCH_READINESS_CHECKLIST.md#2-before-a-public-testnet)
+26 December 2026 · [Инструкция для Артёма на русском](CONTABO_TESTNET_RU.md) · [Full checklist and IDs](PQ_TESTNET_2_CUTOVER.md) · [Disk and load worksheet](INDEXER_STORAGE_RESEARCH.md) · [Public readiness §2](../LAUNCH_READINESS_CHECKLIST.md#2-before-a-public-testnet)
 
 **Today’s assignment** — establish a restricted network on the allocated hosts, prove that a new node can join, then measure the indexer and rehearse recovery. Leave public access closed. Keep the existing Devnet, Explorer routes and databases intact. Record the facts in a private [run sheet](#run-sheet). Mark checks complete only after observing them on the target hosts.
 
@@ -10,6 +10,8 @@
 | [Services and payments](#5-bring-up-isolated-services) | A verified round trip, coverage from genesis, current and historical Explorer results | Integration and Artem agree on the workload |
 | [Load and recovery](#7-run-the-load-ladder) | Measurements, restored copies, blockers, recommendation on keeping Services on A | Owner reviews the candidate and remaining work |
 | [Public qualification](#9-prepare-a-separate-public-decision) | Fresh evidence on the actual public candidate and exact release manifest | Owner records GO or HOLD before any public exposure |
+
+**Start here.** For the first session, do sections 0–4 only. Prepare the two archives first. If C or the Services build is unavailable, keep its evidence pending and continue independent work. For an existing deployment, go to [resume](#resume-an-existing-run) instead of initialization. For a public decision, start with section 9. Use the 130-item checklist as a reference, not a second copy of the work.
 
 ## 0. Freeze the rehearsal scope
 
@@ -135,6 +137,47 @@ sudo chgrp 65532 kaspad.toml
 chmod 640 kaspad.toml
 stat -c '%u:%g %a %n' "$DATA"
 docker compose config --services
+```
+
+### Check the role before first start
+
+Run in the same shell with `ROLE` set to A, B or C as above. This check is for the exact **closed-001** layout with one bootstrap miner. The [0.1.0 preflight](https://github.com/qaspa-org/qaspa/blob/c9f0f63add818db71ecd50e753da66155cf7bc91/testnet/deploy/pq-testnet-2/preflight.sh#L87-L105) lacks the later reset check and only checks unsafe RPC textually. Parse the TOML before running the release preflight. Compare the actual endpoint values privately. This check cannot validate host firewall rules, physical mounts or peer ownership.
+
+```bash
+set -euo pipefail
+python3 -I - "$ROLE" <<'PY'
+import json, subprocess, sys, tomllib
+role = sys.argv[1]
+def require(ok, what):
+    if not ok:
+        raise SystemExit("HOLD: " + what)
+require(role in ("A", "B", "C"), "unknown role")
+with open("kaspad.toml", "rb") as source:
+    cfg = tomllib.load(source)
+for key in ("yes", "reset-db", "unsaferpc", "connect", "externalip"):
+    require(key not in cfg, "remove " + key)
+for key in ("pq-testnet", "utxoindex", "nodnsseed", "disable-upnp"):
+    require(cfg.get(key) is True, "check " + key)
+require(cfg.get("archival") is (role != "C"), "archive role")
+require(cfg.get("enable-unsynced-mining", False) is (role == "B"), "bootstrap role")
+require(cfg.get("appdir") == "/app/data", "appdir")
+require(cfg.get("listen") == "0.0.0.0:16411", "P2P listener")
+project = json.loads(subprocess.check_output(["docker", "compose", "config", "--format", "json"]))
+node = project["services"]["node"]
+require(set(project["services"]) == {"node"}, "unexpected active Compose profiles")
+require(node["command"] == ["/app/kaspad", "--configfile=/etc/qaspa/kaspad.toml"], "unexpected node command")
+require(set(node["environment"]) == {"KASPAD_EXTERNALIP"}, "unexpected node environment")
+peers = cfg.get("addpeer", [])
+require(isinstance(peers, list) and len(peers) == len(set(peers)) == (2 if role == "C" else 1), "peer list")
+require(node["environment"]["KASPAD_EXTERNALIP"] not in peers, "self peer")
+mounts = {v["target"]: v for v in node["volumes"]}
+require(mounts["/app/data"]["source"] == "/srv/qaspa/closed-001/" + role, "wrong role directory")
+require(mounts["/etc/qaspa/kaspad.toml"].get("read_only"), "writable config")
+actual = sorted((p.get("host_ip"), str(p["published"]), p["target"], p.get("protocol")) for p in node["ports"])
+expected = sorted(("0.0.0.0" if p == 16411 else "127.0.0.1", str(p), p, "tcp") for p in (16411,16210,17210,18210))
+require(actual == expected, "port bindings")
+print("Role and mounts OK. Compare the peer endpoints with the private roster.")
+PY
 ./preflight.sh
 ```
 
@@ -207,15 +250,21 @@ docker compose logs --tail 100 node
 - [ ] Restart C cleanly. Verify persistence, reconnection and a new accepted block. Repeat from another empty data path after the pruning point has actually advanced. Interrupt and resume synchronization on the disposable instance and verify proof, state import, restart and a spend. A short sync cannot establish this.
 - [ ] Save the node-only baseline before adding database load. If a restricted C is unavailable, leave the late-join and pruning rows open.
 
+### Resume an existing run
+
+1. Record what is running before stopping anything. Check the same project, SHA, effective settings, persistent mounts, database identity and last known checkpoint. An unexpectedly empty directory, missing mount or changed identity requires investigation. Never run the new-directory steps on a recovery path.
+2. If a reboot is planned, stop load and the miner explicitly first. The Compose restart policy can otherwise bring back the miner before the other archive is ready. After an unexpected restart check immediately for mining in isolation. Stop the miner if A and B have not reconnected.
+3. For unchanged, stopped containers, start the node service on each host with `docker compose start node`. Verify isolation and common history on A and B. Confirm the payout and peer connection before starting the existing miner on B. Check continuity from the saved checkpoint. Bring back only the Services processes that need it. A plain restart is insufficient to apply changed environment or mounts. Re-run preflight and reconcile the reviewed configuration before recreating affected containers.
+
 ## 5. Bring up isolated Services
 
 Use [D01–D11 and F01–F10](PQ_TESTNET_2_CUTOVER.md#d--artem--connect-services-to-testnet). Start a separate restricted Testnet configuration using the existing deployment method. Record each actual executable, digest, config source, working directory, start/stop command and recovery procedure. Keep the current public route on Devnet.
 
-1. **Prepare the database.** Use a fresh database and dedicated role on the verified SSD of A. Verify both data directories and headroom with the [placement query and baseline](INDEXER_STORAGE_RESEARCH.md#local-storage-setup). Test the connection before migrations. Keep credentials in a protected environment file.
+1. **Prepare the database.** Use a fresh database and dedicated role on the verified SSD of A. Verify both data directories and headroom with the [placement query and baseline](INDEXER_STORAGE_RESEARCH.md#local-storage-setup). Test the connection before migrations. Keep credentials in a protected environment file. Before any migration verify the resolved database name, server, port, user and schema through the actual application connection. The writer prefers SQL_URI to DATABASE_URL. Remove stale fallback hosts and confirm that neither URL targets the Devnet database.
 2. **Check the actual endpoints.** The stock [Services Compose](../../../services/docker-compose.yml) launches a Devnet. The [pilot configuration](../../../services/release-bundle/services.env.example) targets another network. Do not start either unchanged. If packaging for the selected Testnet is missing, record the gap and continue the node, archive and CLI checks independently.
 3. **Migrate then index.** Use the selected API binary's `migrate` command with its matching `MIGRATIONS_DIR` and Testnet `DATABASE_URL`. Verify the applied migration version against that binary. Start one `qaspa-indexer` writer. Check its expected genesis message and the advancing durable cursor. Ensure a second writer cannot take ownership on a fixture.
 4. **API and Socket.** Start the matching API, then Socket. Set `API_URL` and `SOCKET_URL` to their private HTTP bases without trailing slashes. Run the two checks separately so that an error on one does not hide the other. Capture both readiness bodies even on an error. The [API](../../../services/api/cmd/api/ready.go) verifies coverage. [Socket](../../../services/socket/main.py#L35-L42) reports an active subscription. Verify that new events actually arrive.
-5. **Explorer.** Verify the built browser endpoints, staging origin, TLS and proxied Socket.IO from a restricted browser. Check a direct link, search, refresh and a tab left open across a network change. A delayed Devnet response must never appear as a Testnet balance. Do not redirect public traffic.
+5. **Explorer.** Verify the built browser endpoints, staging origin, TLS and proxied Socket.IO from a restricted browser. Check network and genesis in the response, including through any cache. The default Explorer endpoints can reach public services if build variables are missing. Check a direct link, search, refresh and a tab left open across a network change. A delayed Devnet response must never appear as a Testnet balance. Do not redirect public traffic.
 
 | Consumer | Closed 0.1.0 settings to verify in the actual process |
 |---|---|
@@ -263,6 +312,8 @@ These are starting windows for the rehearsal. The existing [engineering experime
 - [ ] Prepare a bounded reader workload using observed IDs from this run and a restricted staging URL. The [existing k6 example](../../../services/api/tests/load/api_load_test.js) contains example identifiers, accepts some 404s and includes stealth requests. Replace these assumptions in a private test copy, explicitly limit stages and check returned IDs and values. Log expected negative lookups separately. Never use the default script against the public Explorer.
 - [ ] **Stop increasing load** on breached budgets, rising backlog that fails to drain, swap, OOM, write errors, insufficient disk reserve, inconsistent balances, divergent views or loss of isolation. Stop generators first. On identity, integrity or unexpected peer failures also stop the miner, preserve state and contact Core. Never suppress failures by resetting the database.
 
+**Keep the result interpretable.** Use the same data and query mix when comparing A with and without Services. Separate expected 429 responses, generator limits and server errors. A successful HTTP status with the wrong network, transaction or amount fails the check. If the node alone lags, investigate its CPU, storage, peers and clocks before tuning the indexer. If only the combined run falls behind, remove read load, then pause the writer and compare the same counters. Do not change multiple variables between runs.
+
 ### One-hour payment evidence
 
 1. Integration records the generator version, profile, signer path, mining assumptions, host placement and traffic shaping. The [existing sustained test](../../../testing/integration/src/pq_payment_tests.rs#L1274-L1307) starts a controlled **Devnet1** workload. Its [CI run](../../../.github/workflows/mining-network.yml#L740-L777) is separate evidence. It does not drive this Contabo deployment. For an actual host result require a reviewed runner targeting the selected profile and private endpoints. Never weaken admission or transplant Devnet state.
@@ -306,6 +357,15 @@ Perform these drills only on isolated rehearsal data with a known recovery point
 5. **Owner records GO or HOLD** against the exact manifest, date, permitted scope, open limitations, rollback procedure and named responder. Missing required evidence, unresolved identity or an unreviewed artifact change means HOLD. Only the owner can decide to start a fresh launch or authorize continuation of a compatible qualified chain.
 6. **After GO only**, follow the signed launch sequence. Confirm both intended archives before the first block of a fresh chain. Recheck the region and capacity findings from section 1. Activate approved discovery and P2P, verify an external clean join, then switch verified Services and Explorer routes in stages. Keep all unrelated ports closed. Publish only approved endpoints and release instructions. Test an external transfer, search and live update. Confirm independent participation before removing bootstrap mining mode.
 7. **Observe and respond.** Suggested checks at +5, +15, +30, +60 minutes and +24 hours. Compare peers, rate, DAA, lag, archive integrity, funds, API errors, events and disk headroom. On a bad Services switch withdraw the affected route, restore the previous correctly labelled route or show maintenance. On a chain discrepancy pause onboarding and affected mining, preserve evidence and escalate. No unilateral rollback of public chain history. Use [Q01–Q08](PQ_TESTNET_2_CUTOVER.md#q--after-startup-and-incident-response).
+
+### First response and rollback
+
+| Observation | First action | Condition to resume |
+|---|---|---|
+| Public exposure or unknown peer during rehearsal | Close the unintended route, stop load and mining, preserve configuration and timestamps. | Two-sided access checks pass and both archives agree. |
+| Wrong identity, missing data directory or divergent accepted history | Stop writers to the affected target and halt the affected release. Preserve both copies. | Core verifies target identity, common checkpoint and recovery plan. |
+| API stale, Socket disconnected or Explorer shows a wrong balance | Withdraw the affected view. Compare direct node, writer, API, subscription and cached response in that order. | Correct chain, fresh events and matching recent and early payments through the browser. |
+| New app release fails | Stop routing to it. Use the saved application revision only if it can read the installed schema and chain. | A smoke payment and old-history query succeed. Otherwise keep maintenance and restore separately. |
 
 ## Run sheet
 

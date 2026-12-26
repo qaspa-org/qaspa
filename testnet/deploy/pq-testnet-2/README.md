@@ -1,6 +1,6 @@
 # pq-testnet-2 nodes in Docker
 
-**Project operators** · Start with the [closed Contabo runbook](../../../docs/product/execution/CONTABO_TESTNET_RUNBOOK.md) for the ordered host steps and the [deployment checklist](../../../docs/product/execution/PQ_TESTNET_2_CUTOVER.md) for evidence and the separate public decision.
+**Project operators** · [План для Артёма](../../../docs/product/execution/CONTABO_TESTNET_RU.md) · Start with the [closed Contabo runbook](../../../docs/product/execution/CONTABO_TESTNET_RUNBOOK.md) for the ordered host steps and the [deployment checklist](../../../docs/product/execution/PQ_TESTNET_2_CUTOVER.md) for evidence and the separate public decision.
 
 To join the network with your own node, read [JOIN.md](JOIN.md). This page is for the project's own hosts.
 
