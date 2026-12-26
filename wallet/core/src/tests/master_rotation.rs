@@ -10,6 +10,7 @@ use crate::account::variants::mldsa_master::{MasterSignDomain, MldsaMasterAccoun
 use crate::api::traits::WalletApi;
 use crate::encryption::{EncryptionKind, encrypt_xchacha20poly1305};
 use crate::imports::*;
+use crate::message::{MasterDelegationRequestBodyV1, calc_request_id};
 use crate::storage::keydata::PrvKeyData;
 use crate::storage::keydata::data::MlDsaMasterPayload;
 use crate::storage::local::interface::LocalStore;
@@ -111,6 +112,47 @@ async fn reopen(dir: &std::path::Path) -> Arc<Wallet> {
     wallet.open(&secret(), Some(FILENAME.into()), WalletOpenArgs::default(), &guard).await.expect("reopen");
     drop(guard);
     wallet
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delegation_changes_require_the_wallet_password_even_with_an_unlocked_master() {
+    let f = populate(create_wallet(Wallet::resident_store().unwrap()).await).await;
+    let anchor = *f.anchor.as_bytes();
+    let wrong_secret = Secret::new(b"incorrect test password".to_vec());
+
+    assert!(f.wallet.link_stealth_to_master(&wrong_secret, f.stealth_id, anchor, 0, None).await.is_err());
+    assert!(f.wallet.list_delegations_for_master(anchor).await.unwrap().is_empty());
+
+    let id = f.wallet.link_stealth_to_master(&secret(), f.stealth_id, anchor, 0, None).await.expect("authorized creation");
+    let original = f.wallet.list_delegations_for_master(anchor).await.unwrap();
+    assert!(f.wallet.revoke_delegation(&wrong_secret, id).await.is_err());
+    assert_eq!(f.wallet.list_delegations_for_master(anchor).await.unwrap(), original);
+    f.wallet.revoke_delegation(&secret(), id).await.expect("authorized revocation");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn offline_delegation_signing_returns_a_valid_signature_and_leaves_the_master_locked() {
+    let f = populate(create_wallet(Wallet::resident_store().unwrap()).await).await;
+    let anchor = *f.anchor.as_bytes();
+    f.wallet.link_stealth_to_master(&secret(), f.stealth_id, anchor, 0, None).await.expect("create delegation");
+    let (_, record) = f.wallet.list_delegations_for_master(anchor).await.unwrap().pop().unwrap();
+    let master = loaded_master(&f.wallet, &f.master_id);
+    master.lock().await;
+
+    let mut request = MasterDelegationRequestBodyV1 {
+        version: 1,
+        master_anchor: anchor,
+        master_level: master.level() as u8,
+        network_id: network(),
+        delegations: vec![(&record).into()],
+        created_at_unixtime: 0,
+        request_id: [0; 32],
+    };
+    request.request_id = calc_request_id(&request).unwrap();
+    let signed = f.wallet.sign_master_delegation_request(&secret(), request, false).await.expect("offline sign");
+    assert_eq!(signed.response.delegations.len(), 1);
+    assert!(verify_against_anchor(&f.anchor, &f.pubkey, &signed.response.delegations[0]).unwrap());
+    assert!(matches!(master.sign_message(&MasterSignDomain::AnchorExport, b"locked").await, Err(crate::error::Error::AccountLocked)));
 }
 
 /// The reproduction from #76, on a wallet stored on disk: an active delegation without expiry blocks rotation, so the
