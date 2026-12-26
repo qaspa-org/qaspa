@@ -1,6 +1,6 @@
-# Artem's Services tasks before the Testnet hosts arrive
+# Artem's Services tasks for Testnet preparation
 
-26 December 2026 · [Deployment checklist](PQ_TESTNET_2_CUTOVER.md) · [PostgreSQL storage investigation](INDEXER_STORAGE_RESEARCH.md)
+26 December 2026 · [Start the closed host rehearsal](CONTABO_TESTNET_RUNBOOK.md) · [Deployment checklist](PQ_TESTNET_2_CUTOVER.md) · [PostgreSQL storage investigation](INDEXER_STORAGE_RESEARCH.md)
 
 **Check local SSD capacity before Testnet backfill.** Prepare a [combined workload](INDEXER_STORAGE_RESEARCH.md#combined-load-test) for Storage VPS 30 with PostgreSQL and the writer on its own SSD. Check the [Contabo host roles](INDEXER_STORAGE_RESEARCH.md#contabo-host-roles) before assuming VDS S has room for an archive. [Measure which tables and indexes consume space](INDEXER_STORAGE_RESEARCH.md#reducing-local-space-use) and compare local storage options. Prepare the [startup checks](#storage-prototype) and [Explorer delay scenarios](INDEXER_STORAGE_RESEARCH.md#explorer-during-a-delay) on fixtures. The eight tasks below can proceed on fixtures or an isolated local stack. Explorer and the indexer are already deployed. Leave the running system untouched. No server access, new wallet, final images, proxy deployment or PostgreSQL backup scheduler is required.
 
@@ -90,4 +90,4 @@ Reuse [single-source loss](../../../services/e2e-tests/live-chain/run.sh#L398-L4
 
 ## Handoff
 
-At host allocation use the [cutover checklist](PQ_TESTNET_2_CUTOVER.md) for real network paths, primary and optional backup sources, Testnet database separation, rollback and recovery. Run the complete payment path on the final candidate. Leave the Devnet index intact.
+For host verification use the [cutover checklist](PQ_TESTNET_2_CUTOVER.md) for real network paths, primary and optional backup sources, Testnet database separation, rollback and recovery. Run the complete payment path on the final candidate. Leave the Devnet index intact.

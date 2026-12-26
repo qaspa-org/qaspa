@@ -4,7 +4,7 @@
 
 ## Where to start
 
-**Before servers arrive**, use [Artem's eight local tasks](TESTNET_SERVICES_TASKS.md) and [the PostgreSQL storage investigation](INDEXER_STORAGE_RESEARCH.md). Explorer and the indexer already run. Preserve the current deployment and prepare a separate Testnet database. The initial design uses one primary indexer source. A second archive does not automatically provide failover for every client.
+**Hosts available.** Follow [Artem’s closed Contabo runbook](CONTABO_TESTNET_RUNBOOK.md) in order. Start with a restricted rehearsal. Use this checklist as the evidence ledger. For outstanding work use [Artem's eight local tasks](TESTNET_SERVICES_TASKS.md) and [the PostgreSQL storage investigation](INDEXER_STORAGE_RESEARCH.md). Explorer and the indexer already run. Preserve the current deployment and prepare a separate Testnet database. The initial design uses one primary indexer source. A second archive does not automatically provide failover for every client.
 
 **On deployment day**, use this page alongside the [host commands](../../../testnet/deploy/pq-testnet-2/README.md). Check the selected revision of the instructions against the binaries actually being deployed. Keep a private copy of the execution record for each attempt. Never use the closed rehearsal as evidence of public topology.
 
@@ -20,6 +20,8 @@
 **Scope.** E covers the test CLI on candidate artifacts. No user wallet development is assigned. Reuse working DNS, TLS, proxy and application deployments. Adapt only the settings that must change. A restore rehearsal uses the existing tools. Building a new backup scheduler is outside this handoff. The storage investigation informs placement and capacity planning without approving a schema change.
 
 ## Evidence and baseline
+
+**Version boundary.** This checklist records the existing pq-testnet-2 ML-DSA-44 / MuHash implementation. [Draft PR 305](https://github.com/qaspa-org/qaspa/pull/305) proposes a different first public profile. Resolve the current decision and implementation before public qualification. Update every identity, admission, signing, state, wallet, recovery and Services expectation for the selected profile. Never carry a passing result across profiles.
 
 - Read-only source snapshot [master 4f119ef76](https://github.com/qaspa-org/qaspa/commit/4f119ef7656389c36c768b7f0d12c69f07b0d431). [#303](https://github.com/qaspa-org/qaspa/pull/303) merged. [#304](https://github.com/qaspa-org/qaspa/pull/304) was open at `43ecf4455763b923ee7a6400f368868bc253fe37`. [0.1.0](https://github.com/qaspa-org/qaspa/releases/tag/pq-testnet-2-0.1.0) uses `c9f0f63add818db71ecd50e753da66155cf7bc91`. Recheck all three before choosing a candidate.
 - [Host instructions](../../../testnet/deploy/pq-testnet-2/README.md) cover node, miner and optional edge. [Preflight](../../../testnet/deploy/pq-testnet-2/preflight.sh) checks effective identity and unsafe RPC. [Image rehearsal](../../../testnet/deploy/pq-testnet-2/check-images.sh) passes node arguments directly, so it cannot certify host TOML, peer layout or restored history.
@@ -57,18 +59,18 @@ Use a fresh copy per candidate. Record the applicable readiness state, environme
 
 ## A · Launch scope and responsibilities
 
-Before hosts arrive
+Before the first run
 
 - [ ] **A01 · Owner** Record the immediate scope. Two project archives from block one, one with a solo miner. Give Services and external onboarding separate milestones.
 - [ ] **A02 · Owner** Keep a private roster of host, access, upgrade, backup and incident owners with alternates. Publish only roles.
 - [ ] **A03 · Owner** Name a non-author to follow the instructions on a clean machine. Record who can halt rollout and who approves release.
 - [ ] **A04 · Owner** Separate pilot, disposable rehearsal and persistent network. Compare paths, Compose projects, networks, container names, volumes, databases, ports, wallets and backups. Record pilot health before work.
-- [ ] **A05 · Owner** Decide whether the closed chain can continue or needs an announced reset before mining. Keep rehearsal peers isolated from future public nodes.
+- [ ] **A05 · Owner** Document the private rehearsal lifecycle before mining. Preserve data separately. A new public identity requires fresh state. Do not promote or reset any network implicitly.
 - [ ] **A06 · Owner** Track open decisions with owners and dates. Include disk and traffic budget, provider terms, domains, discovery, tolerable backup lag and recovery time.
 
 ## B · Candidate selection and reproducibility
 
-Before hosts arrive
+Before the first run
 
 - [ ] **B01 · Owner** Refresh master, #304, later PRs, releases and affected areas through gh. Choose a full merged master SHA for deployment and justify any omitted relevant fixes.
 - [ ] **B02 · Owner** Match tag, source SHA, program hashes and each image digest. Require explicit compatibility evidence before mixing the 0.1.0 CLI with a different node build.
@@ -82,7 +84,7 @@ Before hosts arrive
 
 ## C · Artem · Deployment preflight
 
-Before hosts arrive
+Before the first run
 
 - [ ] **C01 · Artem** Prepare examples for archive A, mining archive B and ordinary C. Isolate containers, paths and ports on disposable hosts or networks. Compose fixes names and ports.
 - [ ] **C02 · Artem** Compare resolved docker compose config against SHA, command, environment and mounts. Demonstrate that shell or Compose overrides cannot silently change the reviewed configuration.
@@ -95,7 +97,7 @@ Before hosts arrive
 
 ## D · Artem · Connect Services to Testnet
 
-Before hosts arrive
+Before the first run
 
 - [ ] **D01 · Artem** Map existing deployment settings to a separate Testnet configuration against the running node. Exclude a second --pq-devnet daemon, fixture miner and pilot volume writes. Keep pilot startup functional.
 - [ ] **D02 · Artem** Trace gRPC from each process. Verify a shared loopback namespace or protected transport for Socket. A separate container's 127.0.0.1 points to itself.
@@ -141,7 +143,7 @@ Rehearse on fixtures first. Repeat payment-dependent checks with E on the select
 
 ## G · Monitoring and incident ownership
 
-Before hosts arrive
+Before the first run
 
 - [ ] **G01 · Core/Network** Choose sampling windows, tolerance and recipients from observations. Distinguish slow bootstrap, maintenance and unexpected stalls. Record thresholds with units.
 - [ ] **G02 · Core/Network** Show profile, version, uptime, sync, DAA, BPS, block age, peers and latest common point per node. Detect persistent divergence.
@@ -225,7 +227,7 @@ Public qualification and release
 
 Public qualification and release
 
-- [ ] **N01 · Core/Network** Match specification and shared vectors for per-input ML-DSA-44, addresses, signing bytes and chain binding. Verify refusal of unknown versions, unsupported platforms and entropy failure.
+- [ ] **N01 · Core/Network** Match specification and shared vectors for the selected per-input signature (ML-DSA-44 on the rehearsal profile), addresses, signing bytes and chain binding. Verify refusal of unknown versions, unsupported platforms and entropy failure.
 - [ ] **N02 · Core/Network** Check classical fallback rejection at output creation, spend, change and reward boundaries. Exercise wrong-chain and cross-network replay cases.
 - [ ] **N03 · Core/Network** Verify size, fee, mass and dust boundaries with real PQ witnesses. Check signed payload relay, acceptance, exact bytes after restart and unsupported-version refusal.
 - [ ] **N04 · Core/Network** Reconcile blue, red and non-DAA reward paths, fees, maturity and reorg effects. Check stale template rejection and duplicate submission without double rewards.
@@ -233,7 +235,7 @@ Public qualification and release
 - [ ] **N06 · Core/Network** On a controlled deployment prepare mature funding, fees and 43,200 inputs. Exercise 36,000 ordinary payments over one hour at 10 per second, 80/20 one or two inputs and two outputs.
 - [ ] **N07 · Core/Network** Record every outcome, latency, queue peak and drain time, CPU, RAM, storage, network, peer placement and signer. Spend after reopen. Compare with plan §7.2.
 - [ ] **N08 · Owner** Match the same profile and SHA across H3 Mining → H4 Wallet with supplement → H5 Services. Retain producer run IDs, artifacts and final results. An independent rehearsal cannot close H5.
-- [ ] **N09 · Owner** Resolve applicable review findings and map residual risks to owner decisions. Document MuHash, state and snapshot assurance limits. Avoid a full PQ state claim.
+- [ ] **N09 · Owner** Resolve applicable review findings and map residual risks to owner decisions. Document state and snapshot assurance limits for the selected profile. Avoid a full PQ state claim.
 - [ ] **N10 · Operator** On a clean machine follow published instructions for checksums, identity, discovery, sync, wallet creation, mining, mature spend, restart and recovery. Record every undocumented intervention.
 
 ## P · Opening decision

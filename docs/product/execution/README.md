@@ -1,6 +1,6 @@
 # MVP B — Execution Start and Parallel Assignments
 
-**Project operators** · Open the [pq-testnet-2 deployment checklist](PQ_TESTNET_2_CUTOVER.md) before starting the archives or switching Services. It links to the pre-server tasks and PostgreSQL storage investigation.
+**Project operators** · Start with the [closed Contabo runbook](CONTABO_TESTNET_RUNBOOK.md) for the ordered host steps and the [deployment checklist](PQ_TESTNET_2_CUTOVER.md) for evidence and the separate public decision.
 
 **Updated:** 9 December 2026. Master source snapshot `f294ded87468b69edb025a2bca72f7e541f284b6` already includes Mining #34 (`d0412f4e`), Wallet #37 (`8956a469`) and Services #35 (`3504f693`). Sync #29 and Core #33 are merged. All follow-ups use master; never re-merge the original feature branches after squash.
 

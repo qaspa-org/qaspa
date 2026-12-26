@@ -1,6 +1,6 @@
 # pq-testnet-2 nodes in Docker
 
-**Project operators** · Open the [pq-testnet-2 deployment checklist](../../../docs/product/execution/PQ_TESTNET_2_CUTOVER.md) before starting the archives or switching Services. It links to the pre-server tasks and PostgreSQL storage investigation.
+**Project operators** · Start with the [closed Contabo runbook](../../../docs/product/execution/CONTABO_TESTNET_RUNBOOK.md) for the ordered host steps and the [deployment checklist](../../../docs/product/execution/PQ_TESTNET_2_CUTOVER.md) for evidence and the separate public decision.
 
 To join the network with your own node, read [JOIN.md](JOIN.md). This page is for the project's own hosts.
 
