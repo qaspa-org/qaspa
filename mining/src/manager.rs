@@ -610,8 +610,13 @@ impl MiningManager {
         script_public_keys: &ScriptPublicKeySet,
         query: TransactionQuery,
     ) -> GroupedOwnerTransactions {
-        // TODO: break the monolithic lock
-        self.mempool.read().get_transactions_by_addresses(script_public_keys, query)
+        let mut owner_set = GroupedOwnerTransactions::default();
+        if !script_public_keys.is_empty() {
+            // Prepare every requested group before taking the lock, including groups with no matches.
+            owner_set.owners = script_public_keys.iter().cloned().map(|script| (script, Default::default())).collect();
+            self.mempool.read().fill_owner_set_transactions(&mut owner_set, query);
+        }
+        owner_set
     }
 
     pub fn transaction_count(&self, query: TransactionQuery) -> usize {
