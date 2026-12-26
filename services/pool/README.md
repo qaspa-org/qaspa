@@ -98,6 +98,18 @@ npm run type-check
 npm run test:coverage
 ```
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:88085a056b1325e8bf90a596c33fde61ce3003dcdf1730bcb998dd7214fc0128 -->
+
+## Stealth payout upgrade
+
+Stop every payout worker before updating and apply the database migration before restarting them. The migration keeps all old unconfirmed rows reserved, including rows marked failed. Audit the old payout history and wallet transactions for unresolved payments and any duplicates that already settled.
+
+New payouts are settled only after the node reports the stored transaction ID as accepted. A timeout, a missing transaction, or a lost RPC response does not release the reservation. If the node no longer has the required chain history, reconcile the transaction against a node that has it. Keep unresolved rows held until you can verify the outcome. With payout workers stopped, reconcile accepted outputs with the ledger exactly once. For a transfer independently verified never to have paid and unable to settle later, operators can mark its rows failed and set `reservation_released` to true so the balance is eligible again.
+
 ## License
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 MIT

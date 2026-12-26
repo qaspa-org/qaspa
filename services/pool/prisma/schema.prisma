@@ -177,6 +177,8 @@ model StealthPayout {
   viewTag          Int       @map("view_tag") @db.SmallInt
   destinationPubkey Bytes    @map("destination_pubkey")
   transactionId    String?   @map("transaction_id") @db.VarChar(255)
+  broadcastAnchor  String?   @map("broadcast_anchor") @db.VarChar(64)
+  reservationReleased Boolean @default(false) @map("reservation_released")
   outputIndex      Int?      @map("output_index")
   blockHash        String?   @map("block_hash") @db.VarChar(255)
   blockDaaScore    BigInt?   @map("block_daa_score")

@@ -5,6 +5,7 @@
  */
 
 import type {
+  BeforePayoutSubmit,
   Wallet,
   BeforePaymentSubmission,
   TransactionOutput,
@@ -68,6 +69,18 @@ export class WalletService {
     }
 
     return balance - minBalance;
+  }
+
+  /** A lost submission response must not trigger a new transfer. */
+  async sendReservedPayout(
+    outputs: TransactionOutput[],
+    beforeSubmit: BeforePayoutSubmit
+  ): Promise<TransactionResult> {
+    return this.wallet.sendTransaction(outputs, 0n, beforeSubmit);
+  }
+
+  async getPayoutConfirmation(txId: string, broadcastAnchor: string): ReturnType<Wallet['getPayoutConfirmation']> {
+    return this.wallet.getPayoutConfirmation(txId, broadcastAnchor);
   }
 
   /**
