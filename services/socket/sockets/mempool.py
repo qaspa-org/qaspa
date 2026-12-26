@@ -4,9 +4,10 @@ import asyncio
 from fastapi_utils.tasks import repeat_every
 
 from endpoints.get_info import get_info
-from server import sio, app
+from server import app
+from sockets.snapshots import publish_snapshot
 
-mempool = 0
+mempool = None
 mempool_lock = asyncio.Lock()
 
 
@@ -24,6 +25,7 @@ async def emit_mempool():
         return
 
     async with mempool_lock:
-        if resp.get("mempoolSize") != mempool:
-            mempool = resp.get("mempoolSize", 0)
-            await sio.emit("mempool", mempool, room="mempool")
+        size = resp.get("mempoolSize", 0)
+        if size != mempool:
+            mempool = size
+            await publish_snapshot("mempool", size)
