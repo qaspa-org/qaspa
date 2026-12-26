@@ -1115,6 +1115,33 @@ impl AddressBookStore for LocalStoreInner {
 mod tests {
     use super::*;
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn transaction_history_encryption_request_is_rejected_on_open_and_import() -> Result<()> {
+        futures::executor::block_on(async {
+            let dir = tempfile::tempdir()?;
+            let store = LocalStore::at_folder(dir.path().to_str().unwrap());
+            let secret = Secret::from("test-secret");
+            let kind = EncryptionKind::XChaCha20Poly1305;
+            let payload = Payload { encrypt_transactions: Some(kind), ..Payload::default() };
+            let wallet = WalletStorage::try_new(Some("protected".to_string()), None, &secret, kind, payload, vec![])?;
+            let bytes = borsh::to_vec(&wallet)?;
+            let path = dir.path().join("protected.wallet");
+
+            assert!(matches!(store.wallet_import(&secret, &bytes).await, Err(Error::TransactionHistoryEncryptionUnsupported)));
+            assert!(!path.exists(), "a refused import must not write a wallet");
+
+            std::fs::write(&path, &bytes)?;
+            assert!(matches!(
+                store.open(&secret, OpenArgs::new(Some("protected".to_string()))).await,
+                Err(Error::TransactionHistoryEncryptionUnsupported)
+            ));
+            assert!(matches!(store.as_transaction_record_store(), Err(Error::WalletNotOpen)));
+            assert_eq!(std::fs::read(path)?, bytes);
+            Ok(())
+        })
+    }
+
     #[test]
     fn invalid_calls_return_errors_instead_of_panicking() -> Result<()> {
         futures::executor::block_on(async {
