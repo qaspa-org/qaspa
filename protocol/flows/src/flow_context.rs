@@ -542,11 +542,17 @@ impl FlowContext {
             // We only care about waiting for virtual to process the block at this point, before proceeding with post-processing
             // actions such as updating the mempool. We know this will not err since `block_task` already completed w/o error
             let _ = virtual_state_task.await;
-            if let Ok(txs) = self
-                .mining_manager()
-                .clone()
-                .handle_new_block_transactions(consensus, block.header.daa_score, block.transactions.clone())
-                .await
+            // Duplicate submissions can succeed without validating the supplied body. Use the body consensus stored.
+            let block_hash = block.hash();
+            let transactions = match consensus.async_get_block_body(block_hash).await {
+                Ok(transactions) => transactions,
+                Err(err) => {
+                    debug!("Skipping mempool updates for block {}: {}", block_hash, err);
+                    continue;
+                }
+            };
+            if let Ok(txs) =
+                self.mining_manager().clone().handle_new_block_transactions(consensus, block.header.daa_score, transactions).await
             {
                 transactions_to_broadcast.enqueue_chunk(txs.into_iter().map(|x| x.id()));
             }
