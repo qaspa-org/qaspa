@@ -412,7 +412,7 @@ impl Factory {
                 .with_preset(self.rocksdb_preset)
                 .with_wal_dir(self.wal_dir.clone())
                 .with_cache_budget(self.cache_budget);
-            configure_consensus_db(builder, &self.config.params, is_new).build()
+            configure_consensus_db(builder, &self.config.params, is_new).try_build()
         };
         let opened = match build(desired) {
             Err(DbOpenError::FdBudget(err)) => {
@@ -678,7 +678,7 @@ mod tests {
         let dir = get_kaspa_tempdir();
         let builder = |name: &str| ConnBuilder::default().with_db_path(dir.path().join(name)).with_files_limit(10);
         let params = PqProfile::Testnet3.params();
-        let open = |name: &str, fresh| configure_consensus_db(builder(name), &params, fresh).build();
+        let open = |name: &str, fresh| configure_consensus_db(builder(name), &params, fresh).try_build();
         assert!(open("new", false).is_err());
         assert!(!dir.path().join("new").exists());
         let digest = [7; 48];
@@ -689,7 +689,7 @@ mod tests {
         assert_eq!(db.get_cf(&db.cf_handle(DbSpendSetStore::CF_NAME).unwrap(), digest).unwrap(), Some(vec![]));
         for profile in [PqProfile::Devnet1, PqProfile::Testnet2] {
             let name = format!("{profile:?}");
-            let old = configure_consensus_db(builder(&name), &profile.params(), true).build().unwrap();
+            let old = configure_consensus_db(builder(&name), &profile.params(), true).try_build().unwrap();
             assert!(old.cf_handle(DbSpendSetStore::CF_NAME).is_none());
             old.put(b"k", b"v").unwrap();
             drop(old);

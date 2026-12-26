@@ -60,3 +60,15 @@ describe("fixed PQ profile address vectors", () => {
     }
   });
 });
+
+it("does not attribute a foreign address to the indexed payment suite", () => {
+  const qualification = JSON.parse(readFileSync(resolve(__dirname, "../../../../testing/fixtures/pq_testnet3.json"), "utf8"));
+  const all = [...profiles.profiles, qualification];
+  for (const source of all) {
+    const address = source.addresses[0].address;
+    for (const target of all) {
+      const parsed = parsePQAddress(address.toUpperCase(), target.profile);
+      expect(parsed?.address).toBe(source.profile === target.profile ? address : undefined);
+    }
+  }
+});

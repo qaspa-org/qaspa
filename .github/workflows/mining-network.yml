@@ -165,7 +165,7 @@ jobs:
         shell: bash
         env:
           REQUEST_FULL_DEPTH: ${{ inputs.full_depth || 'false' }}
-          REQUEST_PAYMENT: ${{ (inputs.full_depth || inputs.testnet3_load || inputs.public_h2_testnet3 != '') && 'true' || 'false' }}
+          REQUEST_PAYMENT: ${{ github.event_name == 'workflow_dispatch' && (inputs.full_depth || inputs.testnet3_load || inputs.public_h2_testnet3 != '') && 'true' || 'false' }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
@@ -539,7 +539,7 @@ jobs:
           mining-network-logs/built-cli/kaspa-cli --print-pq-wallet-format > mining-network-logs/wallet-format.json
           cp wallet/e2e/cli_session.py testing/fixtures/pq_recovery_wallet.py mining-network-logs/executables/
           cp testing/fixtures/{pq_payment_v1.json,pq_payment_v1.schema.json,README.md} mining-network-logs/corpus/
-          cp testing/fixtures/{pq_payment_87.json,pq_payment_87.py,pq_testnet3.json,pq_testnet3_receipt.py} mining-network-logs/corpus/
+          cp testing/fixtures/{pq_payment_v1.py,pq_payment_87.json,pq_payment_87.py,pq_testnet3.json,pq_testnet3_receipt.py} mining-network-logs/corpus/
           printf '%s\n' 'executables/: exact executed test/calibration binaries' \
             'built-cli/: same-source builds; kaspa-cli also feeds the separate MuHash full-depth joined-recovery job; other binaries retain version-smoke scope' \
             'corpus/: public synthetic contract vectors and non-secret H2 payout provenance; never fund synthetic keys' \
@@ -558,7 +558,7 @@ jobs:
           (
             cd mining-network-logs
             find executables built-cli corpus h3 -type f -print0 | sort -z | xargs -0 sha256sum
-            sha256sum maturity-boundary.log signed-relay.log pruned-history.log relay-resource.txt relay-network.txt profile-binding.log reorg.log stratum-wire.log reward-checkpoints.jsonl genesis.json emission.json source.txt source-tree.txt source-inputs.sha256 artifact-scope.txt kaspad-version.txt stratum-bridge-version.txt
+            sha256sum maturity-boundary.log signed-relay.log pruned-history.log relay-resource.txt relay-network.txt profile-binding.log reorg.log stratum-wire.log reward-checkpoints.jsonl genesis.json emission.json source.txt source-tree.txt toolchain.txt source-inputs.sha256 artifact-scope.txt kaspad-version.txt stratum-bridge-version.txt
             sha256sum p2p-identity.log recovery-calibration.log recovery-calibration-resource.txt
             sha256sum payment-policy.log payment-policy-resource.txt
             sha256sum solo-miner-recovery.log miner-agent-version.txt wallet-format.json
@@ -612,6 +612,81 @@ jobs:
           if-no-files-found: error
           # The retained disposable node database must not lose hidden files on extraction.
           include-hidden-files: true
+
+  quhash-short:
+    name: Short pruning fixtures in simpa and two daemons
+    needs: local-network
+    if: needs.local-network.outputs.quhash_short == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+      EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.EXPECTED_SOURCE }}
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: '27.1'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@1.93.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: mining-quhash-short-release
+      - name: Exercise both pruning parameters and both IBD branches
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          export LC_ALL=C
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
+          work="$(mktemp -d "$RUNNER_TEMP/quhash-short.XXXXXXXX")"
+          receipt="$work/short.txt"
+          {
+            printf 'shortened_depth=true full_depth=false\n'
+            git rev-parse HEAD 'HEAD^{tree}'
+            sha256sum Cargo.lock
+            rustc --version
+          } > "$receipt"
+          # Keep the fixture feature out of the ordinary signed-relay artifact.
+          build_fixture() {
+            local target=$1
+            shift
+            cargo test --locked --release --no-run --message-format=json "$@" > "$work/build.json"
+            binary="$(jq -ers --arg name "$target" '
+              [.[] | select(.reason == "compiler-artifact" and .target.name == $name and .profile.test and .executable) | .executable]
+              | if length == 1 then .[0] else error("expected one test executable") end' "$work/build.json")"
+            printf 'target=%s sha256=%s\n' "$target" "$(sha256sum < "$binary" | cut -d" " -f1)" >> "$receipt"
+            "$binary" --list > "$work/list" 2>&1
+          }
+          run_fixture() {
+            local name=$1 mode=$2 log="$work/$1.log"
+            test "$(grep -Fxc "$name: test" "$work/list")" = 1
+            printf 'Running %s branch=%s\n' "$name" "$mode"
+            TMPDIR="$(mktemp -d "$work/case.XXXXXXXX")" timeout --kill-after=30s 10m \
+              "$binary" "$name" --exact --nocapture --test-threads=1 > "$log" 2>&1
+            test "$(grep -Fc "test $name ... " "$log")" = 1
+            test "$(grep -c '^test result:' "$log")" = 1
+            grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log"
+            if [[ "$mode" != simpa ]]; then
+              test "$(grep -Fc 'QUHASH_SHORT catch_up=' "$log")" = 1
+              grep -Fq "QUHASH_SHORT catch_up=$mode point=" "$log"
+            fi
+            printf 'passed=%s mode=%s log_sha256=%s\n' "$name" "$mode" "$(sha256sum < "$log" | cut -d" " -f1)" >> "$receipt"
+          }
+          build_fixture simpa -p simpa --bin simpa
+          run_fixture tests::test_pruning_via_simpa simpa
+          run_fixture tests::test_quhash_pruning_via_simpa simpa
+          build_fixture kaspa_testing_integration -p kaspa-testing-integration --lib --features quhash-test-fixture
+          run_fixture daemon_integration_tests::quhash::daemon_quhash_pruning_proof_sync false
+          run_fixture daemon_integration_tests::quhash::daemon_quhash_pruning_catchup true
+          install -m 600 "$receipt" "$RUNNER_TEMP/quhash-short.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mining-quhash-short-${{ env.EXPECTED_SOURCE }}
+          path: ${{ runner.temp }}/quhash-short.txt
+          if-no-files-found: error
 
   full-depth-recovery:
     name: Full-depth PQ pruning, archive, IBD, reopen and spend
@@ -721,9 +796,10 @@ jobs:
   public-profile:
     name: Public candidate PoW, maturity, peer relay and persisted spend
     needs: local-network
-    if: needs.local-network.outputs.full_depth == 'true'
+    if: needs.local-network.outputs.full_depth == 'true' || needs.local-network.outputs.testnet3_payment == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    # Independent one-hour payment budgets plus artifact verification.
+    timeout-minutes: 150
     env:
       EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
@@ -732,6 +808,7 @@ jobs:
           name: mining-network-${{ github.event.pull_request.head.sha || github.sha }}
           path: mining-network-logs
       - name: Verify the same-source binary and approved public profile
+        id: verify_relay
         shell: bash
         run: |
           set -euo pipefail
@@ -745,6 +822,7 @@ jobs:
           lscpu > public-profile-logs/cpu.txt
           cat /proc/meminfo > public-profile-logs/memory-host.txt
       - name: Mine and spend under actual public candidate rules
+        if: needs.local-network.outputs.full_depth == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -755,7 +833,7 @@ jobs:
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' public-profile-logs/payment.log
           grep -F 'PQ_TESTNET_PAYMENT_E2E PASS:' public-profile-logs/payment.log
       - name: Retain the result and its qualification boundary
-        if: always()
+        if: always() && needs.local-network.outputs.full_depth == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -774,10 +852,119 @@ jobs:
             'This qualifies source behavior, not public deployment, operator diversity, external miner capacity or a confirmation-time guarantee.' > public-profile-logs/scope.txt
           (cd public-profile-logs && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum) > public-profile-logs/SHA256SUMS
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && needs.local-network.outputs.full_depth == 'true'
         with:
           name: mining-pq-testnet-${{ github.event.pull_request.head.sha || github.sha }}
           path: public-profile-logs
+          if-no-files-found: error
+
+      - name: Verify private Testnet3 payment, peer relay and persisted spend
+        id: payment
+        if: "!cancelled() && steps.verify_relay.outcome == 'success' && needs.local-network.outputs.testnet3_payment == 'true'"
+        shell: bash
+        env:
+          MODE: payment
+          EXPECTED_MANIFEST: ${{ needs.local-network.outputs.manifest_sha256 }}
+        run: &testnet3_qualification |
+          set -euo pipefail
+          umask 077
+          export LC_ALL=C
+          export TMPDIR="$RUNNER_TEMP/testnet3-$MODE"
+          mkdir "$TMPDIR"
+          stage=provenance
+          log="$TMPDIR/libtest.log"
+          shaped=false
+          finish() {
+            local status=$?
+            printf 'mode=%s stage=%s seconds=%s status=%s\n' "$MODE" "$stage" "$SECONDS" "$status"
+            if [[ -f "$log" ]]; then
+              printf 'log_sha256=%s\n' "$(sha256sum < "$log" | cut -d" " -f1)"
+            fi
+            if [[ "$shaped" == true ]]; then
+              sudo tc qdisc del dev lo root handle 77: || { if (( status == 0 )); then status=1; fi; }
+            fi
+            exit "$status"
+          }
+          trap finish EXIT
+          (
+            cd mining-network-logs
+            test "$(cat source.txt)" = "$EXPECTED_SOURCE"
+            printf '%s  artifact-inputs.sha256\n' "$EXPECTED_MANIFEST" | sha256sum -c -
+            sha256sum -c --quiet artifact-inputs.sha256
+            cat source.txt source-tree.txt toolchain.txt
+            sha256sum artifact-inputs.sha256 executables/signed-relay corpus/{pq_payment_87.json,pq_testnet3.json,pq_testnet3_receipt.py}
+          )
+          relay=mining-network-logs/executables/signed-relay
+          chmod +x "$relay"
+          stage=inventory
+          case "$MODE" in
+            payment) test_name=pq_payment_tests::pq_testnet3_payment_maturity_peer_reopen_and_spend ;;
+            load) test_name=pq_payment_tests::pq_testnet3_sustained_payment_resource_qualification ;;
+            *) exit 2 ;;
+          esac
+          "$relay" --list > "$TMPDIR/inventory" 2>&1
+          test "$(grep -Fxc "$test_name: test" "$TMPDIR/inventory")" = 1
+          runner=()
+          if [[ "$MODE" == load ]]; then
+            stage=placement
+            cpus="$(python3 -I -c 'import os; cores=sorted(os.sched_getaffinity(0)); assert len(cores)>=4; print(",".join(map(str,cores[:4])))')"
+            runner=(taskset -c "$cpus")
+            printf 'cpus=%s shared_loopback_mbit=100\n' "$cpus"
+            # Only the disposable hosted runner. Never replace an existing qdisc.
+            sudo tc qdisc add dev lo root handle 77: tbf rate 100mbit burst 128kb latency 100ms
+            shaped=true
+            tc -s qdisc show dev lo
+          fi
+          stage=libtest
+          printf 'test=%s\n' "$test_name"
+          "${runner[@]}" "$relay" "$test_name" --ignored --exact --nocapture --test-threads=1 > "$log" 2>&1
+          stage=receipt
+          python3 -I -B mining-network-logs/corpus/pq_testnet3_receipt.py "$MODE" "$log" testnet3-results
+          test -s testnet3-results/receipt.json
+          if [[ "$MODE" == load ]]; then
+            tc -s qdisc show dev lo
+            for table in observations samples storage; do
+              test -s "testnet3-results/$table.jsonl"
+            done
+          fi
+          sha256sum testnet3-results/receipt.json
+          stage=complete
+      - name: Retain the validated private-profile payment receipt
+        if: "!cancelled() && steps.payment.outcome == 'success'"
+        uses: actions/upload-artifact@v4
+        with:
+          name: mining-testnet3-payment-${{ github.event.pull_request.head.sha || github.sha }}
+          path: testnet3-results/receipt.json
+          if-no-files-found: error
+
+  testnet3-load:
+    name: Private Testnet3 sustained relay and recovery
+    needs: local-network
+    if: github.event_name == 'workflow_dispatch' && inputs.testnet3_load
+    runs-on: ubuntu-24.04
+    # Includes the 330-minute funding, measured hour, drain and reopen budget.
+    timeout-minutes: 360
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mining-network-${{ github.sha }}
+          path: mining-network-logs
+      - name: Verify 36000 authorized arrivals and post-reopen payment
+        shell: bash
+        env:
+          MODE: load
+          EXPECTED_SOURCE: ${{ github.sha }}
+          EXPECTED_MANIFEST: ${{ needs.local-network.outputs.manifest_sha256 }}
+        run: *testnet3_qualification
+      - name: Retain only validated workload measurements
+        uses: actions/upload-artifact@v4
+        with:
+          name: mining-testnet3-load-${{ github.sha }}
+          path: |
+            testnet3-results/receipt.json
+            testnet3-results/observations.jsonl
+            testnet3-results/samples.jsonl
+            testnet3-results/storage.jsonl
           if-no-files-found: error
 
   sustained-resources:

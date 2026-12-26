@@ -127,6 +127,8 @@ async fn run(catch_up: bool) {
     }
     let initial = receiver_manager.consensus().weak_consensus();
     let generation = receiver_manager.consensus().unguarded_session().utxo_set_generation();
+    let created = receiver_manager.consensus().unguarded_session().async_creation_timestamp().await;
+    assert!(receiver_manager.consensus().unguarded_session().async_get_virtual_utxos(None, 1, false).await.is_empty());
     assert_eq!(receiver_rpc.get_block_dag_info().await.unwrap().sink, params.genesis.hash);
     assert_eq!(receiver_rpc.get_balance_by_address(payout.clone()).await.unwrap(), 0);
     if catch_up {
@@ -161,11 +163,25 @@ async fn run(catch_up: bool) {
     .await;
     assert_eq!(initial.ptr_eq(&receiver_manager.consensus().weak_consensus()), catch_up);
     let receiver_session = receiver_manager.consensus().unguarded_session();
-    assert_ne!(receiver_session.utxo_set_generation(), generation);
+    let installed_generation = receiver_session.utxo_set_generation();
+    let installed_created = receiver_session.async_creation_timestamp().await;
+    assert_ne!(installed_generation, generation);
+    if catch_up {
+        assert_eq!(installed_created, created);
+    }
+    eprintln!(
+        "QUHASH_IBD catch_up={catch_up} initial_created={created} installed_created={installed_created} initial_generation={generation} installed_generation={installed_generation} pruned_first_point={first} second_point={point}"
+    );
     assert_eq!(readback(&receiver, point, sink).await, expected);
     for snapshot in [Some(point), None] {
         let source_rows = scan(&source_session, snapshot).await;
         assert_eq!(scan(&receiver_session, snapshot).await, source_rows);
+        for session in [&source_session, &receiver_session] {
+            assert_eq!(session.async_get_sink().await, sink);
+            assert_eq!(session.async_pruning_point().await, point);
+            assert!(session.async_is_pruning_utxoset_stable().await);
+        }
+        eprintln!("QUHASH_SCAN pruning_point={snapshot:?} row_count={}", source_rows.len());
     }
     let balance = source_rpc.get_balance_by_address(payout.clone()).await.unwrap();
     assert!(balance > 0);
@@ -231,19 +247,6 @@ async fn run(catch_up: bool) {
         "reconnect timed out",
     )
     .await;
-    let (live, block) = solve_block(source_next, &pool).await;
-    assert!(source_rpc.submit_block(block, false).await.unwrap().report.is_success());
-    wait_for(
-        100,
-        100,
-        || async {
-            receiver_rpc.get_block_dag_info().await.unwrap().sink == live.hash
-                && receiver_rpc.get_server_info().await.unwrap().is_synced
-        },
-        "live extension did not reach reopened receiver",
-    )
-    .await;
-
     use kaspa_consensus_core::{
         mass::MassCalculator,
         subnets::SUBNETWORK_ID_NATIVE,
@@ -275,7 +278,34 @@ async fn run(catch_up: bool) {
         .try_sign(SignableTransaction::with_entries(tx, vec![entry]), std::slice::from_ref(&payout))
         .unwrap();
     let id = signed.tx.id();
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    // The abbreviated DAA window permits relay for just 800 ms after a
+    // template timestamp. Prepare the spend first, then extend until both
+    // nodes see a real, recent tip with time left for the inventory roundtrip.
+    let mut live = None;
+    let relay_age = params.expected_difficulty_window_duration_in_milliseconds() / 4 - 80;
+    for _ in 0..32 {
+        let template = source_rpc.get_block_template(payout.clone(), vec![]).await.unwrap().block;
+        let (header, block) = solve_block(template, &pool).await;
+        assert!(source_rpc.submit_block(block, false).await.unwrap().report.is_success());
+        wait_for(
+            10,
+            1000,
+            || async { receiver_rpc.get_block_dag_info().await.unwrap().sink == header.hash },
+            "live extension did not reach reopened receiver",
+        )
+        .await;
+        // Block processing advances the inventory broadcast cadence even
+        // when no transactions are pending. It has no timer-only flush.
+        tokio::time::sleep(Duration::from_millis(520)).await;
+        if receiver_rpc.get_server_info().await.unwrap().is_synced
+            && source_rpc.get_server_info().await.unwrap().is_synced
+            && kaspa_core::time::unix_now() < header.timestamp + relay_age
+        {
+            live = Some(header);
+            break;
+        }
+    }
+    let live = live.expect("no solved block synchronized within the fixture's relay budget");
     assert_eq!(receiver_rpc.submit_transaction((&signed.tx).into(), false).await.unwrap(), id);
     wait_for(
         100,

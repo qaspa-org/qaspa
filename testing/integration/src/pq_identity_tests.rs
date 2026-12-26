@@ -19,7 +19,7 @@ use kaspad_lib::args::Args;
 use std::time::Duration;
 use tokio_stream::wrappers::ReceiverStream;
 
-async fn connect_valid_peer(node: &Daemon, client: &GrpcClient, peer_client: &GrpcClient) {
+async fn connect_valid_peer(node: &Daemon, client: &GrpcClient, peer_client: &GrpcClient, protocol: u32) {
     let node_id = client.get_info().await.unwrap().p2p_id;
     let peer_id = peer_client.get_info().await.unwrap().p2p_id;
     assert_ne!(node_id, peer_id);
@@ -32,6 +32,10 @@ async fn connect_valid_peer(node: &Daemon, client: &GrpcClient, peer_client: &Gr
             let peer_peers = peer_client.get_connected_peer_info().await.unwrap().peer_info;
             node_peers.len() == 1
                 && peer_peers.len() == 1
+                && node_peers[0].advertised_protocol_version == protocol
+                && peer_peers[0].advertised_protocol_version == protocol
+                && !node_peers[0].is_outbound
+                && peer_peers[0].is_outbound
                 && node_peers[0].id.to_string() == peer_id
                 && peer_peers[0].id.to_string() == node_id
         },
@@ -141,7 +145,7 @@ async fn run_identity_qualification(candidate: bool) {
     for rpc in [&client, &peer_client] {
         rpc.get_server_info().await.unwrap().verify_pq_identity(Hash::from_bytes(chain), params.genesis.hash).unwrap();
     }
-    connect_valid_peer(&node, &client, &peer_client).await;
+    connect_valid_peer(&node, &client, &peer_client, if candidate { 10 } else { 9 }).await;
 
     // Reopen the same peer directory after the negative probes. A passing
     // no-peers check alone would also pass for a broken listener or handshake.
@@ -195,7 +199,7 @@ async fn run_identity_qualification(candidate: bool) {
 
     let peer_client = peer.start().await;
     peer_client.get_server_info().await.unwrap().verify_pq_identity(Hash::from_bytes(chain), params.genesis.hash).unwrap();
-    connect_valid_peer(&node, &client, &peer_client).await;
+    connect_valid_peer(&node, &client, &peer_client, if candidate { 10 } else { 9 }).await;
     assert_eq!(peer_client.get_block_dag_info().await.unwrap().sink, sink);
     peer_client.disconnect().await.unwrap();
     client.disconnect().await.unwrap();

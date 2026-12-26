@@ -148,6 +148,36 @@ mod tests {
     }
 
     #[test]
+    fn reject_malformed_or_unnegotiated_data_before_route_admission() {
+        let mut metadata = Inbound::Metadata;
+        for size in [119, 121] {
+            assert!(metadata.admit(&make_message!(Payload::QuHashMetadata, QuHashMetadataMessage { data: vec![1; size] })).is_err());
+        }
+        let mut meta = make_message!(Payload::QuHashMetadata, QuHashMetadataMessage { data: vec![1; 120] });
+        assert!(Inbound::Legacy.admit(&meta).is_err());
+        meta.response_id = 1;
+        assert!(metadata.admit(&meta).is_err());
+        meta.response_id = 0;
+        meta.request_id = 1;
+        assert!(metadata.admit(&meta).is_err());
+        meta.request_id = 0;
+        metadata.admit(&meta).unwrap();
+        for size in [0, (1 << 20) + 1] {
+            assert!(metadata.admit(&make_message!(Payload::QuHashChunk, QuHashChunkMessage { data: vec![1; size] })).is_err());
+        }
+        let old = make_message!(Payload::RequestPruningPointUtxoSet, RequestPruningPointUtxoSetMessage::default());
+        assert!(metadata.admit(&old).is_err());
+        assert!(Inbound::Legacy.admit(&old).is_ok());
+        let rows = make_message!(
+            Payload::PruningPointUtxoSetChunk,
+            PruningPointUtxoSetChunkMessage {
+                outpoint_and_utxo_entry_pairs: vec![OutpointAndUtxoEntryPair::default(); ROW_LIMIT + 1]
+            }
+        );
+        assert!(Inbound::Rows(ROW_WINDOW).admit(&rows).is_err());
+    }
+
+    #[test]
     fn incoming_windows_admit_only_the_requested_stream() {
         let mut state = Inbound::Idle;
         let meta = make_message!(Payload::QuHashMetadata, QuHashMetadataMessage { data: vec![0; 120] });

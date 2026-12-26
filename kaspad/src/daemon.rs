@@ -504,7 +504,7 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
         .with_preset(rocksdb_preset)
         .with_wal_dir(wal_dir.clone())
         .with_cache_budget(cache_budget)
-        .build()
+        .try_build()
         .map_err(|error| StartupRefused(format!("meta DB open failed: {error}")))?;
 
     // Reset Condition: Need to reset DB if we can't find genesis in current DB
@@ -585,7 +585,7 @@ Do you confirm? (y/n)";
                         .with_preset(rocksdb_preset)
                         .with_wal_dir(wal_dir.clone())
                         .with_cache_budget(cache_budget)
-                        .build()
+                        .try_build()
                         .unwrap();
 
                     // If startup stops after the range deletes but before the version update,
@@ -632,7 +632,7 @@ Do you confirm? (y/n)";
             .with_preset(rocksdb_preset)
             .with_wal_dir(wal_dir.clone())
             .with_cache_budget(cache_budget)
-            .build()
+            .try_build()
             .map_err(|error| StartupRefused(format!("meta DB reopen failed: {error}")))?;
     }
 
@@ -723,7 +723,7 @@ Do you confirm? (y/n)";
                 .with_preset(rocksdb_preset)
                 .with_wal_dir(wal_dir.clone())
                 .with_cache_budget(cache_budget)
-                .build()
+                .try_build()
         };
         let utxoindex_db = match build_db(desired_files_limit) {
             Ok(db) => db,

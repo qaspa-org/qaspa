@@ -68,7 +68,14 @@ impl FrameDecoder {
     }
 
     /// Consume at most one frame. On a partial read, the position is unchanged.
-    /// After an error, discard this decoder and resume at the saved position.
+    ///
+    /// Use one decoder per position. Until this frame is complete, keep the same
+    /// decoder, unchanged position and fixed `max_events` across all chunks. The
+    /// decoder checks the position and cap when it authenticates the link, then
+    /// buffers the payload without repeating those checks.
+    ///
+    /// After an error, discard this decoder and resume at the saved position
+    /// with a fresh decoder and the entire frame, including its link.
     pub fn read(&mut self, input: &mut &[u8], pos: &mut Position, max_events: u64) -> Result<Option<VerifiedFrame>, &'static str> {
         if pos.complete() {
             return Err("surplus frame data");
@@ -195,10 +202,24 @@ mod tests {
         let saved = pos;
         let offset = bytes.len().checked_sub(input.len()).unwrap();
         assert_eq!(pos.remaining_bytes(), Some(input.len() as u64));
-        bytes[offset.checked_add(LINK_SIZE).unwrap()] ^= 1;
+        let first_event = offset.checked_add(LINK_SIZE).unwrap();
+        bytes[first_event] ^= 1;
         assert!(decoder.read(&mut &bytes[offset..], &mut pos, 2).is_err());
         assert_eq!(pos, saved);
+
+        bytes[first_event] ^= 1;
         assert!(FrameDecoder::default().read(&mut &bytes[offset..], &mut pos, 1).is_err());
         assert_eq!(pos, saved);
+
+        let mut retry = &bytes[offset..];
+        let mut resumed = saved;
+        let verified = FrameDecoder::default().read(&mut retry, &mut resumed, 2).unwrap().unwrap();
+        assert_eq!((verified.seq, verified.skip), (73, 1));
+        assert_eq!(verified.tail, saved.expected_tail);
+        assert_eq!(verified.frame.event_bytes(), &bytes[first_event..]);
+        assert!(retry.is_empty());
+        assert!(resumed.complete());
+        assert_eq!(resumed.expected_tail, saved.cursor.head_hash);
+        assert_eq!(resumed.remaining_bytes(), Some(0));
     }
 }

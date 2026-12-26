@@ -255,24 +255,43 @@ impl<const STATS_ENABLED: bool, StatsPeriod> ConnBuilder<PathBuf, STATS_ENABLED,
     }
 }
 
-impl ConnBuilder<PathBuf, false, Unspecified, i32> {
-    pub fn build(self) -> Result<Arc<DB>, DbOpenError> {
-        self.open(false, None)
+// Existing callers retry every error returned by build() using the descriptor
+// budget fields. Keep its original contract until those callers opt into
+// try_build(), which can also report directory and RocksDB errors.
+fn legacy_result(result: Result<Arc<DB>, DbOpenError>) -> Result<Arc<DB>, kaspa_utils::fd_budget::Error> {
+    match result {
+        Ok(db) => Ok(db),
+        Err(DbOpenError::FdBudget(error)) => Err(error),
+        Err(error) => panic!("failed to open database: {error}"),
+    }
+}
+
+impl<const STATS_ENABLED: bool> ConnBuilder<PathBuf, STATS_ENABLED, Unspecified, i32> {
+    /// Returns descriptor-budget errors. For other failures this preserves the
+    /// original panic behavior. Use `try_build` to handle every open failure.
+    pub fn build(self) -> Result<Arc<DB>, kaspa_utils::fd_budget::Error> {
+        legacy_result(self.try_build())
     }
 
+    pub fn try_build(self) -> Result<Arc<DB>, DbOpenError> {
+        self.open(false, None)
+    }
+}
+
+impl ConnBuilder<PathBuf, false, Unspecified, i32> {
     pub fn build_readonly(self) -> Result<Arc<DB>, DbOpenError> {
         self.open(true, None)
     }
 }
 
-impl ConnBuilder<PathBuf, true, Unspecified, i32> {
-    pub fn build(self) -> Result<Arc<DB>, DbOpenError> {
-        self.open(false, None)
-    }
-}
-
 impl ConnBuilder<PathBuf, true, u32, i32> {
-    pub fn build(self) -> Result<Arc<DB>, DbOpenError> {
+    /// Returns descriptor-budget errors. For other failures this preserves the
+    /// original panic behavior. Use `try_build` to handle every open failure.
+    pub fn build(self) -> Result<Arc<DB>, kaspa_utils::fd_budget::Error> {
+        legacy_result(self.try_build())
+    }
+
+    pub fn try_build(self) -> Result<Arc<DB>, DbOpenError> {
         let period = self.stats_period;
         self.open(false, Some(period))
     }
@@ -288,13 +307,26 @@ mod tests {
     }
 
     #[test]
+    fn legacy_build_preserves_descriptor_only_errors_for_all_stats_modes() {
+        let dir = get_kaspa_tempdir();
+        let builder = || ConnBuilder::default().with_db_path(dir.path().to_owned()).with_files_limit(10);
+        let check = |result: Result<Arc<DB>, kaspa_utils::fd_budget::Error>| drop(result.unwrap());
+        check(builder().build());
+        check(builder().enable_stats().build());
+        check(builder().enable_stats().with_stats_period(60u32).build());
+        check(builder().enable_stats().disable_stats().build());
+        let budget = kaspa_utils::fd_budget::Error { acquired: 7, limit: 10 };
+        assert_eq!(legacy_result(Err(DbOpenError::FdBudget(budget))).err(), Some(budget));
+    }
+
+    #[test]
     fn reopen_column_families() {
         let dir = get_kaspa_tempdir();
         let builder = || ConnBuilder::default().with_db_path(dir.path().to_owned()).with_files_limit(10);
         let registered = || builder().with_column_family("markers", configure_markers);
         let discover = || builder().with_column_family_discovery();
         {
-            let db = registered().with_create_missing_column_families(true).build().unwrap();
+            let db = registered().with_create_missing_column_families(true).try_build().unwrap();
             let markers = db.cf_handle("markers").unwrap();
             db.put(b"k", b"default").unwrap();
             db.put_cf(&markers, b"k", b"marker").unwrap();
@@ -306,28 +338,28 @@ mod tests {
         drop(db);
 
         // Ordinary writable opens require the caller to name all families or opt into discovery.
-        assert!(matches!(builder().build(), Err(DbOpenError::Open(_))));
+        assert!(matches!(builder().try_build(), Err(DbOpenError::Open(_))));
         let check = |db: Arc<DB>| {
             let markers = db.cf_handle("markers").unwrap();
             assert_eq!(db.get(b"k").unwrap().unwrap(), b"default");
             assert_eq!(db.get_cf(&markers, b"k").unwrap().unwrap(), b"marker");
         };
         check(registered().build_readonly().unwrap());
-        check(registered().with_create_if_missing(false).build().unwrap());
-        check(discover().build().unwrap());
-        check(discover().enable_stats().build().unwrap());
-        check(discover().enable_stats().with_stats_period(60u32).build().unwrap());
+        check(registered().with_create_if_missing(false).try_build().unwrap());
+        check(discover().try_build().unwrap());
+        check(discover().enable_stats().try_build().unwrap());
+        check(discover().enable_stats().with_stats_period(60u32).try_build().unwrap());
     }
 
     #[test]
     fn discovery_requires_an_existing_database() {
         let dir = get_kaspa_tempdir();
         let builder = || ConnBuilder::default().with_db_path(dir.path().to_owned()).with_files_limit(10);
-        assert!(matches!(builder().with_column_family_discovery().build(), Err(DbOpenError::Open(_))));
-        assert!(builder().with_create_if_missing(false).build().is_err());
+        assert!(matches!(builder().with_column_family_discovery().try_build(), Err(DbOpenError::Open(_))));
+        assert!(builder().with_create_if_missing(false).try_build().is_err());
 
-        builder().build().unwrap().put(b"k", b"v").unwrap();
-        let db = builder().with_column_family_discovery().build().unwrap();
+        builder().try_build().unwrap().put(b"k", b"v").unwrap();
+        let db = builder().with_column_family_discovery().try_build().unwrap();
         assert_eq!(db.get(b"k").unwrap().unwrap(), b"v");
     }
 
@@ -346,7 +378,7 @@ mod tests {
             .with_files_limit(10)
             .with_column_family("markers", configure_markers)
             .with_create_missing_column_families(true)
-            .build()
+            .try_build()
             .unwrap();
         for name in [DEFAULT_COLUMN_FAMILY_NAME, "markers"] {
             let cf = db.cf_handle(name).unwrap();
@@ -372,7 +404,7 @@ mod tests {
                 .with_cache_budget(Some(BUDGET))
                 .with_column_family("markers", configure_markers)
                 .with_create_missing_column_families(true)
-                .build()
+                .try_build()
                 .unwrap();
             for name in [DEFAULT_COLUMN_FAMILY_NAME, "markers"] {
                 let cf = db.cf_handle(name).unwrap();
@@ -386,17 +418,17 @@ mod tests {
     fn adding_a_family_requires_an_explicit_upgrade() {
         let dir = get_kaspa_tempdir();
         let builder = || ConnBuilder::default().with_db_path(dir.path().to_owned()).with_files_limit(10);
-        builder().build().unwrap().put(b"k", b"legacy").unwrap();
+        builder().try_build().unwrap().put(b"k", b"legacy").unwrap();
 
         let registered = || builder().with_create_if_missing(false).with_column_family("markers", configure_markers);
-        assert!(matches!(registered().build(), Err(DbOpenError::Open(_))));
-        assert!(builder().build().unwrap().cf_handle("markers").is_none());
+        assert!(matches!(registered().try_build(), Err(DbOpenError::Open(_))));
+        assert!(builder().try_build().unwrap().cf_handle("markers").is_none());
 
-        let db = registered().with_create_missing_column_families(true).build().unwrap();
+        let db = registered().with_create_missing_column_families(true).try_build().unwrap();
         assert_eq!(db.get(b"k").unwrap().unwrap(), b"legacy");
         assert!(db.cf_handle("markers").is_some());
         drop(db);
-        assert!(registered().build().unwrap().cf_handle("markers").is_some());
+        assert!(registered().try_build().unwrap().cf_handle("markers").is_some());
     }
 
     #[test]
@@ -407,12 +439,12 @@ mod tests {
         let builder = || ConnBuilder::default().with_db_path(path.clone()).with_files_limit(10);
         assert!(builder().with_wal_dir(Some(wal.clone())).build_readonly().is_err());
         assert!(!path.exists() && !wal.exists());
-        builder().build().unwrap().put(b"a", b"b").unwrap();
+        builder().try_build().unwrap().put(b"a", b"b").unwrap();
         let probe = builder().with_column_family("markers", configure_markers).with_create_missing_column_families(true);
         assert!(matches!(probe.build_readonly(), Err(DbOpenError::Open(_))));
-        assert_eq!(builder().build().unwrap().get(b"a").unwrap().unwrap(), b"b");
+        assert_eq!(builder().try_build().unwrap().get(b"a").unwrap().unwrap(), b"b");
         std::fs::write(&wal, b"not a directory").unwrap();
-        assert!(matches!(builder().with_wal_dir(Some(wal.clone())).build(), Err(DbOpenError::Directory { .. })));
+        assert!(matches!(builder().with_wal_dir(Some(wal.clone())).try_build(), Err(DbOpenError::Directory { .. })));
     }
 
     #[test]
@@ -424,7 +456,7 @@ mod tests {
                 .with_db_path(dir.path().join(path))
                 .with_files_limit(10)
                 .with_wal_dir(Some(wal.clone()))
-                .build()
+                .try_build()
                 .unwrap()
                 .put(b"k", b"v")
                 .unwrap();

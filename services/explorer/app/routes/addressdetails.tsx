@@ -130,7 +130,7 @@ function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
   const balanceSompi = parseSompi(data?.balance ?? "0");
   const label = balanceLabel(indexStatus, ready, balanceSompi, current(["addresses", { address }]));
   const profile = knownProfile(ready?.coverage);
-  const pqAddress = isPQAddressCandidate(address) && !!parsePQAddress(address);
+  const pqAddress = !unsupportedAddress && isPQAddressCandidate(address) && !!parsePQAddress(address, profile?.profile);
   const LoadingSpinner = () => <Spinner className="h-5 w-5" />;
 
   return (
