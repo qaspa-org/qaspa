@@ -181,6 +181,13 @@ pub trait ConsensusApi: Send + Sync {
         unimplemented!()
     }
 
+    /// Returns the sink, virtual DAA score and accepted non-coinbase transactions from
+    /// one published virtual state. Includes acceptance by newly added chain blocks
+    /// since the first retained candidate sink, and by virtual itself.
+    fn get_virtual_accepted_transactions(&self, candidate_sinks: [Option<Hash>; 2]) -> ConsensusResult<(Hash, u64, Vec<Transaction>)> {
+        unimplemented!()
+    }
+
     fn get_chain_block_samples(&self) -> Vec<DaaScoreTimestamp> {
         unimplemented!()
     }

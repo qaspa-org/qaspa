@@ -3,11 +3,7 @@ use crate::{
         model::{map::MempoolTransactionCollection, tx::MempoolTransaction},
         tx::Priority,
     },
-    model::{
-        TransactionIdSet,
-        owner_txs::{GroupedOwnerTransactions, ScriptPublicKeySet},
-        topological_index::TopologicalIndex,
-    },
+    model::{TransactionIdSet, owner_txs::GroupedOwnerTransactions, topological_index::TopologicalIndex},
 };
 use kaspa_consensus_core::tx::{MutableTransaction, TransactionId};
 use std::collections::{HashMap, HashSet, VecDeque, hash_set::Iter};
@@ -102,29 +98,26 @@ pub(crate) trait Pool {
         self.all().keys().cloned().collect()
     }
 
-    /// Fills owner transactions for a set of script public keys.
-    fn fill_owner_set_transactions(&self, script_public_keys: &ScriptPublicKeySet, owner_set: &mut GroupedOwnerTransactions) {
-        script_public_keys.iter().for_each(|script_public_key| {
-            let owner = owner_set.owners.entry(script_public_key.clone()).or_default();
-
-            self.all().iter().for_each(|(id, transaction)| {
-                // Sending transactions
-                if transaction.mtx.entries.iter().any(|x| x.is_some() && x.as_ref().unwrap().script_public_key == *script_public_key) {
-                    // Insert the mutable transaction in the owners object if not already present.
-                    // Clone since the transaction leaves the mempool.
-                    owner_set.transactions.entry(*id).or_insert_with(|| transaction.mtx.clone());
+    /// Adds matches for the scripts already present in the owner map.
+    fn fill_owner_set_transactions(&self, owner_set: &mut GroupedOwnerTransactions) {
+        for (id, transaction) in self.all() {
+            let mut matched = false;
+            for entry in transaction.mtx.entries.iter().flatten() {
+                if let Some(owner) = owner_set.owners.get_mut(&entry.script_public_key) {
                     owner.sending_txs.insert(*id);
+                    matched = true;
                 }
-
-                // Receiving transactions
-                if transaction.mtx.tx.outputs.iter().any(|x| x.script_public_key == *script_public_key) {
-                    // Insert the mutable transaction in the owners object if not already present.
-                    // Clone since the transaction leaves the mempool.
-                    owner_set.transactions.entry(*id).or_insert_with(|| transaction.mtx.clone());
+            }
+            for output in &transaction.mtx.tx.outputs {
+                if let Some(owner) = owner_set.owners.get_mut(&output.script_public_key) {
                     owner.receiving_txs.insert(*id);
+                    matched = true;
                 }
-            });
-        });
+            }
+            if matched {
+                owner_set.transactions.entry(*id).or_insert_with(|| transaction.mtx.clone());
+            }
+        }
     }
 }
 
@@ -149,5 +142,80 @@ impl<'a> TopologicalIndex<'a, IterTxId<'a>, IterTxId<'a>, TransactionId> for Poo
 
     fn topology_node_edges(&'a self, key: &TransactionId) -> Option<IterTxId<'a>> {
         self.chained_transactions.get(key).map(|x| x.iter())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mempool::tx::RbfPolicy;
+    use kaspa_consensus_core::{
+        subnets::SUBNETWORK_ID_NATIVE,
+        tx::{ScriptPublicKey, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput, UtxoEntry},
+    };
+    use smallvec::smallvec;
+
+    #[derive(Default)]
+    struct TestPool {
+        transactions: MempoolTransactionCollection,
+        chained: TransactionsEdges,
+    }
+
+    impl Pool for TestPool {
+        fn all(&self) -> &MempoolTransactionCollection {
+            &self.transactions
+        }
+
+        fn chained(&self) -> &TransactionsEdges {
+            &self.chained
+        }
+    }
+
+    #[test]
+    fn groups_populated_inputs_and_outputs_by_requested_script() {
+        let sender = ScriptPublicKey::new(0, smallvec![1]);
+        let recipient = ScriptPublicKey::new(0, smallvec![2]);
+        let unmatched = ScriptPublicKey::new(1, smallvec![1]);
+        let unrequested = ScriptPublicKey::new(0, smallvec![4]);
+        let inputs = (0..3)
+            .map(|index| TransactionInput::new(TransactionOutpoint::new(TransactionId::default(), index), vec![], 0, 0))
+            .collect();
+        let outputs = [&sender, &recipient, &recipient, &unrequested]
+            .into_iter()
+            .map(|script| TransactionOutput::new(1, script.clone()))
+            .collect();
+        let mut transaction = MutableTransaction::from_tx(Transaction::new(0, inputs, outputs, 0, SUBNETWORK_ID_NATIVE, 0, vec![]));
+        for entry in &mut transaction.entries[..2] {
+            *entry = Some(UtxoEntry::new(10, sender.clone(), 0, false));
+        }
+        let id = transaction.id();
+        let unrelated = MutableTransaction::from_tx(Transaction::new(
+            0,
+            vec![],
+            vec![TransactionOutput::new(1, unrequested.clone())],
+            0,
+            SUBNETWORK_ID_NATIVE,
+            0,
+            vec![],
+        ));
+
+        let mut pool = TestPool::default();
+        pool.transactions.insert(id, MempoolTransaction::new(transaction, Priority::Low, RbfPolicy::Allowed, 0));
+        pool.transactions.insert(unrelated.id(), MempoolTransaction::new(unrelated, Priority::Low, RbfPolicy::Allowed, 0));
+
+        let mut grouped = GroupedOwnerTransactions::default();
+        for script in [&sender, &recipient, &unmatched] {
+            grouped.owners.insert(script.clone(), Default::default());
+        }
+        pool.fill_owner_set_transactions(&mut grouped);
+
+        assert_eq!(grouped.owners[&sender].sending_txs, HashSet::from([id]));
+        assert_eq!(grouped.owners[&sender].receiving_txs, HashSet::from([id]));
+        assert_eq!(grouped.owners[&recipient].receiving_txs, HashSet::from([id]));
+        assert!(grouped.owners[&recipient].sending_txs.is_empty());
+        assert!(grouped.owners[&unmatched].is_empty());
+        assert!(!grouped.owners.contains_key(&unrequested));
+        assert_eq!(grouped.transactions.len(), 1);
+        assert!(grouped.transactions.contains_key(&id));
     }
 }

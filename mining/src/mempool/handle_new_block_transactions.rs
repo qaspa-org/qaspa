@@ -14,17 +14,17 @@ use kaspa_core::time::Stopwatch;
 use std::{collections::HashSet, sync::atomic::Ordering};
 
 impl Mempool {
-    pub(crate) fn handle_new_block_transactions(
+    pub(crate) fn handle_accepted_transactions(
         &mut self,
-        block_daa_score: u64,
-        block_transactions: &[Transaction],
+        accepting_daa_score: u64,
+        accepted_transactions: &[Transaction],
     ) -> RuleResult<Vec<MempoolTransaction>> {
-        let _sw = Stopwatch::<400>::with_threshold("handle_new_block_transactions op");
+        let _sw = Stopwatch::<400>::with_threshold("handle_accepted_transactions op");
         let mut unorphaned_transactions = vec![];
         let mut tx_accepted_counts = 0;
         let mut input_counts = 0;
         let mut output_counts = 0;
-        for transaction in block_transactions[1..].iter() {
+        for transaction in accepted_transactions {
             let transaction_id = transaction.id();
             // Rust rewrite: This behavior does differ from golang implementation.
             // If the transaction got accepted via a peer but is still an orphan here, do not remove
@@ -35,14 +35,13 @@ impl Mempool {
             }
             self.remove_double_spends(transaction)?;
             self.orphan_pool.remove_orphan(&transaction_id, false, TxRemovalReason::Accepted, "")?;
-            if self.accepted_transactions.add(transaction_id, block_daa_score) {
+            if self.accepted_transactions.add(transaction_id, accepting_daa_score) {
                 tx_accepted_counts += 1;
                 input_counts += transaction.inputs.len();
                 output_counts += transaction.outputs.len();
             }
             unorphaned_transactions.extend(self.get_unorphaned_transactions_after_accepted_transaction(transaction));
         }
-        self.counters.block_tx_counts.fetch_add(block_transactions.len() as u64 - 1, Ordering::Relaxed);
         self.counters.tx_accepted_counts.fetch_add(tx_accepted_counts, Ordering::Relaxed);
         self.counters.input_counts.fetch_add(input_counts as u64, Ordering::Relaxed);
         self.counters.output_counts.fetch_add(output_counts as u64, Ordering::Relaxed);

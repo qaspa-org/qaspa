@@ -15,8 +15,7 @@ const LENGTH_OF_SUBSIDY: usize = size_of::<u64>();
 const LENGTH_OF_SCRIPT_PUB_KEY_VERSION: usize = size_of::<u16>();
 const LENGTH_OF_SCRIPT_PUB_KEY_LENGTH: usize = size_of::<u8>();
 
-const MIN_PAYLOAD_LENGTH: usize =
-    LENGTH_OF_BLUE_SCORE + LENGTH_OF_SUBSIDY + LENGTH_OF_SCRIPT_PUB_KEY_VERSION + LENGTH_OF_SCRIPT_PUB_KEY_LENGTH;
+const MIN_PAYLOAD_LENGTH: usize = coinbase_payload_len(0, 0);
 
 // We define a year as 365.25 days and a month as 365.25 / 12 = 30.4375
 // SECONDS_PER_MONTH = 30.4375 * 24 * 60 * 60
@@ -182,35 +181,38 @@ impl CoinbaseManager {
         })
     }
 
-    pub fn serialize_coinbase_payload<T: AsRef<[u8]>>(&self, data: &CoinbaseData<T>) -> CoinbaseResult<Vec<u8>> {
-        self.check_pq_destination(&data.miner_data.script_public_key)?;
-        let script_pub_key_len = data.miner_data.script_public_key.script().len();
-        if script_pub_key_len > self.coinbase_payload_script_public_key_max_len as usize {
-            return Err(CoinbaseError::PayloadScriptPublicKeyLenAboveMax(
-                script_pub_key_len,
-                self.coinbase_payload_script_public_key_max_len,
-            ));
+    fn check_miner_payload(&self, script_public_key: &ScriptPublicKey, extra_data_len: usize) -> CoinbaseResult<()> {
+        self.check_pq_destination(script_public_key)?;
+        let script_len = script_public_key.script().len();
+        if script_len > self.coinbase_payload_script_public_key_max_len as usize {
+            return Err(CoinbaseError::PayloadScriptPublicKeyLenAboveMax(script_len, self.coinbase_payload_script_public_key_max_len));
         }
+        let payload_len = coinbase_payload_len(script_len, extra_data_len);
+        if payload_len > self.max_coinbase_payload_len {
+            return Err(CoinbaseError::PayloadLenAboveMax(payload_len, self.max_coinbase_payload_len));
+        }
+        Ok(())
+    }
+
+    pub fn serialize_coinbase_payload<T: AsRef<[u8]>>(&self, data: &CoinbaseData<T>) -> CoinbaseResult<Vec<u8>> {
+        let extra_data = data.miner_data.extra_data.as_ref();
+        let script_pub_key_len = data.miner_data.script_public_key.script().len();
+        self.check_miner_payload(&data.miner_data.script_public_key, extra_data.len())?;
         let payload: Vec<u8> = data.blue_score.to_le_bytes().iter().copied()                    // Blue score                   (u64)
             .chain(data.subsidy.to_le_bytes().iter().copied())                                  // Subsidy                      (u64)
             .chain(data.miner_data.script_public_key.version().to_le_bytes().iter().copied())   // Script public key version    (u16)
             .chain((script_pub_key_len as u8).to_le_bytes().iter().copied())                    // Script public key length     (u8)
             .chain(data.miner_data.script_public_key.script().iter().copied())                  // Script public key            
-            .chain(data.miner_data.extra_data.as_ref().iter().copied())                         // Extra data
+            .chain(extra_data.iter().copied())                                                  // Extra data
             .collect();
 
         Ok(payload)
     }
 
     pub fn modify_coinbase_payload<T: AsRef<[u8]>>(&self, mut payload: Vec<u8>, miner_data: &MinerData<T>) -> CoinbaseResult<Vec<u8>> {
-        self.check_pq_destination(&miner_data.script_public_key)?;
+        let extra_data = miner_data.extra_data.as_ref();
         let script_pub_key_len = miner_data.script_public_key.script().len();
-        if script_pub_key_len > self.coinbase_payload_script_public_key_max_len as usize {
-            return Err(CoinbaseError::PayloadScriptPublicKeyLenAboveMax(
-                script_pub_key_len,
-                self.coinbase_payload_script_public_key_max_len,
-            ));
-        }
+        self.check_miner_payload(&miner_data.script_public_key, extra_data.len())?;
 
         // Keep only blue score and subsidy. Note that truncate does not modify capacity, so
         // the usual case where the payloads are the same size will not trigger a reallocation
@@ -219,7 +221,7 @@ impl CoinbaseManager {
             miner_data.script_public_key.version().to_le_bytes().iter().copied() // Script public key version (u16)
                 .chain((script_pub_key_len as u8).to_le_bytes().iter().copied()) // Script public key length  (u8)
                 .chain(miner_data.script_public_key.script().iter().copied())    // Script public key
-                .chain(miner_data.extra_data.as_ref().iter().copied()), // Extra data
+                .chain(extra_data.iter().copied()), // Extra data
         );
 
         Ok(payload)
@@ -591,6 +593,34 @@ mod tests {
                     assert_eq!(cbm.legacy_calc_block_subsidy(t.daa_score), t.expected, "{} test '{}' failed", network_id, t.name);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn payload_writers_enforce_complete_length_limit() {
+        let cbm = create_manager(&MAINNET_PARAMS);
+        let limit = MAINNET_PARAMS.max_coinbase_payload_len;
+        let script = [33u8, 255];
+        // The wire format has 19 fixed bytes before the script and extra data.
+        let mut data = CoinbaseData {
+            blue_score: 56,
+            subsidy: 44000000000,
+            miner_data: MinerData::new(ScriptPublicKey::new(0, ScriptVec::from_slice(&script)), vec![0; limit - 19 - script.len()]),
+        };
+        let at_limit = cbm.serialize_coinbase_payload(&data).unwrap();
+        assert_eq!(at_limit.len(), limit);
+        let shorter = CoinbaseData {
+            blue_score: data.blue_score,
+            subsidy: data.subsidy,
+            miner_data: MinerData::new(data.miner_data.script_public_key.clone(), vec![]),
+        };
+        let original = cbm.serialize_coinbase_payload(&shorter).unwrap();
+        assert_eq!(cbm.modify_coinbase_payload(original.clone(), &data.miner_data).unwrap(), at_limit);
+        assert!(cbm.deserialize_coinbase_payload(&at_limit).is_ok());
+
+        data.miner_data.extra_data.push(0);
+        for result in [cbm.serialize_coinbase_payload(&data), cbm.modify_coinbase_payload(original, &data.miner_data)] {
+            assert!(matches!(result, Err(CoinbaseError::PayloadLenAboveMax(actual, max)) if actual == limit + 1 && max == limit));
         }
     }
 

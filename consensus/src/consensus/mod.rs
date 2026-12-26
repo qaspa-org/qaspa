@@ -905,6 +905,62 @@ impl ConsensusApi for Consensus {
         Ok(self.services.dag_traversal_manager.calculate_chain_path(low, self.get_sink(), chain_path_added_limit))
     }
 
+    fn get_virtual_accepted_transactions(&self, candidate_sinks: [Option<Hash>; 2]) -> ConsensusResult<(Hash, u64, Vec<Transaction>)> {
+        let _guard = self.pruning_lock.blocking_read();
+        let retention_root = self.get_retention_period_root();
+        let pruning_meta = self.pruning_meta_stores.read();
+        if !pruning_meta.pruning_utxoset_stable_flag() {
+            return Err(ConsensusError::General("the virtual UTXO set is being rebuilt"));
+        }
+        let state = self.lkg_virtual_state.load_full();
+        let sink = state.ghostdag_data.selected_parent;
+        // A pruning point import or consensus swap can invalidate the previous cursor.
+        let previous_sink = candidate_sinks
+            .into_iter()
+            .flatten()
+            .find(|&hash| {
+                self.validate_block_exists(hash).is_ok()
+                    && self.services.reachability_service.try_is_chain_ancestor_of(retention_root, hash).unwrap_or(false)
+            })
+            .unwrap_or(sink);
+        let path = self.services.dag_traversal_manager.calculate_chain_path(previous_sink, sink, None);
+        let mut transactions = Vec::new();
+        for accepting_block in path.added {
+            for merged_block in self.get_block_acceptance_data(accepting_block)?.iter() {
+                if merged_block.accepted_transactions.iter().all(|entry| entry.index_within_block == 0) {
+                    continue;
+                }
+                let body = self.get_block_body(merged_block.block_hash)?;
+                for entry in merged_block.accepted_transactions.iter().filter(|entry| entry.index_within_block != 0) {
+                    let tx = body
+                        .get(entry.index_within_block as usize)
+                        .filter(|tx| tx.id() == entry.transaction_id)
+                        .ok_or(ConsensusError::MissingData(merged_block.block_hash))?;
+                    transactions.push(tx.clone());
+                }
+            }
+        }
+
+        // Virtual acceptance is relative to the sink and can change without a sink change.
+        // Its accepted IDs are persisted in the virtual state, separate from chain acceptance records.
+        // The selected parent's coinbase is always the first accepted ID.
+        let mut virtual_ids: HashSet<_> = state.accepted_tx_ids.iter().skip(1).copied().collect();
+        for hash in state.ghostdag_data.consensus_ordered_mergeset(self.ghostdag_store.deref()) {
+            if virtual_ids.is_empty() {
+                break;
+            }
+            for tx in self.get_block_body(hash)?.iter().skip(1) {
+                if virtual_ids.remove(&tx.id()) {
+                    transactions.push(tx.clone());
+                }
+            }
+        }
+        if !virtual_ids.is_empty() {
+            return Err(ConsensusError::MissingData(sink));
+        }
+        Ok((sink, state.daa_score, transactions))
+    }
+
     /// Returns a Vec of header samples since genesis
     /// ordered by ascending daa_score, first entry is genesis
     fn get_chain_block_samples(&self) -> Vec<DaaScoreTimestamp> {
