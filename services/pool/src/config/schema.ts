@@ -79,7 +79,7 @@ export const payoutConfigSchema = z.object({
   /** Maximum retries for failed payouts */
   maxRetries: z.number().int().min(0).max(10).default(3),
 
-  /** Timeout for stuck transactions (ms) - mark as failed after this */
+  /** Legacy setting retained for compatibility. Unresolved submissions do not expire. */
   payoutTimeoutMs: z.number().int().min(300000).default(3600000), // 1 hour
 });
 

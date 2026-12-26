@@ -55,6 +55,8 @@ export interface TransactionResult {
   txId?: string;
   /** Error message if failed */
   error?: string;
+  /** A submission or its durable reservation was attempted; do not rebuild. */
+  submissionStarted?: boolean;
   /** Transaction fees paid in sompi */
   feesPaid?: bigint;
 }
@@ -108,20 +110,22 @@ export interface WalletReader {
   getSpendableUtxos(): Promise<Utxo[]>;
 }
 
-/**
- * Transaction creation and broadcasting
- */
+/** Persist the signed payment identity before allowing the final transaction to be sent. */
+export type BeforePaymentSubmission = (txId: string) => Promise<void>;
+
 export interface WalletWriter {
   /**
    * Send a transaction with multiple outputs
    *
    * @param outputs - Transaction outputs to send
    * @param priorityFee - Optional priority fee in sompi
+   * @param beforePaymentSubmission - Persist the final transaction ID before submission
    * @returns Transaction result with txId(s)
    */
   sendTransaction(
     outputs: TransactionOutput[],
-    priorityFee?: bigint
+    priorityFee?: bigint,
+    beforePaymentSubmission?: BeforePaymentSubmission
   ): Promise<TransactionResult>;
 
   /**

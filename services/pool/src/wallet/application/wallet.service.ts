@@ -6,6 +6,7 @@
 
 import type {
   Wallet,
+  BeforePaymentSubmission,
   TransactionOutput,
   TransactionResult,
   WalletConfig,
@@ -74,7 +75,8 @@ export class WalletService {
    */
   async sendPayoutWithRetry(
     outputs: TransactionOutput[],
-    maxRetries?: number
+    maxRetries?: number,
+    beforePaymentSubmission?: BeforePaymentSubmission
   ): Promise<TransactionResult> {
     const retries = maxRetries ?? this.config.maxRetries;
     let lastError: string | undefined;
@@ -85,9 +87,9 @@ export class WalletService {
         await this.delay(this.config.retryDelayMs * Math.pow(2, attempt - 1));
       }
 
-      const result = await this.wallet.sendTransaction(outputs);
+      const result = await this.wallet.sendTransaction(outputs, 0n, beforePaymentSubmission);
 
-      if (result.success) {
+      if (result.success || result.submissionStarted) {
         return result;
       }
 
