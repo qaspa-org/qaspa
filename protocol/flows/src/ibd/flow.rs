@@ -9,6 +9,7 @@ use kaspa_consensus_core::{
     BlockHashSet,
     api::BlockValidationFuture,
     block::Block,
+    errors::pruning::PruningImportError,
     header::Header,
     pruning::{PruningPointProof, PruningPointsList, PruningProofMetadata},
     trusted::TrustedBlock,
@@ -466,7 +467,7 @@ impl IbdFlow {
                     c.import_pruning_points(pruning_points)?;
 
                     info!("Building the proof which was just applied (sanity test)");
-                    let built_proof = c.get_pruning_point_proof();
+                    let built_proof = c.get_pruning_point_proof()?;
                     let mut mismatch_detected = false;
                     for (i, (ref_level, built_level)) in ref_proof.iter().zip(built_proof.iter()).enumerate() {
                         if ref_level.iter().map(|h| h.hash).collect::<BlockHashSet>()
@@ -480,6 +481,9 @@ impl IbdFlow {
                         info!("Validating the locally built proof (sanity test fallback #2)");
                         // Note: the proof is validated in the context of *current* consensus
                         if let Err(err) = con.validate_pruning_proof(&built_proof, &proof_metadata) {
+                            if matches!(err, PruningImportError::TemporaryProofDirectory(_)) {
+                                return Err(err.into());
+                            }
                             panic!("Locally built proof failed validation: {}", err);
                         }
                         info!("Locally built proof was validated successfully");
@@ -676,7 +680,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
                 .clone()
                 .spawn_blocking(move |c| {
                     c.append_imported_pruning_point_utxos(&chunk, &mut multiset)?;
-                    Ok::<MuHash, kaspa_consensus_core::errors::pruning::PruningImportError>(multiset)
+                    Ok::<MuHash, PruningImportError>(multiset)
                 })
                 .await?;
             progress_deadline = TokioInstant::now() + DEFAULT_TIMEOUT;

@@ -9,7 +9,7 @@ use kaspa_consensus_core::{
     block::Block,
     blockstatus::BlockStatus,
     daa_score_timestamp::DaaScoreTimestamp,
-    errors::consensus::ConsensusResult,
+    errors::{consensus::ConsensusResult, pruning::PruningImportResult},
     header::Header,
     mass::{ContextualMasses, NonContextualMasses},
     pruning::{PruningPointProof, PruningPointTrustedData, PruningPointsList},
@@ -363,7 +363,7 @@ impl ConsensusSessionOwned {
         self.clone().spawn_blocking(move |c| c.get_anticone(hash)).await
     }
 
-    pub async fn async_get_pruning_point_proof(&self) -> Arc<PruningPointProof> {
+    pub async fn async_get_pruning_point_proof(&self) -> PruningImportResult<Arc<PruningPointProof>> {
         self.clone().spawn_blocking(|c| c.get_pruning_point_proof()).await
     }
 

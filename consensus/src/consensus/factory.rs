@@ -495,7 +495,7 @@ mod tests {
     /// Upstream 4e9252fb: the archival node flag must survive closing and reopening the DB.
     #[test]
     fn archival_node_flag_persists_after_reopen() {
-        let db_tempdir = get_kaspa_tempdir();
+        let db_tempdir = get_kaspa_tempdir().expect("failed to create test directory");
         let db_path = db_tempdir.path().to_owned();
 
         let db = ConnBuilder::default().with_db_path(db_path.clone()).with_files_limit(10).build().unwrap();
