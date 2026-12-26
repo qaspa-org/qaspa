@@ -94,6 +94,7 @@ async fn scenario() {
     let report = &outcome.report;
     assert!(outcome.passed, "{report:#}");
     assert_eq!(report["payments"]["accepted_on_every_node"], PAYMENTS);
+    assert!(report["nodes"].as_array().unwrap().iter().all(|node| node["chain_read_complete"] == true), "{report:#}");
     assert_eq!(outcome.payments_csv.lines().count(), PAYMENTS + 1);
 
     // A stop before the end is reported and is not a pass, but the payments already sent are followed.

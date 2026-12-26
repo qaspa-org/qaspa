@@ -7,7 +7,7 @@
 pub mod key;
 pub mod ledger;
 
-use crate::ledger::{Ledger, Submission, percentile};
+use crate::ledger::{Ledger, Payment, Submission, percentile};
 use anyhow::{Context, bail, ensure};
 use kaspa_addresses::Address;
 use kaspa_consensus_core::{
@@ -41,6 +41,8 @@ const MIN_INPUT: u64 = 100_000_000;
 /// Change of an earlier run is used only when it is this deep.
 const CHANGE_DEPTH: u64 = 100;
 const POLL: Duration = Duration::from_millis(500);
+/// How long the rest of the chain may take to read after the last payment.
+const CATCH_UP: Duration = Duration::from_secs(60);
 const FAILURES_IN_A_ROW: usize = 5;
 
 pub struct Settings {
@@ -177,8 +179,22 @@ fn prepare(
         .collect()
 }
 
-/// Follow the virtual chain of one node from `cursor` until told to stop. A lost connection is opened again and the
-/// chain is read on from the same block, so nothing is skipped.
+#[derive(Clone, Copy)]
+struct Observed {
+    errors: usize,
+    /// Whether the chain was read up to the block that was the sink when the observer was told to stop.
+    complete: bool,
+}
+
+/// Whether a page brings the reader to `target`. An empty page means that the cursor is the current sink; the target was
+/// then reorganised away or passed.
+fn reaches(target: Hash, cursor: Hash, added: &[Hash]) -> bool {
+    added.is_empty() || cursor == target || added.contains(&target)
+}
+
+/// Follow the virtual chain of one node from `cursor`. A lost connection is opened again and the chain is read on from
+/// the same block, so nothing is skipped. After the stop the rest is read up to the sink of that moment, page by page and
+/// with retries, for at most `catch_up`.
 async fn observe(
     url: String,
     profile: PqProfile,
@@ -186,20 +202,33 @@ async fn observe(
     mut cursor: Hash,
     ledger: Arc<Mutex<Ledger>>,
     mut stop: watch::Receiver<bool>,
-) -> usize {
+    catch_up: Duration,
+) -> Observed {
     let mut client = None;
-    let mut errors = 0;
+    let mut observed = Observed { errors: 0, complete: false };
+    let mut target = None;
+    let mut deadline = None;
     loop {
-        // The last page is read after the stop, so the final state is complete.
-        let last = *stop.borrow();
+        let stopping = *stop.borrow();
+        if stopping {
+            deadline.get_or_insert_with(|| Instant::now() + catch_up);
+        }
         let page = async {
             if client.is_none() {
                 client = Some(connect(&url, profile).await?);
             }
-            anyhow::Ok(client.as_ref().expect("connected above").get_virtual_chain_from_block(cursor, true, None).await?)
+            let client = client.as_ref().expect("connected above");
+            if stopping && target.is_none() {
+                target = Some(client.get_block_dag_info().await?.sink);
+            }
+            anyhow::Ok(client.get_virtual_chain_from_block(cursor, true, None).await?)
         };
-        match page.await {
+        let limit = deadline.map_or(catch_up, |deadline| deadline.saturating_duration_since(Instant::now()));
+        let page = tokio::time::timeout(limit, page).await.unwrap_or_else(|_| Err(anyhow::anyhow!("no answer in time")));
+        let failed = page.is_err();
+        match page {
             Ok(page) => {
+                observed.complete = target.is_some_and(|target| reaches(target, cursor, &page.added_chain_block_hashes));
                 let accepted = page
                     .accepted_transaction_ids
                     .into_iter()
@@ -211,20 +240,40 @@ async fn observe(
                 }
             }
             Err(error) => {
-                errors += 1;
+                observed.errors += 1;
                 eprintln!("{url}: {error:#}");
                 if let Some(client) = client.take() {
                     let _ = client.disconnect().await;
                 }
             }
         }
-        if last {
+        if observed.complete || deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             if let Some(client) = client {
                 let _ = client.disconnect().await;
             }
-            return errors;
+            return observed;
         }
-        tokio::select! { _ = sleep(POLL) => {}, _ = stop.changed() => {} }
+        if stopping {
+            // The next page at once, but no busy loop against a node that is down.
+            if failed {
+                sleep(POLL).await;
+            }
+        } else {
+            tokio::select! { _ = sleep(POLL) => {}, _ = stop.changed() => {} }
+        }
+    }
+}
+
+/// Whether the coins of one node fit a payment: accepted means that every input is gone and every output is there, not
+/// accepted that every input is still there and no output is.
+fn coins_agree(id: Hash, payment: &Payment, accepted: bool, coins: &HashMap<TransactionOutpoint, u64>) -> bool {
+    let mut outputs =
+        [(0, payment.amount), (1, payment.change)].into_iter().map(|(index, value)| (TransactionOutpoint::new(id, index), value));
+    if accepted {
+        outputs.all(|(outpoint, value)| coins.get(&outpoint) == Some(&value))
+            && payment.spent.iter().all(|coin| !coins.contains_key(coin))
+    } else {
+        outputs.all(|(outpoint, _)| !coins.contains_key(&outpoint)) && payment.spent.iter().all(|coin| coins.contains_key(coin))
     }
 }
 
@@ -237,18 +286,7 @@ async fn compare_coins(client: &GrpcClient, node: usize, addresses: Vec<Address>
         .map(|coin| (TransactionOutpoint::from(coin.outpoint), coin.utxo_entry.amount))
         .collect::<HashMap<_, _>>();
     let ledger = ledger.lock();
-    Ok(ledger
-        .payments
-        .iter()
-        .filter(|(id, payment)| {
-            let accepted = payment.accepted_by[node].is_some();
-            let created = [(0, payment.amount), (1, payment.change)]
-                .iter()
-                .all(|(index, value)| coins.get(&TransactionOutpoint::new(**id, *index)) == Some(value));
-            let spent = payment.spent.iter().all(|coin| !coins.contains_key(coin));
-            if accepted { !(created && spent) } else { created || spent }
-        })
-        .count())
+    Ok(ledger.payments.iter().filter(|(id, payment)| !coins_agree(**id, payment, payment.accepted_by[node].is_some(), &coins)).count())
 }
 
 fn unix_ms() -> u64 {
@@ -310,6 +348,7 @@ pub async fn run(settings: Settings, key: PaymentKey, stop: watch::Receiver<bool
             info.sink,
             ledger.clone(),
             finished.clone(),
+            CATCH_UP,
         )));
     }
 
@@ -325,10 +364,11 @@ pub async fn run(settings: Settings, key: PaymentKey, stop: watch::Receiver<bool
     }
     let drain_ms = drain_started.elapsed().as_millis() as u64;
     let _ = finish.send(true);
-    let mut observer_errors = Vec::new();
+    let mut observed = Vec::new();
     for observer in observers {
-        observer_errors.push(observer.await?);
+        observed.push(observer.await?);
     }
+    let chains_complete = observed.iter().all(|observed| observed.complete);
 
     let mut nodes = Vec::new();
     let mut coins_match = true;
@@ -353,7 +393,8 @@ pub async fn run(settings: Settings, key: PaymentKey, stop: watch::Receiver<bool
             )
         };
         let mut entry = json!({
-            "url": url, "start_daa": start_daa[index], "chain_read_errors": observer_errors[index],
+            "url": url, "start_daa": start_daa[index], "chain_read_errors": observed[index].errors,
+            "chain_read_complete": observed[index].complete,
             "acceptance_ms": acceptance, "acceptance_poll_ms": POLL.as_millis() as u64,
         });
         match compared {
@@ -378,7 +419,7 @@ pub async fn run(settings: Settings, key: PaymentKey, stop: watch::Receiver<bool
     let accepted = ledger.payments.values().filter(|payment| payment.accepted()).count();
     let failed = ledger.payments.values().filter(|payment| payment.failed()).count();
     let unresolved = ledger.payments.len() - accepted - failed;
-    let passed = accepted == settings.payments && sent.missed == 0 && ledger.duplicates == 0 && coins_match;
+    let passed = accepted == settings.payments && sent.missed == 0 && ledger.duplicates == 0 && chains_complete && coins_match;
     let report = json!({
         "tool": concat!("payment-load ", env!("CARGO_PKG_VERSION")),
         "profile": settings.profile.name(), "genesis": params.genesis.hash.to_string(),
@@ -492,6 +533,56 @@ fn csv(ledger: &Ledger) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coins_of_a_payment_are_all_moved_or_all_untouched() {
+        let id = Hash::from_bytes([9; 32]);
+        let spent = [1, 2].map(|value| TransactionOutpoint::new(Hash::from_bytes([value; 32]), 0));
+        let outputs = [TransactionOutpoint::new(id, 0), TransactionOutpoint::new(id, 1)];
+        let mut ledger = Ledger::new(1);
+        ledger.sent(id, 0, spent.to_vec(), 70, 30, FEE, Instant::now());
+        let payment = &ledger.payments[&id];
+        // Bits: both inputs still there, both outputs there.
+        for state in 0..16 {
+            let mut coins = HashMap::new();
+            for (bit, (outpoint, value)) in
+                [(spent[0], 50), (spent[1], 51), (outputs[0], 70), (outputs[1], 30)].into_iter().enumerate()
+            {
+                if state & (1 << bit) != 0 {
+                    coins.insert(outpoint, value);
+                }
+            }
+            assert_eq!(coins_agree(id, payment, true, &coins), state == 0b1100, "accepted, state {state:04b}");
+            assert_eq!(coins_agree(id, payment, false, &coins), state == 0b0011, "not accepted, state {state:04b}");
+        }
+        let wrong_amount = HashMap::from([(outputs[0], 71), (outputs[1], 30)]);
+        assert!(!coins_agree(id, payment, true, &wrong_amount));
+    }
+
+    #[test]
+    fn the_chain_is_complete_only_at_the_target() {
+        let [cursor, target, other] = [1, 2, 3].map(|value| Hash::from_bytes([value; 32]));
+        assert!(!reaches(target, cursor, &[other]), "a full page that ends before the target");
+        assert!(reaches(target, cursor, &[other, target]));
+        assert!(reaches(target, cursor, &[target, other]), "blocks added after the stop");
+        assert!(reaches(target, target, &[other]));
+        assert!(reaches(target, cursor, &[]), "the target was reorganised away and the cursor is the sink");
+    }
+
+    #[tokio::test]
+    async fn a_node_that_does_not_answer_leaves_the_chain_incomplete() {
+        // Bound and closed again, so nothing listens there.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let (_finish, finished) = watch::channel(true);
+        let ledger = Arc::new(Mutex::new(Ledger::new(1)));
+        let limit = Duration::from_millis(1200);
+        let started = Instant::now();
+        let url = format!("grpc://127.0.0.1:{port}");
+        let observed = observe(url, PqProfile::Devnet1, 0, Hash::default(), ledger, finished, limit).await;
+        assert!(!observed.complete);
+        assert!(observed.errors > 0);
+        assert!(started.elapsed() < limit + Duration::from_secs(5));
+    }
 
     #[test]
     fn only_private_addresses_are_targets() {

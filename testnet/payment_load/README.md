@@ -44,7 +44,8 @@ The first node gets the payments. A payment counts as accepted when the virtual 
 `load-1ps/report.json` has the totals and `load-1ps/payments.csv` one line per payment. The exit code is 0 only if `passed` is true, which means:
 
 - all requested payments were sent on time and accepted on every node, none of them twice;
-- on every node the coins agree: each payment created its two outputs with the exact amounts, and the coins it spent are gone.
+- the chain of every node was read up to its sink after the last payment (`chain_read_complete`), within 60 seconds;
+- on every node the coins agree: each payment created its two outputs with the exact amounts, and the coins it spent are gone. For a payment that was not accepted, every coin must still be there and no output may exist.
 
 `failed` counts payments that the node refused, or whose answer was lost, and that no node accepted. `unresolved` counts payments that were not refused but were not accepted on every node before `--drain` ran out. `acceptance_ms` is read every 500 ms, so it can be up to half a second too long.
 
