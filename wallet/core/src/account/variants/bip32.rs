@@ -8,6 +8,9 @@ use crate::imports::*;
 
 pub const BIP32_ACCOUNT_KIND: &str = "kaspa-bip32-standard";
 
+// Limit the combined receive and change history included in a descriptor.
+const MAX_INLINE_ADDRESSES: u32 = 1_024;
+
 pub struct Ctor {}
 
 #[async_trait]
@@ -204,11 +207,15 @@ impl Account for Bip32 {
         addresses.first().cloned().ok_or(Error::AddressNotFound)
     }
 
-    // all addresses in the account (receive + change up to and including the last used index)
+    // Receive and change history, excluding the current addresses reported separately.
     fn account_addresses(&self) -> Result<Vec<Address>> {
         let meta = self.derivation.address_derivation_meta();
         let receive = meta.receive();
         let change = meta.change();
+        // Restored indexes are cursors, not a budget for eager derivation.
+        if receive.saturating_add(change) > MAX_INLINE_ADDRESSES {
+            return Err(Error::Custom("BIP32 address history exceeds the descriptor limit".to_string()));
+        }
         let mut addresses = self.derivation.receive_address_manager().get_range_with_args(0..receive, false)?;
         let change_addresses = self.derivation.change_address_manager().get_range_with_args(0..change, false)?;
         addresses.extend(change_addresses);
@@ -273,6 +280,44 @@ impl DerivationCapableAccount for Bip32 {
 mod tests {
     use super::*;
     use crate::tests::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn bip32_descriptor_bounds_restored_address_history() -> Result<()> {
+        use crate::account::descriptor::AccountDescriptorValue;
+        use crate::derivation::AddressDerivationMeta;
+        use crate::wallet::args::WalletCreateArgs;
+        use kaspa_bip32::{Language, Mnemonic, WordCount};
+
+        let network = NetworkId::with_suffix(NetworkType::Testnet, 17);
+        let wallet = Arc::new(Wallet::try_with_rpc(None, Wallet::resident_store()?, Some(network))?);
+        let secret = Secret::new(b"test-wallet-secret".to_vec());
+        let encryption = EncryptionKind::XChaCha20Poly1305;
+        wallet.create_wallet(&secret, WalletCreateArgs::new(Some("bip32-history".into()), None, encryption, None, true)).await?;
+
+        let mnemonic = Mnemonic::random(WordCount::Words12, Language::English)?;
+        let key = PrvKeyData::try_new_from_mnemonic(mnemonic, None, encryption)?;
+        let xpub = key.create_xpub(None, BIP32_ACCOUNT_KIND.into(), 0).await?;
+        let account = Bip32::try_new(&wallet, None, key.id, 0, Arc::new(vec![xpub]), false).await?;
+        wallet.store().as_prv_key_data_store()?.store(&secret, key).await?;
+        let storage = account.to_storage()?;
+
+        for (receive, change, expected_len) in [(0, 0, Some(0)), (512, 512, Some(1024)), (512, 513, None)] {
+            let meta = Arc::new(AccountMetadata::new(*account.id(), AddressDerivationMeta::new(receive, change)));
+            let loaded = Bip32::try_load(&wallet, &storage, Some(meta)).await?;
+            let descriptor = loaded.descriptor()?;
+            assert_eq!(descriptor.addresses.as_ref().map(Vec::len), expected_len);
+            assert!(descriptor.receive_address.is_some());
+            assert!(descriptor.change_address.is_some());
+            let Some(AccountDescriptorValue::AddressDerivationMeta(indexes)) =
+                descriptor.properties.get(&AccountDescriptorProperty::DerivationMeta)
+            else {
+                panic!("missing derivation indexes");
+            };
+            assert_eq!((indexes.receive(), indexes.change()), (receive, change));
+        }
+        Ok(())
+    }
 
     #[test]
     fn test_storage_bip32() -> Result<()> {
