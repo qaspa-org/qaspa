@@ -401,7 +401,7 @@ impl Journal {
         if !replay {
             self.pending.push(((*block.header).clone(), (*block.transactions).clone()));
         }
-        if height % SEGMENT != 0 && height != blocks {
+        if !height.is_multiple_of(SEGMENT) && height != blocks {
             return;
         }
         if !replay {
@@ -417,7 +417,7 @@ impl Journal {
             "commitment":block.header.utxo_commitment.to_string(),"replayed":replay,"elapsed_ms":elapsed.as_millis()});
         self.history.checkpoint(&format!("accepted-{height:010}"), &report);
         if let Some([source, archive]) = &self.nodes
-            && (height == 10_000 || height % 100_000 == 0 || height == blocks)
+            && (height == 10_000 || height.is_multiple_of(100_000) || height == blocks)
         {
             let sample = observed_storage(source, archive, Some(&self.history.root));
             self.history.checkpoint(&format!("disk-{height:010}"), &sample);

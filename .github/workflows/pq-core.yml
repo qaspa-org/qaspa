@@ -116,9 +116,9 @@ jobs:
           check quhash-store -p kaspa-quhash-store --lib
           check quhash-node -p kaspa-consensus --lib quhash
           check quhash-wire -p kaspa-p2p-lib --lib quhash
-          check payment-87 -p kaspa-txscript --test pq_payment_87
           check crypto -p kaspa-mldsa --lib
           check crypto-corpus -p kaspa-mldsa --test pq_payment_corpus
+          check payment-87 -p kaspa-txscript --test pq_payment_87
           check addresses -p kaspa-addresses --lib
           check message -p kaspa-consensus-core --lib pq_
           check vm -p kaspa-txscript --lib pq_payment_tests::
