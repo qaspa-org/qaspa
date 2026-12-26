@@ -822,6 +822,12 @@ impl Interface for LocalStore {
         Ok(())
     }
 
+    fn verify_wallet_secret(&self, wallet_secret: &Secret) -> Result<()> {
+        let inner = self.inner()?;
+        let _: Decrypted<PrvKeyDataMap> = inner.cache.read().unwrap().prv_key_data.decrypt(wallet_secret)?;
+        Ok(())
+    }
+
     /// change the secret of the currently open wallet
     async fn change_secret(&self, old_wallet_secret: &Secret, new_wallet_secret: &Secret) -> Result<()> {
         let inner = self.inner.lock().unwrap().clone().ok_or(Error::WalletNotOpen)?;

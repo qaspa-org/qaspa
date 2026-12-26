@@ -3,6 +3,7 @@ use crate::account::variants::mldsa_master::{MasterSignDomain, MasterStatus, Mld
 use crate::account::variants::stealth::StealthAccount;
 use crate::api::traits::WalletApi;
 use crate::encryption::{EncryptionKind, encrypt_xchacha20poly1305};
+use crate::error::Error;
 use crate::message::{DelegationRecordHeaderV1, MasterDelegationRequestBodyV1, MasterDelegationResponseBodyV1, calc_request_id};
 use crate::storage::keydata::PrvKeyData;
 use crate::storage::keydata::PrvKeyDataId;
@@ -130,9 +131,14 @@ async fn anchor_corrected_even_if_payload_anchor_wrong() {
     assert_eq!(master.anchor().as_bytes(), &anchor_bytes);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn apply_delegation_relinks_account_when_record_already_present() {
-    let store = Wallet::resident_store().expect("resident store");
+    use crate::storage::{delegation_store::DelegationStore, interface::StorageDescriptor, local::interface::LocalStore};
+    use std::path::PathBuf;
+
+    let dir = tempfile::tempdir().expect("wallet folder");
+    let store = Arc::new(LocalStore::at_folder(dir.path().to_str().unwrap()));
     let network_id = NetworkId::with_suffix(NetworkType::Testnet, 17);
     let wallet = Arc::new(Wallet::try_with_rpc(None, store, Some(network_id)).expect("wallet"));
     let wallet_secret = Secret::new(b"test-wallet-secret".to_vec());
@@ -201,15 +207,43 @@ async fn apply_delegation_relinks_account_when_record_already_present() {
     let request_id = calc_request_id(&request).expect("calc request id");
     request.request_id = request_id;
 
-    let mut record = DelegationRecordV1::from(&header);
-    sign_with_master(&master_key, &mut record).expect("sign record");
-    let response = MasterDelegationResponseBodyV1 {
-        version: 1,
-        master_anchor: anchor_bytes,
-        master_level: MlDsaLevel::Level2 as u8,
-        request_id,
-        delegations: vec![record.clone()],
-    };
+    let signed = wallet.sign_master_delegation_request(&wallet_secret, request.clone(), false).await.expect("sign request");
+    let response: MasterDelegationResponseBodyV1 = serde_json::from_str(&signed.response_json).expect("decode signed response");
+    assert_eq!(response, signed.response);
+    let encoded = borsh::to_vec(&response).expect("encode signed response");
+    assert_eq!(borsh::from_slice::<MasterDelegationResponseBodyV1>(&encoded).expect("decode Borsh response"), response);
+
+    // An authorization from another independently signed request must never
+    // authorize this request, even with the explicit network override.
+    for mut other_request in [
+        MasterDelegationRequestBodyV1 { network_id: NetworkId::with_suffix(NetworkType::Testnet, 18), ..request.clone() },
+        MasterDelegationRequestBodyV1 { created_at_unixtime: request.created_at_unixtime + 1, ..request.clone() },
+    ] {
+        other_request.request_id = calc_request_id(&other_request).expect("other request id");
+        let mut other_response = wallet
+            .sign_master_delegation_request(&wallet_secret, other_request.clone(), true)
+            .await
+            .expect("sign other request")
+            .response;
+        other_response.authorization_signature.clone_from(&response.authorization_signature);
+        let error = wallet
+            .apply_master_delegation_response(&wallet_secret, other_request, other_response, true)
+            .await
+            .expect_err("wrong authorization");
+        assert!(error.to_string().contains("invalid delegation authorization signature"));
+    }
+
+    for version in [1, 2, response.version] {
+        let unsigned = MasterDelegationResponseBodyV1 { version, authorization_signature: Vec::new(), ..response.clone() };
+        let error = wallet
+            .apply_master_delegation_response(&wallet_secret, request.clone(), unsigned, true)
+            .await
+            .expect_err("response is missing authorization");
+        let expected =
+            if version == response.version { "invalid delegation authorization signature" } else { "sign the request again" };
+        assert!(error.to_string().contains(expected));
+    }
+    assert!(wallet.delegation_store().latest_nonce(&anchor_bytes, &account_id).is_none());
 
     // Neither the offline signer nor the importing wallet may accept a record that
     // consumes the final revocation nonce, even with a valid checksum and signature.
@@ -235,7 +269,46 @@ async fn apply_delegation_relinks_account_when_record_already_present() {
     }
 
     // Emulate partial apply: record exists in store, but account has no link to it.
+    let record = response.delegations[0].clone();
     let existing_id = wallet.delegation_store().upsert(record, Some(request_id)).expect("upsert record");
+    assert_eq!(stealth.master_anchor(), None);
+    assert_eq!(stealth.delegation_id(), None);
+
+    let location = wallet.store().location().expect("wallet location");
+    let folder = location.data_root().expect("auxiliary storage");
+    let StorageDescriptor::Internal(wallet_file) = location else { panic!("expected a file based wallet") };
+    let wallet_file = PathBuf::from(wallet_file);
+    let sidecar = PathBuf::from(&folder).join("delegations").join(network_id.to_string()).join("delegations.dlgt");
+    wallet.delegation_store().save_to_storage(&folder, network_id, &wallet_secret).await.expect("save sidecar");
+    let original = std::fs::read(&sidecar).expect("read sidecar");
+
+    wallet
+        .apply_master_delegation_response(&Secret::from("wrong password"), request.clone(), response.clone(), false)
+        .await
+        .expect_err("wrong password must fail");
+    assert_eq!(stealth.master_anchor(), None);
+    assert_eq!(stealth.delegation_id(), None);
+    assert_eq!(std::fs::read(&sidecar).unwrap(), original);
+
+    // Block replacement of only the main wallet file. The sidecar remains writable.
+    let backup = wallet_file.with_extension("saved");
+    std::fs::rename(&wallet_file, &backup).expect("move wallet file aside");
+    std::fs::create_dir(&wallet_file).expect("block wallet file replacement");
+    wallet
+        .apply_master_delegation_response(&wallet_secret, request.clone(), response.clone(), false)
+        .await
+        .expect_err("wallet commit must fail");
+    assert_eq!(std::fs::read(&sidecar).unwrap(), original);
+    let reopened = DelegationStore::new();
+    assert_eq!(reopened.load_from_storage(&folder, network_id, &wallet_secret).await.expect("reopen sidecar"), 1);
+    assert!(reopened.by_id(existing_id).is_some());
+    std::fs::remove_dir(&wallet_file).expect("unblock wallet file replacement");
+    std::fs::rename(&backup, &wallet_file).expect("restore wallet file");
+    let err = wallet
+        .apply_master_delegation_response(&Secret::from("incorrect wallet password"), request.clone(), response.clone(), false)
+        .await
+        .expect_err("reject apply");
+    assert!(matches!(err, Error::Chacha20poly1305(_)), "{err}");
     assert_eq!(stealth.master_anchor(), None);
     assert_eq!(stealth.delegation_id(), None);
 
@@ -255,7 +328,7 @@ async fn link_delegation_requires_current_daa_when_valid_for_is_set() {
     wallet.clone().wallet_create(wallet_secret.clone(), args).await.expect("wallet create");
 
     // Create MLDSA master account (and activate it so it's discoverable by anchor)
-    let (seed_bytes, _master_key, anchor_bytes) = make_seed_and_anchor(MlDsaLevel::Level2);
+    let (seed_bytes, master_key, anchor_bytes) = make_seed_and_anchor(MlDsaLevel::Level2);
     let seed_cipher = encrypt_xchacha20poly1305(&seed_bytes, &wallet_secret).expect("encrypt seed");
     let payload =
         MlDsaMasterPayload::new(MlDsaLevel::Level2, kaspa_wallet_keys::keypair_mldsa::MasterAnchor::new(anchor_bytes), seed_cipher);
@@ -312,7 +385,7 @@ async fn link_delegation_requires_current_daa_when_window_is_set() {
     wallet.clone().wallet_create(wallet_secret.clone(), args).await.expect("wallet create");
 
     // Create MLDSA master account (and activate it so it's discoverable by anchor)
-    let (seed_bytes, _master_key, anchor_bytes) = make_seed_and_anchor(MlDsaLevel::Level2);
+    let (seed_bytes, master_key, anchor_bytes) = make_seed_and_anchor(MlDsaLevel::Level2);
     let seed_cipher = encrypt_xchacha20poly1305(&seed_bytes, &wallet_secret).expect("encrypt seed");
     let payload =
         MlDsaMasterPayload::new(MlDsaLevel::Level2, kaspa_wallet_keys::keypair_mldsa::MasterAnchor::new(anchor_bytes), seed_cipher);

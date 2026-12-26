@@ -30,7 +30,8 @@ use crate::error::Error::{self, Custom};
 use crate::factory::try_load_account;
 use crate::imports::*;
 use crate::message::{
-    DelegationRecordHeaderV1, MasterDelegationRequestBodyV1, MasterDelegationResponseBodyV1, calc_request_id, hash_delegation_header,
+    DELEGATION_AUTHORIZED_RESPONSE_VERSION, DelegationRecordHeaderV1, MasterDelegationRequestBodyV1, MasterDelegationResponseBodyV1,
+    calc_request_id, delegation_authorization_hash, hash_delegation_header,
 };
 use crate::settings::{SettingsStore, WalletSettings};
 use crate::storage::interface::{OpenArgs, StorageDescriptor};
@@ -42,7 +43,7 @@ use crate::wallet::keydata::PrvKeyDataVariantKind;
 use crate::wallet::maps::ActiveAccountMap;
 use futures::TryStreamExt;
 use kaspa_bip32::{ExtendedKey, Language, Mnemonic, Prefix as KeyPrefix, WordCount};
-use kaspa_mldsa::{MasterSeed, MlDsaLevel};
+use kaspa_mldsa::{MasterSeed, MlDsaLevel, PublicKey as MlDsaPublicKey, Signature as MlDsaSignature};
 use kaspa_notify::{
     listener::ListenerId,
     scope::{Scope, VirtualDaaScoreChangedScope},
@@ -469,18 +470,22 @@ impl Wallet {
                 record.signature = sig.as_bytes().to_vec();
                 signed.push(record);
             }
-            signed
+            let authorization =
+                MldsaMasterAccount::sign_delegation_hash_with_keypair(&keypair, &delegation_authorization_hash(&checksum))?;
+            (signed, authorization.as_bytes().to_vec())
         };
 
         // Preserve the lock on success if the master was already unlocked.
         master.lock().await;
+        let (delegations, authorization_signature) = signed;
 
         let response_body = MasterDelegationResponseBodyV1 {
-            version: 1,
+            version: DELEGATION_AUTHORIZED_RESPONSE_VERSION,
             master_anchor: request.master_anchor,
             master_level: request.master_level,
             request_id: request.request_id,
-            delegations: signed,
+            delegations,
+            authorization_signature,
         };
 
         let response_json =
@@ -591,6 +596,7 @@ impl Wallet {
         // Held from resolving the master until the commit, so a rotation cannot change the anchor in between (#76).
         let guard_handle = self.guard();
         let guard = guard_handle.lock().await;
+        self.store().verify_wallet_secret(wallet_secret)?;
 
         let anchor = MasterAnchor::new(response.master_anchor);
         let master = self.find_active_master_by_anchor(&anchor).ok_or_else(|| Error::Custom("master anchor not found".to_string()))?;
@@ -601,6 +607,14 @@ impl Wallet {
         let master_storage = master.to_storage()?;
         let master_payload = MldsaMasterAccountPayloadV1::try_from_slice(master_storage.serialized())?;
         let master_pubkey = master_payload.master_pubkey;
+
+        let authorization_key = MlDsaPublicKey::from_bytes(&master_pubkey, master.level())
+            .map_err(|e| Error::Custom(format!("invalid master pubkey: {e}")))?;
+        let authorization = MlDsaSignature::from_bytes(&response.authorization_signature, master.level())
+            .map_err(|e| Error::Custom(format!("invalid delegation authorization signature: {e}")))?;
+        if !kaspa_mldsa::verify(&delegation_authorization_hash(&checksum), &authorization, &authorization_key) {
+            return Err(Error::Custom("invalid delegation authorization signature".to_string()));
+        }
 
         let store = self.delegation_store().clone();
 
@@ -637,15 +651,7 @@ impl Wallet {
                 continue;
             };
 
-            let expected = DelegationRecordV1::from(*header);
-            if expected.anchor != record.anchor
-                || expected.account_id != record.account_id
-                || expected.valid_from_daa != record.valid_from_daa
-                || expected.valid_until_daa != record.valid_until_daa
-                || expected.spend_pubkey != record.spend_pubkey
-                || expected.scan_pubkey != record.scan_pubkey
-                || expected.status != record.status
-            {
+            if **header != DelegationRecordHeaderV1::from(record) {
                 return Err(Error::Custom(format!(
                     "delegation response record mismatch (account_id={}, nonce={})",
                     record.account_id, record.nonce
@@ -670,6 +676,14 @@ impl Wallet {
         }
         if validated_keys.len() != expected_keys.len() {
             return Err(Error::Custom("delegation response missing records from request".to_string()));
+        }
+
+        // The key store authenticates the wallet secret by decrypting its existing data.
+        // Commit alone cannot authenticate before mutations and is deferred in batch mode.
+        let master_key_id = *master.prv_key_data_id()?;
+        self.get_prv_key_data(wallet_secret, &master_key_id).await?.ok_or(Error::PrivateKeyNotFound(master_key_id))?;
+        if validated_records.is_empty() {
+            return Ok(MasterDelegationApplyResponse { applied, skipped, missing_accounts });
         }
 
         for record in validated_records.iter() {
@@ -741,11 +755,15 @@ impl Wallet {
             applied += 1;
         }
 
-        self.save_delegations(wallet_secret).await?;
-        self.inner.store.commit(wallet_secret).await?;
+        self.commit_delegations(wallet_secret).await?;
         drop(guard);
 
         Ok(MasterDelegationApplyResponse { applied, skipped, missing_accounts })
+    }
+
+    async fn commit_delegations(&self, wallet_secret: &Secret) -> Result<()> {
+        self.inner.store.commit(wallet_secret).await?;
+        self.save_delegations(wallet_secret).await
     }
 
     pub(crate) fn local_store_session(&self) -> Result<Option<Arc<storage::local::interface::LocalStoreInner>>> {
@@ -867,9 +885,15 @@ impl Wallet {
     }
 
     pub async fn close(self: &Arc<Wallet>) -> Result<()> {
-        if self.is_open() {
+        let was_open = self.is_open();
+        if was_open {
             self.reset(true).await?;
             self.store().close().await?;
+        }
+
+        self.delegation_store().clear();
+
+        if was_open {
             self.notify(Events::WalletClose).await?;
         }
 
@@ -958,6 +982,8 @@ impl Wallet {
         let was_open = self.is_open();
 
         self.store().open(wallet_secret, OpenArgs::new(filename)).await?;
+        // The previous profile is no longer open, even if hydration or delegation loading fails.
+        self.delegation_store().clear();
         let masters_created = self.hydrate_mldsa_masters(wallet_secret).await?;
         if masters_created {
             self.inner.store.commit(wallet_secret).await?;
@@ -1944,6 +1970,7 @@ impl Wallet {
 
         let guard = self.guard();
         let guard = guard.lock().await;
+        self.store().verify_wallet_secret(wallet_secret)?;
 
         let anchor = MasterAnchor::new(master_anchor);
         let stealth_account = self.get_account_by_id(&stealth_id, &guard).await?.ok_or(Error::AccountNotFound(stealth_id))?;
@@ -2000,7 +2027,6 @@ impl Wallet {
             id.0,
             valid_until
         );
-        self.save_delegations(wallet_secret).await?;
 
         // Update stealth payload
         stealth.set_delegation(master_anchor, Some(id));
@@ -2025,7 +2051,7 @@ impl Wallet {
             account_store.store_single(&updated, None).await?;
         }
 
-        self.inner.store.commit(wallet_secret).await?;
+        self.commit_delegations(wallet_secret).await?;
 
         Ok(id)
     }
@@ -2038,6 +2064,7 @@ impl Wallet {
         // One guard from reading the record to the commit: rotation cannot replace the signing master in between (#76).
         let guard_handle = self.guard();
         let guard = guard_handle.lock().await;
+        self.store().verify_wallet_secret(wallet_secret)?;
 
         let record = self.delegation_store().by_id(delegation_id).ok_or(Error::Custom("delegation not found".to_string()))?;
         let anchor = MasterAnchor::new(record.anchor);
@@ -2071,8 +2098,7 @@ impl Wallet {
             account_store.store_single(&stealth.to_storage()?, None).await?;
         }
 
-        self.save_delegations(wallet_secret).await?;
-        self.inner.store.commit(wallet_secret).await?;
+        self.commit_delegations(wallet_secret).await?;
 
         self.notify(Events::MasterDelegationRevoked {
             account_id: record.account_id,
@@ -3294,8 +3320,15 @@ fn validate_delegation_request_headers(request: &MasterDelegationRequestBodyV1) 
 }
 
 fn ensure_response_versions(response: &MasterDelegationResponseBodyV1) -> Result<()> {
-    if response.version != 1 && response.version != 2 {
-        return Err(Error::MasterDelegationUnsupportedVersion { context: "response", expected: 1, found: response.version });
+    if matches!(response.version, 1 | 2) {
+        return Err(Error::Custom("legacy delegation response is missing request authorization; sign the request again".into()));
+    }
+    if response.version != DELEGATION_AUTHORIZED_RESPONSE_VERSION {
+        return Err(Error::MasterDelegationUnsupportedVersion {
+            context: "response",
+            expected: DELEGATION_AUTHORIZED_RESPONSE_VERSION,
+            found: response.version,
+        });
     }
     for record in &response.delegations {
         if record.version != 1 && record.version != 2 {
