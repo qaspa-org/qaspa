@@ -937,21 +937,6 @@ mod tests {
         let temp_dir = env::temp_dir().join("kaspa-test-stealth-keys");
         let wallet_folder = temp_dir.to_str().unwrap();
 
-        // Migrate the same legacy snapshot, then check its actual ciphertext.
-        let protected = EphemeralKeyStorageSecret::protected(&[23; 32], &Secret::from("test payment passphrase"));
-        assert_eq!(store2.load_with_storage_secret(wallet_folder, network_id, &wallet_secret, &protected).await.unwrap(), 3);
-        let path = EphemeralKeyStore::storage_path(wallet_folder, &account_id, network_id);
-        let bytes = fs::read(&path).await.unwrap();
-        let envelope = Encrypted::try_from_slice(bytes.strip_prefix(PAYMENT_PROTECTED_V1).unwrap()).unwrap();
-        assert!(envelope.decrypt::<Vec<EphemeralKeyEntry>>(&wallet_secret).is_err());
-        let wrong_payment = EphemeralKeyStorageSecret::protected(&[23; 32], &Secret::from("wrong payment passphrase"));
-        assert!(store2.load_with_storage_secret(wallet_folder, network_id, &wallet_secret, &wrong_payment).await.is_err());
-        let restored = EphemeralKeyStore::new(account_id);
-        // The wallet password is only used by this method to read a legacy file.
-        let rotated_wallet_secret = Secret::from("rotated wallet password");
-        assert_eq!(restored.load_with_storage_secret(wallet_folder, network_id, &rotated_wallet_secret, &protected).await.unwrap(), 3);
-        assert_eq!(restored.status(&confirmed_outpoint), Some(EphemeralKeyStatus::Confirmed { confirmed_daa_score: 200 }));
-
         // Cleanup before test
         let _ = EphemeralKeyStore::delete_storage(wallet_folder, &account_id, network_id).await;
 
@@ -994,6 +979,21 @@ mod tests {
         let entries = store2.entries();
         let confirmed_entry = entries.iter().find(|e| e.outpoint == confirmed_outpoint).unwrap();
         assert!(matches!(confirmed_entry.status, EphemeralKeyStatus::Confirmed { confirmed_daa_score: 200 }));
+
+        // Migrate the same legacy snapshot, then check its actual ciphertext.
+        let protected = EphemeralKeyStorageSecret::protected(&[23; 32], &Secret::from("test payment passphrase"));
+        assert_eq!(store2.load_with_storage_secret(wallet_folder, network_id, &wallet_secret, &protected).await.unwrap(), 3);
+        let path = EphemeralKeyStore::storage_path(wallet_folder, &account_id, network_id);
+        let bytes = fs::read(&path).await.unwrap();
+        let envelope = Encrypted::try_from_slice(bytes.strip_prefix(PAYMENT_PROTECTED_V1).unwrap()).unwrap();
+        assert!(envelope.decrypt::<Vec<EphemeralKeyEntry>>(&wallet_secret).is_err());
+        let wrong_payment = EphemeralKeyStorageSecret::protected(&[23; 32], &Secret::from("wrong payment passphrase"));
+        assert!(store2.load_with_storage_secret(wallet_folder, network_id, &wallet_secret, &wrong_payment).await.is_err());
+        let restored = EphemeralKeyStore::new(account_id);
+        // The wallet password is only used by this method to read a legacy file.
+        let rotated_wallet_secret = Secret::from("rotated wallet password");
+        assert_eq!(restored.load_with_storage_secret(wallet_folder, network_id, &rotated_wallet_secret, &protected).await.unwrap(), 3);
+        assert_eq!(restored.status(&confirmed_outpoint), Some(EphemeralKeyStatus::Confirmed { confirmed_daa_score: 200 }));
 
         // Cleanup
         EphemeralKeyStore::delete_storage(wallet_folder, &account_id, network_id).await.unwrap();

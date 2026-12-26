@@ -119,21 +119,6 @@ impl DaemonArgs {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::net::SocketAddr;
-
-    #[test]
-    fn benchmark_child_rpc_uses_parent_loopback_endpoint() {
-        let daemon_args = DaemonArgs::new(16610, 16611, format!("{:064x}", 1), None, 100, true);
-        let mut args = Args::default();
-        daemon_args.apply_to(&mut args);
-        let rpc_addr = SocketAddr::from(args.rpclisten.unwrap().normalize(0));
-        assert_eq!(rpc_addr, SocketAddr::from(([127, 0, 0, 1], 16610)));
-    }
-}
-
 pub struct DaemonTask {
     client_manager: Arc<ClientManager>,
     ready_signal: SingleTrigger,
@@ -187,5 +172,20 @@ impl Task for DaemonTask {
 
     async fn ready(&self) {
         self.ready().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::SocketAddr;
+
+    #[test]
+    fn benchmark_child_rpc_uses_parent_loopback_endpoint() {
+        let daemon_args = DaemonArgs::new(16610, 16611, format!("{:064x}", 1), None, 100, true);
+        let mut args = Args::default();
+        daemon_args.apply_to(&mut args);
+        let rpc_addr = SocketAddr::from(args.rpclisten.unwrap().normalize(0));
+        assert_eq!(rpc_addr, SocketAddr::from(([127, 0, 0, 1], 16610)));
     }
 }
