@@ -11,10 +11,13 @@ hero:
       link: /guide/overview
     - theme: alt
       text: Run a node
-      link: /reference/generated/docs/guides/run-a-node
+      link: /pq-testnet-2/run-a-node
+    - theme: alt
+      text: Create a wallet
+      link: /pq-testnet-2/create-a-wallet
     - theme: alt
       text: Mine
-      link: /reference/generated/docs/guides/mine
+      link: /pq-testnet-2/mine
 features:
   - title: Ownership first
     details: Independent genesis and post-quantum payment authorization, without an inherited classical-wallet migration.
