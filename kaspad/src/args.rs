@@ -666,6 +666,13 @@ impl Args {
             rocksdb_cache_size: m.get_one::<usize>("rocksdb-cache-size").cloned().or(defaults.rocksdb_cache_size),
         };
 
+        if args.print_pq_profile && args.reset_db {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::ArgumentConflict,
+                "--print-pq-profile cannot be used when reset-db is enabled",
+            ));
+        }
+
         if arg_match_unwrap_or::<bool>(&m, "enable-mainnet-mining", false) {
             println!("\nNOTE: The flag --enable-mainnet-mining is deprecated and defaults to true also w/o explicit setting\n")
         }
@@ -690,6 +697,21 @@ fn arg_match_many_unwrap_or<T: Clone + Send + Sync + 'static>(m: &clap::ArgMatch
 #[cfg(test)]
 mod pq_network_tests {
     use super::*;
+
+    #[test]
+    fn profile_diagnostic_rejects_effective_database_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kaspad.toml");
+        let config = format!("--configfile={}", path.display());
+
+        fs::write(&path, "'reset-db' = true\n").unwrap();
+        let error = Args::parse(["kaspad", config.as_str(), "--print-pq-profile"]).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        assert!(Args::parse(["kaspad", config.as_str()]).unwrap().reset_db);
+
+        fs::write(&path, "reset-db = false\n").unwrap();
+        assert!(Args::parse(["kaspad", config.as_str(), "--print-pq-profile"]).unwrap().print_pq_profile);
+    }
 
     #[test]
     fn removed_t32_profile_is_rejected() {

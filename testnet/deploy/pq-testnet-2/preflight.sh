@@ -12,7 +12,8 @@
 #    i.e. exactly what `docker compose up` would start, printed by `kaspad --print-pq-profile` and compared with the
 #    pq-testnet-2 entry of this checkout's shared fixture. If this source defines an admission contract version, the
 #    image must report the same one.
-# 4. kaspad.toml values that Compose depends on (RPC listeners, no externalip, no yes/unsaferpc); EXTERNAL_IP in .env.
+# 4. kaspad.toml values that Compose depends on (RPC listeners, no externalip, yes, unsaferpc or enabled reset-db);
+#    EXTERNAL_IP in .env.
 # 5. With --mining: `docker compose run miner miner-agent --check-payout` decodes PAYOUT_ADDRESS with the standard
 #    decoder and requires a pq-testnet-2 PQ reward address.
 # Exit 0 only if every check passes.
@@ -89,7 +90,24 @@ toml="$here/kaspad.toml"
 has_key() { grep -Eq "^[[:space:]]*$1[[:space:]]*=" "$toml"; }
 grep -q '203\.0\.113\.' "$toml" && fail "kaspad.toml still has example addresses (203.0.113.x)"
 has_key externalip && fail "kaspad.toml sets externalip: here it comes only from EXTERNAL_IP in .env (KASPAD_EXTERNALIP), so two sources cannot disagree"
-has_key yes && fail "kaspad.toml sets yes: it would approve deleting archived data"
+python3 -I - "$toml" <<'PY'
+import sys
+
+try:
+    import tomllib
+except ImportError:
+    sys.exit("PREFLIGHT FAIL: Python 3.11 or newer is required to parse kaspad.toml")
+
+try:
+    with open(sys.argv[1], "rb") as source:
+        config = tomllib.load(source)
+except (OSError, ValueError):
+    sys.exit("PREFLIGHT FAIL: cannot read or parse kaspad.toml")
+if "yes" in config:
+    sys.exit("PREFLIGHT FAIL: kaspad.toml sets yes: automatic approval is not allowed on this deployment")
+if config.get("reset-db") is True:
+    sys.exit("PREFLIGHT FAIL: kaspad.toml enables reset-db: remove it before starting this deployment")
+PY
 grep -Eq '^[[:space:]]*unsaferpc[[:space:]]*=[[:space:]]*true' "$toml" && fail "kaspad.toml sets unsaferpc: never on a node with public or shared RPC"
 # RPC must listen on the container's interfaces at the ports Compose expects: the miner and nginx reach the node over
 # the Compose network, which a container-loopback listener refuses. Exposure is decided by Compose port publishing.
