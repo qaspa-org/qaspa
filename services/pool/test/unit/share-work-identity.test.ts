@@ -19,7 +19,10 @@ describe('validated share identity', () => {
       timestamp: '1700000000000',
     };
 
-    const sync = validator.validateShare(submission, 1);
+    // Use an easy Stratum target below the 256-bit limit for this identity fixture.
+    // Difficulty boundaries are covered separately by the PoW difficulty tests.
+    const difficulty = 2 ** -32;
+    const sync = validator.validateShare(submission, difficulty);
     const asyncResult = await validator.validateShareAsync(
       {
         jobId: 'second',
@@ -28,7 +31,7 @@ describe('validated share identity', () => {
         nonce: 'ABCD',
         timestamp: '0x' + job.timestamp.toString(16),
       },
-      1
+      difficulty
     );
 
     expect(sync.valid).toBe(true);
