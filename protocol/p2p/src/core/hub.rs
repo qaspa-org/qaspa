@@ -40,17 +40,17 @@ impl Hub {
                         // If peer is outbound then connection initialization was already performed as part of the connect logic
                         if new_router.is_outbound() {
                             info!("P2P Connected to outgoing peer {} (outbound: {})", new_router, self.peers_query(true) + 1);
-                            self.insert_new_router(new_router).await;
+                            self.insert_new_router(new_router);
                         } else {
                             match initializer.initialize_connection(new_router.clone()).await {
                                 Ok(()) => {
                                     info!("P2P Connected to incoming peer {} (inbound: {})", new_router, self.peers_query(false) + 1);
-                                    self.insert_new_router(new_router).await;
+                                    self.insert_new_router(new_router);
                                 }
                                 Err(err) => {
                                     new_router.try_sending_reject_message(&err).await;
-                                    // Ignoring the new router
-                                    new_router.close().await;
+                                    // The failed router was never inserted into the peer map.
+                                    new_router.close_without_notification();
 
                                     match err {
                                         ProtocolError::LoopbackConnection(_)
@@ -83,11 +83,11 @@ impl Hub {
         });
     }
 
-    async fn insert_new_router(&self, new_router: Arc<Router>) {
+    fn insert_new_router(&self, new_router: Arc<Router>) {
         let prev = self.peers.write().insert(new_router.key(), new_router);
         if let Some(previous_router) = prev {
             // This is not supposed to ever happen but can on rare race-conditions
-            previous_router.close().await;
+            previous_router.close_without_notification();
             warn!("P2P, Hub event loop, removing peer with duplicate key: {}", previous_router.key());
         }
     }

@@ -16,6 +16,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::{Sender as MpscSender, channel as mpsc_channel};
 use tokio::sync::oneshot::{Sender as OneshotSender, channel as oneshot_channel};
 use tokio_stream::StreamExt;
@@ -211,6 +212,12 @@ impl ProtoP2p for ConnectionHandler {
             return Err(TonicStatus::new(tonic::Code::InvalidArgument, "Incoming connection opening request has no remote address"));
         };
 
+        // Bound queued inbound handshakes by hub capacity before allocating a router or spawning its task.
+        let permit = self.hub_sender.try_reserve().map_err(|err| match err {
+            TrySendError::Full(()) => TonicStatus::resource_exhausted("P2P hub event queue is full"),
+            TrySendError::Closed(()) => TonicStatus::unavailable("P2P hub is unavailable"),
+        })?;
+
         // Build the in/out pipes
         let (outgoing_route, outgoing_receiver) = mpsc_channel(Self::outgoing_network_channel_size());
         let incoming_stream = request.into_inner();
@@ -219,7 +226,7 @@ impl ProtoP2p for ConnectionHandler {
         let router = Router::new(remote_address, false, self.hub_sender.clone(), incoming_stream, outgoing_route).await;
 
         // Notify the central Hub about the new peer
-        self.hub_sender.send(HubEvent::NewPeer(router)).await.expect("hub receiver should never drop before senders");
+        permit.send(HubEvent::NewPeer(router));
 
         // Give tonic a receiver stream (messages sent to it will be forwarded to the network peer)
         Ok(Response::new(Box::pin(ReceiverStream::new(outgoing_receiver).map(Ok)) as Self::MessageStreamStream))

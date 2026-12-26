@@ -419,8 +419,21 @@ impl Router {
     }
 
     /// Closes the router, signals exit, and cleans up all resources so that underlying connections will be aborted correctly.
-    /// Returns true of this is the first call to close
+    /// Returns true if this is the first call to close.
     pub async fn close(self: &Arc<Router>) -> bool {
+        if !self.close_without_notification() {
+            return false;
+        }
+
+        // Send a close notification to the central Hub
+        self.hub_sender.send(HubEvent::PeerClosing(self.clone())).await.expect("hub receiver should never drop before senders");
+
+        true
+    }
+
+    /// Shut down a router locally. The hub uses this for routers that are not in its peer map,
+    /// since it cannot wait for space in the event queue that it drains.
+    pub(super) fn close_without_notification(&self) -> bool {
         // Acquire state mutex and send the shutdown signal
         // NOTE: Using a block to drop the lock asap
         {
@@ -443,9 +456,6 @@ impl Router {
         // Drop all flow senders
         self.routing_map_by_type.write().clear();
         self.routing_map_by_id.write().clear();
-
-        // Send a close notification to the central Hub
-        self.hub_sender.send(HubEvent::PeerClosing(self.clone())).await.expect("hub receiver should never drop before senders");
 
         true
     }
