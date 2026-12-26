@@ -6,6 +6,7 @@
  * Supports multi-instance mode via Redis job cache.
  */
 
+import type { Block } from '../network/types';
 import { PowValidator, type ShareValidationResult } from './pow';
 import { getErrorMessage } from '../utils/errors';
 import logger from '../utils/logger';
@@ -21,15 +22,25 @@ export interface ShareSubmission {
   extranonce1?: string;
 }
 
+export interface VerifiedSolution {
+  prePoWHash: string;
+  nonce: bigint;
+  timestamp: bigint;
+}
+
 export type ShareResult =
   | { valid: false; isBlock: false; error: string }
-  | { valid: true; isBlock: boolean; hash: string; hashValue?: bigint };
+  | { valid: false; isBlock: true; hash: string; solution: VerifiedSolution; error: string }
+  | { valid: true; isBlock: true; hash: string; solution: VerifiedSolution; hashValue?: bigint }
+  | { valid: true; isBlock: false; hash: string; hashValue?: bigint };
 
 export interface JobInfo {
   prePoWHash: string;
   bits: number;
   timestamp: bigint;
   isStale: boolean;
+  // Local jobs retain their block body for submission. Redis stores only the validation fields.
+  template?: Block;
 }
 
 export class ShareValidator {
@@ -90,14 +101,18 @@ export class ShareValidator {
    * Get a registered job (async - includes Redis lookup for multi-instance)
    */
   async getJobAsync(jobId: string): Promise<JobInfo | undefined> {
-    if (!this.multiInstanceEnabled) {
-      return this.jobCache.get(jobId);
+    const local = this.jobCache.get(jobId);
+    if (!this.multiInstanceEnabled || local?.isStale) {
+      return local;
     }
 
     // Always check shared freshness: local caches may miss stale notifications.
     try {
       const owner = this.jobCache.has(jobId) ? getInstanceId() : undefined;
       const redisJob = await redisJobCache.getJob(jobId, owner);
+      // Invalidation can run while the shared read is in flight.
+      const current = this.jobCache.get(jobId);
+      if (current?.isStale) return current;
       if (redisJob) {
         poolMetrics.crossInstanceJobLookups.inc({ result: 'hit' });
         logger.debug(`Job ${jobId} fetched from Redis (instance: ${redisJob.instanceId})`);
@@ -109,7 +124,8 @@ export class ShareValidator {
       logger.warn(`Redis job lookup failed: ${String(error)}`);
     }
 
-    return undefined;
+    const current = this.jobCache.get(jobId);
+    return current?.isStale ? current : undefined;
   }
 
   /**
@@ -119,14 +135,21 @@ export class ShareValidator {
     submission: ShareSubmission,
     minerDifficulty: number
   ): ShareResult {
-    // Get job info
-    const job = this.jobCache.get(submission.jobId);
+    return this.validateJob(this.jobCache.get(submission.jobId), submission, minerDifficulty);
+  }
+
+  async validateShareAsync(submission: ShareSubmission, minerDifficulty: number): Promise<ShareResult> {
+    const job = await this.getJobAsync(submission.jobId);
+    return this.validateJob(job, submission, minerDifficulty);
+  }
+
+  private validateJob(job: JobInfo | undefined, submission: ShareSubmission, minerDifficulty: number): ShareResult {
     if (!job) {
       return { valid: false, isBlock: false, error: 'Job not found' };
     }
 
     // Check if job is stale
-    if (job.isStale) {
+    if (job.isStale || this.jobCache.get(submission.jobId)?.isStale) {
       return { valid: false, isBlock: false, error: 'Stale share' };
     }
 
@@ -146,84 +169,17 @@ export class ShareValidator {
         minerDifficulty
       );
 
-      if (!result.valid) {
-        return {
-          valid: false,
-          isBlock: false,
-          error: result.error ?? 'Hash above target',
-        };
+      const error = result.error ?? 'Hash above target';
+      const { hash, hashValue } = result;
+      if (result.isBlock) {
+        const solution = { prePoWHash: job.prePoWHash, nonce: fullNonce, timestamp: BigInt(timestamp) };
+        return result.valid
+          ? { valid: true, isBlock: true, hash, hashValue, solution }
+          : { valid: false, isBlock: true, hash, solution, error };
       }
-
-      logger.debug(
-        `Share validated (jobId: ${submission.jobId}, isBlock: ${String(result.isBlock)}, hash: ${result.hash.substring(0, 16)}...)`
-      );
-
-      return {
-        valid: true,
-        isBlock: result.isBlock,
-        hash: result.hash,
-        hashValue: result.hashValue,
-      };
-    } catch (error) {
-      const message = getErrorMessage(error);
-      logger.error(`Share validation error: ${message}`);
-      return {
-        valid: false,
-        isBlock: false,
-        error: message,
-      };
-    }
-  }
-
-  /**
-   * Validate a share submission (async - with Redis lookup for multi-instance)
-   * Use this for multi-instance deployments where job may be on different instance
-   */
-  async validateShareAsync(
-    submission: ShareSubmission,
-    minerDifficulty: number
-  ): Promise<ShareResult> {
-    // Get job info (with Redis fallback)
-    const job = await this.getJobAsync(submission.jobId);
-    if (!job) {
-      return { valid: false, isBlock: false, error: 'Job not found' };
-    }
-
-    // Check if job is stale
-    if (job.isStale) {
-      return { valid: false, isBlock: false, error: 'Stale share' };
-    }
-
-    try {
-      const fullNonce = this.constructNonce(submission);
-      const timestamp = this.parseTimestamp(submission.timestamp, job.timestamp);
-
-      const result: ShareValidationResult = this.powValidator.validateShare(
-        job.prePoWHash,
-        timestamp,
-        job.bits,
-        fullNonce,
-        minerDifficulty
-      );
-
-      if (!result.valid) {
-        return {
-          valid: false,
-          isBlock: false,
-          error: result.error ?? 'Hash above target',
-        };
-      }
-
-      logger.debug(
-        `Share validated async (jobId: ${submission.jobId}, isBlock: ${String(result.isBlock)})`
-      );
-
-      return {
-        valid: true,
-        isBlock: result.isBlock,
-        hash: result.hash,
-        hashValue: result.hashValue,
-      };
+      return result.valid
+        ? { valid: true, isBlock: false, hash, hashValue }
+        : { valid: false, isBlock: false, error };
     } catch (error) {
       const message = getErrorMessage(error);
       logger.error(`Share validation error: ${message}`);

@@ -14,6 +14,7 @@ import { initInstanceId, getInstanceId } from './instance-identity';
 import { redisJobCache } from './stratum/redis-job-cache';
 import { claimAcceptedShare, checkAcceptedShareStore } from './stratum/accepted-shares';
 import type { ShareResult } from './stratum/shares';
+import { handleValidatedShare } from './stratum/share-handler';
 import { QaspaNetworkAdapter } from './network/qaspa-adapter';
 import { TemplateManager, BlockSubmitter } from './pool';
 import type { Block } from './network/types';
@@ -494,38 +495,37 @@ async function main(): Promise<void> {
       ? await validator.validateShareAsync(submission, connection.difficulty)
       : validator.validateShare(submission, connection.difficulty);
 
-    const rateLimitError = isMultiInstance
-      ? await stratumServer.recordShareAsync(connection.id, connection.remoteAddress, result.valid)
-      : stratumServer.recordShare(connection.id, connection.remoteAddress, result.valid);
+    // Capture before any accounting I/O. A network solution must not wait for the share claim.
+    const block = result.isBlock
+      ? jobManager.resolveSolvedBlock(params.jobId, result.solution, templateManager.getCurrentTemplate()?.block)
+      : undefined;
+    if (result.isBlock && !block) logger.error(`Cannot submit solved job ${params.jobId}: matching template unavailable`);
+    const outcome = await handleValidatedShare(result, {
+      claim: claimAcceptedShare,
+      record: (valid, phase) => isMultiInstance
+        ? stratumServer.recordShareAsync(connection.id, connection.remoteAddress, valid, phase)
+        : stratumServer.recordShare(connection.id, connection.remoteAddress, valid, phase),
+      submitBlock: async () => {
+        if (block) await handleBlockSubmission(blockSubmitter, block, connection.workerName ?? connection.id);
+      },
+      blockError: (error) => logger.error(`Block processing error: ${getErrorMessage(error)}`),
+    });
 
-    if (rateLimitError) {
-      connection.rejectShare(params.messageId, rateLimitError);
+    if (outcome.disconnect) {
+      connection.rejectShare(params.messageId, outcome.error ?? 'Share protection rejected submission');
       connection.close();
       return;
     }
 
-    // Capture the same template that would be used before waiting for the claim.
-    const block = result.valid && result.isBlock ? templateManager.getCurrentTemplate()?.block : undefined;
-    let error: string | undefined;
-    if (!result.valid) {
-      error = result.error;
-    } else if (!(await claimAcceptedShare(result.hash))) {
-      error = 'Duplicate share';
-    }
-
-    poolStatsRecordingJob.recordShare(error === undefined);
-    if (error !== undefined) {
-      connection.rejectShare(params.messageId, error);
+    poolStatsRecordingJob.recordShare(outcome.error === undefined);
+    if (outcome.error !== undefined) {
+      connection.rejectShare(params.messageId, outcome.error);
       poolMetrics.sharesTotal.inc({ status: 'rejected' });
       return;
     }
 
     connection.acceptShare(params.messageId);
     poolMetrics.sharesTotal.inc({ status: 'accepted' });
-
-    if (block && connection.workerName) {
-      void handleBlockSubmission(blockSubmitter, block, connection.workerName);
-    }
   };
 
   stratumServer.on('submit', (connection: StratumConnection, params: StratumSubmitParams) => {

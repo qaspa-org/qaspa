@@ -6,9 +6,9 @@
  */
 
 import { EventEmitter } from 'events';
-import type { BlockTemplate, BlockHeader } from '../network/types';
+import type { BlockTemplate, BlockHeader, Block } from '../network/types';
 import type { IRawHeader } from 'kaspa-wasm';
-import { ShareValidator, type JobInfo } from './shares';
+import { ShareValidator, type JobInfo, type VerifiedSolution } from './shares';
 import { PowValidator, bitsToTarget } from './pow';
 import { getErrorMessage } from '../utils/errors';
 import logger from '../utils/logger';
@@ -74,6 +74,7 @@ export class JobManager extends EventEmitter {
       bits,
       timestamp: template.block.header.timestamp,
       isStale: false,
+      template: template.block,
     };
     this.shareValidator.registerJob(jobId, jobInfo);
 
@@ -84,6 +85,16 @@ export class JobManager extends EventEmitter {
     );
 
     return job;
+  }
+
+  /** Reconstruct only the template whose pre-PoW hash was actually validated. */
+  resolveSolvedBlock(jobId: string, solution: VerifiedSolution, current?: Block): Block | undefined {
+    for (const block of [this.shareValidator.getJob(jobId)?.template, current]) {
+      if (block && this.computePrePoWHash(block.header) === solution.prePoWHash) {
+        return { ...block, header: { ...block.header, nonce: solution.nonce, timestamp: solution.timestamp } };
+      }
+    }
+    return undefined;
   }
 
   /**
