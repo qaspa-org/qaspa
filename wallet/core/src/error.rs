@@ -314,6 +314,10 @@ pub enum Error {
     MasterDelegationUnsupportedVersion { context: &'static str, expected: u8, found: u8 },
     #[error("Delegation nonce for account {account_id} must be greater than {current} (got {received})")]
     MasterDelegationStaleNonce { account_id: AccountId, current: u64, received: u64 },
+    #[error("The final delegation nonce for account {account_id} is reserved for revocation")]
+    MasterDelegationFinalNonceReserved { account_id: AccountId },
+    #[error("No higher delegation nonce is available for account {account_id}")]
+    MasterDelegationNonceExhausted { account_id: AccountId },
     #[error("Delegation with nonce {nonce} for account {account_id} conflicts with an existing record")]
     MasterDelegationNonceConflict { account_id: AccountId, nonce: u64 },
     #[error("Delegation request network mismatch (wallet: {expected}, request: {actual})")]
