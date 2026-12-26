@@ -5,7 +5,7 @@ mod effective;
 pub use effective::effective_profile;
 use serde_json::{Value, json};
 
-/// The normal executable's immutable profile/format report. Validate ordinary profile admission first;
+/// The normal executable's profile/format report with selected effective settings. Validate ordinary profile admission first;
 /// never reinterpret an unmarked directory, start a network service, or open a DB to answer this query.
 pub fn executable_profile(args: &crate::args::Args) -> std::io::Result<Value> {
     args.validate_pq_network()?;
@@ -13,6 +13,7 @@ pub fn executable_profile(args: &crate::args::Args) -> std::io::Result<Value> {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "--print-pq-profile requires a known explicit PQ profile")
     })?;
     let mut report = effective_profile(&profile.params());
+    report["unsafe_rpc"] = json!(args.unsafe_rpc);
     report["node_storage"] = json!({
         "write_version": kaspa_consensus::consensus::factory::LATEST_DB_VERSION,
         "data_directory_name": args.data_network_name(),
@@ -35,6 +36,23 @@ mod tests {
         params::{ForkActivation, SubsidySchedule, pq_devnet_params, pq_testnet_params},
     };
     use kaspa_hashes::Hash;
+
+    #[test]
+    fn executable_report_tracks_effective_unsafe_rpc() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.toml");
+        let configfile = format!("--configfile={}", path.display());
+        std::fs::write(&path, "pq-testnet = true\nunsaferpc = false\n").unwrap();
+        let safe = crate::args::Args::parse(["kaspad", configfile.as_str()]).unwrap();
+        assert_eq!(executable_profile(&safe).unwrap()["unsafe_rpc"], json!(false));
+
+        let overridden = crate::args::Args::parse(["kaspad", configfile.as_str(), "--unsaferpc"]).unwrap();
+        assert_eq!(executable_profile(&overridden).unwrap()["unsafe_rpc"], json!(true));
+
+        std::fs::write(&path, "pq-testnet = true\n\"unsaferp\\u0063\" = true\n").unwrap();
+        let escaped = crate::args::Args::parse(["kaspad", configfile.as_str()]).unwrap();
+        assert_eq!(executable_profile(&escaped).unwrap()["unsafe_rpc"], json!(true));
+    }
 
     #[test]
     fn effective_values_and_score_units_follow_the_given_params() {
