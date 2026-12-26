@@ -188,6 +188,8 @@ impl<T: GhostdagStoreReader, U: BlockWindowCacheReader + BlockWindowCacheWriter,
         );
 
         let mut current_ghostdag = self.ghostdag_store.get_data(ghostdag_data.selected_parent).unwrap();
+        let mut visited = BlockHashSet::new();
+        visited.insert(ghostdag_data.selected_parent);
 
         // Note: no need to check for cache here, as we already tried to initialize from the passed ghostdag's selected parent cache in `self.try_init_from_cache`
 
@@ -207,6 +209,9 @@ impl<T: GhostdagStoreReader, U: BlockWindowCacheReader + BlockWindowCacheWriter,
                 break;
             }
 
+            if !visited.insert(current_ghostdag.selected_parent) {
+                return Err(RuleError::RepeatedWindowSelectedParent(current_ghostdag.selected_parent));
+            }
             let parent_ghostdag = self.ghostdag_store.get_data(current_ghostdag.selected_parent).unwrap();
 
             // No need to further iterate since past of selected parent has only lower blue work
