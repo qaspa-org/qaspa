@@ -2,9 +2,8 @@
 from fastapi_utils.tasks import repeat_every
 
 from endpoints.get_blockdag import get_blockdag
-from server import sio, app
-
-BLOCKS_CACHE = []
+from server import app
+from sockets.snapshots import publish_snapshot
 
 
 @app.on_event("startup")
@@ -15,4 +14,4 @@ async def periodical_blockdag():
 
 async def emit_blockdag():
     resp = await get_blockdag()
-    await sio.emit("blockdag", resp, room="blockdag")
+    await publish_snapshot("blockdag", resp)
