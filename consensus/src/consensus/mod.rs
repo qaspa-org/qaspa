@@ -85,7 +85,6 @@ use crossbeam_channel::{
 use itertools::Itertools;
 use kaspa_consensusmanager::{SessionLock, SessionReadGuard};
 
-use kaspa_core::info;
 use kaspa_database::prelude::StoreResultExt;
 use kaspa_hashes::Hash;
 use kaspa_muhash::MuHash;
@@ -476,18 +475,45 @@ impl Consensus {
     }
 
     /// See: intrusive_pruning_point_update implementation below for details
-    fn intrusive_pruning_point_store_writes(
-        &self,
-        new_pruning_point: Hash,
-        syncer_sink: Hash,
-        pruning_points_to_add: VecDeque<Hash>,
-    ) -> ConsensusResult<()> {
-        let mut batch = WriteBatch::default();
-        let mut pruning_point_write = self.pruning_point_store.write();
-        let old_pp_index = pruning_point_write.pruning_point_index().unwrap();
-        let retention_period_root = pruning_point_write.retention_period_root().unwrap();
+    fn validate_and_commit_pruning_catchup(&self, new_pruning_point: Hash, syncer_sink: Hash) -> ConsensusResult<()> {
+        let _prune_guard = self.pruning_lock.blocking_read();
+        self.validate_block_exists(new_pruning_point)?;
+        self.validate_block_exists(syncer_sink)?;
 
+        // Serialize with ordinary pruning advancement and header tip publication.
+        let mut pruning_point_write = self.pruning_point_store.write();
+        let headers_tip_read = self.headers_selected_tip_store.read();
+        let (old_pruning_point, old_pp_index) = pruning_point_write.pruning_point_and_index().unwrap();
+        let pruning_manager = &self.services.pruning_point_manager;
+        if !pruning_manager.is_valid_pruning_point(new_pruning_point, headers_tip_read.get().unwrap().hash) {
+            return Err(ConsensusError::General("pruning point does not coincide with the synced header selected tip"));
+        }
+        if !pruning_manager.is_valid_pruning_point(new_pruning_point, syncer_sink) {
+            return Err(ConsensusError::General("pruning point does not coincide with the syncer's sink (virtual selected parent)"));
+        }
+        // Preserve the catch-up depth check against the headers as well as local GHOSTDAG data.
+        let candidate_score = self.get_header(new_pruning_point)?.blue_score;
+        let syncer_score = self.get_header(syncer_sink)?.blue_score;
+        if syncer_score.saturating_sub(candidate_score) < self.config.pruning_depth() {
+            return Err(ConsensusError::General("declared pruning point is not of sufficient depth"));
+        }
+        let pruning_points_to_add =
+            self.get_and_verify_path_to_new_pruning_point(old_pruning_point, new_pruning_point, syncer_sink)?;
         let new_pp_index = old_pp_index + pruning_points_to_add.len() as u64;
+        pruning_manager
+            .validate_pruning_point_history(new_pruning_point, new_pp_index, syncer_sink, |idx| {
+                // The proposed points are ordered newest first, above the stored history.
+                if idx > old_pp_index { Some(pruning_points_to_add[(new_pp_index - idx) as usize]) } else { None }
+            })
+            .map_err(|e| ConsensusError::GeneralOwned(format!("past pruning points do not form a valid chain: {}", e)))?;
+
+        // Finish fallible checks before any batch operations update store caches.
+        let mut anticone = self.services.dag_traversal_manager.anticone(new_pruning_point, [syncer_sink].into_iter(), None)?;
+        anticone.push(new_pruning_point);
+
+        let mut pruning_meta_write = self.pruning_meta_stores.write();
+        let mut batch = WriteBatch::default();
+        let retention_period_root = pruning_point_write.retention_period_root().unwrap();
         pruning_point_write.set_batch(&mut batch, new_pruning_point, new_pp_index).unwrap();
         for (i, &past_pp) in pruning_points_to_add.iter().rev().enumerate() {
             self.past_pruning_points_store.insert_batch(&mut batch, old_pp_index + i as u64 + 1, past_pp).unwrap();
@@ -514,20 +540,24 @@ impl Consensus {
         // Update selected_chain
         self.selected_chain_store.write().init_with_pruning_point(&mut batch, new_pruning_point).unwrap();
         // It is important to set this flag to false together with writing the batch, in case the node crashes suddenly before syncing of new utxo starts
-        self.pruning_meta_stores.write().set_pruning_utxoset_stable_flag(&mut batch, false).unwrap();
+        pruning_meta_write.set_pruning_utxoset_stable_flag(&mut batch, false).unwrap();
         // Store the currently bodyless anticone from the POV of the syncer, for trusted body validation at a later stage.
-        let mut anticone = self.services.dag_traversal_manager.anticone(new_pruning_point, [syncer_sink].into_iter(), None)?;
-        // Add the pruning point itself which is also missing a body
-        anticone.push(new_pruning_point);
-        self.pruning_meta_stores.write().set_body_missing_anticone(&mut batch, anticone).unwrap();
+        pruning_meta_write.set_body_missing_anticone(&mut batch, anticone).unwrap();
         self.virtual_stores.write().state.commit_batch(batch, virtual_state).unwrap();
+        drop(pruning_meta_write);
+        drop(headers_tip_read);
         drop(pruning_point_write);
         Ok(())
     }
 
     /// Verify that the new pruning point can be safely imported
     /// and return all new pruning point on path to it that needs to be updated in consensus
-    fn get_and_verify_path_to_new_pruning_point(&self, new_pruning_point: Hash, syncer_sink: Hash) -> ConsensusResult<VecDeque<Hash>> {
+    fn get_and_verify_path_to_new_pruning_point(
+        &self,
+        old_pruning_point: Hash,
+        new_pruning_point: Hash,
+        syncer_sink: Hash,
+    ) -> ConsensusResult<VecDeque<Hash>> {
         // Let B.sp denote the selected parent of a block B, let f be the finality depth, and let p be the pruning depth.
         // The new pruning point P can be "finalized" into consensus if:
         // 1) P satisfies P.blue_score>Nf and selected_parent(P).blue_score<=NF
@@ -552,21 +582,13 @@ impl Consensus {
             .then_some(())
             .ok_or(ConsensusError::General("the alleged pruning point is not a valid pruning point, aborting catchup attempt"))?;
 
-        // 2) There are sufficient headers built on top of it, specifically,
-        // a header is validated whose blue_score is greater than P.B+p:
-        let syncer_pp_bscore = self.get_header(new_pruning_point).unwrap().blue_score;
-        let syncer_virtual_bscore = self.get_header(syncer_sink).unwrap().blue_score;
-        if syncer_virtual_bscore < syncer_pp_bscore + self.config.pruning_depth() {
-            return Err(ConsensusError::General("declared pruning point is not of sufficient depth"));
+        // The chain iterator requires the old point to be on the sink's selected chain.
+        // This also prevents a stale IBD attempt from replacing a newer local point.
+        if old_pruning_point == new_pruning_point
+            || !self.services.reachability_service.is_chain_ancestor_of(old_pruning_point, new_pruning_point)
+        {
+            return Err(ConsensusError::General("new pruning point does not advance the local pruning point"));
         }
-        // 3) The syncer pruning point is on the selected chain from that header.
-        if !self.services.reachability_service.is_chain_ancestor_of(new_pruning_point, syncer_sink) {
-            return Err(ConsensusError::General("new pruning point is not in the past of syncer sink"));
-        }
-        info!("Setting {new_pruning_point} as the pruning point");
-        // 4) The pruning points declared on headers on that path must be consistent with those already known by the node:
-        let pruning_point_read = self.pruning_point_store.read();
-        let old_pruning_point = pruning_point_read.pruning_point().unwrap();
 
         // Note that the function below also updates the pruning samples,
         // and implicitly confirms any pruning point pointed at en route to virtual is a pruning sample.
@@ -1488,10 +1510,7 @@ impl ConsensusApi for Consensus {
             .pruning_processor
             .try_lock_pruning_point_update()
             .ok_or(ConsensusError::General("pruning is in progress; retry pruning catch-up"))?;
-        let pruning_points_to_add = self.get_and_verify_path_to_new_pruning_point(new_pruning_point, syncer_sink)?;
-
-        // If all has gone well, we can finally update pruning point and other stores.
-        self.intrusive_pruning_point_store_writes(new_pruning_point, syncer_sink, pruning_points_to_add)
+        self.validate_and_commit_pruning_catchup(new_pruning_point, syncer_sink)
     }
 
     fn set_pruning_utxoset_stable_flag(&self, val: bool) {
@@ -1554,6 +1573,56 @@ mod sync_range_tests {
             consensus.get_hashes_between(hash, hash, limit),
             Err(ConsensusError::SyncManagerError(SyncManagerError::MissingGhostdagData(missing))) if missing == hash
         ));
+    }
+}
+
+#[cfg(test)]
+mod pruning_catchup_tests {
+    use super::*;
+    use crate::{config::ConfigBuilder, consensus::test_consensus::TestConsensus};
+    use kaspa_consensus_core::config::params::MAINNET_PARAMS;
+
+    #[tokio::test]
+    async fn catchup_publishes_validated_history_and_virtual_checkpoint() {
+        let config = ConfigBuilder::new(MAINNET_PARAMS)
+            .skip_proof_of_work()
+            .edit_consensus_params(|params| {
+                params.finality_depth = 2;
+                params.mergeset_size_limit = 2;
+                params.ghostdag_k = 2;
+                params.merge_depth = 3;
+                params.pruning_depth = 100;
+            })
+            .build();
+        let consensus = TestConsensus::new(&config);
+        let handles = consensus.init();
+        let genesis = config.genesis.hash;
+        let mut parent = genesis;
+        for score in 1u64..=106 {
+            let hash = Hash::from(score);
+            let mut header = consensus.build_header_with_parents(hash, vec![parent]);
+            assert_eq!(header.blue_score, score);
+            // On this linear chain, samples occur every two blocks.
+            let pruning_score = score.saturating_sub(100) / 2 * 2;
+            header.pruning_point = if pruning_score == 0 { genesis } else { pruning_score.into() };
+            assert!(
+                consensus.validate_and_insert_block(Block::from_header(header)).virtual_state_task.await.unwrap().is_header_only()
+            );
+            parent = hash;
+        }
+        consensus.shutdown(handles);
+
+        let checkpoint = Hash::from(6u64);
+        assert_eq!(consensus.pruning_point(), genesis);
+        assert!(consensus.is_pruning_utxoset_stable());
+        consensus.intrusive_pruning_point_update(checkpoint, parent).unwrap();
+
+        assert_eq!(consensus.pruning_point(), checkpoint);
+        assert_eq!(consensus.get_sink(), checkpoint);
+        assert!(!consensus.is_pruning_utxoset_stable());
+        let history: Vec<_> = consensus.pruning_point_headers().iter().map(|header| header.hash).collect();
+        assert_eq!(history, vec![genesis, 2u64.into(), 4u64.into(), checkpoint]);
+        consensus.validate_pruning_points(parent).unwrap();
     }
 }
 
