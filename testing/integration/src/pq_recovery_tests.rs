@@ -449,7 +449,7 @@ async fn seed(
                     wait.blocking_recv().expect("first-point observer stopped before validation");
                 }
             }
-            if height % 10_000 == 0 || height == blocks {
+            if height % 10_000 == 0 || height == blocks || (profile.uses_quhash() && height < 10_000 && height % 500 == 0) {
                 if profile.uses_quhash() {
                     let header = source.get_header(sink).unwrap();
                     eprintln!(
@@ -695,7 +695,9 @@ async fn run_calibration(profile: PqProfile) {
     let archive_rpc = archive.start().await;
     let owner = address(profile, &PaymentKey::generate_for_suite(profile.payment_suite()).unwrap());
     let filler = address(profile, &PaymentKey::generate_for_suite(profile.payment_suite()).unwrap());
-    let seconds = if profile.uses_quhash() { 3600 } else { 15 * 60 };
+    // The first 6,000 linear blocks precede the initial sampled DAA adjustment.
+    // At 600k attempts per block and 640k attempts/s they alone take about 94 minutes.
+    let seconds = if profile.uses_quhash() { 3 * 3600 } else { 15 * 60 };
     let result =
         seed(profile, [manager(&source), manager(&archive)], owner.clone(), filler, 10_000, Duration::from_secs(seconds), None).await;
     for rpc in [&source_rpc, &archive_rpc] {

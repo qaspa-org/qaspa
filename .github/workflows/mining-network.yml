@@ -666,7 +666,7 @@ jobs:
             local name=$1 mode=$2 log="$work/$1.log"
             test "$(grep -Fxc "$name: test" "$work/list")" = 1
             printf 'Running %s branch=%s\n' "$name" "$mode"
-            TMPDIR="$(mktemp -d "$work/case.XXXXXXXX")" timeout --kill-after=30s 10m \
+            TMPDIR="$(mktemp -d "$work/case.XXXXXXXX")" timeout --kill-after=30s 20m \
               "$binary" "$name" --exact --nocapture --test-threads=1 > "$log" 2>&1
             test "$(grep -Fc "test $name ... " "$log")" = 1
             test "$(grep -c '^test result:' "$log")" = 1
