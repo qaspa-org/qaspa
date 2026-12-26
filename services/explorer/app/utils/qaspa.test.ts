@@ -1,3 +1,4 @@
+import { networkLabel } from "../../shared/live-ui/domain/snapshot";
 import { COINBASE_SUBNETWORK, knownProfile, maturity, networkKind, outputKind, txKind } from "./qaspa";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -55,5 +56,14 @@ describe("classification", () => {
     expect(maturity(100, 110, 10)).toBe("mature");
     expect(maturity(100, undefined, 10)).toBeNull();
     expect(maturity(100, 110, undefined)).toBeNull();
+  });
+});
+
+describe("the label of the live graph", () => {
+  it("names the network of the chain that is shown, and no network for an unknown chain", () => {
+    expect(networkLabel("1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8")).toBe("Devnet");
+    expect(networkLabel("b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4")).toBe("Testnet");
+    expect(networkLabel("0".repeat(64))).toBeUndefined();
+    expect(networkLabel(undefined)).toBeUndefined();
   });
 });
