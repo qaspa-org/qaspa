@@ -55,7 +55,7 @@ async fn scan(session: &ConsensusProxy, point: Option<Hash>) -> Vec<(Transaction
             None => session.async_get_virtual_utxos(cursor, PAGE, cursor.is_some()).await,
         };
         if page.is_empty() {
-            assert!(rows.len() > PAGE && rows.len() % PAGE != 0);
+            assert!(rows.len() > PAGE && !rows.len().is_multiple_of(PAGE));
             return rows;
         }
         for row in page {
