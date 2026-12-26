@@ -131,8 +131,8 @@ impl<ROLE> Deref for PSKT<ROLE> {
 }
 
 impl<R> PSKT<R> {
-    fn unsigned_tx(&self) -> SignableTransaction {
-        let tx = Transaction::new(
+    fn unsigned_tx(&self) -> Transaction {
+        Transaction::new(
             self.global.tx_version,
             self.inputs
                 .iter()
@@ -155,13 +155,17 @@ impl<R> PSKT<R> {
             0,
             // Only include payload if version supports it (Version::One or higher)
             if self.global.version >= Version::One { self.global.payload.clone().unwrap_or_default() } else { vec![] },
-        );
-        let entries = self.inputs.iter().filter_map(|Input { utxo_entry, .. }| utxo_entry.clone()).collect();
-        SignableTransaction::with_entries(tx, entries)
+        )
     }
 
-    fn calculate_id_internal(&self) -> TransactionId {
-        self.unsigned_tx().tx.id()
+    fn populated_unsigned_tx(&self) -> Result<SignableTransaction, MissingUtxoEntry> {
+        let entries = self
+            .inputs
+            .iter()
+            .enumerate()
+            .map(|(index, input)| input.utxo_entry.clone().ok_or(MissingUtxoEntry(index)))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(SignableTransaction::with_entries(self.unsigned_tx(), entries))
     }
 
     fn determine_lock_time(&self) -> u64 {
@@ -287,42 +291,41 @@ impl PSKT<Updater> {
 
 impl PSKT<Signer> {
     // todo use iterator instead of vector
-    pub fn pass_signature_sync<SignFn, E>(mut self, sign_fn: SignFn) -> Result<Self, E>
+    pub fn pass_signature_sync<SignFn, E>(mut self, sign_fn: SignFn) -> Result<Self, SignError<E>>
     where
         E: Display,
         SignFn: FnOnce(SignableTransaction, Vec<SigHashType>) -> Result<Vec<SignInputOk>, E>,
     {
-        let unsigned_tx = self.unsigned_tx();
+        let unsigned_tx = self.populated_unsigned_tx().map_err(SignError::MissingUtxoEntry)?;
         let sighashes = self.inputs.iter().map(|input| input.sighash_type).collect();
-        self.inner_pskt.inputs.iter_mut().zip(sign_fn(unsigned_tx, sighashes)?).for_each(
-            |(input, SignInputOk { signature, pub_key, key_source })| {
-                input.bip32_derivations.insert(pub_key, key_source);
-                input.partial_sigs.insert(pub_key, signature);
-            },
-        );
+        let signatures = sign_fn(unsigned_tx, sighashes).map_err(SignError::Callback)?;
+        self.inner_pskt.inputs.iter_mut().zip(signatures).for_each(|(input, SignInputOk { signature, pub_key, key_source })| {
+            input.bip32_derivations.insert(pub_key, key_source);
+            input.partial_sigs.insert(pub_key, signature);
+        });
 
         Ok(self)
     }
     // todo use iterator instead of vector
-    pub async fn pass_signature<SignFn, Fut, E>(mut self, sign_fn: SignFn) -> Result<Self, E>
+    pub async fn pass_signature<SignFn, Fut, E>(mut self, sign_fn: SignFn) -> Result<Self, SignError<E>>
     where
         E: Display,
         Fut: Future<Output = Result<Vec<SignInputOk>, E>>,
         SignFn: FnOnce(SignableTransaction, Vec<SigHashType>) -> Fut,
     {
-        let unsigned_tx = self.unsigned_tx();
+        let unsigned_tx = self.populated_unsigned_tx().map_err(SignError::MissingUtxoEntry)?;
         let sighashes = self.inputs.iter().map(|input| input.sighash_type).collect();
-        self.inner_pskt.inputs.iter_mut().zip(sign_fn(unsigned_tx, sighashes).await?).for_each(
-            |(input, SignInputOk { signature, pub_key, key_source })| {
-                input.bip32_derivations.insert(pub_key, key_source);
-                input.partial_sigs.insert(pub_key, signature);
-            },
-        );
+        let signatures = sign_fn(unsigned_tx, sighashes).await.map_err(SignError::Callback)?;
+        self.inner_pskt.inputs.iter_mut().zip(signatures).for_each(|(input, SignInputOk { signature, pub_key, key_source })| {
+            input.bip32_derivations.insert(pub_key, key_source);
+            input.partial_sigs.insert(pub_key, signature);
+        });
         Ok(self)
     }
 
+    /// Computes the unsigned transaction ID without requiring spent output data.
     pub fn calculate_id(&self) -> TransactionId {
-        self.calculate_id_internal()
+        self.unsigned_tx().id()
     }
 
     pub fn finalizer(self) -> PSKT<Finalizer> {
@@ -438,19 +441,19 @@ impl PSKT<Finalizer> {
             input.final_script_sig = Some(sig);
             Ok(())
         })?;
-        self.inner_pskt.global.id = Some(self.calculate_id_internal());
+        self.inner_pskt.global.id = Some(self.populated_unsigned_tx().map_err(FinalizeError::MissingUtxoEntry)?.id());
         Ok(self)
     }
 }
 
 impl PSKT<Extractor> {
-    pub fn extract_tx_unchecked(self, params: &Params) -> Result<MutableTransaction<Transaction>, TxNotFinalized> {
-        let tx = self.unsigned_tx();
+    pub fn extract_tx_unchecked(self, params: &Params) -> Result<MutableTransaction<Transaction>, ExtractError> {
+        let tx = self.populated_unsigned_tx()?;
         let entries = tx.entries;
         let mut tx = tx.tx;
         tx.inputs.iter_mut().zip(self.inner_pskt.inputs).try_for_each(|(dest, src)| {
             dest.signature_script = src.final_script_sig.ok_or(TxNotFinalized {})?;
-            Ok(())
+            Ok::<(), TxNotFinalized>(())
         })?;
         let tx = MutableTransaction { tx, entries, calculated_fee: None, calculated_non_contextual_masses: None };
         let calculator = MassCalculator::new_with_consensus_params(params);
@@ -490,7 +493,21 @@ pub enum CombineError {
 }
 
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
+#[error("Missing UTXO entry for input {0}")]
+pub struct MissingUtxoEntry(pub usize);
+
+#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
+pub enum SignError<E> {
+    #[error(transparent)]
+    MissingUtxoEntry(MissingUtxoEntry),
+    #[error("{0}")]
+    Callback(E),
+}
+
+#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
 pub enum FinalizeError<E> {
+    #[error(transparent)]
+    MissingUtxoEntry(MissingUtxoEntry),
     #[error("Signatures count mismatch")]
     WrongFinalizedSigsCount { expected: usize, actual: usize },
     #[error("Signatures at index: {0} is empty")]
@@ -501,6 +518,8 @@ pub enum FinalizeError<E> {
 
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
 pub enum ExtractError {
+    #[error(transparent)]
+    MissingUtxoEntry(#[from] MissingUtxoEntry),
     #[error(transparent)]
     TxScriptError(#[from] kaspa_txscript_errors::TxScriptError),
     #[error(transparent)]
@@ -513,10 +532,53 @@ pub struct TxNotFinalized {}
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use kaspa_consensus_core::{
+        config::params::TESTNET_PARAMS,
+        tx::{ScriptPublicKey, TransactionOutpoint, UtxoEntry},
+    };
 
-    // #[test]
-    // fn it_works() {
-    //     let result = add(2, 2);
-    //     assert_eq!(result, 4);
-    // }
+    fn input(index: u32) -> Input {
+        InputBuilder::default()
+            .previous_outpoint(TransactionOutpoint::new(TransactionId::from_bytes([1; 32]), index))
+            .utxo_entry(UtxoEntry::new(100 + u64::from(index), ScriptPublicKey::from_vec(0, vec![]), 0, false))
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn incomplete_pskt_rejects_operations_requiring_utxos() {
+        let mut incomplete = input(1);
+        incomplete.utxo_entry = None;
+        let signer = PSKT::default().constructor().input(input(0)).input(incomplete).input(input(2)).signer();
+
+        let unexpected_signing =
+            || -> Result<Vec<SignInputOk>, String> { panic!("incomplete inputs must not reach the signing callback") };
+        let sync_result = signer.clone().pass_signature_sync(|_, _| unexpected_signing());
+        assert!(matches!(sync_result, Err(SignError::MissingUtxoEntry(MissingUtxoEntry(1)))));
+
+        let async_result = futures::executor::block_on(signer.clone().pass_signature(|_, _| async { unexpected_signing() }));
+        assert!(matches!(async_result, Err(SignError::MissingUtxoEntry(MissingUtxoEntry(1)))));
+
+        let finalization = signer.clone().finalizer().finalize_sync(|_| Ok::<_, String>(vec![vec![1]; 3]));
+        assert!(matches!(finalization, Err(FinalizeError::MissingUtxoEntry(MissingUtxoEntry(1)))));
+
+        let extractor = PSKT::<Extractor>::from((*signer).clone());
+        assert!(matches!(extractor.extract_tx_unchecked(&TESTNET_PARAMS), Err(ExtractError::MissingUtxoEntry(MissingUtxoEntry(1)))));
+    }
+
+    #[test]
+    fn id_does_not_depend_on_utxos_and_signing_preserves_entry_order() {
+        let signer = PSKT::default().constructor().input(input(0)).input(input(1)).signer();
+        let mut incomplete = (*signer).clone();
+        incomplete.inputs[0].utxo_entry = None;
+        assert_eq!(PSKT::<Signer>::from(incomplete).calculate_id(), signer.calculate_id());
+
+        let result = signer.pass_signature_sync(|tx, _| {
+            assert_eq!(tx.entries[0].as_ref().unwrap().amount, 100);
+            assert_eq!(tx.entries[1].as_ref().unwrap().amount, 101);
+            Err("signing declined")
+        });
+        assert!(matches!(result, Err(SignError::Callback("signing declined"))));
+    }
 }
