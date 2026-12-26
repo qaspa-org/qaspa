@@ -1,5 +1,5 @@
 /**
- * Browser view of a real pq-devnet-1 chain, run by services/e2e-tests/live-chain/run.sh (RUN_BROWSER=1).
+ * Browser view of a real PQ chain, run by services/e2e-tests/live-chain/run.sh (RUN_BROWSER=1).
  * Skipped unless LIVE_PAYOUT_ADDRESS is set; a skip is not a pass.
  */
 import { formatSompi, parseSompi } from "../../app/utils/sompi";
@@ -7,6 +7,9 @@ import { expect, type Page, type Route, test } from "@playwright/test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const address = process.env.LIVE_PAYOUT_ADDRESS ?? "";
+const qualification = process.env.LIVE_PROFILE === "pq-testnet-3";
+const networkLabel = qualification ? "Testnet" : "Devnet";
+const suite = qualification ? "ML-DSA-87" : "ML-DSA-44";
 const apiBase = process.env.LIVE_API_URL ?? "";
 const wrongChainBase = process.env.LIVE_WRONG_CHAIN_BASE_URL ?? "";
 
@@ -398,7 +401,7 @@ test("index state while the only source is lagging: the page names it and does n
   await expect(page.getByTestId("index-status")).toHaveAttribute("data-state", expected!, { timeout: 30_000 });
   await expect(page.getByTestId("balance-state")).toContainText("Not verified");
   await expect(page.getByText(/^Verified zero/)).toHaveCount(0);
-  await expect(page.getByTestId("network")).toHaveText("Devnet");
+  await expect(page.getByTestId("network")).toHaveText(networkLabel);
   await shoot(page, "address-lagging", "balance");
   await page.goto("/");
   await expect(page.getByTestId("index-status")).toHaveAttribute("data-state", expected!, { timeout: 30_000 });
@@ -495,7 +498,7 @@ test("node, API and socket restarts under an open page recover without a reload"
   expect(await page.evaluate(() => (window as unknown as { __noReload?: number }).__noReload)).toBe(1);
 });
 
-test("a malformed pq-devnet-1 address is rejected, not shown as zero", async ({ page }) => {
+test("a malformed compact PQ address is rejected, not shown as zero", async ({ page }) => {
   const bad = address.slice(0, -1) + (address.endsWith("q") ? "p" : "q"); // checksum broken
   const response = await page.goto(`/addresses/${bad}`);
   expect(response?.status()).toBe(400);
@@ -527,16 +530,16 @@ test("a real PQ payment: the recipient shows the exact amount and the transactio
   await expect(page.getByTestId("tx-amount").first()).toHaveText(
     formatSompi(BigInt(last.amount), { group: true, minDecimals: 2, signed: true }),
   );
-  await expect(page.getByTestId("address-kind")).toHaveText("PQ Address · ML-DSA-44");
+  await expect(page.getByTestId("address-kind")).toHaveText(`PQ Address · ${suite}`);
   for (const pay of h4 ? pays : [pay1]) {
     await page.goto(`/transactions/${pay.txid}`);
     await expect(page.getByTestId("tx-fee")).toHaveText(formatSompi(BigInt(pay.fee), { group: true, minDecimals: 2 }));
-    // the classification the page shows for a real payment: every input and output is an ML-DSA-44 PQ output
+    // the classification the page shows for a real payment: every input and output is a compact PQ output
     await expect(page.getByTestId("tx-kind")).toHaveText("PQ Payment");
     await expect(page.getByTestId("tx-status")).toHaveText("Accepted");
     await expect(page.getByTestId("output-kind").first()).toBeVisible();
     for (const kind of await page.getByTestId("output-kind").allTextContents())
-      expect(kind).toBe("PQ Output · ML-DSA-44");
+      expect(kind).toBe(`PQ Output · ${suite}`);
     expect(await page.getByTestId("output-amount").allTextContents()).toContain(
       formatSompi(BigInt(pay.amount), { group: true, minDecimals: 2 }),
     );
@@ -579,7 +582,7 @@ test("visual tour: dashboard, block, PQ payment, mining rewards and addresses sh
 }) => {
   test.setTimeout(300_000);
   await page.goto("/");
-  await expect(page.getByTestId("network")).toHaveText("Devnet");
+  await expect(page.getByTestId("network")).toHaveText(networkLabel);
   await expect(page.getByRole("link", { name: "Qaspa Explorer home" })).toBeVisible();
   await expect(page.getByTestId("indexed-supply-state")).toHaveAttribute("data-state", "current", { timeout: 30_000 });
   await expect(page.getByTestId("index-status")).toHaveCount(0);
@@ -587,15 +590,26 @@ test("visual tour: dashboard, block, PQ payment, mining rewards and addresses sh
   await shoot(page, "dashboard", "network");
 
   // mining rewards to the payout address: the newest and the oldest, with the maturity the node rule gives
-  const utxos = (await (await request.get(`${apiBase}/addresses/${address}/utxos`)).json()).utxos as Array<{
+  type Utxo = {
     outpoint: { transactionId: string };
     utxoEntry: { blockDaaScore: number; isCoinbase: boolean; amount: string };
-  }>;
+  };
+  const utxos: Utxo[] = [];
+  // Qualification reaches maturity after 1,000 DAA. The oldest reward can be well beyond page one.
+  for (;;) {
+    const response = await request.get(`${apiBase}/addresses/${address}/utxos?limit=500&offset=${utxos.length}`);
+    expect(response.ok()).toBe(true);
+    const batch: { utxos: Utxo[]; total: number } = await response.json();
+    utxos.push(...batch.utxos);
+    if (utxos.length === batch.total) break;
+    expect(batch.utxos.length).toBeGreaterThan(0);
+    expect(utxos.length).toBeLessThan(batch.total);
+  }
   const rewards = utxos
     .filter((u) => u.utxoEntry.isCoinbase)
     .sort((a, b) => a.utxoEntry.blockDaaScore - b.utxoEntry.blockDaaScore);
   expect(rewards.length).toBeGreaterThan(0);
-  const maturityDaa = 10; // pq-devnet-1 coinbase maturity (consensus params, integrated.sh COINBASE_MATURITY)
+  const maturityDaa = qualification ? 1000 : 10;
   const picks = [...new Set([rewards[rewards.length - 1], rewards[0]])];
   for (const [i, reward] of picks.entries()) {
     const now = (await (await request.get(`${apiBase}/ready`)).json()).coverage.node_virtual_daa_score;

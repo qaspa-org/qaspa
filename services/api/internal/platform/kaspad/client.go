@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/qaspa-org/qaspa/services/api/internal/platform/kaspad/protowire"
+	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
 )
 
 // Client provides access to kaspad RPC.
@@ -547,21 +548,13 @@ func (c *Client) GetVerifiedVirtualDAAScore(ctx context.Context, network, genesi
 	return verifiedNodeDAA(info, resp.GetGetServerInfoResponse(), network, genesis)
 }
 
-// PqAdmissionContract is the node admission contract this API release serves (2: bounded signed native payload). A node
-// on another contract, older or newer, is another network for this release.
-const PqAdmissionContract = 2
-
 func serverInfoRequest() *protowire.KaspadMessage {
 	return &protowire.KaspadMessage{Payload: &protowire.KaspadMessage_GetServerInfoRequest{
 		GetServerInfoRequest: &protowire.GetServerInfoRequestMessage{},
 	}}
 }
 
-// verifiedNodeDAA accepts the node's virtual DAA score only when the node reports the configured network and, in
-// getServerInfo, a PQ identity whose Genesis is the configured one under the payment contract this API serves. That
-// identity is the node's configuration and survives pruning; the Genesis block itself does not on a non-archival node
-// (#131). The chain id must be present but is not compared: the API is configured with the Genesis only, and the
-// indexer and preflight compare the chain id against the bundle profile.
+// Verify the configured identity after pruning using the same stream for both RPC responses.
 func verifiedNodeDAA(info *protowire.GetBlockDagInfoResponseMessage, server *protowire.GetServerInfoResponseMessage, network, genesis string) (uint64, error) {
 	if network == "" || genesis == "" || info == nil || info.Error != nil || info.NetworkName != network {
 		return 0, fmt.Errorf("node network identity mismatch")
@@ -570,7 +563,11 @@ func verifiedNodeDAA(info *protowire.GetBlockDagInfoResponseMessage, server *pro
 		server.PqPaymentVersion == nil {
 		return 0, fmt.Errorf("node reports no PQ chain identity")
 	}
-	if !strings.EqualFold(*server.GenesisHash, genesis) || *server.PqPaymentVersion != PqAdmissionContract {
+	profile, ok := types.PQProfileForGenesis(genesis)
+	if !ok || network != "kaspa-"+profile.NetworkID || server.NetworkId != profile.NetworkID ||
+		!strings.EqualFold(*server.GenesisHash, profile.Genesis) || !strings.EqualFold(*server.PqChainId, profile.ChainID) ||
+		*server.PqPaymentVersion != profile.Admission || server.HasStealthSupport || server.HasMldsaMaster ||
+		server.MldsaMasterEnabled || server.MldsaMasterActivationDaa != nil {
 		return 0, fmt.Errorf("node genesis identity mismatch")
 	}
 	return info.VirtualDaaScore, nil

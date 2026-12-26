@@ -2,9 +2,19 @@ name: Services API
 on:
   push:
     branches: [master]
-    paths: ['services/api/**', '.github/workflows/services-api.yml']
+    paths:
+      - 'services/api/**'
+      - '.github/workflows/services-api.yml'
+      - 'testing/fixtures/pq_testnet3.json'
+      - 'testing/fixtures/pq_address_profiles_v1.json'
+      - 'testing/fixtures/pq_payment_v1.json'
   pull_request:
-    paths: ['services/api/**', '.github/workflows/services-api.yml']
+    paths:
+      - 'services/api/**'
+      - '.github/workflows/services-api.yml'
+      - 'testing/fixtures/pq_testnet3.json'
+      - 'testing/fixtures/pq_address_profiles_v1.json'
+      - 'testing/fixtures/pq_payment_v1.json'
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,10 +32,17 @@ jobs:
         working-directory: services/api
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: services/api/go.mod
           cache-dependency-path: services/api/go.sum
       - name: Unit tests (infrastructure integration excluded)
-        run: make test-unit
+        shell: bash
+        run: |
+          set -euo pipefail
+          make test-unit | tee "$RUNNER_TEMP/api-tests.log"
+          grep -F -- '--- PASS: TestQualificationProfileAgainstIndependentVector' "$RUNNER_TEMP/api-tests.log"
       - run: make build

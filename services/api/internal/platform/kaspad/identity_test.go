@@ -19,7 +19,7 @@ type prunedNode struct {
 }
 
 func (n *prunedNode) MessageStream(stream grpc.BidiStreamingServer[protowire.KaspadMessage, protowire.KaspadMessage]) error {
-	chain, version := "cc33", uint32(PqAdmissionContract)
+	chain, version := "3962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d", uint32(2)
 	for {
 		req, err := stream.Recv()
 		if err != nil {

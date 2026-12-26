@@ -96,6 +96,31 @@ class NodeRestartTest(unittest.IsolatedAsyncioTestCase):
         leaked = [str(w.message) for w in caught if "never awaited" in str(w.message)]
         self.assertEqual(leaked, [], "gRPC channels must be closed (awaited) on every request and resubscription")
 
+    @mock.patch.dict(os.environ, {"ADDRESS_PROFILE": "pq-testnet-3", "EXPECTED_NETWORK_NAME": "kaspa-testnet-3",
+                                  "EXPECTED_GENESIS_HASH": "af0a478802aa948613d3037749d34f143d0304bd5143fac4be950469de1007c5"})
+    async def test_replaced_node_with_same_genesis_wrong_chain_never_subscribes(self):
+        await self.node.start(PORT)
+        follower = asyncio.create_task(blocks.follow())
+        try:
+            await _until(lambda: len(self.events) >= 2)
+            await self.node.stop()
+            await _until(lambda: not blocks.STATE["subscribed"])
+            seen = len(self.events)
+            self.node = FakeKaspad()
+            self.node.chain_id = "3962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d"
+            await self.node.start(PORT)
+            await _until(lambda: self.node.identity_checks >= 2)
+            self.assertEqual((await self.ready(), self.node.blocks_sent, len(self.events)), (503, 0, seen))
+            await self.node.stop()
+            self.node = FakeKaspad()
+            await self.node.start(PORT)
+            await _until(lambda: len(self.events) > seen)
+            self.assertEqual(await self.ready(), 200)
+        finally:
+            follower.cancel()
+            await asyncio.gather(follower, return_exceptions=True)
+            await self.node.stop()
+
     async def test_not_ready_before_the_node_is_reachable(self):
         follower = asyncio.create_task(blocks.follow())
         try:

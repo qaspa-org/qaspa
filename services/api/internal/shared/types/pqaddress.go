@@ -5,13 +5,14 @@ import (
 	"strings"
 )
 
-// Compact PQ payment addresses for the two fixed implemented profiles:
-// Bech32m, HRP "qaspa-dev1" (70 chars), "qaspa-test2" (71 chars), data = 0x03 || commitment[32]. Rejects wrong HRP/version/
+// Compact PQ payment addresses for fixed implemented profiles:
+// Bech32m, HRP "qaspa-dev1" (70 chars), "qaspa-test2" or "qaspa-qual3" (71 chars), data = 0x03 || commitment[32]. Rejects wrong HRP/version/
 // length, mixed case, a Bech32 (non-m) checksum, nonzero padding and text over 90 characters; uniform uppercase
 // normalizes to lowercase. No legacy kaspa:/qaspa: alias denotes this profile.
 const (
 	PQDevnetHRP           = "qaspa-dev1"
 	PQTestnetHRP          = "qaspa-test2"
+	PQQualificationHRP    = "qaspa-qual3"
 	pqAddressVersion      = 0x03
 	pqCommitmentLength    = 32
 	bech32mConst          = 0x2bc830a3
@@ -22,18 +23,35 @@ const (
 
 var ErrInvalidPQAddress = errors.New("invalid compact PQ address")
 
-// KnownPQProfile returns the fixed address and genesis binding implemented by Core.
-// Shared qualification vectors check this closed mapping; unknown profile proposals
-// are not enabled by supplying their names through configuration.
+// PQIdentity binds the compact address namespace and both gRPC identity responses.
+// The authority is the configured genesis, never a name or hash supplied by a node.
+type PQIdentity struct {
+	Name, HRP, NetworkID, ChainID, Genesis string
+	Admission                              uint32
+}
+
+var pqProfiles = [...]PQIdentity{
+	{"pq-devnet-1", PQDevnetHRP, "devnet", "3962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d", "1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8", 2},
+	{"pq-testnet-2", PQTestnetHRP, "testnet-2", "d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d7", "b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4", 2},
+	{"pq-testnet-3", PQQualificationHRP, "testnet-3", "cd2d91a713fa299331623da3b2c29eacc9437796339e91306ea30b189d2bebce", "af0a478802aa948613d3037749d34f143d0304bd5143fac4be950469de1007c5", 3},
+}
+
 func KnownPQProfile(name string) (hrp, genesis string, ok bool) {
-	switch name {
-	case "pq-devnet-1":
-		return PQDevnetHRP, "1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8", true
-	case "pq-testnet-2":
-		return PQTestnetHRP, "b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4", true
-	default:
-		return "", "", false
+	for _, profile := range pqProfiles {
+		if profile.Name == name {
+			return profile.HRP, profile.Genesis, true
+		}
 	}
+	return "", "", false
+}
+
+func PQProfileForGenesis(genesis string) (PQIdentity, bool) {
+	for _, profile := range pqProfiles {
+		if strings.EqualFold(profile.Genesis, genesis) {
+			return profile, true
+		}
+	}
+	return PQIdentity{}, false
 }
 
 // ParsePQAddressForProfile applies the configured identity after strict decoding.
@@ -57,7 +75,21 @@ func ParsePQAddressForProfile(s, expectedProfile string) (string, [pqCommitmentL
 // instead of falling back to legacy prefixes.
 func IsPQAddressCandidate(s string) bool {
 	lower := strings.ToLower(s)
-	return strings.HasPrefix(lower, PQDevnetHRP+"1") || strings.HasPrefix(lower, PQTestnetHRP+"1")
+	for _, profile := range pqProfiles {
+		if strings.HasPrefix(lower, profile.HRP+"1") {
+			return true
+		}
+	}
+	return false
+}
+
+func knownPQHRP(hrp string) bool {
+	for _, profile := range pqProfiles {
+		if profile.HRP == hrp {
+			return true
+		}
+	}
+	return false
 }
 
 // ParsePQAddress decodes a known compact profile and returns canonical text and commitment.
@@ -77,7 +109,7 @@ func ParsePQAddress(s string) (string, [pqCommitmentLength]byte, error) {
 		return "", commitment, ErrInvalidPQAddress
 	}
 	hrp := s[:sep]
-	if (hrp != PQDevnetHRP && hrp != PQTestnetHRP) || len(s) != len(hrp)+60 {
+	if !knownPQHRP(hrp) || len(s) != len(hrp)+60 {
 		return "", commitment, ErrInvalidPQAddress
 	}
 	symbols := make([]byte, 0, len(s)-sep-1)

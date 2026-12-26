@@ -1,0 +1,45 @@
+{
+  "addresses": [
+    {
+      "address": "qaspa-qual31qvqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq9t2vmj",
+      "commitment_hex": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "address": "qaspa-qual31qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswhxlrl8",
+      "commitment_hex": "0707070707070707070707070707070707070707070707070707070707070707"
+    },
+    {
+      "address": "qaspa-qual31q0llllllllllllllllllllllllllllllllllllllllllllllllll73p7me3",
+      "commitment_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    }
+  ],
+  "admission_version": 3,
+  "bits": 505148999,
+  "chain_id": "cd2d91a713fa299331623da3b2c29eacc9437796339e91306ea30b189d2bebce",
+  "chain_id_preimage": "Qaspa/pq-testnet-3/2026-12-26",
+  "coinbase_hash_preimage_hex": "000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000650000000000000000000000000000000000000000000000010020000000000000000000000000000000000000000000000000000000000000000051617370612f5051546573746e65742f3300cd2d91a713fa299331623da3b2c29eacc9437796339e91306ea30b189d2bebce",
+  "coinbase_payload_hex": "00000000000000000000000000000000010020000000000000000000000000000000000000000000000000000000000000000051617370612f5051546573746e65742f3300cd2d91a713fa299331623da3b2c29eacc9437796339e91306ea30b189d2bebce",
+  "coinbase_transaction_id": "a45c6954931fcd6832518a38740e763793514f26438539bb8a43779b4c331f5c",
+  "directory": "qaspa-pq-testnet-3",
+  "genesis_hash": "af0a478802aa948613d3037749d34f143d0304bd5143fac4be950469de1007c5",
+  "hash_merkle_root": "527288a8e1539a5f3cf27f3b1ed497ba9ff49403e1fa108396b77367153390a2",
+  "header_hash_preimage_hex": "00000000000000000000527288a8e1539a5f3cf27f3b1ed497ba9ff49403e1fa108396b77367153390a200000000000000000000000000000000000000000000000000000000000000000501b8c515611cd123ba16b25872250c2c5d7259b64f7fbd4c669fffce5ed13300aca5afa201000047f61b1e00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+  "hrp": "qaspa-qual3",
+  "network_id": "testnet-3",
+  "network_name": "qaspa-pq-v3-cd2d91a713fa299331623da3b2c29eacc9437796339e91306ea30b189d2bebce-af0a478802aa948613d3037749d34f143d0304bd5143fac4be950469de1007c5",
+  "prefix_discriminant": 10,
+  "profile": "pq-testnet-3",
+  "reject": [
+    "qaspa-qual31qgrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswde2uus",
+    "qaspa-qual31qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswz60069",
+    "qaspa-qual31qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurs02stkz4",
+    "Qaspa-qual31qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswhxlrl8",
+    "qaspa-qual31qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswhxlrl8q",
+    "qaspa-test31qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswy0xdj0",
+    "qaspa-qual41qvrswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswpc8qurswsqh7gl"
+  ],
+  "selector": "--pq-testnet-3",
+  "suite_byte": 2,
+  "timestamp_ms": 1798243200000,
+  "utxo_commitment": "0501b8c515611cd123ba16b25872250c2c5d7259b64f7fbd4c669fffce5ed133"
+}

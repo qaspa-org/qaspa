@@ -2,9 +2,19 @@ name: Services explorer
 on:
   push:
     branches: [master]
-    paths: ['services/explorer/**', '.github/workflows/services-explorer.yml']
+    paths:
+      - 'services/explorer/**'
+      - '.github/workflows/services-explorer.yml'
+      - 'testing/fixtures/pq_testnet3.json'
+      - 'testing/fixtures/pq_address_profiles_v1.json'
+      - 'testing/fixtures/pq_payment_v1.json'
   pull_request:
-    paths: ['services/explorer/**', '.github/workflows/services-explorer.yml']
+    paths:
+      - 'services/explorer/**'
+      - '.github/workflows/services-explorer.yml'
+      - 'testing/fixtures/pq_testnet3.json'
+      - 'testing/fixtures/pq_address_profiles_v1.json'
+      - 'testing/fixtures/pq_payment_v1.json'
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,6 +32,9 @@ jobs:
         working-directory: services/explorer
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
