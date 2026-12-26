@@ -236,6 +236,9 @@ pub enum Error {
     #[error("The feature is not supported")]
     NotImplemented,
 
+    #[error("Transaction history encryption is not supported by local wallet storage")]
+    TransactionHistoryEncryptionUnsupported,
+
     #[error("Not allowed on a resident wallet")]
     ResidentWallet,
 
