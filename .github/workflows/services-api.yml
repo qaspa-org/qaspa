@@ -26,7 +26,7 @@ concurrency:
 jobs:
   api:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 45 || 20 }}
     defaults:
       run:
         working-directory: services/api
@@ -46,3 +46,59 @@ jobs:
           make test-unit | tee "$RUNNER_TEMP/api-tests.log"
           grep -F -- '--- PASS: TestQualificationProfileAgainstIndependentVector' "$RUNNER_TEMP/api-tests.log"
       - run: make build
+      # A manual run uses the hosted Linux VM's Docker daemon. Every database test creates its
+      # own postgres:15-alpine instance and applies the real migrations via internal/testutil.
+      - name: Full Go suite with PostgreSQL Testcontainers and HTTP E2E
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          go version
+          test -S /var/run/docker.sock
+          docker version
+          docker network inspect bridge | jq -e '.[0] | .Driver == "bridge" and (.IPAM.Config | length > 0)'
+          docker pull postgres:15-alpine
+
+          # Check a real host-to-container connection over an ephemeral published port.
+          # The suite below still exercises its own containers, port allocation and Ryuk cleanup.
+          probe=$(docker run --rm -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=disposable postgres:15-alpine)
+          trap 'docker rm -f "$probe" >/dev/null 2>&1 || true' EXIT
+          port=$(docker port "$probe" 5432/tcp | cut -d: -f2)
+          [[ "$port" =~ ^[0-9]+$ ]]
+          docker run --rm --network host -e PGPASSWORD=disposable -e PGCONNECT_TIMEOUT=2 postgres:15-alpine \
+            sh -ec 'for i in $(seq 1 30); do
+              if psql -h 127.0.0.1 -p "$1" -U postgres -Atc "SELECT 1" | grep -qx 1; then exit 0; fi
+              sleep 1
+            done; exit 1' probe "$port"
+          docker rm -f "$probe" >/dev/null
+          trap - EXIT
+
+          # Makefile test-integration filters by "Integration" and misses the *_E2E handlers.
+          # Run every package afresh, limiting concurrent container churn on the runner.
+          events="$RUNNER_TEMP/go-events.jsonl"
+          go test -json -race -count=1 -p=2 -timeout=15m ./... | tee "$events" | jq -jr 'select(.Action == "output") | .Output'
+          python3 - "$events" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, os, sys
+          passed, skipped = set(), set()
+          for line in open(sys.argv[1]):
+              event = json.loads(line)
+              if not event.get("Test"):
+                  continue
+              case = (event["Package"], event["Test"])
+              if event["Action"] == "pass":
+                  passed.add(case)
+              elif event["Action"] == "skip":
+                  skipped.add(case)
+          # The date fuzz target deliberately skips an empty path and a path containing '/'.
+          http = "github.com/qaspa-org/qaspa/services/api/internal/features/transactions/transport/http"
+          unexpected = skipped - {(http, f"FuzzGetCountByDate/seed#{i}") for i in (4, 5)}
+          if unexpected:
+              raise SystemExit(f"unexpected test skips: {sorted(unexpected)}")
+          for suffix, minimum in [("_Integration", 22), ("_E2E", 11)]:
+              cases = sorted((pkg, test) for pkg, test in passed if "/" not in test and test.endswith(suffix))
+              if len(cases) < minimum:
+                  raise SystemExit(f"only {len(cases)} of at least {minimum} {suffix} tests passed")
+              print(f"- {len(cases)} {suffix} tests passed")
+          print(f"- Source commit `{os.environ['GITHUB_SHA']}`, intentional fuzz seed skips {len(skipped)}")
+          PY
