@@ -338,7 +338,7 @@ impl ConsensusFactory for Factory {
         };
         let db = match build_db(desired_files_limit) {
             Ok(db) => db,
-            Err(err) => {
+            Err(kaspa_database::prelude::DbOpenError::FdBudget(err)) => {
                 // In some environments (notably integration tests running multiple daemons in-process),
                 // the global FD budget guard might be partially acquired by other DB instances.
                 // We retry with a reduced limit based on remaining OS-level FD budget.
@@ -350,11 +350,11 @@ impl ConsensusFactory for Factory {
                 );
                 build_db(fallback_files_limit).unwrap_or_else(|err2| {
                     panic!(
-                        "Failed to acquire FD budget for consensus DB even after retry (desired_files_limit={}, retry_files_limit={}, acquired={}, limit={}). Error: {err2}",
-                        desired_files_limit, fallback_files_limit, err2.acquired, err2.limit
+                        "Failed to open consensus DB after retry (desired_files_limit={desired_files_limit}, retry_files_limit={fallback_files_limit}): {err2}"
                     )
                 })
             }
+            Err(err) => panic!("Failed to open consensus DB: {err}"),
         };
 
         let session_lock = SessionLock::new();
@@ -398,7 +398,7 @@ impl ConsensusFactory for Factory {
         };
         let db = match build_db(desired_files_limit) {
             Ok(db) => db,
-            Err(err) => {
+            Err(kaspa_database::prelude::DbOpenError::FdBudget(err)) => {
                 let remainder = (err.limit - err.acquired).max(1);
                 let fallback_files_limit = desired_files_limit.min((remainder / 2).max(1));
                 warn!(
@@ -407,11 +407,11 @@ impl ConsensusFactory for Factory {
                 );
                 build_db(fallback_files_limit).unwrap_or_else(|err2| {
                     panic!(
-                        "Failed to acquire FD budget for staging consensus DB even after retry (desired_files_limit={}, retry_files_limit={}, acquired={}, limit={}). Error: {err2}",
-                        desired_files_limit, fallback_files_limit, err2.acquired, err2.limit
+                        "Failed to open staging consensus DB after retry (desired_files_limit={desired_files_limit}, retry_files_limit={fallback_files_limit}): {err2}"
                     )
                 })
             }
+            Err(err) => panic!("Failed to open staging consensus DB: {err}"),
         };
 
         let session_lock = SessionLock::new();
@@ -496,7 +496,7 @@ mod tests {
     /// Upstream 4e9252fb: the archival node flag must survive closing and reopening the DB.
     #[test]
     fn archival_node_flag_persists_after_reopen() {
-        let db_tempdir = get_kaspa_tempdir();
+        let db_tempdir = get_kaspa_tempdir().expect("failed to create test directory");
         let db_path = db_tempdir.path().to_owned();
 
         let db = ConnBuilder::default().with_db_path(db_path.clone()).with_files_limit(10).build().unwrap();

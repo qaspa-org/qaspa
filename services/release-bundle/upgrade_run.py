@@ -209,7 +209,7 @@ def apply(home, op):
     url, record = env_url(home), journal.record
     database, live_oid, schema = record["database"]["name"], record["database"]["oid"], record["from"]["schema"]
     candidate = home / "bundle.next"
-    pilot_env = upgrade.read_env_file(home / "pilot.env")
+    pilot_env = upgrade.read_pilot_env(home)
     paths = {"T": pilot_env.get("UPGRADE_PG_DATA_FS", ""), "W": pilot_env.get("UPGRADE_PG_WAL_FS", "")}
     changes, rebuilds, timeout_s, manifest = migration_plan(candidate, schema)
     # S1: the holder first; a running pilot.sh refuses the operation before anything stops
@@ -361,7 +361,7 @@ def catchup_limit(home, given=None):
     """The previous pilot.sh's catch-up limit: --catchup-seconds, else pilot.env's PILOT_CATCHUP_SECONDS, else its
     default (pilot.sh: ${PILOT_CATCHUP_SECONDS:-1800})."""
     import upgrade
-    return given or int(upgrade.read_env_file(Path(home) / "pilot.env").get("PILOT_CATCHUP_SECONDS") or 1800)
+    return given or int(upgrade.read_pilot_env(home).get("PILOT_CATCHUP_SECONDS") or 1800)
 
 
 def window_end(record, host, limit):
@@ -552,7 +552,7 @@ def rollback(home, op, catchup_seconds=None):
             raise Failed(f"operation {op} is {record.get('state')}; rollback is for DONE only (before DONE: recover)")
         if record.get("cleaned"):
             raise Failed(f"cleaned up at {utc(record['cleaned'])}; only the forward path remains")
-        configured = upgrade.read_env_file(home / "pilot.env").get("PILOT_CATCHUP_SECONDS")
+        configured = upgrade.read_pilot_env(home).get("PILOT_CATCHUP_SECONDS")
         if catchup_seconds and configured and int(configured) != catchup_seconds:
             raise Failed(f"pilot.env sets PILOT_CATCHUP_SECONDS={configured}, which the previous pilot.sh would use "
                          f"instead of {catchup_seconds}; change it there")

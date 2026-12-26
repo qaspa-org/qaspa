@@ -1,22 +1,26 @@
 # Mine
 
-Mining creates new blocks and pays you for them. There is no faucet on the test network, so mining is the usual way to get your first test coins.
+Mining uses computing power to create new blocks and earn test-coin rewards. This guide adds a CPU miner to your own Qaspa node. Running a node alone does not mine or earn rewards.
 
-This is **solo mining**: your miner works for your own node, and the whole reward of every block you find goes to your address. There is no pool and no registration.
+This is **solo mining**: your miner works with your own node and uses your wallet's payout address. No pool or registration is needed for this path.
 
-> **Test coins have no value.** Do not rent hardware to mine them.
+> **The network has not started yet.** Wait for real peer addresses and launch instructions in [JOIN.md](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md). These are preparation instructions.
+
+> **Test coins have no value.** The network may reset, and nothing carries over to Mainnet. Do not rent hardware to mine them.
 
 ## What you need
 
-1. A node that is up to date: [Run a node](run-a-node.md). Check that its log repeats `Accepted ... blocks ... via relay`.
-2. Your payout address, from `pq payout`: [Create a wallet](create-a-wallet.md).
-3. A processor with cores to spare. The miner uses the processor, not the graphics card.
+1. The Docker node from [Run a node](run-a-node.md), connected to peers and finished syncing. Its log should repeat `Accepted ... blocks ... via relay`.
+2. A backed-up wallet and its address from `pq payout`: [Create a wallet](create-a-wallet.md).
+3. CPU cores to spare on that Linux x86_64 host. This miner uses the processor, not the graphics card.
 
-Many hosting providers forbid mining or stop servers that do it. Read their terms first.
+Check your hosting provider's terms before mining; many forbid it. There is no faucet for this Testnet. You can also get test coins through an ordinary payment from someone with mature rewards.
 
 ## 1. Start the miner
 
-Run this on the computer with the node. Replace `YOUR_PAYOUT_ADDRESS`. `THREADS` is the number of processor cores to use; leave at least one for the node.
+Run this in the Linux shell on the node's host. It expects the node container to be called `qaspa-node` on the Docker network `qaspa`, as in the node guide.
+
+Replace `YOUR_PAYOUT_ADDRESS` with the full address from `pq payout`. `THREADS=2` starts two mining threads; lower it if the host needs more CPU for the node or other work.
 
 ```sh
 docker run -d --init --name qaspa-miner --network qaspa \
@@ -34,13 +38,13 @@ docker run -d --init --name qaspa-miner --network qaspa \
 docker logs -f qaspa-miner
 ```
 
-`Block submitted successfully! Total blocks: 1` means you found a block and your node accepted it. Each new block raises the number. Press Ctrl+C to stop reading; the miner keeps running.
+`Block submitted successfully! Total blocks: 1` means the node accepted a submitted block. The counter rises with successful submissions; use the wallet balance below to check rewards. Press Ctrl+C to stop reading; the miner keeps running.
 
 How often you find a block depends on your share of the total mining power, and on luck. Several minutes without a block can be normal.
 
 ## 3. See your coins
 
-In the [wallet](create-a-wallet.md#next-time):
+Open the [wallet command line](create-a-wallet.md#next-time) and run:
 
 ```text
 connect ws://127.0.0.1:17210
@@ -48,9 +52,9 @@ pq open me
 pq balance
 ```
 
-The last line shows the sum in sompi (1 coin is 100,000,000 sompi): `total` is everything, `spendable` is what you can use now.
+Replace `me` if you chose another wallet name. The last line shows amounts in sompi: **1 coin = 100,000,000 sompi**. `total` includes immature rewards; `spendable` is what you can use now.
 
-New rewards are marked `immature`. A reward can be spent only after 1,000 DAA, about 100 seconds when the network runs at its full 10 blocks per second. While the network is young and slower, it takes longer. Then you can [send a payment](create-a-wallet.md#send-a-payment).
+New rewards are marked `immature`. They mature after 1,000 DAA score units, about 100 seconds at the target 10 blocks per second. This follows chain progress, not a wall-clock timer; a slower network takes longer. Once `spendable` is positive, you can [send a payment](create-a-wallet.md#send-a-payment).
 
 ## Change or stop
 
@@ -58,9 +62,9 @@ New rewards are marked `immature`. A reward can be spent only after 1,000 DAA, a
 |---|---|
 | Stop | `docker stop qaspa-miner` |
 | Start again | `docker start qaspa-miner` |
-| Change threads or address, or update | `docker rm -f qaspa-miner`, then run step 1 again with the new values |
+| Change threads or address, or update | `docker stop qaspa-miner && docker rm qaspa-miner`, then run step 1 with the new values or release tag |
 
-Stopping the miner does not affect the node or your coins.
+Stopping the miner leaves the node running and does not remove wallet keys or existing rewards. Check the release notes before updating.
 
 ## If something goes wrong
 

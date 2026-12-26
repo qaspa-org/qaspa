@@ -727,7 +727,9 @@ impl StealthAccount {
         let mut keys = self.unlocked_keys.write().await;
         let mut pending = self.pending_ephemeral_persist.lock().await;
         let session = self.wallet().local_store_session()?;
-        let _writer = if let Some(session) = &session { Some(session.writer().await?) } else { None };
+        // Revoke keys even if a prior wallet/sidecar write requires reopening. A pending
+        // encrypted snapshot still requires the writer and keeps close from dropping it.
+        let writer = if let Some(session) = &session { session.writer().await.map(Some) } else { Ok(None) };
         let mut sealed = self.sealed_ephemeral_keys.lock().await;
         let mut cached = self.storage_secret_cache.write().await;
         let store = self.ephemeral_keys();
@@ -751,6 +753,7 @@ impl StealthAccount {
         if let Some(snapshot) = sealed.as_ref()
             && let Some((folder, network_id)) = location
         {
+            let _writer = writer?;
             store.write_snapshot(&folder, network_id, snapshot).await?;
             *sealed = None;
         }

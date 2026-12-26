@@ -114,6 +114,70 @@ async fn reopen(dir: &std::path::Path) -> Arc<Wallet> {
     wallet
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+async fn delegation_sidecar_failure_recovers_after_reopen(revoke: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = populate(create_wallet(Arc::new(LocalStore::at_folder(dir.path().to_str().unwrap()))).await).await;
+    let anchor = *f.anchor.as_bytes();
+    let id = f.wallet.link_stealth_to_master(&secret(), f.stealth_id, anchor, 0, None).await.expect("initial grant");
+    let mut header = crate::message::DelegationRecordHeaderV1::from(&f.wallet.delegation_store().by_id(id).unwrap());
+    header.nonce += 1;
+    let mut request = MasterDelegationRequestBodyV1 {
+        version: 1,
+        master_anchor: anchor,
+        master_level: MlDsaLevel::Level2 as u8,
+        network_id: network(),
+        delegations: vec![header],
+        created_at_unixtime: 0,
+        request_id: [0; 32],
+    };
+    request.request_id = calc_request_id(&request).unwrap();
+    let response = if revoke {
+        None
+    } else {
+        Some(f.wallet.sign_master_delegation_request(&secret(), request.clone(), false).await.expect("authorize apply").response)
+    };
+    let root = f.wallet.store().location().unwrap().data_root().unwrap();
+    let sidecar = std::path::Path::new(&root).join("delegations").join(network().to_string()).join("delegations.dlgt");
+    let backup = sidecar.with_extension("saved");
+    std::fs::rename(&sidecar, &backup).unwrap();
+    std::fs::create_dir(&sidecar).unwrap();
+    let err = if let Some(response) = response {
+        f.wallet.apply_master_delegation_response(&secret(), request, response, false).await.expect_err("sidecar-only failure")
+    } else {
+        f.wallet.revoke_delegation(&secret(), id).await.expect_err("sidecar-only failure")
+    };
+    assert!(matches!(err, Error::WalletStorageUncertain(_)), "{err}");
+    // The acknowledged wallet replacement and staged inventory must stay together until reopen.
+    assert!(dir.path().join(format!("{FILENAME}.wallet.sidecar-rotation")).exists());
+    std::fs::remove_dir(&sidecar).unwrap();
+    std::fs::rename(&backup, &sidecar).unwrap();
+    f.wallet.close().await.expect("close uncertain wallet after safely revoking cached keys");
+    let wallet = reopen(dir.path()).await;
+    let records = wallet.list_delegations_for_master(anchor).await.unwrap();
+    let (latest_id, latest) = records.iter().max_by_key(|(_, record)| record.nonce).unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(latest.nonce, 2);
+    assert_eq!(matches!(latest.status, DelegationStatus::Revoked { .. }), revoke);
+    let guard = wallet.guard();
+    let guard = guard.lock().await;
+    let account = wallet.get_account_by_id(&f.stealth_id, &guard).await.unwrap().unwrap().as_stealth_account().unwrap();
+    assert_eq!(account.delegation_id(), if revoke { None } else { Some(*latest_id) });
+    assert!(!dir.path().join(format!("{FILENAME}.wallet.sidecar-rotation")).exists());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delegation_apply_recovers_sidecar_only_failure_after_reopen() {
+    delegation_sidecar_failure_recovers_after_reopen(false).await;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delegation_revoke_recovers_sidecar_only_failure_after_reopen() {
+    delegation_sidecar_failure_recovers_after_reopen(true).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delegation_changes_require_the_wallet_password_even_with_an_unlocked_master() {
     let f = populate(create_wallet(Wallet::resident_store().unwrap()).await).await;
@@ -155,6 +219,36 @@ async fn offline_delegation_signing_returns_a_valid_signature_and_leaves_the_mas
     assert!(matches!(master.sign_message(&MasterSignDomain::AnchorExport, b"locked").await, Err(crate::error::Error::AccountLocked)));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delegation_password_failure_preserves_inventory() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = populate(create_wallet(Arc::new(LocalStore::at_folder(dir.path().to_str().unwrap()))).await).await;
+    let anchor = *f.anchor.as_bytes();
+    let anchor_hex = f.anchor.to_string();
+    let id = f.wallet.clone().delegation_create(secret(), anchor_hex.clone(), f.stealth_id, None).await.expect("create");
+    let root = f.wallet.store().location().unwrap().data_root().unwrap();
+    let path = std::path::Path::new(&root).join("delegations").join(network().to_string()).join("delegations.dlgt");
+    let original = std::fs::read(&path).expect("saved inventory");
+    let records = f.wallet.list_delegations_for_master(anchor).await.unwrap();
+    let wrong = Secret::from("incorrect wallet password");
+
+    let err = f.wallet.clone().delegation_create(wrong.clone(), anchor_hex, f.stealth_id, None).await.expect_err("reject create");
+    assert!(matches!(err, Error::Chacha20poly1305(_)), "{err}");
+    assert_eq!(f.wallet.list_delegations_for_master(anchor).await.unwrap(), records);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+
+    let err = f.wallet.clone().delegation_revoke(wrong, id).await.expect_err("reject revoke");
+    assert!(matches!(err, Error::Chacha20poly1305(_)), "{err}");
+    assert_eq!(f.wallet.list_delegations_for_master(anchor).await.unwrap(), records);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+
+    f.wallet.close().await.expect("close without pending changes");
+    let wallet = reopen(dir.path()).await;
+    assert_eq!(wallet.list_delegations_for_master(anchor).await.unwrap(), records);
+    activate_and_unlock(&wallet, f.master_id, f.stealth_id, &f.seed, MlDsaLevel::Level2).await;
+    wallet.delegation_revoke(secret(), id).await.expect("revoke with the correct password");
+}
+
 /// The reproduction from #76, on a wallet stored on disk: an active delegation without expiry blocks rotation, so the
 /// old key is still there after a reopen to revoke it; rotation then succeeds and every old record is preserved.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -194,6 +288,34 @@ async fn rotation_waits_for_an_active_delegation_without_expiry_which_stays_revo
         assert!(verify_against_anchor(&f.anchor, &f.pubkey, record).unwrap(), "signed by the old master: {record:?}");
     }
     assert!(wallet.list_delegations_for_master(*new_anchor.as_bytes()).await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delegation_cache_isolated_across_wallet_creation() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = populate(create_wallet(Arc::new(LocalStore::at_folder(dir.path().to_str().unwrap()))).await).await;
+    let secret = secret();
+    let anchor = *f.anchor.as_bytes();
+    let delegation = f.wallet.link_stealth_to_master(&secret, f.stealth_id, anchor, 0, None).await.expect("link");
+    f.wallet.close().await.expect("close original wallet");
+
+    let wallet = reopen(dir.path()).await;
+    assert_eq!(wallet.list_delegations_for_master(anchor).await.unwrap()[0].0, delegation);
+    wallet.close().await.expect("close after loading delegations");
+    assert!(wallet.list_delegations_for_master(anchor).await.unwrap().is_empty());
+
+    let new_secret = Secret::from("new-wallet-test-secret");
+    let args = WalletCreateArgs::new(Some("fresh".into()), Some("fresh".into()), EncryptionKind::XChaCha20Poly1305, None, false);
+    wallet.create_wallet(&new_secret, args).await.expect("create fresh wallet");
+    assert!(wallet.is_open());
+    assert!(wallet.list_delegations_for_master(anchor).await.unwrap().is_empty());
+
+    let guard = wallet.guard();
+    let guard = guard.lock().await;
+    wallet.open(&secret, Some(FILENAME.into()), WalletOpenArgs::default(), &guard).await.expect("reopen original wallet");
+    let records = wallet.list_delegations_for_master(anchor).await.unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].0, delegation);
 }
 
 /// A loaded and selected master is replaced by an object of the new key in the same state; the old object is locked
