@@ -2,9 +2,9 @@
 
 26 December 2026 · [Deployment checklist](PQ_TESTNET_2_CUTOVER.md) · [PostgreSQL storage investigation](INDEXER_STORAGE_RESEARCH.md)
 
-**Start the storage investigation early.** Decide how to expand storage without stopping the writer before Testnet backfill. Start with the [local prototype](#storage-prototype) and use fixtures for the [Explorer delay scenarios](INDEXER_STORAGE_RESEARCH.md#explorer-during-a-delay). The eight tasks below can proceed on fixtures or an isolated local stack. Explorer and the indexer are already deployed. Leave the running system untouched. No server access, new wallet, final images, proxy deployment or PostgreSQL backup scheduler is required.
+**Plan the second disk before Testnet backfill.** Put the fresh PostgreSQL cluster on the pre-attached data disk. Prepare the [startup checks](#storage-prototype) and [Explorer delay scenarios](INDEXER_STORAGE_RESEARCH.md#explorer-during-a-delay) on fixtures. The eight tasks below can proceed on fixtures or an isolated local stack. Explorer and the indexer are already deployed. Leave the running system untouched. No server access, new wallet, final images, proxy deployment or PostgreSQL backup scheduler is required.
 
-These findings come from reading master `4f119ef7656389c36c768b7f0d12c69f07b0d431`. Confirm them on the working revision. After the placement recommendation, prioritize 07 and the storage prototype. Group the Explorer work with 01–05. Do 02 and 03 in sequence because they touch the same page. Recheck [#304](https://github.com/qaspa-org/qaspa/pull/304) and any newer package changes before 08.
+These findings come from reading master `4f119ef7656389c36c768b7f0d12c69f07b0d431`. Confirm them on the working revision. Prioritize the storage checks and 07. Group the Explorer work with 01–05. Do 02 and 03 in sequence because they touch the same page. Recheck [#304](https://github.com/qaspa-org/qaspa/pull/304) and any newer package changes before 08.
 
 | Work item | Code | Tests | Total changed lines | Active hours |
 |---|---:|---:|---:|---:|
@@ -22,14 +22,14 @@ Estimates cover additions and deletions excluding documentation and generated fi
 
 ## Storage prototype
 
-Additional estimates for isolated work, outside the eight-task total. Allow 12–24 hours for the [inventory and database rehearsal](INDEXER_STORAGE_RESEARCH.md#isolated-rehearsal) including the initial placement decision. No long-range forecast needed. Then estimate the following code separately.
+Additional estimates for isolated work, outside the eight-task total. Allow 12–24 hours for the [inventory and database rehearsal](INDEXER_STORAGE_RESEARCH.md#isolated-rehearsal) including the host layout. No long-range forecast needed. The additional implementation estimates below exclude that rehearsal.
 
 | Deliverable | Code | Tests | Total changed lines | Active hours |
 |---|---:|---:|---:|---:|
-| Simulated [automatic expansion](INDEXER_STORAGE_RESEARCH.md#automatic-expansion) with persisted state, cost limits and a fake provider | 180–320 | 180–350 | 360–670 | 8–16 |
+| [Second-disk startup guard](INDEXER_STORAGE_RESEARCH.md#second-disk-setup), placement checks and per-disk alerts | 80–160 | 100–200 | 180–360 | 4–8 |
 | [Slow history and recovery](INDEXER_STORAGE_RESEARCH.md#explorer-during-a-delay) across API and Explorer beyond 03 and 06 | 120–250 | 150–300 | 270–550 | 6–12 |
 
-Return a replayable incident log, a failure case with no duplicate resize and a browser recording or screenshots of history recovering in place. Reuse 03 for tab errors and 06 for network isolation. Exclude paid provider calls, real host changes, schema migrations and a separate history service. Estimate any live integration after the provider and filesystem are known.
+Show that a missing or wrong mount leaves the system disk untouched, that normal startup reuses the expected cluster and that a delayed history page recovers in place. Attach a test log and screenshots. Reuse 03 for tab errors and 06 for network isolation. Exclude provider automation, resizing, periodic transfers, live host changes and schema migrations. Record real-device evidence later.
 
 ## 01 · Use the complete output sum
 
