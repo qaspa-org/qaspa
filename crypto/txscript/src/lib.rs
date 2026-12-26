@@ -110,6 +110,7 @@ pub struct TxScriptEngine<'a, T: VerifiableTransaction, Reused: SigHashReusedVal
     runtime_sig_op_counter: RuntimeSigOpCounter,
     opcode_execution_log_buffer: Option<&'a mut dyn Write>,
     pq_chain_id: Option<[u8; 32]>,
+    prevalidated_script_sizes: bool,
 }
 
 pub fn parse_script<T: VerifiableTransaction, Reused: SigHashReusedValues>(
@@ -274,6 +275,7 @@ impl<'a, T: VerifiableTransaction, Reused: SigHashReusedValues> TxScriptEngine<'
             runtime_sig_op_counter: RuntimeSigOpCounter::new(u8::MAX),
             opcode_execution_log_buffer: None,
             pq_chain_id: None,
+            prevalidated_script_sizes: false,
         }
     }
 
@@ -282,6 +284,25 @@ impl<'a, T: VerifiableTransaction, Reused: SigHashReusedValues> TxScriptEngine<'
     pub fn with_pq_chain_id(mut self, chain_id: Option<[u8; 32]>) -> Self {
         self.pq_chain_id = chain_id;
         self
+    }
+
+    /// Preserve consensus execution rules for transactions whose output scripts and
+    /// referenced UTXO scripts have already been bounded by consensus validation.
+    /// Do not use this for caller-supplied, unvalidated transaction or UTXO data.
+    pub fn with_prevalidated_script_sizes(mut self) -> Self {
+        self.prevalidated_script_sizes = true;
+        self
+    }
+
+    fn push_introspected_spk(&mut self, spk: &ScriptPublicKey) -> Result<(), TxScriptError> {
+        // A script plus its two-byte version is one stack item. Together with the
+        // combined stack item limit, this bounds memory even when items are copied.
+        let len = spk.script().len();
+        if !self.prevalidated_script_sizes && len > MAX_SCRIPTS_SIZE {
+            return Err(TxScriptError::ScriptSize(len, MAX_SCRIPTS_SIZE));
+        }
+        self.dstack.push(spk.to_bytes());
+        Ok(())
     }
 
     pub fn used_sig_ops(&self) -> u8 {
@@ -302,7 +323,8 @@ impl<'a, T: VerifiableTransaction, Reused: SigHashReusedValues> TxScriptEngine<'
     /// * `utxo_entry` - UTXO entry being spent
     /// * `reused_values` - Reused values for signature hashing
     /// * `sig_cache` - Cache for signature verification
-    /// * `kip10_enabled` - Whether KIP-10 transaction introspection opcodes are enabled
+    ///
+    /// Referenced scripts larger than [`MAX_SCRIPTS_SIZE`] are rejected by introspection.
     ///
     /// # Panics
     /// * When input_idx >= number of inputs in transaction (malformed input)
@@ -333,6 +355,7 @@ impl<'a, T: VerifiableTransaction, Reused: SigHashReusedValues> TxScriptEngine<'
             runtime_sig_op_counter: RuntimeSigOpCounter::new(input.sig_op_count),
             opcode_execution_log_buffer: None,
             pq_chain_id: None,
+            prevalidated_script_sizes: false,
         }
     }
 
@@ -349,6 +372,7 @@ impl<'a, T: VerifiableTransaction, Reused: SigHashReusedValues> TxScriptEngine<'
             runtime_sig_op_counter: RuntimeSigOpCounter::new(u8::MAX),
             opcode_execution_log_buffer: None,
             pq_chain_id: None,
+            prevalidated_script_sizes: false,
         }
     }
 
@@ -375,10 +399,14 @@ impl<'a, T: VerifiableTransaction, Reused: SigHashReusedValues> TxScriptEngine<'
             if opcode.value() > 0 && opcode.value() <= 0x4e {
                 opcode.check_minimal_data_push()?;
             }
-            opcode.execute(self)
-        } else {
-            Ok(())
+            opcode.execute(self)?;
         }
+
+        let combined_size = self.astack.len() + self.dstack.len();
+        if combined_size > MAX_STACK_SIZE {
+            return Err(TxScriptError::StackSizeExceeded(combined_size, MAX_STACK_SIZE));
+        }
+        Ok(())
     }
 
     fn print_opcode_execution(&mut self, opcode: &DynOpcodeImplementation<T, Reused>) {
@@ -413,13 +441,7 @@ impl<'a, T: VerifiableTransaction, Reused: SigHashReusedValues> TxScriptEngine<'
                 return Err(TxScriptError::SignatureScriptNotPushOnly);
             }
 
-            self.execute_opcode(opcode)?;
-
-            let combined_size = self.astack.len() + self.dstack.len();
-            if combined_size > MAX_STACK_SIZE {
-                return Err(TxScriptError::StackSizeExceeded(combined_size, MAX_STACK_SIZE));
-            }
-            Ok(())
+            self.execute_opcode(opcode)
         });
 
         // Moving between scripts - we can't be inside an if

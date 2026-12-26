@@ -3,7 +3,7 @@ mod macros;
 
 use crate::{
     LOCK_TIME_THRESHOLD, MAX_TX_IN_SEQUENCE_NUM, NO_COST_OPCODE, SEQUENCE_LOCK_TIME_DISABLED, SEQUENCE_LOCK_TIME_MASK, ScriptSource,
-    SpkEncoding, TxScriptEngine, TxScriptError,
+    TxScriptEngine, TxScriptError,
     data_stack::{DataStack, OpcodeData},
 };
 use blake2b_simd::Params;
@@ -984,8 +984,7 @@ opcode_list! {
                 let utxo = usize::try_from(idx).ok()
                     .and_then(|idx| tx.utxo(idx))
                     .ok_or_else(|| TxScriptError::InvalidInputIndex(idx, tx.inputs().len()))?;
-                vm.dstack.push(utxo.script_public_key.to_bytes());
-                Ok(())
+                vm.push_introspected_spk(&utxo.script_public_key)
             },
             _ => Err(TxScriptError::InvalidSource("OpInputSpk only applies to transaction inputs".to_string()))
         }
@@ -1012,8 +1011,7 @@ opcode_list! {
                 let output = usize::try_from(idx).ok()
                     .and_then(|idx| tx.outputs().get(idx))
                     .ok_or_else(|| TxScriptError::InvalidOutputIndex(idx, tx.outputs().len()))?;
-                vm.dstack.push(output.script_public_key.to_bytes());
-                Ok(())
+                vm.push_introspected_spk(&output.script_public_key)
             },
             _ => Err(TxScriptError::InvalidSource("OpOutputSpk only applies to transaction inputs".to_string()))
         }
@@ -1090,7 +1088,7 @@ pub fn to_small_int<T: VerifiableTransaction, Reused: SigHashReusedValues>(opcod
         return 0;
     }
 
-    assert!((codes::OpTrue..codes::Op16).contains(&value), "expected op codes between from the list of Op0 to Op16");
+    assert!((codes::OpTrue..=codes::Op16).contains(&value), "expected an opcode from Op0 to Op16");
     value - (codes::OpTrue - 1)
 }
 
@@ -1734,6 +1732,12 @@ mod test {
                 init: Default::default(),
             },
         ]);
+    }
+
+    #[test]
+    fn test_to_small_int_includes_op16() {
+        let opcode = opcodes::Op16::empty().unwrap();
+        assert_eq!(opcodes::to_small_int::<PopulatedTransaction<'_>, SigHashReusedValuesUnsync>(&opcode), 16);
     }
 
     #[test]
@@ -3625,6 +3629,46 @@ mod test {
                     TxScriptEngine::from_transaction_input(&tx, &tx.inputs()[0], 0, tx.utxo(0).unwrap(), &reused_values, &sig_cache);
 
                 assert_eq!(vm.execute(), Err(TxScriptError::InvalidOutputIndex(2, 2)));
+            }
+        }
+
+        #[test]
+        fn introspected_script_size_boundary() {
+            use crate::MAX_SCRIPTS_SIZE;
+
+            let sig_cache = Cache::new(0);
+            let reused_values = SigHashReusedValuesUnsync::new();
+            for (opcode, index) in [(OpTxInputSpk, Op1), (OpTxOutputSpk, Op0)] {
+                // Only inspect and discard the referenced script.
+                let locking_script = ScriptPublicKey::new(0, vec![index, opcode, OpDrop, OpTrue].into());
+                for len in [MAX_SCRIPTS_SIZE, MAX_SCRIPTS_SIZE + 1] {
+                    let referenced = ScriptPublicKey::new(0, vec![OpTrue; len].into());
+                    let (mut tx, entries) = kip_10_tx_mock(
+                        vec![
+                            Kip10Mock { spk: locking_script.clone(), amount: 200 },
+                            Kip10Mock { spk: referenced.clone(), amount: 100 },
+                        ],
+                        vec![Kip10Mock { spk: referenced, amount: 100 }],
+                    );
+                    tx.inputs[0].signature_script.clear();
+                    let tx = PopulatedTransaction::new(&tx, entries);
+                    let engine = || {
+                        TxScriptEngine::from_transaction_input(
+                            &tx,
+                            &tx.inputs()[0],
+                            0,
+                            tx.utxo(0).unwrap(),
+                            &reused_values,
+                            &sig_cache,
+                        )
+                    };
+                    if len == MAX_SCRIPTS_SIZE {
+                        assert_eq!(engine().execute(), Ok(()));
+                    } else {
+                        assert_eq!(engine().execute(), Err(TxScriptError::ScriptSize(len, MAX_SCRIPTS_SIZE)));
+                        assert_eq!(engine().with_prevalidated_script_sizes().execute(), Ok(()));
+                    }
+                }
             }
         }
 

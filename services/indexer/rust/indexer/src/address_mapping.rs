@@ -16,8 +16,18 @@ use std::time::Duration;
 pub const INPUT_COUNTER_KEY: &str = "last_id_counter_inputs";
 pub const OUTPUT_COUNTER_KEY: &str = "last_id_counter_outputs";
 pub const UNRESOLVED_KEY: &str = "address_mapping_unresolved_input_ids";
-/// Set while unresolved ids above it were not retained (overflow): the next passes rescan from it.
+/// Exclusive lower bound of a recovery sweep. Kept as a plain integer for existing databases.
 pub const UNRESOLVED_RESCAN_KEY: &str = "address_mapping_unresolved_rescan_from";
+const RESCAN_PROGRESS_KEY: &str = "address_mapping_unresolved_rescan_progress";
+const OVERFLOW_GAP: &str = "address_mapping_unresolved_overflow";
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct RescanProgress {
+    after: i64,
+    through: i64,
+    next_from: Option<i64>,
+    accepted_overflow: bool,
+}
 
 /// Python `LIMIT`, `UNRESOLVED_LIMIT` and the 10 s pause after a pass that was not a full batch.
 #[derive(Clone, Copy, Debug)]
@@ -73,7 +83,7 @@ pub async fn map_once(database: &KaspaDbClient, limits: MapperLimits) -> Result<
     let outputs = update_outputs(&mut tx, old_out, max_out).await?;
     let inputs = update_inputs(&mut tx, old_in, max_in).await? + update_inputs_of_outputs(&mut tx, old_out, max_out).await?;
 
-    let mut gap = unresolved_gap(&mut tx, old_in, max_in, max_out, limits.unresolved).await?;
+    let mut gap = unresolved_gap(&mut tx, old_in, max_in, max_out, limits).await?;
     if gap.is_empty() && (max_in, max_out) != (latest_in, latest_out) {
         gap = "address_mapping_behind".into();
     }
@@ -146,62 +156,107 @@ async fn update_inputs_of_outputs(c: &mut PgConnection, min: i64, max: i64) -> R
     .map_err(sql)
 }
 
-/// Python `_unresolved_gap`. On a genesis-history index every predecessor of a selected-chain accepted spend is
-/// indexed, so an accepted input whose previous output is not mapped yet is a real address-coverage gap. The ids of
-/// passed inputs whose previous output is not among outputs with ids <= `max_out` are kept (one raw writer commits ids
-/// in order, so that bound is exact) and rechecked each pass; only those of accepted transactions hold readiness. A
-/// partial-history index declares its range through `history_from_genesis`; its pre-history predecessors are not
-/// tracked. At most `limit` ids are kept: those of accepted transactions first, then the lowest others. When some are
-/// not kept, the lowest of them is stored durably (`UNRESOLVED_RESCAN_KEY`, in this transaction, as the bound below
-/// it): later passes, also after a restart, rescan all passed inputs above it, and only a pass whose complete set fits
-/// clears it. Only inputs of accepted transactions that do not fit make the overflow gap: inputs of transactions that
-/// are not accepted (a miner can merge any number spending outputs that never existed) never pin readiness, and one
-/// that is accepted later is found again by the rescan (independent review M2).
-async fn unresolved_gap(c: &mut PgConnection, old_in: i64, max_in: i64, max_out: i64, limit: usize) -> Result<String, Failure> {
+/// Keep a bounded set of unresolved inputs, accepted first, and revisit omitted inputs one page per pass.
+/// A sweep stops at a fixed high water mark even as ingestion advances. New inputs and retained IDs are checked
+/// every pass. An omitted input may wait for its next page to be checked after acceptance; late output mapping
+/// itself does not wait for recovery (see `update_inputs_of_outputs`).
+async fn unresolved_gap(
+    c: &mut PgConnection,
+    old_in: i64,
+    max_in: i64,
+    max_out: i64,
+    limits: MapperLimits,
+) -> Result<String, Failure> {
     if get(c, "history_from_genesis").await?.as_deref() != Some("true") {
         return Ok(String::new());
     }
-    let stored = get(c, UNRESOLVED_KEY).await?;
-    let (ids, mut first_new) = match stored.as_deref().map(serde_json::from_str::<Vec<i64>>) {
-        None => (vec![], old_in),
-        Some(Ok(ids)) => (ids, old_in),
-        Some(Err(_)) => (vec![], 0), // an earlier count-only value: rebuild from all passed inputs
+    let mut from = get(c, UNRESOLVED_RESCAN_KEY)
+        .await?
+        .filter(|v| !v.is_empty())
+        .map(|v| v.parse::<i64>().map_err(|_| Failure::invariant(format!("invalid {UNRESOLVED_RESCAN_KEY} {v:?}"))))
+        .transpose()?;
+    let mut ids = match get(c, UNRESOLVED_KEY).await?.as_deref().map(serde_json::from_str::<Vec<i64>>) {
+        None => vec![],
+        Some(Ok(ids)) => ids,
+        Some(Err(_)) => {
+            from = Some(0); // an earlier count-only value: rebuild in pages
+            vec![]
+        }
     };
-    let rescan_from = get(c, UNRESOLVED_RESCAN_KEY).await?.filter(|v| !v.is_empty());
-    if let Some(r) = &rescan_from {
-        let r: i64 = r.parse().map_err(|_| Failure::invariant(format!("invalid {UNRESOLVED_RESCAN_KEY} {r:?}")))?;
-        first_new = first_new.min(r);
+    let saved = get(c, RESCAN_PROGRESS_KEY).await?.filter(|v| !v.is_empty());
+    let mut progress = match saved.as_deref() {
+        Some(v) => {
+            serde_json::from_str::<RescanProgress>(v).map_err(|e| Failure::invariant(format!("invalid {RESCAN_PROGRESS_KEY}: {e}")))?
+        }
+        None => RescanProgress { after: from.unwrap_or(old_in), through: old_in, next_from: None, accepted_overflow: false },
+    };
+    let mut more = false;
+    if from.is_some() || saved.is_some() {
+        // A saved page also resumes a count-only rebuild, which may have no legacy boundary.
+        // Page raw IDs before any acceptance or prevout checks. A limit on *unresolved results* could still
+        // scan the entire history to fill one page. The primary key supplies both the seek and ordering.
+        let mut page: Vec<i64> = sqlx::query_scalar("SELECT id FROM tx_inputs WHERE id > $1 AND id <= $2 ORDER BY id LIMIT $3")
+            .bind(progress.after)
+            .bind(progress.through)
+            .bind(limits.batch.saturating_add(1))
+            .fetch_all(&mut *c)
+            .await
+            .map_err(sql)?;
+        more = page.len() as i64 > limits.batch;
+        if more {
+            page.pop(); // lookahead only
+        }
+        if let Some(&last) = page.last() {
+            progress.after = last;
+        }
+        ids.extend(page);
     }
-    // (id, its transaction is accepted), accepted ones first, then by id
+    // Deduplicate before probing the unique indexes. OFFSET 0 keeps the input lookup parameterized.
     let found: Vec<(i64, bool)> = sqlx::query_as(
-        "SELECT i.id, coalesce(t.is_accepted, false) FROM tx_inputs i \
-         LEFT JOIN tx_outputs o ON o.transaction_id = i.previous_outpoint_hash \
-         AND o.output_index = i.previous_outpoint_index AND o.id <= $4 \
-         LEFT JOIN transactions t ON t.transaction_id = i.transaction_id \
-         WHERE o.id IS NULL AND (i.id = ANY($1) OR (i.id > $2 AND i.id <= $3)) \
-         ORDER BY coalesce(t.is_accepted, false) DESC, i.id",
+        "WITH candidates AS (SELECT unnest($1::bigint[]) AS id UNION \
+         SELECT id FROM tx_inputs WHERE id > $2 AND id <= $3) \
+         SELECT c.id, coalesce((SELECT t.is_accepted FROM transactions t WHERE t.transaction_id = i.transaction_id), false) \
+         FROM candidates c CROSS JOIN LATERAL (SELECT transaction_id, previous_outpoint_hash, previous_outpoint_index \
+         FROM tx_inputs WHERE id = c.id OFFSET 0) i \
+         WHERE (SELECT o.id FROM tx_outputs o WHERE o.transaction_id = i.previous_outpoint_hash \
+         AND o.output_index = i.previous_outpoint_index AND o.id <= $4) IS NULL \
+         ORDER BY 2 DESC, c.id",
     )
     .bind(&ids)
-    .bind(first_new)
+    .bind(old_in)
     .bind(max_in)
     .bind(max_out)
     .fetch_all(&mut *c)
     .await
     .map_err(sql)?;
-    let (kept, dropped) = found.split_at(found.len().min(limit));
+    let (kept, dropped) = found.split_at(found.len().min(limits.unresolved));
     let mut kept_ids: Vec<i64> = kept.iter().map(|(id, _)| *id).collect();
     kept_ids.sort_unstable();
     // json.dumps(list) as Python writes it: "[1, 2]"
     let json = format!("[{}]", kept_ids.iter().map(i64::to_string).collect::<Vec<_>>().join(", "));
     set(c, UNRESOLVED_KEY, &json).await?;
     if let Some(lowest) = dropped.iter().map(|(id, _)| *id).min() {
-        // the rescan reads ids above the stored bound, so the lowest id not kept is rescanned too
-        set(c, UNRESOLVED_RESCAN_KEY, &(lowest - 1).to_string()).await?;
-    } else if rescan_from.is_some() {
-        set(c, UNRESOLVED_RESCAN_KEY, "").await?; // the complete set is retained again
+        let bound = lowest - 1;
+        progress.next_from = Some(progress.next_from.map_or(bound, |previous| previous.min(bound)));
     }
-    Ok(if dropped.iter().any(|(_, accepted)| *accepted) {
-        "address_mapping_unresolved_overflow".into()
+    progress.accepted_overflow |= dropped.iter().any(|(_, accepted)| *accepted);
+    let overflow = if more {
+        let json = serde_json::to_string(&progress).map_err(|e| Failure::invariant(e.to_string()))?;
+        set(c, RESCAN_PROGRESS_KEY, &json).await?;
+        // Do not clear a known accepted overflow while its page may still be ahead of the cursor.
+        progress.accepted_overflow || get(c, "coverage_address_mapping").await?.as_deref() == Some(OVERFLOW_GAP)
+    } else {
+        if saved.is_some() {
+            set(c, RESCAN_PROGRESS_KEY, "").await?;
+        }
+        if from.is_some() || progress.next_from.is_some() {
+            let bound = progress.next_from.map(|id| id.to_string()).unwrap_or_default();
+            set(c, UNRESOLVED_RESCAN_KEY, &bound).await?;
+        }
+        progress.accepted_overflow
+    };
+    Ok(if overflow {
+        OVERFLOW_GAP.into()
     } else if kept.iter().any(|(_, accepted)| *accepted) {
         "address_mapping_unresolved_inputs".into()
     } else {

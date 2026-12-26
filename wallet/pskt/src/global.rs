@@ -85,11 +85,10 @@ impl Add for Global {
                     let KeySource { key_fingerprint: fingerprint2, derivation_path: derivation2 } = entry.get().clone();
 
                     if (derivation1 == derivation2 && fingerprint1 == fingerprint2)
-                        || (derivation1.len() < derivation2.len()
-                            && derivation1.as_ref() == &derivation2.as_ref()[derivation2.len() - derivation1.len()..])
+                        || (derivation1.len() < derivation2.len() && derivation2.as_ref().ends_with(derivation1.as_ref()))
                     {
                         continue;
-                    } else if derivation2.as_ref() == &derivation1.as_ref()[derivation1.len() - derivation2.len()..] {
+                    } else if derivation2.len() < derivation1.len() && derivation1.as_ref().ends_with(derivation2.as_ref()) {
                         entry.insert(KeySource::new(fingerprint1, derivation1));
                         continue;
                     }
@@ -199,4 +198,30 @@ pub enum CombineError {
         /// Current PSKT version
         version: Version,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_bip32::ExtendedPrivateKey;
+
+    #[test]
+    fn combine_xpub_key_sources() {
+        let xpub = ExtendedPrivateKey::<secp256k1::SecretKey>::new([1; 32]).unwrap().public_key();
+        let longer = KeySource::new([1; 4], "m/1/2".parse().unwrap());
+        let suffix = KeySource::new([2; 4], "m/2".parse().unwrap());
+        let unrelated = KeySource::new([2; 4], "m/3".parse().unwrap());
+        let same_length = KeySource::new([1; 4], "m/1/3".parse().unwrap());
+        let other_fingerprint = KeySource::new([2; 4], longer.derivation_path.clone());
+        let global = |source: &KeySource| Global { xpubs: BTreeMap::from([(xpub.clone(), source.clone())]), ..Global::default() };
+
+        for (left, right) in [(&longer, &longer), (&longer, &suffix), (&suffix, &longer)] {
+            let combined = (global(left) + global(right)).unwrap();
+            assert_eq!(combined.xpubs.get(&xpub), Some(&longer));
+        }
+
+        for (left, right) in [(&longer, &unrelated), (&unrelated, &longer), (&longer, &same_length), (&longer, &other_fingerprint)] {
+            assert_eq!((global(left) + global(right)).unwrap_err(), CombineError::InconsistentKeySources(xpub.clone()));
+        }
+    }
 }

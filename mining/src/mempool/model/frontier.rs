@@ -139,43 +139,58 @@ impl Frontier {
         //       next sampled transaction happens to cross the bound
         let desired_mass = (policy.max_block_mass as f64 * MASS_LIMIT_FACTOR) as u64;
 
-        let mut distr = Uniform::new(0f64, self.total_weight());
-        let mut down_iter = self.search_tree.descending_iter();
-        let mut top = down_iter.next().unwrap();
+        let total_weight = self.total_weight();
+        let mut distr = (total_weight > 0.0).then(|| Uniform::new(0f64, total_weight));
+        let mut down_iter = self.search_tree.descending_iter().peekable();
         let mut cache = HashSet::new();
         let mut sequence = SequenceSelectorInput::default();
         let mut total_selected_mass: u64 = 0;
         let mut collisions = 0;
 
         // The sampling process is converging so the cache will eventually hold all entries, which guarantees loop exit
-        'outer: while cache.len() < self.search_tree.len() && total_selected_mass <= desired_mass {
-            let query = distr.sample(rng);
+        'outer: while let Some(distribution) = distr.as_mut() {
+            if cache.len() == self.search_tree.len() || total_selected_mass > desired_mass {
+                break;
+            }
+            let query = distribution.sample(rng);
             let item = {
                 let mut item = self.search_tree.search(query);
                 while !cache.insert(item.tx.id()) {
                     collisions += 1;
                     // Try to narrow the sampling space in order to reduce further sampling collisions
-                    if cache.contains(&top.tx.id()) {
-                        loop {
-                            match down_iter.next() {
-                                Some(next) => top = next,
-                                None => break 'outer,
-                            }
-                            // Loop until finding a top item which was not sampled yet
-                            if !cache.contains(&top.tx.id()) {
-                                break;
-                            }
+                    if down_iter.peek().is_some_and(|top| cache.contains(&top.tx.id())) {
+                        while down_iter.peek().is_some_and(|top| cache.contains(&top.tx.id())) {
+                            down_iter.next();
                         }
+                        let Some(&top) = down_iter.peek() else {
+                            break 'outer;
+                        };
                         let remaining_weight = self.search_tree.prefix_weight(top);
-                        distr = Uniform::new(0f64, remaining_weight);
+                        if remaining_weight == 0.0 {
+                            distr = None;
+                            break 'outer;
+                        }
+                        *distribution = Uniform::new(0f64, remaining_weight);
                     }
-                    let query = distr.sample(rng);
+                    let query = distribution.sample(rng);
                     item = self.search_tree.search(query);
                 }
                 item
             };
             sequence.push(item.tx.clone(), item.mass);
             total_selected_mass += item.mass; // Max standard mass + Mempool capacity bound imply this will not overflow
+        }
+        // Once no positive weight remains, fill the same mass budget in frontier order.
+        if distr.is_none() {
+            for item in down_iter {
+                if total_selected_mass > desired_mass {
+                    break;
+                }
+                if !cache.contains(&item.tx.id()) {
+                    sequence.push(item.tx.clone(), item.mass);
+                    total_selected_mass += item.mass;
+                }
+            }
         }
         trace!("[mempool frontier sample inplace] collisions: {collisions}, cache: {}", cache.len());
         *_collisions += collisions;
@@ -284,6 +299,37 @@ mod tests {
     use itertools::Itertools;
     use rand::thread_rng;
     use std::collections::HashMap;
+
+    #[test]
+    fn zero_weight_frontier_fills_template_and_refills_rejection() {
+        // Exercise both the rebalancing selector and in-place sampling, starting with
+        // either zero aggregate weight or a single positive-weight candidate.
+        for count in [3, 9] {
+            for first_fee in [0, 1] {
+                let mut frontier = Frontier::new(1.0);
+                let first = build_feerate_key(first_fee, 1, 0);
+                let first_id = first.tx.id();
+                assert!(frontier.insert(first));
+                for i in 1..count {
+                    assert!(frontier.insert(build_feerate_key(0, 1, i)));
+                }
+
+                let mut selector = frontier.build_selector(&Policy::new(2));
+                let selected = selector.select_transactions();
+                assert_eq!(selected.len(), 2);
+                assert_ne!(selected[0].id(), selected[1].id());
+                if first_fee > 0 {
+                    assert!(selected.iter().any(|tx| tx.id() == first_id));
+                }
+
+                selector.reject_selection(selected[0].id());
+                let refill = selector.select_transactions();
+                assert_eq!(refill.len(), 1);
+                assert!(selected.iter().all(|tx| tx.id() != refill[0].id()));
+                assert!(selector.select_transactions().is_empty());
+            }
+        }
+    }
 
     #[test]
     pub fn test_highly_irregular_sampling() {

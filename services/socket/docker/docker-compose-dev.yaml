@@ -21,13 +21,9 @@ services:
     volumes:
       - "../:/app"
     environment:
-      KASPAD_HOST_1: kaspad:16110
+      KASPAD_HOST_1: 127.0.0.1:16110
       SQL_URI: postgresql+asyncpg://postgres:postgres@postgresql:5432/postgres
-    ports:
-      - "8000:8000/tcp"
-    links:
-      - kaspad
-      - postgresql
+    network_mode: service:kaspad
 
   kaspa_db_filler:
     container_name: kaspa_db_filler
@@ -59,6 +55,7 @@ services:
     image: supertypo/kaspad:latest
     restart: unless-stopped
     ports:
+      - "8000:8000/tcp"
       - "16110:16110/tcp"
       - "16111:16111/tcp"
     volumes:

@@ -34,8 +34,8 @@ use crate::{
         },
     },
     processes::{
-        ghostdag::protocol::GhostdagManager, pruning_proof::GhostdagReaderExt, reachability::inquirer as reachability,
-        relations::RelationsStoreExtensions,
+        difficulty::try_calc_work, ghostdag::protocol::GhostdagManager, pruning_proof::GhostdagReaderExt,
+        reachability::inquirer as reachability, relations::RelationsStoreExtensions,
     },
 };
 
@@ -105,9 +105,10 @@ impl ProofContext {
             return Err(PruningImportError::ProofNotEnoughLevels(ppm.max_block_level as usize + 1));
         }
 
-        if proof[0].is_empty() {
-            return Err(PruningImportError::PruningProofNotEnoughHeaders);
-        }
+        let proof_pp_header = proof[0].last().ok_or(PruningImportError::PruningProofNotEnoughHeaders)?.clone();
+        validate_header_work(&proof_pp_header, ppm.genesis_hash)?;
+        let proof_pp_level = calc_block_level(&proof_pp_header, ppm.max_block_level);
+        let proof_pp = proof_pp_header.hash;
 
         let ghostdag_k = ppm.ghostdag_k;
 
@@ -164,10 +165,6 @@ impl ProofContext {
             db.write(batch).unwrap();
         }
 
-        let proof_pp_header = proof[0].last().expect("checked if empty").clone();
-        let proof_pp_level = calc_block_level(&proof_pp_header, ppm.max_block_level);
-        let proof_pp = proof_pp_header.hash;
-
         //
         // Populate stores
         //
@@ -186,6 +183,7 @@ impl ProofContext {
             let mut selected_tip =
                 proof[level as usize].first().map(|header| header.hash).ok_or(PruningImportError::PruningProofNotEnoughHeaders)?;
             for (i, header) in proof[level as usize].iter().enumerate() {
+                validate_header_work(header, ppm.genesis_hash)?;
                 let (header_level, pow_passes) = calc_block_level_check_pow(header, ppm.max_block_level);
                 if header_level < level {
                     return Err(PruningImportError::PruningProofWrongBlockLevel(header.hash, header_level, level));
@@ -223,7 +221,11 @@ impl ProofContext {
                 }
 
                 relations_stores[level_idx].insert(header.hash, parents.clone()).unwrap();
-                let ghostdag_data = Arc::new(ghostdag_managers[level_idx].ghostdag(&parents));
+                let ghostdag_data = Arc::new(
+                    ghostdag_managers[level_idx]
+                        .try_ghostdag(&parents)
+                        .ok_or(PruningImportError::PruningProofInvalidGhostdagWork(header.hash, level))?,
+                );
                 ghostdag_stores[level_idx].insert(header.hash, ghostdag_data.clone()).unwrap();
 
                 // Update the selected tip
@@ -449,9 +451,45 @@ fn validate_selected_tip_is_last_header(level_tip: Hash, selected_tip: Hash, lev
     }
 }
 
+fn validate_header_work(header: &Header, genesis_hash: Hash) -> PruningImportResult<()> {
+    // The PoW helper assigns the maximum level and skips PoW for an empty parent list.
+    // This is distinct from a proof root whose declared parents are outside the proof.
+    if header.direct_parents().is_empty() && header.hash != genesis_hash {
+        return Err(PruningImportError::PruningProofUnexpectedParentlessHeader(header.hash));
+    }
+    // Check even the tip, whose work may not be used while reconstructing the proof.
+    if try_calc_work(header.bits).is_none() {
+        return Err(PruningImportError::PruningProofInvalidDifficulty(header.hash, header.bits));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
-mod selected_tip_tests {
+mod tests {
     use super::*;
+    use crate::consensus::test_consensus::TestConsensus;
+    use kaspa_consensus_core::{
+        api::ConsensusApi,
+        config::{Config, params::MAINNET_PARAMS},
+    };
+
+    #[test]
+    fn only_configured_genesis_may_have_no_declared_parents() {
+        let consensus = TestConsensus::new(&Config::new(MAINNET_PARAMS));
+        let mut proof = consensus.get_pruning_point_proof().as_ref().clone();
+        let metadata = PruningProofMetadata::new(0.into());
+        assert!(consensus.validate_pruning_proof(&proof, &metadata).is_ok());
+
+        let top_level = proof.last_mut().unwrap();
+        let header = Arc::make_mut(&mut top_level[0]);
+        header.nonce ^= 1;
+        header.finalize();
+        let hash = header.hash;
+        assert!(matches!(
+            consensus.validate_pruning_proof(&proof, &metadata),
+            Err(PruningImportError::PruningProofUnexpectedParentlessHeader(actual)) if actual == hash
+        ));
+    }
 
     #[test]
     fn selected_tip_must_be_the_last_header_at_its_level() {

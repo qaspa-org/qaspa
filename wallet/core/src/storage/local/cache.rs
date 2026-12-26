@@ -21,8 +21,17 @@ pub struct Cache {
 }
 
 impl Cache {
+    fn check_transaction_policy(payload: &Payload) -> Result<()> {
+        // Neither local history backend can honor this policy. Reject it before the cache discards it.
+        if payload.encrypt_transactions.is_some() {
+            return Err(Error::TransactionHistoryEncryptionUnsupported);
+        }
+        Ok(())
+    }
+
     pub fn from_wallet(wallet: WalletStorage, secret: &Secret) -> Result<Self> {
         let payload = wallet.payload(secret)?;
+        Self::check_transaction_policy(&payload)?;
 
         let prv_key_data_info =
             payload.0.prv_key_data.iter().map(|pkdata| pkdata.into()).collect::<Vec<PrvKeyDataInfo>>().try_into()?;
@@ -58,6 +67,7 @@ impl Cache {
         secret: &Secret,
         encryption_kind: EncryptionKind,
     ) -> Result<Self> {
+        Self::check_transaction_policy(&payload)?;
         let prv_key_data_info = payload.prv_key_data.iter().map(|pkdata| pkdata.into()).collect::<Vec<PrvKeyDataInfo>>().try_into()?;
 
         let prv_key_data_map = payload.prv_key_data.into_iter().map(|pkdata| (pkdata.id, pkdata)).collect::<HashMap<_, _>>();

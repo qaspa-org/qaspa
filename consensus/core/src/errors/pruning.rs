@@ -15,6 +15,15 @@ pub enum PruningImportError {
     #[error("the proof header {0} is missing known parents at level {1}")]
     PruningProofHeaderWithNoKnownParents(Hash, BlockLevel),
 
+    #[error("the pruning proof header {0} has no parents and is not the configured genesis")]
+    PruningProofUnexpectedParentlessHeader(Hash),
+
+    #[error("the pruning proof header {0} declares unsupported difficulty bits {1:#010x}")]
+    PruningProofInvalidDifficulty(Hash, u32),
+
+    #[error("GHOSTDAG work for pruning proof header {0} at level {1} cannot be represented")]
+    PruningProofInvalidGhostdagWork(Hash, BlockLevel),
+
     #[error("the proof header {0} at level {1} has blue work inconsistent with its parents")]
     PruningProofInconsistentBlueWork(Hash, BlockLevel),
 

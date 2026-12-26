@@ -293,10 +293,10 @@ pub fn record_internal_cpu_recent_block(hash: String, nonce: u64, bluescore: u64
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 enum HttpMode {
     Aggregated { web_bind: String },
-    Instance { instance_id: String, web_bind: String },
+    Instance { instance_id: String, web_bind: String, config_write_token: Option<String> },
 }
 
 fn content_type_for_path(path: &str) -> &'static str {
@@ -436,21 +436,21 @@ async fn handle_http_request(
         return Ok(());
     }
 
-    if matches!(mode, HttpMode::Instance { .. }) && request.starts_with("POST /api/config") {
-        if !config_write_allowed() {
-            let json_response =
-                r#"{"success": false, "message": "Config write disabled. Set RKSTRATUM_ALLOW_CONFIG_WRITE=1 to enable."}"#;
+    if let HttpMode::Instance { config_write_token, .. } = mode
+        && path == "/api/config"
+        && request.starts_with("POST ")
+    {
+        let Some(body) = config_write_token.as_deref().and_then(|token| authorized_config_body(request, token)) else {
+            let json_response = r#"{"success": false, "message": "Config write forbidden"}"#;
             let response = format!(
-                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\n\r\n{}",
+                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
                 json_response.len(),
                 json_response
             );
             send_response(stream, response).await?;
             return Ok(());
-        }
+        };
 
-        let body_start = request.find("\r\n\r\n").unwrap_or(request.len());
-        let body = &request[body_start + 4..];
         let result = update_config_from_json(body).await;
         let json_response = if result.is_ok() {
             r#"{"success": true, "message": "Config updated successfully. Bridge restart required for changes to take effect."}"#
@@ -458,7 +458,7 @@ async fn handle_http_request(
             r#"{"success": false, "message": "Failed to update config"}"#
         };
         let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\n\r\n{}",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
             json_response.len(),
             json_response
         );
@@ -780,11 +780,40 @@ fn get_web_config_path() -> PathBuf {
     WEB_CONFIG_PATH.get().cloned().unwrap_or_else(|| PathBuf::from("config.yaml"))
 }
 
-fn config_write_allowed() -> bool {
-    matches!(
-        std::env::var("RKSTRATUM_ALLOW_CONFIG_WRITE").as_deref(),
-        Ok("1") | Ok("true") | Ok("TRUE") | Ok("yes") | Ok("YES") | Ok("on") | Ok("ON")
-    )
+fn config_write_token(addr: std::net::SocketAddr, enabled: bool, token: Option<String>) -> Option<String> {
+    // The listener uses plain HTTP. Only accept credentials on a loopback bind.
+    token.filter(|token| enabled && addr.ip().is_loopback() && token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn authorized_config_body<'a>(request: &'a str, token: &str) -> Option<&'a str> {
+    use subtle::ConstantTimeEq;
+
+    let mut headers = [httparse::EMPTY_HEADER; 64];
+    let mut parsed = httparse::Request::new(&mut headers);
+    let httparse::Status::Complete(body_start) = parsed.parse(request.as_bytes()).ok()? else {
+        return None;
+    };
+    if parsed.method != Some("POST") || parsed.path != Some("/api/config") {
+        return None;
+    }
+
+    let mut authorization = None;
+    for header in parsed.headers.iter() {
+        // This is a native client API. Browser requests must not write config.
+        if header.name.eq_ignore_ascii_case("origin") {
+            return None;
+        }
+        if header.name.eq_ignore_ascii_case("authorization") && authorization.replace(header.value).is_some() {
+            return None;
+        }
+    }
+
+    let (scheme, credential) = authorization?.split_at_checked(7)?;
+    if !scheme.eq_ignore_ascii_case(b"Bearer ") || !bool::from(credential.ct_eq(token.as_bytes())) {
+        return None;
+    }
+
+    request.get(body_start..)
 }
 
 /// Set best-effort status fields used by `/api/status`.
@@ -1556,12 +1585,10 @@ async fn update_config_from_json(json_body: &str) -> Result<(), Box<dyn std::err
     let config_path = get_web_config_path();
     let _guard = WEB_CONFIG_WRITE_LOCK.get_or_init(|| parking_lot::Mutex::new(())).lock();
 
-    // Read existing config
-    let content = fs::read_to_string(&config_path).unwrap_or_else(|_| String::new());
-    let mut config = if content.is_empty() {
-        BridgeConfig::default()
-    } else {
-        BridgeConfig::from_yaml(&content).unwrap_or_else(|_| BridgeConfig::default())
+    let mut config = match fs::read_to_string(&config_path) {
+        Ok(content) => BridgeConfig::from_yaml(&content)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => BridgeConfig::default(),
+        Err(error) => return Err(error.into()),
     };
 
     // Update global fields if provided
@@ -1587,13 +1614,13 @@ async fn update_config_from_json(json_body: &str) -> Result<(), Box<dyn std::err
         config.global.var_diff = vd;
     }
     if let Some(spm) = updates.get("shares_per_min").and_then(|v| v.as_u64()) {
-        config.global.shares_per_min = spm as u32;
+        config.global.shares_per_min = u32::try_from(spm)?;
     }
     if let Some(vds) = updates.get("var_diff_stats").and_then(|v| v.as_bool()) {
         config.global.var_diff_stats = vds;
     }
     if let Some(ens) = updates.get("extranonce_size").and_then(|v| v.as_u64()) {
-        config.global.extranonce_size = ens as u8;
+        config.global.extranonce_size = u8::try_from(ens)?;
     }
     if let Some(clamp) = updates.get("pow2_clamp").and_then(|v| v.as_bool()) {
         config.global.pow2_clamp = clamp;
@@ -1617,7 +1644,7 @@ async fn update_config_from_json(json_body: &str) -> Result<(), Box<dyn std::err
         instance.stratum_port = crate::net_utils::normalize_port(port);
     }
     if let Some(diff) = updates.get("min_share_diff").and_then(|v| v.as_u64()) {
-        instance.min_share_diff = diff as u32;
+        instance.min_share_diff = u32::try_from(diff)?;
     }
     if let Some(port) = updates.get("prom_port").and_then(|v| v.as_str()) {
         let normalized = crate::net_utils::normalize_port(port);
@@ -1633,7 +1660,8 @@ async fn update_config_from_json(json_body: &str) -> Result<(), Box<dyn std::err
     // Convert back to YAML with flattened global fields
     let yaml_content = config.to_yaml().map_err(|e| format!("Failed to serialize config to YAML: {}", e))?;
 
-    // Write to file
+    // Check the entire document with the same loader used at startup.
+    BridgeConfig::from_yaml(&yaml_content)?;
     fs::write(config_path, yaml_content)?;
 
     Ok(())
@@ -1654,7 +1682,15 @@ pub async fn start_prom_server(port: &str, instance_id: &str) -> Result<(), Box<
     let listener = TcpListener::bind(addr).await?;
 
     tracing::debug!("Hosting prom stats on {}/metrics", addr);
-    serve_http_loop(listener, HttpMode::Instance { instance_id, web_bind: addr_str }).await
+    let enabled = matches!(
+        std::env::var("RKSTRATUM_ALLOW_CONFIG_WRITE").as_deref(),
+        Ok("1") | Ok("true") | Ok("TRUE") | Ok("yes") | Ok("YES") | Ok("on") | Ok("ON")
+    );
+    let config_write_token = config_write_token(addr, enabled, std::env::var("RKSTRATUM_CONFIG_WRITE_TOKEN").ok());
+    if enabled && config_write_token.is_none() {
+        tracing::warn!("Config writes require a loopback Prometheus bind and a valid RKSTRATUM_CONFIG_WRITE_TOKEN");
+    }
+    serve_http_loop(listener, HttpMode::Instance { instance_id, web_bind: addr_str, config_write_token }).await
 }
 
 #[cfg(test)]
@@ -1662,18 +1698,18 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     async fn send_request(mode: HttpMode, request: &str) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let request = request.to_string();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            handle_http_request(stream, &request, &mode).await.unwrap();
+            handle_one_connection(stream, mode).await.unwrap();
         });
 
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(request.as_bytes()).await.unwrap();
         let mut buf = Vec::new();
         client.read_to_end(&mut buf).await.unwrap();
         server.await.unwrap();
@@ -1779,7 +1815,14 @@ min_share_diff: 8192
 
         set_web_status_config("127.0.0.1:16110".to_string(), 2);
 
-        let mode = HttpMode::Instance { instance_id: "0".to_string(), web_bind: "127.0.0.1:0".to_string() };
+        let token = "a".repeat(64);
+        let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let instance_mode = |addr: std::net::SocketAddr, enabled, token| HttpMode::Instance {
+            instance_id: "0".to_string(),
+            web_bind: addr.to_string(),
+            config_write_token: config_write_token(addr, enabled, token),
+        };
+        let mode = instance_mode(addr, true, Some(token.clone()));
 
         let status_resp = send_request(mode.clone(), "GET /api/status HTTP/1.1\r\n\r\n").await;
         assert!(status_resp.contains("200 OK"));
@@ -1795,17 +1838,47 @@ min_share_diff: 8192
         assert!(config_resp.contains("200 OK"));
         assert!(config_resp.contains("\"kaspad_address\""));
 
-        // SAFETY: test-only env change scoped to this process; no concurrent mutation expected.
-        unsafe {
-            std::env::set_var("RKSTRATUM_ALLOW_CONFIG_WRITE", "1");
-        }
+        let original = std::fs::read(&config_path).unwrap();
         let json_body = r#"{"kaspad_address":"127.0.0.2:16110","stratum_port":":5556","min_share_diff":4096}"#;
-        let post_req = format!("POST /api/config HTTP/1.1\r\nContent-Length: {}\r\n\r\n{}", json_body.len(), json_body);
-        let post_resp = send_request(mode, &post_req).await;
-        assert!(post_resp.contains("\"success\": true"));
+        let post =
+            |headers: &str, body: &str| format!("POST /api/config HTTP/1.1\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len());
+        let auth = format!("aUtHoRiZaTiOn: Bearer {token}\r\n");
+        for (test_mode, headers) in [
+            (mode.clone(), String::new()),
+            (mode.clone(), format!("Authorization: Bearer {}\r\n", "b".repeat(64))),
+            (mode.clone(), format!("{auth}{auth}")),
+            (mode.clone(), format!("{auth}oRiGiN: null\r\n")),
+            (instance_mode(addr, false, Some(token.clone())), auth.clone()),
+            (instance_mode(addr, true, None), auth.clone()),
+            (instance_mode(addr, true, Some("short".to_string())), auth.clone()),
+            (instance_mode("0.0.0.0:0".parse().unwrap(), true, Some(token)), auth.clone()),
+        ] {
+            let response = send_request(test_mode, &post(&headers, json_body)).await;
+            assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+            assert_eq!(std::fs::read(&config_path).unwrap(), original);
+        }
+
+        let aggregated = HttpMode::Aggregated { web_bind: addr.to_string() };
+        let response = send_request(aggregated, &post(&auth, json_body)).await;
+        assert!(response.starts_with("HTTP/1.1 404"));
+        assert_eq!(std::fs::read(&config_path).unwrap(), original);
+
+        for invalid_body in [r#"{"stratum_port":""}"#, r#"{"extranonce_size":256}"#] {
+            let response = send_request(mode.clone(), &post(&auth, invalid_body)).await;
+            assert!(response.contains("\"success\": false"));
+            assert_eq!(std::fs::read(&config_path).unwrap(), original);
+        }
+
+        let response = send_request(mode, &post(&auth, json_body)).await;
+        assert!(response.contains("\"success\": true"));
 
         let saved = std::fs::read_to_string(&config_path).unwrap();
         assert!(!saved.contains("global:"));
         assert!(saved.contains("instances:"));
+        let parsed = BridgeConfig::from_yaml(&saved).unwrap();
+        assert_eq!(parsed.global.kaspad_address, "127.0.0.2:16110");
+        assert_eq!(parsed.instances[0].stratum_port, ":5556");
+        assert_eq!(parsed.instances[0].min_share_diff, 4096);
+        std::fs::remove_file(config_path).unwrap();
     }
 }

@@ -4,14 +4,14 @@
  * Application service for payouts API endpoints.
  */
 
-import type { PrismaClient, StealthPayout, RegularPayout } from '@prisma/client';
+import { Prisma, type PrismaClient } from '@prisma/client';
 
 export type PayoutStatus = 'PENDING' | 'BROADCASTING' | 'CONFIRMED' | 'FAILED';
 export type PayoutType = 'stealth' | 'regular';
 
 export interface PayoutApiResponse {
   id: number;
-  type: PayoutType;
+  type: 'regular';
   minerId: string;
   workerName: string | null;
   amount: string;
@@ -47,54 +47,76 @@ export interface PayoutsListResult {
   stats: PayoutsStats;
 }
 
+type PayoutPageRow =
+  | (Omit<PayoutApiResponse, 'amount' | 'createdAt' | 'confirmedAt'> & {
+      amount: bigint;
+      createdAt: Date;
+      confirmedAt: Date | null;
+      total: bigint;
+    })
+  | { id: null; total: bigint };
+
 export class PayoutsApiService {
   constructor(private readonly prisma: PrismaClient) {}
 
   async listPayouts(options: PayoutsListOptions): Promise<PayoutsListResult> {
     const { page, limit, status, minerId, type } = options;
-    const offset = (page - 1) * limit;
+    // Offsets beyond the safe integer range cannot match rows with these Int IDs.
+    const offset = BigInt(Math.min((page - 1) * limit, Number.MAX_SAFE_INTEGER));
+    const filters = [Prisma.sql`TRUE`];
+    if (status) filters.push(Prisma.sql`status = ${status}`);
+    if (minerId) filters.push(Prisma.sql`miner_id = ${minerId}`);
+    const where = Prisma.join(filters, ' AND ');
 
-    // Build where clause
-    const where: { status?: string; minerId?: string } = {};
-    if (status) where.status = status;
-    if (minerId) where.minerId = minerId;
-
-    // Determine which tables to query
-    const includeStealth = !type || type === 'stealth';
-    const includeRegular = !type || type === 'regular';
-
-    // Execute queries in parallel
-    const [stealthPayouts, regularPayouts, stats] = await Promise.all([
-      includeStealth
-        ? this.prisma.stealthPayout.findMany({
-            where,
-            orderBy: { createdAt: 'desc' },
-          })
-        : Promise.resolve([]),
-      includeRegular
-        ? this.prisma.regularPayout.findMany({
-            where,
-            orderBy: { createdAt: 'desc' },
-          })
-        : Promise.resolve([]),
+    // Public history contains regular payouts only. Count and page the same
+    // database snapshot while global stats still include both payout kinds.
+    const [rows, stats] = await Promise.all([
+      this.prisma.$queryRaw<PayoutPageRow[]>`
+        WITH matching AS NOT MATERIALIZED (
+          SELECT id, 'regular' AS type, miner_id, worker_name, amount,
+                 address, transaction_id, block_hash, status, created_at, confirmed_at
+          FROM regular_payouts
+          WHERE ${type !== 'stealth'} AND ${where}
+        ),
+        page_rows AS (
+          SELECT *
+          FROM matching
+          ORDER BY created_at DESC, type DESC, id DESC
+          LIMIT ${limit} OFFSET ${offset}
+        )
+        SELECT p.id, p.type, p.miner_id AS "minerId", p.worker_name AS "workerName",
+               p.amount, p.address, p.transaction_id AS "transactionId",
+               p.block_hash AS "blockHash", p.status, p.created_at AS "createdAt",
+               p.confirmed_at AS "confirmedAt", totals.total
+        FROM (SELECT count(*) AS total FROM matching) totals
+        LEFT JOIN page_rows p ON TRUE
+        ORDER BY p.created_at DESC, p.type DESC, p.id DESC
+      `,
       this.getStats(),
     ]);
 
-    // Combine and sort payouts
-    const allPayouts: PayoutApiResponse[] = [
-      ...stealthPayouts.map((p) => this.mapStealthPayout(p)),
-      ...regularPayouts.map((p) => this.mapRegularPayout(p)),
-    ].sort(
-      (a, b) =>
-        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-    );
-
-    // Apply pagination
-    const paginatedPayouts = allPayouts.slice(offset, offset + limit);
+    const payouts = rows.flatMap((row): PayoutApiResponse[] => {
+      if (row.id === null) return [];
+      return [
+        {
+          id: row.id,
+          type: row.type,
+          minerId: row.minerId,
+          workerName: row.workerName,
+          amount: row.amount.toString(),
+          address: row.address,
+          transactionId: row.transactionId,
+          blockHash: row.blockHash,
+          status: row.status,
+          createdAt: row.createdAt.toISOString(),
+          confirmedAt: row.confirmedAt?.toISOString() ?? null,
+        },
+      ];
+    });
 
     return {
-      payouts: paginatedPayouts,
-      total: allPayouts.length,
+      payouts,
+      total: Number(rows[0]?.total ?? 0n),
       page,
       limit,
       stats,
@@ -154,38 +176,6 @@ export class PayoutsApiService {
       confirmed,
       confirmedAmount: confirmedAmount.toString(),
       failed,
-    };
-  }
-
-  private mapStealthPayout(payout: StealthPayout): PayoutApiResponse {
-    return {
-      id: payout.id,
-      type: 'stealth',
-      minerId: payout.minerId,
-      workerName: payout.workerName,
-      amount: payout.amount.toString(),
-      address: null,
-      transactionId: payout.transactionId,
-      blockHash: payout.blockHash,
-      status: payout.status as PayoutStatus,
-      createdAt: payout.createdAt.toISOString(),
-      confirmedAt: payout.confirmedAt?.toISOString() ?? null,
-    };
-  }
-
-  private mapRegularPayout(payout: RegularPayout): PayoutApiResponse {
-    return {
-      id: payout.id,
-      type: 'regular',
-      minerId: payout.minerId,
-      workerName: payout.workerName,
-      amount: payout.amount.toString(),
-      address: payout.address,
-      transactionId: payout.transactionId,
-      blockHash: payout.blockHash,
-      status: payout.status as PayoutStatus,
-      createdAt: payout.createdAt.toISOString(),
-      confirmedAt: payout.confirmedAt?.toISOString() ?? null,
     };
   }
 }

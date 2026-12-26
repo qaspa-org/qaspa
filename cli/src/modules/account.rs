@@ -348,7 +348,7 @@ impl Account {
             "lock" => {
                 let account = ctx.account().await?;
                 if let Ok(stealth) = account.clone().as_stealth_account() {
-                    stealth.lock().await;
+                    stealth.lock().await?;
                     tprintln!(ctx, "Stealth account locked successfully");
                 } else {
                     return Err(Error::custom("'lock' is only available for stealth accounts"));

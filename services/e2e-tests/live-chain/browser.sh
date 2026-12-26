@@ -4,16 +4,10 @@
 # start_socket_server <node rpc port>: the existing socket image on loopback; sets socket_container
 start_socket_server() {
     docker build -q -t qaspa-socket-live:dev "$services/socket" >/dev/null
-    # On Linux Docker's bridge cannot reach a node bound to host loopback. Keep both services on
-    # loopback using host networking and the existing gunicorn entrypoint; Docker Desktop uses its host alias.
-    if [[ "$(uname -s)" == Linux ]]; then
-        socket_container=$(docker run -d --rm --network host --no-healthcheck \
-            -e KASPAD_HOST_1="127.0.0.1:$1" -e EXPECTED_GENESIS_HASH="$EXPECTED_GENESIS_HASH" qaspa-socket-live:dev \
-            gunicorn -b "127.0.0.1:$SOCKET_PORT" -w 1 -k uvicorn.workers.UvicornWorker main:app --timeout 120)
-    else
-        socket_container=$(docker run -d --rm -p "127.0.0.1:$SOCKET_PORT:8081" \
-            -e KASPAD_HOST_1="host.docker.internal:$1" -e EXPECTED_GENESIS_HASH="$EXPECTED_GENESIS_HASH" qaspa-socket-live:dev)
-    fi
+    # Share host loopback with the node. Enable host networking when using Docker Desktop.
+    socket_container=$(docker run -d --rm --network host --no-healthcheck \
+        -e KASPAD_HOST_1="127.0.0.1:$1" -e EXPECTED_GENESIS_HASH="$EXPECTED_GENESIS_HASH" qaspa-socket-live:dev \
+        gunicorn -b "127.0.0.1:$SOCKET_PORT" -w 1 -k uvicorn.workers.UvicornWorker main:app --timeout 120)
 }
 
 # start_explorer <port> <api_port>: production build (the API URL is baked in at build time), then react-router-serve

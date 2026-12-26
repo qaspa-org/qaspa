@@ -217,7 +217,8 @@ impl Router {
                                 Err(e) => {
                                     match e {
                                         ProtocolError::IgnorableReject(reason) => debug!("P2P, got reject message: {} from peer: {}", reason, router),
-                                        ProtocolError::Rejected(reason) => warn!("P2P, got reject message: {} from peer: {}", reason, router),
+                                        // Debug formatting escapes line breaks and control characters in the peer's reason.
+                                        ProtocolError::Rejected(reason) => warn!("P2P, got reject message: {:?} from peer: {}", reason, router),
                                         e => warn!("P2P, route error: {} for peer: {}", e, router),
                                     }
                                     break;

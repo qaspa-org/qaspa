@@ -259,15 +259,29 @@ impl<T: HeaderStoreReader, U: GhostdagStoreReader> DifficultyManagerExtension fo
 }
 
 pub fn calc_work(bits: u32) -> BlueWorkType {
+    try_calc_work(bits).expect("Target must be nonzero and work must fit in BlueWorkType")
+}
+
+pub(crate) fn try_calc_work(bits: u32) -> Option<BlueWorkType> {
+    // The compact decoder assumes the left shift fits and can truncate oversized targets.
+    let mantissa = bits & 0x007f_ffff;
+    let shift = 8 * (bits >> 24).saturating_sub(3);
+    if mantissa == 0 || shift + (u32::BITS - mantissa.leading_zeros()) > Uint256::BITS {
+        return None;
+    }
     let target = Uint256::from_compact_target_bits(bits);
+    if target == Uint256::ZERO {
+        return None;
+    }
     // Source: https://github.com/bitcoin/bitcoin/blob/2e34374bf3e12b37b0c66824a6c998073cdfab01/src/chain.cpp#L131
     // We need to compute 2**256 / (bnTarget+1), but we can't represent 2**256
     // as it's too large for an arith_uint256. However, as 2**256 is at least as large
     // as bnTarget+1, it is equal to ((2**256 - bnTarget - 1) / (bnTarget+1)) + 1,
     // or ~bnTarget / (bnTarget+1) + 1.
 
+    // A compact target has at most 23 significant bits, so it cannot be Uint256::MAX.
     let res = (!target / (target + 1)) + 1;
-    res.try_into().expect("Work should not exceed 2**192")
+    res.try_into().ok()
 }
 
 pub fn level_work(level: u8, max_block_level: u8) -> BlueWorkType {
@@ -312,8 +326,17 @@ mod tests {
     use kaspa_math::{Uint256, Uint320};
     use kaspa_pow::calc_level_from_pow;
 
-    use crate::processes::difficulty::{calc_work, level_work};
+    use crate::processes::difficulty::{calc_work, level_work, try_calc_work};
     use kaspa_utils::hex::ToHex;
+
+    #[test]
+    fn work_requires_nonzero_target_and_must_fit_blue_work() {
+        assert_eq!(try_calc_work(Uint256::ZERO.compact_target_bits()), None);
+        assert_eq!(try_calc_work(0x2300_0001), None); // Shift is out of range.
+        assert_eq!(try_calc_work(0x2201_0001), None); // Shift fits but the target does not.
+        assert_eq!(try_calc_work((Uint256::from_u64(1) << 63).compact_target_bits()), None);
+        assert!(try_calc_work((Uint256::from_u64(1) << 64).compact_target_bits()).is_some());
+    }
 
     #[test]
     fn test_target_levels() {

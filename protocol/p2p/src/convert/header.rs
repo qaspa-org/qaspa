@@ -1,6 +1,7 @@
 use crate::pb as protowire;
 use kaspa_consensus_core::{BlueWorkType, header::Header};
 use kaspa_hashes::Hash;
+use kaspa_math::Uint256;
 
 use super::error::ConversionError;
 use super::option::TryIntoOptionEx;
@@ -73,6 +74,8 @@ impl TryFrom<Versioned<protowire::BlockHeader>> for Header {
     type Error = ConversionError;
     fn try_from(value: Versioned<protowire::BlockHeader>) -> Result<Self, Self::Error> {
         let Versioned(header_format, item) = value;
+        // Pruning sync can use headers before they reach isolated consensus validation.
+        Uint256::checked_from_compact_target_bits(item.bits).ok_or(ConversionError::InvalidCompactTarget(item.bits))?;
 
         let parents_by_level = match header_format {
             HeaderFormat::Compressed => item
@@ -121,6 +124,23 @@ impl TryFrom<protowire::BlockLevelParents> for Vec<Hash> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn negotiated_header_formats_enforce_compact_target_bounds() {
+        let mut header = Header::from_precomputed_hash(Hash::default(), vec![Hash::from_bytes([1; 32])]);
+        header.bits = 0x2100ffff;
+        header.finalize();
+
+        for format in [HeaderFormat::Legacy, HeaderFormat::Compressed] {
+            let mut wire = protowire::BlockHeader::from((format, &header));
+            let decoded = Header::try_from(Versioned(format, wire.clone())).unwrap();
+            assert_eq!(decoded.bits, header.bits);
+            assert_eq!(decoded.hash, header.hash);
+
+            wire.bits = 0x21010000; // The first mantissa that does not fit for this exponent.
+            assert!(matches!(Header::try_from(Versioned(format, wire)), Err(ConversionError::InvalidCompactTarget(_))));
+        }
+    }
 
     #[test]
     fn negotiated_header_formats_preserve_parents_and_hash() {

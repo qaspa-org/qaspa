@@ -2,14 +2,13 @@
 //! Module implementing [`Resolver`] client for obtaining public Kaspa wRPC endpoints.
 //!
 
-use std::sync::OnceLock;
-
 use crate::error::Error;
 use crate::imports::*;
 use crate::node::NodeDescriptor;
 pub use futures::future::join_all;
 use rand::seq::SliceRandom;
 use rand::thread_rng;
+use url::Url;
 use workflow_core::runtime;
 use workflow_http::get_json;
 
@@ -119,46 +118,41 @@ impl Resolver {
         self.inner.tls
     }
 
-    fn tls_as_str(&self) -> &'static str {
-        if self.inner.tls { "tls" } else { "any" }
-    }
-
-    fn make_url(&self, url: &str, encoding: Encoding, network_id: NetworkId) -> String {
-        static TLS: OnceLock<&'static str> = OnceLock::new();
-
-        let tls = *TLS.get_or_init(|| {
-            if runtime::is_web() {
-                let tls = js_sys::Reflect::get(&js_sys::global(), &"location".into())
+    fn requires_tls(&self) -> bool {
+        self.tls()
+            || (runtime::is_web()
+                && js_sys::Reflect::get(&js_sys::global(), &"location".into())
                     .and_then(|location| js_sys::Reflect::get(&location, &"protocol".into()))
                     .ok()
                     .and_then(|protocol| protocol.as_string())
-                    .map(|protocol| protocol.starts_with("https"))
-                    .unwrap_or(false);
-                if tls { "tls" } else { self.tls_as_str() }
-            } else {
-                self.tls_as_str()
-            }
-        });
+                    .is_some_and(|protocol| protocol.starts_with("https")))
+    }
 
-        format!("{url}/v{CURRENT_VERSION}/kaspa/{network_id}/{tls}/wrpc/{encoding}")
+    fn validate_node(node: NodeDescriptor, requires_tls: bool) -> Result<NodeDescriptor> {
+        if requires_tls && !Url::parse(&node.url).is_ok_and(|url| url.scheme() == "wss" && url.has_host()) {
+            return Err(Error::custom("Resolver returned an invalid or non-TLS WebSocket URL for a TLS lookup"));
+        }
+        Ok(node)
     }
 
     // query a single resolver service
-    async fn fetch_node_info(&self, url: &str, encoding: Encoding, network_id: NetworkId) -> Result<NodeDescriptor> {
-        let url = self.make_url(url, encoding, network_id);
+    async fn fetch_node_info(url: &str, encoding: Encoding, network_id: NetworkId, requires_tls: bool) -> Result<NodeDescriptor> {
+        let tls = if requires_tls { "tls" } else { "any" };
+        let url = format!("{url}/v{CURRENT_VERSION}/kaspa/{network_id}/{tls}/wrpc/{encoding}");
         let node =
             get_json::<NodeDescriptor>(&url).await.map_err(|error| Error::custom(format!("Unable to connect to {url}: {error}")))?;
-        Ok(node)
+        Self::validate_node(node, requires_tls)
     }
 
     // query multiple resolver services in random order
     async fn fetch(&self, encoding: Encoding, network_id: NetworkId) -> Result<NodeDescriptor> {
+        let requires_tls = self.requires_tls();
         let mut urls = self.inner.urls.clone();
         urls.shuffle(&mut thread_rng());
 
         let mut errors = Vec::default();
         for url in urls {
-            match self.fetch_node_info(&url, encoding, network_id).await {
+            match Self::fetch_node_info(&url, encoding, network_id, requires_tls).await {
                 Ok(node) => return Ok(node),
                 Err(error) => errors.push(error),
             }
@@ -181,6 +175,27 @@ impl Resolver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn tls_policy_is_per_resolver() {
+        let permissive = Resolver::new(None, false);
+        let strict = Resolver::new(None, true);
+        assert!(!permissive.requires_tls());
+        assert!(strict.requires_tls());
+        assert!(!permissive.requires_tls());
+    }
+
+    #[test]
+    fn tls_lookup_requires_a_secure_websocket_url() {
+        let node = |url: &str| NodeDescriptor { uid: "node".into(), url: url.into() };
+
+        assert!(Resolver::validate_node(node("wss://node.example.org:17110/rpc"), true).is_ok());
+        for url in ["ws://node.example.org:17110", "https://node.example.org", "wss://", "not a URL"] {
+            assert!(Resolver::validate_node(node(url), true).is_err());
+        }
+        assert!(Resolver::validate_node(node("ws://node.example.org:17110"), false).is_ok());
+    }
 
     #[test]
     fn test_resolver_config_1() {

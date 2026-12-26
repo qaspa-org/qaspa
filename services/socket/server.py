@@ -1,5 +1,6 @@
 # encoding: utf-8
 import os
+import traceback
 
 import socketio
 from fastapi import FastAPI, HTTPException
@@ -91,15 +92,19 @@ async def unicorn_exception_handler(request: Request, exc: Exception):
     import logging
     _logger = logging.getLogger(__name__)
 
-    # Log the actual exception for debugging
-    _logger.exception(f"Unhandled exception in request {request.url}: {exc}")
+    # Escape the whole traceback too: logging.exception would append it unescaped.
+    _logger.error(
+        "Unhandled exception in request %a: %a",
+        str(request.url),
+        "".join(traceback.format_exception(exc)),
+    )
 
     # Only reinitialize kaspad for connection-related errors
     if "kaspad" in str(exc).lower() or "grpc" in str(exc).lower() or "connection" in str(exc).lower():
         try:
             await kaspad_client.initialize_all()
         except Exception as init_err:
-            _logger.error(f"Failed to reinitialize kaspad: {init_err}")
+            _logger.error("Failed to reinitialize kaspad: %a", str(init_err))
 
     return JSONResponse(
         status_code=500,

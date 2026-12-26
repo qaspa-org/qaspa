@@ -204,7 +204,7 @@ impl Generator {
             priority_utxo_entries,
             multiplexer,
             final_transaction_destination,
-            final_transaction_outputs,
+            fallback_outputs,
             change_address,
             fee_rate,
             final_priority_fee,
@@ -260,8 +260,13 @@ impl Generator {
               // }
         };
 
-        let settings =
-            if let Some(outputs) = final_transaction_outputs { settings.with_final_transaction_outputs(outputs) } else { settings };
+        let settings = if let Some(outputs) = fallback_outputs {
+            // Use the resolved network, which comes from the processor for a UtxoContext.
+            let outputs = generator_outputs_to_transaction_outputs(outputs, &settings)?;
+            settings.with_final_transaction_outputs(outputs)
+        } else {
+            settings
+        };
 
         let abortable = Abortable::default();
         let generator = native::Generator::try_new(settings, None, Some(&abortable))?;
@@ -314,7 +319,7 @@ struct GeneratorSettings {
     pub priority_utxo_entries: Option<Vec<UtxoEntryReference>>,
     pub multiplexer: Option<Multiplexer<Box<Events>>>,
     pub final_transaction_destination: PaymentDestination,
-    pub final_transaction_outputs: Option<Vec<TransactionOutput>>,
+    pub fallback_outputs: Option<JsValue>,
     pub change_address: Option<Address>,
     pub fee_rate: Option<f64>,
     pub final_priority_fee: Fees,
@@ -331,13 +336,12 @@ impl TryFrom<IGeneratorSettingsObject> for GeneratorSettings {
 
         // lack of outputs results in a sweep transaction compounding utxos into the change address
         let outputs = args.get_value("outputs")?;
-        let (final_transaction_destination, final_transaction_outputs) = if outputs.is_undefined() {
+        let (final_transaction_destination, fallback_outputs) = if outputs.is_undefined() {
             (PaymentDestination::Change, None)
         } else if let Ok(payment_outputs) = PaymentOutputs::try_owned_from(outputs.clone()) {
             (payment_outputs.into(), None)
         } else {
-            let tx_outputs = generator_outputs_to_transaction_outputs(outputs)?;
-            (PaymentDestination::PaymentOutputs(PaymentOutputs { outputs: vec![] }), Some(tx_outputs))
+            (PaymentDestination::PaymentOutputs(PaymentOutputs { outputs: vec![] }), Some(outputs))
         };
 
         let change_address = args.try_cast_into::<Address>("changeAddress")?;
@@ -385,7 +389,7 @@ impl TryFrom<IGeneratorSettingsObject> for GeneratorSettings {
             priority_utxo_entries,
             multiplexer: None,
             final_transaction_destination,
-            final_transaction_outputs,
+            fallback_outputs,
             change_address,
             fee_rate,
             final_priority_fee,
@@ -399,39 +403,47 @@ impl TryFrom<IGeneratorSettingsObject> for GeneratorSettings {
     }
 }
 
-fn generator_outputs_to_transaction_outputs(outputs: JsValue) -> Result<Vec<TransactionOutput>> {
+fn generator_outputs_to_transaction_outputs(outputs: JsValue, settings: &native::GeneratorSettings) -> Result<Vec<TransactionOutput>> {
     let mut tx_outputs = Vec::new();
 
     let iter = js_sys::try_iter(&outputs)?;
     if let Some(iter) = iter {
         for item in iter {
             let value = item?;
-            tx_outputs.push(generator_output_to_transaction_output(value)?);
+            tx_outputs.push(generator_output_to_transaction_output(value, settings)?);
         }
     } else {
         // `outputs` may be a single output object instead of an array.
-        tx_outputs.push(generator_output_to_transaction_output(outputs)?);
+        tx_outputs.push(generator_output_to_transaction_output(outputs, settings)?);
     }
 
     Ok(tx_outputs)
 }
 
-fn generator_output_to_transaction_output(value: JsValue) -> Result<TransactionOutput> {
+fn generator_output_to_transaction_output(value: JsValue, settings: &native::GeneratorSettings) -> Result<TransactionOutput> {
     // Prefer address-based outputs for backwards compatibility.
-    if let Ok(output) = PaymentOutput::try_owned_from(value.clone()) {
-        let script_public_key = if output.address.version == Version::Stealth {
-            let stealth_addr = StealthAddress::try_from_slice(&output.address.payload)
-                .map_err(|_| Error::custom("Invalid stealth address payload"))?;
-            let ephemeral_output = try_create_stealth_output(&stealth_addr)
-                .map_err(|e| Error::custom(format!("Failed to create stealth output: {e}")))?;
-            pay_to_stealth(&ephemeral_output)
-        } else {
-            pay_to_address_script(&output.address).map_err(|e| Error::custom(e.to_string()))?
-        };
-        return Ok(TransactionOutput::new(output.amount, script_public_key));
-    }
+    let address_parse_error = match PaymentOutput::try_owned_from(value.clone()) {
+        Ok(output) => {
+            native::validate_payment_output_network(&output.address, settings.network_id.into(), &settings.change_address)?;
+            let script_public_key = if output.address.version == Version::Stealth {
+                let stealth_addr = StealthAddress::try_from_slice(&output.address.payload)
+                    .map_err(|_| Error::custom("Invalid stealth address payload"))?;
+                let ephemeral_output = try_create_stealth_output(&stealth_addr)
+                    .map_err(|e| Error::custom(format!("Failed to create stealth output: {e}")))?;
+                pay_to_stealth(&ephemeral_output)
+            } else {
+                pay_to_address_script(&output.address).map_err(|e| Error::custom(e.to_string()))?
+            };
+            return Ok(TransactionOutput::new(output.amount, script_public_key));
+        }
+        Err(error) => error,
+    };
 
     let object = Object::try_from(&value).ok_or_else(|| Error::custom("Invalid output: expected an object"))?;
+    let address = object.get_value("address")?;
+    if !address.is_null() && !address.is_undefined() {
+        return Err(address_parse_error);
+    }
 
     let spk_value = object.get_value("scriptPublicKey")?;
     if spk_value.is_null() || spk_value.is_undefined() {

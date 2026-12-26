@@ -1,10 +1,7 @@
 use crate::{
     MiningCounters,
     feerate::{FeerateEstimator, FeerateEstimatorArgs},
-    model::{
-        owner_txs::{GroupedOwnerTransactions, ScriptPublicKeySet},
-        tx_query::TransactionQuery,
-    },
+    model::{owner_txs::GroupedOwnerTransactions, tx_query::TransactionQuery},
 };
 
 use self::{
@@ -89,19 +86,13 @@ impl Mempool {
         (transactions, orphans)
     }
 
-    pub(crate) fn get_transactions_by_addresses(
-        &self,
-        script_public_keys: &ScriptPublicKeySet,
-        query: TransactionQuery,
-    ) -> GroupedOwnerTransactions {
-        let mut owner_set = GroupedOwnerTransactions::default();
+    pub(crate) fn fill_owner_set_transactions(&self, owner_set: &mut GroupedOwnerTransactions, query: TransactionQuery) {
         if query.include_transaction_pool() {
-            self.transaction_pool.fill_owner_set_transactions(script_public_keys, &mut owner_set);
+            self.transaction_pool.fill_owner_set_transactions(owner_set);
         }
         if query.include_orphan_pool() {
-            self.orphan_pool.fill_owner_set_transactions(script_public_keys, &mut owner_set);
+            self.orphan_pool.fill_owner_set_transactions(owner_set);
         }
-        owner_set
     }
 
     pub(crate) fn transaction_count(&self, query: TransactionQuery) -> usize {

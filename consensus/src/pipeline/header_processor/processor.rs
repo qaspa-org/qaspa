@@ -265,7 +265,11 @@ impl HeaderProcessor {
         match task {
             BlockTask::Ordinary { .. } => {
                 let ctx = self.validate_header(header)?;
-                self.commit_header(ctx, header);
+                // The pruning point can move after header validation. Use the current
+                // point for tip selection and keep it stable until the header is committed.
+                let pruning_point_read = self.pruning_point_store.read();
+                self.commit_header(ctx, header, pruning_point_read.pruning_point().unwrap());
+                drop(pruning_point_read);
             }
             BlockTask::Trusted { .. } => {
                 let ctx = self.validate_trusted_header(header)?;
@@ -340,7 +344,7 @@ impl HeaderProcessor {
         ctx.ghostdag_data = Some(ghostdag_data);
     }
 
-    fn commit_header(&self, ctx: HeaderProcessingContext, header: &Header) {
+    fn commit_header(&self, ctx: HeaderProcessingContext, header: &Header, current_pruning_point: Hash) {
         let ghostdag_data = ctx.ghostdag_data.as_ref().unwrap();
 
         // Create a DB batch writer
@@ -380,7 +384,7 @@ impl HeaderProcessor {
         let mut hst_write = self.headers_selected_tip_store.write();
         let prev_hst = hst_write.get().unwrap();
         if SortableBlock::new(ctx.hash, header.blue_work) > prev_hst
-            && reachability::is_chain_ancestor_of(&staging, ctx.pruning_point, ctx.hash).unwrap()
+            && reachability::is_chain_ancestor_of(&staging, current_pruning_point, ctx.hash).unwrap()
         {
             // Hint reachability about the new tip.
             reachability::hint_virtual_selected_parent(&mut staging, ctx.hash).unwrap();
@@ -465,7 +469,7 @@ impl HeaderProcessor {
         ctx.merge_depth_root = Some(ORIGIN);
         ctx.finality_point = Some(ORIGIN);
 
-        self.commit_header(ctx, &genesis_header);
+        self.commit_header(ctx, &genesis_header, self.genesis.hash);
     }
 
     pub fn init(&self) {

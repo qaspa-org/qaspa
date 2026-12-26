@@ -36,7 +36,7 @@ fn main() {
         .redeem_script(redeem_script)
         .build()
         .unwrap();
-    let pskt_in0 = pskt.constructor().input(input_0);
+    let pskt_in0 = pskt.constructor().input(input_0).expect("input additions enabled");
     let ser_in_0 = serde_json::to_string_pretty(&pskt_in0).expect("Failed to serialize after adding first input");
     println!("Serialized after adding first input: {}", ser_in_0);
 

@@ -6,7 +6,7 @@ use crate::mempool::{
         pool::{Pool, TransactionsEdges},
         tx::{MempoolTransaction, TxRemovalReason},
     },
-    tx::Priority,
+    tx::{Priority, RbfPolicy},
 };
 use kaspa_consensus_core::{
     tx::MutableTransaction,
@@ -64,6 +64,7 @@ impl OrphanPool {
         virtual_daa_score: u64,
         transaction: MutableTransaction,
         priority: Priority,
+        rbf_policy: RbfPolicy,
     ) -> RuleResult<()> {
         // Rust rewrite: original name is maybeAddOrphan
         if self.config.maximum_orphan_transaction_count == 0 {
@@ -75,7 +76,7 @@ impl OrphanPool {
         self.check_orphan_double_spend(&transaction)?;
         // Make sure there is room in the pool for the new transaction
         self.limit_orphan_pool_size(1)?;
-        self.add_orphan(virtual_daa_score, transaction, priority)?;
+        self.add_orphan(virtual_daa_score, transaction, priority, rbf_policy)?;
         Ok(())
     }
 
@@ -126,9 +127,15 @@ impl OrphanPool {
         Ok(())
     }
 
-    fn add_orphan(&mut self, virtual_daa_score: u64, transaction: MutableTransaction, priority: Priority) -> RuleResult<()> {
+    fn add_orphan(
+        &mut self,
+        virtual_daa_score: u64,
+        transaction: MutableTransaction,
+        priority: Priority,
+        rbf_policy: RbfPolicy,
+    ) -> RuleResult<()> {
         let id = transaction.id();
-        let transaction = MempoolTransaction::new(transaction, priority, virtual_daa_score);
+        let transaction = MempoolTransaction::new(transaction, priority, rbf_policy, virtual_daa_score);
         // Add all entries in outpoint_owner_id
         for input in transaction.mtx.tx.inputs.iter() {
             self.outpoint_owner_id.insert(input.previous_outpoint, id);

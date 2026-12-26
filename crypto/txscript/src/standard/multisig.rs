@@ -1,3 +1,4 @@
+use crate::MAX_PUB_KEYS_PER_MUTLTISIG;
 use crate::opcodes::codes::{OpCheckMultiSig, OpCheckMultiSigECDSA};
 use crate::script_builder::{ScriptBuilder, ScriptBuilderError};
 use std::borrow::Borrow;
@@ -14,6 +15,8 @@ pub enum Error {
     ScriptBuilderError(#[from] ScriptBuilderError),
     #[error("provided public keys should not be empty")]
     EmptyKeys,
+    #[error("too many public keys (maximum {MAX_PUB_KEYS_PER_MUTLTISIG})")]
+    TooManyPublicKeys,
 }
 pub fn multisig_redeem_script(pub_keys: impl Iterator<Item = impl Borrow<[u8; 32]>>, required: usize) -> Result<Vec<u8>, Error> {
     if pub_keys.size_hint().1.is_some_and(|upper| upper < required) {
@@ -25,6 +28,9 @@ pub fn multisig_redeem_script(pub_keys: impl Iterator<Item = impl Borrow<[u8; 32
     let mut count = 0i64;
     for pub_key in pub_keys {
         count += 1;
+        if count > i64::from(MAX_PUB_KEYS_PER_MUTLTISIG) {
+            return Err(Error::TooManyPublicKeys);
+        }
         builder.add_data(pub_key.borrow().as_slice())?;
     }
 
@@ -51,6 +57,9 @@ pub fn multisig_redeem_script_ecdsa(pub_keys: impl Iterator<Item = impl Borrow<[
     let mut count = 0i64;
     for pub_key in pub_keys {
         count += 1;
+        if count > i64::from(MAX_PUB_KEYS_PER_MUTLTISIG) {
+            return Err(Error::TooManyPublicKeys);
+        }
         builder.add_data(pub_key.borrow().as_slice())?;
     }
 
@@ -118,6 +127,19 @@ mod tests {
     fn test_empty_keys() {
         let result = multisig_redeem_script(empty::<[u8; 32]>(), 0);
         assert_eq!(result, Err(Error::EmptyKeys));
+    }
+
+    #[test]
+    fn test_multisig_key_count_limit() {
+        let max = MAX_PUB_KEYS_PER_MUTLTISIG as usize;
+        assert!(multisig_redeem_script(iter::repeat_n([0; 32], max), 1).is_ok());
+        assert!(multisig_redeem_script_ecdsa(iter::repeat_n([0; 33], max), 1).is_ok());
+
+        // The constructors must enforce the limit even without an upper size hint.
+        let mut keys = iter::repeat_n([0; 32], max + 1);
+        let mut ecdsa_keys = iter::repeat_n([0; 33], max + 1);
+        assert_eq!(multisig_redeem_script(iter::from_fn(|| keys.next()), 1), Err(Error::TooManyPublicKeys));
+        assert_eq!(multisig_redeem_script_ecdsa(iter::from_fn(|| ecdsa_keys.next()), 1), Err(Error::TooManyPublicKeys));
     }
 
     fn check_multisig_scenario(inputs: Vec<Input>, required: usize, is_ok: bool, is_ecdsa: bool) {

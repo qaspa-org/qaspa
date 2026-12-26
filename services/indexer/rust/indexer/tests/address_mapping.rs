@@ -535,6 +535,60 @@ async fn unaccepted_unresolved_inputs_beyond_the_limit_never_pin_readiness() {
     db.drop().await;
 }
 
+/// An old overflow boundary must resume in bounded pages, including after a rolled-back pass. Junk on
+/// earlier pages must neither prevent progress to a later accepted input nor make readiness incomplete.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn overflow_recovery_advances_across_pages_and_revisits_later_acceptance() {
+    const PROGRESS: &str = "address_mapping_unresolved_rescan_progress";
+    let (db, w) = bound().await;
+    let none = MapperLimits { unresolved: 0, ..limits() };
+    let single = MapperLimits { batch: 1, ..none };
+    ingest(&w, &[B4B, B7, B5, B4]).await;
+    pass(&db, &w, none).await;
+    assert_eq!(incomplete(&db).await, "");
+
+    ingest(&w, &[B1, B2, B3]).await;
+    accept(&db, &w, LATE_CHAIN, GENESIS).await;
+    pass(&db, &w, single).await;
+    assert_ne!(var(&db, PROGRESS).await.unwrap(), "");
+    assert_ne!(incomplete(&db).await, "address_mapping_unresolved_overflow");
+
+    let before = var(&db, PROGRESS).await;
+    fail_write_of(&db, "last_id_counter_outputs", 1, "unique_violation").await;
+    assert!(map_once(&w, single).await.is_err());
+    assert_eq!(var(&db, PROGRESS).await, before);
+    drop_trigger(&db).await;
+
+    let mut saw_accepted_overflow = false;
+    for _ in 0..20 {
+        pass(&db, &w, single).await;
+        saw_accepted_overflow |= incomplete(&db).await == "address_mapping_unresolved_overflow";
+    }
+    assert!(saw_accepted_overflow);
+    assert_eq!(incomplete(&db).await, "address_mapping_unresolved_overflow");
+    assert!(mapping(&db).await.contains(&pair(SPEND, ALICE))); // late output mapped despite zero retained IDs
+    db.drop().await;
+}
+
+/// Older databases stored a count instead of retained IDs, with no overflow boundary.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn count_only_rebuild_resumes_without_a_legacy_overflow_boundary() {
+    let (db, w) = bound().await;
+    ingest(&w, &[B4B, B7, B5]).await;
+    pass(&db, &w, limits()).await;
+    sqlx::query("UPDATE vars SET value = '3' WHERE key = 'address_mapping_unresolved_input_ids'").execute(&db.pool).await.unwrap();
+    let single = MapperLimits { batch: 1, ..limits() };
+    pass(&db, &w, single).await;
+    assert_eq!(unresolved(&db).await, vec![1]);
+    pass(&db, &w, single).await;
+    assert_eq!(unresolved(&db).await, vec![1, 2]);
+    pass(&db, &w, single).await;
+    assert_eq!(unresolved(&db).await, vec![1, 2, 3]);
+    db.drop().await;
+}
+
 /// The longest output address a node serves: a raw ML-DSA-44 key (1312 bytes) under the longest regular prefix
 /// (`extract_script_pub_key_address` refuses raw keys under qaspa-dev1 and every class under the stealth prefixes).
 fn longest_address() -> RpcAddress {

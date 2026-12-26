@@ -10,6 +10,7 @@ use crate::account::variants::mldsa_master::{MasterSignDomain, MldsaMasterAccoun
 use crate::api::traits::WalletApi;
 use crate::encryption::{EncryptionKind, encrypt_xchacha20poly1305};
 use crate::imports::*;
+use crate::message::{MasterDelegationRequestBodyV1, calc_request_id};
 use crate::storage::keydata::PrvKeyData;
 use crate::storage::keydata::data::MlDsaMasterPayload;
 use crate::storage::local::interface::LocalStore;
@@ -111,6 +112,47 @@ async fn reopen(dir: &std::path::Path) -> Arc<Wallet> {
     wallet.open(&secret(), Some(FILENAME.into()), WalletOpenArgs::default(), &guard).await.expect("reopen");
     drop(guard);
     wallet
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delegation_changes_require_the_wallet_password_even_with_an_unlocked_master() {
+    let f = populate(create_wallet(Wallet::resident_store().unwrap()).await).await;
+    let anchor = *f.anchor.as_bytes();
+    let wrong_secret = Secret::new(b"incorrect test password".to_vec());
+
+    assert!(f.wallet.link_stealth_to_master(&wrong_secret, f.stealth_id, anchor, 0, None).await.is_err());
+    assert!(f.wallet.list_delegations_for_master(anchor).await.unwrap().is_empty());
+
+    let id = f.wallet.link_stealth_to_master(&secret(), f.stealth_id, anchor, 0, None).await.expect("authorized creation");
+    let original = f.wallet.list_delegations_for_master(anchor).await.unwrap();
+    assert!(f.wallet.revoke_delegation(&wrong_secret, id).await.is_err());
+    assert_eq!(f.wallet.list_delegations_for_master(anchor).await.unwrap(), original);
+    f.wallet.revoke_delegation(&secret(), id).await.expect("authorized revocation");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn offline_delegation_signing_returns_a_valid_signature_and_leaves_the_master_locked() {
+    let f = populate(create_wallet(Wallet::resident_store().unwrap()).await).await;
+    let anchor = *f.anchor.as_bytes();
+    f.wallet.link_stealth_to_master(&secret(), f.stealth_id, anchor, 0, None).await.expect("create delegation");
+    let (_, record) = f.wallet.list_delegations_for_master(anchor).await.unwrap().pop().unwrap();
+    let master = loaded_master(&f.wallet, &f.master_id);
+    master.lock().await;
+
+    let mut request = MasterDelegationRequestBodyV1 {
+        version: 1,
+        master_anchor: anchor,
+        master_level: master.level() as u8,
+        network_id: network(),
+        delegations: vec![(&record).into()],
+        created_at_unixtime: 0,
+        request_id: [0; 32],
+    };
+    request.request_id = calc_request_id(&request).unwrap();
+    let signed = f.wallet.sign_master_delegation_request(&secret(), request, false).await.expect("offline sign");
+    assert_eq!(signed.response.delegations.len(), 1);
+    assert!(verify_against_anchor(&f.anchor, &f.pubkey, &signed.response.delegations[0]).unwrap());
+    assert!(matches!(master.sign_message(&MasterSignDomain::AnchorExport, b"locked").await, Err(crate::error::Error::AccountLocked)));
 }
 
 /// The reproduction from #76, on a wallet stored on disk: an active delegation without expiry blocks rotation, so the
@@ -262,16 +304,17 @@ async fn an_older_grant_without_expiry_blocks_rotation_until_the_newest_record_i
     let f = populate(create_wallet(Wallet::resident_store().unwrap()).await).await;
     let secret = secret();
     let unbounded = f.wallet.link_stealth_to_master(&secret, f.stealth_id, *f.anchor.as_bytes(), 0, None).await.expect("link");
-    // A finite grant needs the node's DAA score to issue, so the second grant is written as the wallet would: the next
-    // nonce of the account, signed by the same master.
+    // Seed a signed finite grant at the last nonce available to active grants.
     let mut record = f.wallet.delegation_store().by_id(unbounded).expect("first grant");
-    record.nonce += 1;
+    record.nonce = u64::MAX - 1;
     record.valid_until_daa = Some(10);
     record.signature.clear();
     let hash = delegation_message_hash(&record).expect("hash");
     record.signature = loaded_master(&f.wallet, &f.master_id).sign_delegation_hash(&hash).await.expect("sign").as_bytes().to_vec();
     let finite = f.wallet.delegation_store().upsert(record, None).expect("second grant");
     assert_ne!(unbounded, finite);
+    let link_result = f.wallet.link_stealth_to_master(&secret, f.stealth_id, *f.anchor.as_bytes(), 0, None).await;
+    assert!(matches!(link_result, Err(crate::error::Error::MasterDelegationFinalNonceReserved { .. })));
 
     let new_seed = master_seed(1);
     let err = f.wallet.rotate_master_account(&secret, &f.master_id, None, Some(new_seed.clone())).await.expect_err("refused");
@@ -281,6 +324,10 @@ async fn an_older_grant_without_expiry_blocks_rotation_until_the_newest_record_i
 
     assert!(f.wallet.revoke_delegation(&secret, unbounded).await.is_err(), "the older record's nonce is stale");
     f.wallet.revoke_delegation(&secret, finite).await.expect("revoke the newest record");
+    let records = f.wallet.list_delegations_for_master(*f.anchor.as_bytes()).await.unwrap();
+    assert!(records.iter().any(|(_, r)| r.nonce == u64::MAX && matches!(r.status, DelegationStatus::Revoked { .. })));
+    let link_result = f.wallet.link_stealth_to_master(&secret, f.stealth_id, *f.anchor.as_bytes(), 0, None).await;
+    assert!(matches!(link_result, Err(crate::error::Error::MasterDelegationNonceExhausted { .. })));
     f.wallet.rotate_master_account(&secret, &f.master_id, None, Some(new_seed.clone())).await.expect("rotation after revoke");
     assert_eq!(stored_anchor(&f.wallet, &f.master_id).await, *anchor_of(&new_seed, MlDsaLevel::Level2).0.as_bytes());
 }

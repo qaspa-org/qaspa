@@ -1,5 +1,6 @@
 # encoding: utf-8
 import asyncio
+from ipaddress import IPv4Address
 import logging
 from queue import Queue
 
@@ -46,25 +47,36 @@ class KaspadThread(object):
         self.kaspad_host = kaspad_host
         self.kaspad_port = kaspad_port
 
+        # Plaintext is only for a local node or the local end of an authenticated tunnel.
+        # Use a numeric destination for localhost so the exception never depends on DNS.
+        host = "127.0.0.1" if kaspad_host.lower() == "localhost" else kaspad_host
+        try:
+            loopback = IPv4Address(host).is_loopback
+        except ValueError:
+            loopback = False
+        target = f"{host}:{kaspad_port}"
+        api = grpc.aio if async_thread else grpc
+        options = [
+            ('grpc.max_send_message_length', MAX_MESSAGE_LENGTH),
+            ('grpc.max_receive_message_length', MAX_MESSAGE_LENGTH),
+        ]
         if async_thread:
-            self.channel = grpc.aio.insecure_channel(f'{kaspad_host}:{kaspad_port}',
-                                                     compression=grpc.Compression.Gzip,
-                                                     options=[
-                                                         ('grpc.max_send_message_length', MAX_MESSAGE_LENGTH),
-                                                         ('grpc.max_receive_message_length', MAX_MESSAGE_LENGTH),
-                                                         ('grpc.keepalive_time_ms', KEEPALIVE_TIME_MS),
-                                                         ('grpc.keepalive_timeout_ms', KEEPALIVE_TIMEOUT_MS),
-                                                         # the client sends nothing after subscribing: keep pinging
-                                                         ('grpc.http2.max_pings_without_data', 0),
-                                                     ])
+            options.extend([
+                ('grpc.keepalive_time_ms', KEEPALIVE_TIME_MS),
+                ('grpc.keepalive_timeout_ms', KEEPALIVE_TIMEOUT_MS),
+                # The client sends nothing after subscribing: keep pinging.
+                ('grpc.http2.max_pings_without_data', 0),
+            ])
         else:
-            self.channel = grpc.insecure_channel(f'{kaspad_host}:{kaspad_port}',
-                                                 compression=grpc.Compression.Gzip,
-                                                 options=[
-                                                     ('grpc.max_send_message_length', MAX_MESSAGE_LENGTH),
-                                                     ('grpc.max_receive_message_length', MAX_MESSAGE_LENGTH),
-                                                 ])
             self.__sync_queue = Queue()
+
+        if loopback:
+            options.append(('grpc.enable_http_proxy', 0))
+            self.channel = api.insecure_channel(target, options=options, compression=grpc.Compression.Gzip)
+        else:
+            # gRPC validates the certificate chain and the configured host; do not retry without TLS.
+            self.channel = api.secure_channel(target, grpc.ssl_channel_credentials(),
+                                              options=options, compression=grpc.Compression.Gzip)
         self.stub = messages_pb2_grpc.RPCStub(self.channel)
 
         self.__queue = asyncio.queues.Queue()

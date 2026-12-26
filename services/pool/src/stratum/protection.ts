@@ -6,9 +6,8 @@
  */
 
 import logger from '../utils/logger';
-import { redisBanList, type BanEntry as RedisBanEntry } from './redis-ban-list';
+import { redisBanList } from './redis-ban-list';
 import { RedisRateLimiter } from './redis-rate-limiter';
-import { isRedisInitialized } from '../redis';
 import { poolMetrics } from '../monitoring/metrics';
 
 export interface RateLimitConfig {
@@ -102,7 +101,7 @@ export class ConnectionProtection {
   }
 
   /**
-   * Check if IP is banned (async - includes Redis check for multi-instance)
+   * Check if IP is banned. In multi-instance mode, lookup failures reject so admission fails closed.
    */
   async isBannedAsync(ip: string): Promise<boolean> {
     // Check local cache first (fast path)
@@ -111,15 +110,10 @@ export class ConnectionProtection {
       return true;
     }
 
-    // Check Redis if multi-instance enabled
-    if (this.config.multiInstanceEnabled && isRedisInitialized()) {
-      try {
-        const banned = await redisBanList.isBanned(ip);
-        poolMetrics.redisBanChecks.inc({ source: 'redis' });
-        return banned;
-      } catch (error) {
-        logger.warn(`Redis ban check failed for ${ip}, using local cache`);
-      }
+    if (this.config.multiInstanceEnabled) {
+      const banned = await redisBanList.isBanned(ip);
+      poolMetrics.redisBanChecks.inc({ source: 'redis' });
+      return banned;
     }
 
     return false;

@@ -16,7 +16,7 @@ use crate::{
             relations::RelationsStoreReader,
         },
     },
-    processes::difficulty::{calc_work, level_work},
+    processes::difficulty::{level_work, try_calc_work},
 };
 
 use super::ordering::*;
@@ -124,6 +124,11 @@ impl<T: GhostdagStoreReader, S: RelationsStoreReader, U: ReachabilityService, V:
     ///
     /// For further details see the article <https://eprint.iacr.org/2018/104.pdf>
     pub fn ghostdag(&self, parents: &[Hash]) -> GhostdagData {
+        self.try_ghostdag(parents).expect("Validated block data must have representable work")
+    }
+
+    /// Computes GHOSTDAG data and returns None if any target or accumulated work is invalid.
+    pub(crate) fn try_ghostdag(&self, parents: &[Hash]) -> Option<GhostdagData> {
         assert!(!parents.is_empty(), "genesis must be added via a call to init");
 
         // Run the GHOSTDAG parent selection algorithm
@@ -131,7 +136,7 @@ impl<T: GhostdagStoreReader, S: RelationsStoreReader, U: ReachabilityService, V:
         // Handle the special case of origin children first
         if selected_parent.is_origin() {
             // ORIGIN is always a single parent so both blue score and work should remain zero
-            return GhostdagData::new_with_selected_parent(selected_parent, 1); // k is only a capacity hint here
+            return Some(GhostdagData::new_with_selected_parent(selected_parent, 1)); // k is only a capacity hint here
         }
         let k = self.k;
         // Initialize new GHOSTDAG block data with the selected parent
@@ -152,17 +157,19 @@ impl<T: GhostdagStoreReader, S: RelationsStoreReader, U: ReachabilityService, V:
 
         let blue_score = self.ghostdag_store.get_blue_score(selected_parent).unwrap() + new_block_data.mergeset_blues.len() as u64;
 
-        let added_blue_work: BlueWorkType = new_block_data
-            .mergeset_blues
-            .iter()
-            .cloned()
-            .map(|hash| calc_work(self.headers_store.get_bits(hash).unwrap()).max(self.level_work))
-            .sum();
-        let blue_work: BlueWorkType = self.ghostdag_store.get_blue_work(selected_parent).unwrap() + added_blue_work;
+        let mut blue_work = self.ghostdag_store.get_blue_work(selected_parent).unwrap();
+        for &hash in new_block_data.mergeset_blues.iter() {
+            let work = try_calc_work(self.headers_store.get_bits(hash).unwrap())?.max(self.level_work);
+            let (sum, overflow) = blue_work.overflowing_add(work);
+            if overflow {
+                return None;
+            }
+            blue_work = sum;
+        }
 
         new_block_data.finalize_score_and_work(blue_score, blue_work);
 
-        new_block_data
+        Some(new_block_data)
     }
 
     fn check_blue_candidate_with_chain_block(

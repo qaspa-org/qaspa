@@ -134,6 +134,34 @@ class StaticTest(PreflightFixture):
         self.assertEqual(result.returncode, 1)
         self.assertIn("SHA-256 mismatch: built-cli/kaspad", result.stderr)
 
+    def test_rate_limit_uses_api_boolean_semantics(self):
+        for value in ("", "true", "TrUe", "1"):
+            with self.subTest(value=value):
+                self.assertEqual(self.errors(env={**self.env, "RATE_LIMIT_ENABLED": value}), [])
+        for value in ("0", "off", " true ", "unexpected"):
+            with self.subTest(value=value):
+                env = {**self.env, "RATE_LIMIT_ENABLED": value}
+                self.assertRejects(9, "rate-limit-disabled", env=env)
+                self.assertEqual(self.errors(env=env, allowed=["rate-limit-disabled"]), [])
+                with mock.patch.dict(self.manifest, release_class="public"):
+                    self.assertRejects(9, "rate-limit-disabled", env=env, allowed=["rate-limit-disabled"])
+
+    def test_rate_limit_file_and_inherited_environment(self):
+        with mock.patch.dict(os.environ, RATE_LIMIT_ENABLED="off"):
+            for value in (None, "0", '" true "'):
+                with self.subTest(value=value):
+                    env = self.env if value is None else {**self.env, "RATE_LIMIT_ENABLED": value}
+                    result = self.cli(env, "--static-only")
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("9: development override rate-limit-disabled", result.stderr)
+            for value in ("", "'TrUe'"):
+                with self.subTest(value=value):
+                    result = self.cli({**self.env, "RATE_LIMIT_ENABLED": value}, "--static-only")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+            result = self.cli({**self.env, "RATE_LIMIT_ENABLED": '"${LIMIT}"'}, "--static-only")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("RATE_LIMIT_ENABLED in the env file must be a literal shell assignment", result.stderr)
+
 
 class LiveTest(PreflightFixture):
     def test_unreachable_node_fails_before_database(self):

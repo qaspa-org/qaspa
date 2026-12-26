@@ -590,9 +590,23 @@ mod tests {
     use crate::account::variants::MULTISIG_ACCOUNT_KIND;
     use crate::wallet::Wallet;
     use kaspa_consensus_core::network::{NetworkId, NetworkType};
+    use kaspa_txscript::{MAX_PUB_KEYS_PER_MUTLTISIG, MultisigCreateError};
     use kaspa_wallet_keys::derivation::traits::PubkeyDerivationManagerTrait;
     use secp256k1::{PublicKey, SECP256K1, SecretKey};
     use std::sync::Mutex as StdMutex;
+
+    #[test]
+    fn multisig_address_key_count_limit() {
+        let key = PublicKey::from_secret_key(SECP256K1, &SecretKey::from_slice(&[1; 32]).unwrap());
+        let max = MAX_PUB_KEYS_PER_MUTLTISIG as usize;
+        for ecdsa in [false, true] {
+            assert!(create_address(1, vec![key; max], Prefix::Testnet, ecdsa, None).is_ok());
+            assert!(matches!(
+                create_address(1, vec![key; max + 1], Prefix::Testnet, ecdsa, None),
+                Err(Error::MultisigCreateError(MultisigCreateError::TooManyPublicKeys))
+            ));
+        }
+    }
 
     #[test]
     fn compact_pq_prefixes_refuse_ordinary_address_derivation_without_panicking() {

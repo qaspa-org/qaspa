@@ -337,17 +337,30 @@ async fn merged_reward_queries_preserve_omitted_blue_output_positions_and_distin
         .collect::<Vec<_>>();
     seed_test_utxos(&ctx.consensus, &funding);
 
-    let siblings = ctx
-        .build_and_insert_row_with_transactions(vec![
-            vec![],
-            vec![fee_transaction(&config.params, funding[0].0, &funding[0].1, 17, &payout_script)],
-            vec![fee_transaction(&config.params, funding[1].0, &funding[1].1, 31, &payout_script)],
-        ])
-        .await;
+    let start = ctx.consensus.get_sink();
+    let transactions = [
+        fee_transaction(&config.params, funding[0].0, &funding[0].1, 17, &payout_script),
+        fee_transaction(&config.params, funding[1].0, &funding[1].1, 31, &payout_script),
+    ];
+    let expected_ids = BlockHashSet::from_iter(transactions.iter().map(Transaction::id));
+    let siblings =
+        ctx.build_and_insert_row_with_transactions(vec![vec![], vec![transactions[0].clone()], vec![transactions[1].clone()]]).await;
     ctx.assert_tips_num(3);
+    let sink = ctx.consensus.get_sink();
+    // At this point both transactions are accepted by virtual, even without a new chain block.
+    let (_, _, virtual_transactions) = ctx.consensus.get_virtual_accepted_transactions([Some(sink), None]).unwrap();
+    assert_eq!(virtual_transactions.len(), expected_ids.len());
+    assert_eq!(BlockHashSet::from_iter(virtual_transactions.iter().map(Transaction::id)), expected_ids);
+
     ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
 
     let merger = ctx.consensus.get_sink();
+    let (reported_sink, _, chain_transactions) = ctx.consensus.get_virtual_accepted_transactions([Some(start), None]).unwrap();
+    assert_eq!(reported_sink, merger);
+    assert_eq!(chain_transactions.len(), expected_ids.len());
+    assert_eq!(BlockHashSet::from_iter(chain_transactions.iter().map(Transaction::id)), expected_ids);
+    let (_, _, already_processed) = ctx.consensus.get_virtual_accepted_transactions([Some(merger), None]).unwrap();
+    assert!(already_processed.is_empty());
     let ghostdag = ctx.consensus.get_ghostdag_data(merger).unwrap();
     assert_eq!(ghostdag.mergeset_blues.len(), siblings.len());
     assert!(siblings.iter().all(|hash| ghostdag.mergeset_blues.contains(hash)));

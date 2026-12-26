@@ -119,7 +119,10 @@ impl PruningProofManager {
             let gd = if let Some(gd) = trusted_gd_map.get(&header.hash) {
                 gd.clone()
             } else {
-                let calculated_gd = self.ghostdag_manager.ghostdag(&parents);
+                let calculated_gd = self
+                    .ghostdag_manager
+                    .try_ghostdag(&parents)
+                    .ok_or(PruningImportError::PruningProofInvalidGhostdagWork(header.hash, 0))?;
                 // Override the ghostdag data with the real blue score and blue work
                 GhostdagData {
                     blue_score: header.blue_score,
@@ -135,17 +138,21 @@ impl PruningProofManager {
             ancestors.insert(header.hash);
         }
 
-        // Once applied, store the descriptor
-        self.pruning_point_store.write().set_pruning_proof_descriptor(descriptor).unwrap();
-
         // Update virtual state based on proof derived pruning point.
         // updating of the utxoset is done separately as it requires downloading the new utxoset in its entirety.
         let virtual_parents = vec![pruning_point];
         let virtual_state = Arc::new(VirtualState {
             parents: virtual_parents.clone(),
-            ghostdag_data: self.ghostdag_manager.ghostdag(&virtual_parents),
+            ghostdag_data: self
+                .ghostdag_manager
+                .try_ghostdag(&virtual_parents)
+                .ok_or(PruningImportError::PruningProofInvalidGhostdagWork(pruning_point, 0))?,
             ..VirtualState::default()
         });
+
+        // Once applied, store the descriptor
+        self.pruning_point_store.write().set_pruning_proof_descriptor(descriptor).unwrap();
+
         let mut batch = WriteBatch::default();
         self.body_tips_store.write().init_batch(&mut batch, &virtual_parents).unwrap();
         self.headers_selected_tip_store

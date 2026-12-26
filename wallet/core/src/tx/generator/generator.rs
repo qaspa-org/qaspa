@@ -77,6 +77,21 @@ use std::collections::VecDeque;
 
 use super::SignerT;
 
+pub(crate) fn validate_payment_output_network(address: &Address, network_type: NetworkType, change_address: &Address) -> Result<()> {
+    if change_address.version == Version::PubKeyMLDSAHash && address.prefix != change_address.prefix {
+        return Err(Error::GeneratorPaymentOutputNetworkTypeMismatch);
+    }
+    let output_network = NetworkType::try_from(address.prefix)?;
+    // Allow StealthTestnet prefix for all test networks (testnet, simnet, devnet).
+    let is_stealth_on_test_network = address.prefix.is_stealth()
+        && matches!(network_type, NetworkType::Testnet | NetworkType::Simnet | NetworkType::Devnet)
+        && matches!(output_network, NetworkType::Testnet);
+    if output_network != network_type && !is_stealth_on_test_network {
+        return Err(Error::GeneratorPaymentOutputNetworkTypeMismatch);
+    }
+    Ok(())
+}
+
 // fee reduction - when a transactions has some storage mass
 // and the total mass is below this threshold (as well as
 // other conditions), we attempt to accumulate additional
@@ -449,17 +464,7 @@ impl Generator {
                     }
 
                     for output in outputs.iter() {
-                        if pq_only && output.address.prefix != change_address.prefix {
-                            return Err(Error::GeneratorPaymentOutputNetworkTypeMismatch);
-                        }
-                        let output_network = NetworkType::try_from(output.address.prefix)?;
-                        // Allow StealthTestnet prefix for all test networks (testnet, simnet, devnet)
-                        let is_stealth_on_test_network = output.address.prefix.is_stealth()
-                            && matches!(network_type, NetworkType::Testnet | NetworkType::Simnet | NetworkType::Devnet)
-                            && matches!(output_network, NetworkType::Testnet);
-                        if output_network != network_type && !is_stealth_on_test_network {
-                            return Err(Error::GeneratorPaymentOutputNetworkTypeMismatch);
-                        }
+                        validate_payment_output_network(&output.address, network_type, &change_address)?;
                         if output.amount == 0 {
                             return Err(Error::GeneratorPaymentOutputZeroAmount);
                         }

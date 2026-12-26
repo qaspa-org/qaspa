@@ -217,21 +217,46 @@ func (c *Client) send(ctx context.Context, msg *protowire.KaspadMessage) (*proto
 
 	select {
 	case c.callSem <- struct{}{}:
-		defer func() { <-c.callSem }()
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-c.ctx.Done():
 		return nil, fmt.Errorf("client shutting down")
 	}
 	if err := ctx.Err(); err != nil {
+		<-c.callSem
 		return nil, err
 	}
 
+	// After admission, the exchange owns the slot until it has drained the
+	// response or retired the stream. The caller can stop waiting independently.
+	type result struct {
+		response *protowire.KaspadMessage
+		err      error
+	}
+	done := make(chan result, 1)
+	go func() {
+		resp, err := c.exchange(msg)
+		<-c.callSem
+		done <- result{resp, err}
+	}()
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case r := <-done:
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return r.response, r.err
+	}
+}
+
+func (c *Client) exchange(msg *protowire.KaspadMessage) (*protowire.KaspadMessage, error) {
 	timeout := c.responseTimeout
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	callCtx, cancel := context.WithTimeout(c.ctx, timeout)
 	defer cancel()
 	respChan := make(chan *protowire.KaspadMessage, 1)
 
@@ -244,8 +269,8 @@ func (c *Client) send(ctx context.Context, msg *protowire.KaspadMessage) (*proto
 	stream := c.stream
 	c.mu.Unlock()
 
-	// The stream is shared by serialized calls. Cancellation must interrupt
-	// both Send and receive and retire only the stream owned by this call.
+	// The service deadline must also interrupt a blocked Send. Retire only
+	// the stream used by this exchange so its late reply cannot be reused.
 	stop := context.AfterFunc(callCtx, func() { c.resetStreamAfterFailedCall(respChan) })
 	defer stop()
 	if err := callCtx.Err(); err != nil {
@@ -266,6 +291,10 @@ func (c *Client) send(ctx context.Context, msg *protowire.KaspadMessage) (*proto
 			c.resetStreamAfterFailedCall(respChan)
 			return nil, err
 		}
+		if !matchesResponse(msg, resp) {
+			c.resetStreamAfterFailedCall(respChan)
+			return nil, fmt.Errorf("unexpected response type")
+		}
 		c.clearResponseChannel(respChan)
 		return resp, nil
 	case <-callCtx.Done():
@@ -280,6 +309,22 @@ func (c *Client) send(ctx context.Context, msg *protowire.KaspadMessage) (*proto
 	case <-c.ctx.Done():
 		c.resetStreamAfterFailedCall(respChan)
 		return nil, fmt.Errorf("client shutting down")
+	}
+}
+
+// A wrong response cannot complete a drain: the actual reply may still arrive.
+func matchesResponse(req, resp *protowire.KaspadMessage) bool {
+	switch req.GetPayload().(type) {
+	case *protowire.KaspadMessage_GetMempoolEntriesRequest:
+		return resp.GetGetMempoolEntriesResponse() != nil
+	case *protowire.KaspadMessage_EstimateNetworkHashesPerSecondRequest:
+		return resp.GetEstimateNetworkHashesPerSecondResponse() != nil
+	case *protowire.KaspadMessage_GetBlockDagInfoRequest:
+		return resp.GetGetBlockDagInfoResponse() != nil
+	case *protowire.KaspadMessage_GetServerInfoRequest:
+		return resp.GetGetServerInfoResponse() != nil
+	default:
+		return false
 	}
 }
 

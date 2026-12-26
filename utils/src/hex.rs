@@ -28,7 +28,8 @@ where
 {
     use serde::de::Error;
     let buff: &[u8] = Deserialize::deserialize(deserializer)?;
-    T::from_hex(str::from_utf8(buff).unwrap()).map_err(D::Error::custom)
+    let hex = str::from_utf8(buff).map_err(D::Error::custom)?;
+    T::from_hex(hex).map_err(D::Error::custom)
 }
 
 /// Little endian format of full slice content
@@ -122,6 +123,13 @@ impl<A: smallvec::Array<Item = u8>> FromHex for SmallVec<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::de::value::{BorrowedBytesDeserializer, Error};
+
+    #[test]
+    fn test_deserialize_rejects_invalid_utf8() {
+        let bytes = BorrowedBytesDeserializer::<Error>::new(&[0xff]);
+        assert!(deserialize::<_, Vec<u8>>(bytes).is_err());
+    }
 
     #[test]
     fn test_vec_hex_convert() {

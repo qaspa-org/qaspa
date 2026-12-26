@@ -9,13 +9,14 @@ use std::{
 pub(crate) struct MempoolTransaction {
     pub(crate) mtx: MutableTransaction,
     pub(crate) priority: Priority,
+    pub(crate) rbf_policy: RbfPolicy,
     pub(crate) added_at_daa_score: u64,
 }
 
 impl MempoolTransaction {
-    pub(crate) fn new(mtx: MutableTransaction, priority: Priority, added_at_daa_score: u64) -> Self {
+    pub(crate) fn new(mtx: MutableTransaction, priority: Priority, rbf_policy: RbfPolicy, added_at_daa_score: u64) -> Self {
         assert_eq!(mtx.tx.inputs.len(), mtx.entries.len());
-        Self { mtx, priority, added_at_daa_score }
+        Self { mtx, priority, rbf_policy, added_at_daa_score }
     }
 
     pub(crate) fn id(&self) -> TransactionId {

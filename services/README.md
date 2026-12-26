@@ -69,6 +69,20 @@ docker compose -f services/docker-compose.yml --profile mining up --build   # wi
 
 Configure local credentials, ports, persistent volumes and the intended development network before starting services. Detailed Python, pool, faucet and E2E commands are in the [monorepo guide](../docs/monorepo.md). For the additional live pipeline in PR #20, follow that PR's branch-specific instructions.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:5124eb1dc5f2e62ab2ee866bbc81823718d186900cad613069bc5ba1d36ce4e1 -->
+
+### Socket.IO node transport
+
+Each `KASPAD_HOST_n` still takes `host:port`. The socket service uses plaintext gRPC for IPv4 loopback addresses and treats `localhost` as `127.0.0.1`. For any other host it requires TLS and verifies the server certificate against the configured hostname or IP address. It never falls back to plaintext. The expected genesis and network settings still select the chain.
+
+Before upgrading a remote connection, either use a TLS endpoint with a matching certificate in gRPC's trust store (a private CA can be supplied via `GRPC_DEFAULT_SSL_ROOTS_FILE_PATH`), or use an authenticated tunnel to the node's loopback RPC listener and configure its local loopback address and port. The TLS endpoint must itself have a trusted path to the node.
+
+The live-chain browser harness uses Docker host networking to reach the local node. With Docker Desktop 4.34 or later, enable host networking before running the harness.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
 ## Release qualification
 
 These are implemented development components; production qualification is ongoing. Use controlled networks and test assets.

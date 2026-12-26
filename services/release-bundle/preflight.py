@@ -31,7 +31,8 @@ OTHER_NETWORKS = ("--testnet", "--devnet", "--simnet", "--override-params-file",
 NODE_VALUE_FLAGS = ("--appdir", "--rpclisten", "--rpclisten-borsh", "--rpclisten-json", "--listen", "--logdir")
 # name -> predicate over (env, node flags); each is a development convenience that must never apply silently
 DEV_OVERRIDES = {
-    "rate-limit-disabled": lambda env, node: env.get("RATE_LIMIT_ENABLED", "").lower() == "false",
+    # Match the API's getEnvBool with a true default (config.go).
+    "rate-limit-disabled": lambda env, node: env.get("RATE_LIMIT_ENABLED", "").lower() not in ("", "true", "1"),
     "cors-wildcard": lambda env, node: "*" in env.get("CORS_ALLOWED_ORIGINS", "*").split(","),
     "unsafe-rpc": lambda env, node: "--unsaferpc" in node,
     "unsynced-mining": lambda env, node: "--enable-unsynced-mining" in node,
@@ -52,12 +53,25 @@ def read_env(path):
     if path is None:
         return dict(os.environ), []
     errors, env = [], {}
-    for line in Path(path).read_text().splitlines():
+    # Preserve carriage returns: Bash does not treat them as line endings.
+    with Path(path).open(newline="\n") as config:
+        lines = config.read().split("\n")
+    for line in lines:
         if line.strip() and not line.lstrip().startswith("#"):
             key, sep, value = line.partition("=")
             if not sep:
                 raise Failed(f"malformed line in {path}")
-            env[key.strip()] = value.strip().strip('"')
+            if key.strip() == "RATE_LIMIT_ENABLED":
+                # services.env is also sourced by Bash. Only accept a literal assignment for this control.
+                match = re.fullmatch(r"""[ \t]*RATE_LIMIT_ENABLED=([\w.+-]*|'[^']*'|"[^"$`\\]*")[ \t]*""", line)
+                if not match:
+                    raise Failed("9: RATE_LIMIT_ENABLED in the env file must be a literal shell assignment")
+                literal = match[1]
+                env["RATE_LIMIT_ENABLED"] = literal[1:-1] if literal.startswith(("'", '"')) else literal
+            else:
+                env[key.strip()] = value.strip().strip('"')
+    # The bundle launcher sources the file without clearing this variable first.
+    env.setdefault("RATE_LIMIT_ENABLED", os.environ.get("RATE_LIMIT_ENABLED", ""))
     if any(env.get(k) for k in ("DATABASE_URL", "SQL_URI")) and Path(path).stat().st_mode & 0o077:
         errors.append(f"8: {path} holds database credentials but is readable by group/others (chmod 600)")
     return env, errors

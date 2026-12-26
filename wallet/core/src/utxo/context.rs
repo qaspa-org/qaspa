@@ -250,23 +250,33 @@ impl UtxoContext {
         Ok(balance)
     }
 
-    /// Process pending transaction. Remove mature UTXO entries and add them to the consumed set.
-    /// Produces a notification on the even multiplexer.
-    pub(crate) async fn register_outgoing_transaction(&self, pending_tx: &PendingTransaction) -> Result<()> {
-        {
-            let current_daa_score =
-                self.processor().current_daa_score().ok_or(Error::MissingDaaScore("register_outgoing_transaction()"))?;
+    /// Register a pending transaction and return the mature account entries reserved for it.
+    pub(crate) async fn register_outgoing_transaction(&self, pending_tx: &PendingTransaction) -> Result<Vec<UtxoEntryReference>> {
+        let current_daa_score =
+            self.processor().current_daa_score().ok_or(Error::MissingDaaScore("register_outgoing_transaction()"))?;
 
-            let mut context = self.context();
-            let pending_utxo_entries = pending_tx.utxo_entries();
-            context.mature.retain(|entry| !pending_utxo_entries.contains_key(&entry.id()));
-
-            let outgoing_transaction = OutgoingTransaction::new(current_daa_score, self.clone(), pending_tx.clone());
-            self.processor().register_outgoing_transaction(outgoing_transaction.clone());
-            context.outgoing.insert(outgoing_transaction.id(), outgoing_transaction);
+        let mut context = self.context();
+        if context.outgoing.contains_key(&pending_tx.id()) {
+            return Err(Error::Custom(format!("Outgoing transaction {} is already registered", pending_tx.id())));
         }
 
-        Ok(())
+        // Pending input metadata may come from an imported bundle. Only use it to match outpoints.
+        let mut reserved = Vec::new();
+        let pending_utxo_entries = pending_tx.utxo_entries();
+        context.mature.retain(|entry| {
+            if pending_utxo_entries.contains_key(&entry.id()) {
+                reserved.push(entry.clone());
+                false
+            } else {
+                true
+            }
+        });
+
+        let outgoing_transaction = OutgoingTransaction::new(current_daa_score, self.clone(), pending_tx.clone());
+        self.processor().register_outgoing_transaction(outgoing_transaction.clone());
+        context.outgoing.insert(outgoing_transaction.id(), outgoing_transaction);
+
+        Ok(reserved)
     }
 
     pub(crate) async fn notify_outgoing_transaction(&self, pending_tx: &PendingTransaction) -> Result<()> {
@@ -288,20 +298,24 @@ impl UtxoContext {
         Ok(())
     }
 
-    /// Cancel outgoing transaction in case of a submission error. Removes [`OutgoingTransaction`] from the
-    /// [`UtxoProcessor`] and returns UtxoEntries from the outgoing transaction back to the mature pool.
-    pub(crate) async fn cancel_outgoing_transaction(&self, pending_tx: &PendingTransaction) -> Result<()> {
+    /// Cancel a failed submission and restore the mature account entries reserved for it.
+    pub(crate) async fn cancel_outgoing_transaction(
+        &self,
+        pending_tx: &PendingTransaction,
+        reserved: Vec<UtxoEntryReference>,
+    ) -> Result<()> {
         self.processor().cancel_outgoing_transaction(pending_tx.id());
 
         let mut context = self.context();
 
-        let Some(outgoing_transaction) = context.outgoing.remove(&pending_tx.id()) else {
+        if context.outgoing.remove(&pending_tx.id()).is_none() {
             log_warn!("cancel_outgoing_transaction: outgoing transaction {} not found in context", pending_tx.id());
             return Ok(());
-        };
-        outgoing_transaction.utxo_entries().iter().for_each(|(_, entry)| {
-            context.mature.push(entry.clone());
-        });
+        }
+        if !reserved.is_empty() {
+            context.mature.extend(reserved);
+            context.mature.sort_by_key(|entry| entry.amount());
+        }
 
         Ok(())
     }

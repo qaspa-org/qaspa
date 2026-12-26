@@ -24,7 +24,17 @@ pub struct State {
 impl State {
     #[inline]
     pub fn new(header: &Header) -> Self {
-        let target = Uint256::from_compact_target_bits(header.bits);
+        Self::with_target(header, Uint256::from_compact_target_bits(header.bits))
+    }
+
+    #[inline]
+    pub fn try_new(header: &Header) -> Option<Self> {
+        let target = Uint256::checked_from_compact_target_bits(header.bits)?;
+        Some(Self::with_target(header, target))
+    }
+
+    #[inline]
+    fn with_target(header: &Header, target: Uint256) -> Self {
         // Zero out the time and nonce.
         let pre_pow_hash = hashing::header::hash_override_nonce_time(header, 0, 0);
         // PRE_POW_HASH || TIME || 32 zero byte padding || NONCE

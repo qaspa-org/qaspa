@@ -311,7 +311,7 @@ impl PSKT {
         input.redeem_script =
             Some(hex::decode(redeem_script).map_err(|e| Error::custom(format!("Redeem script is not a hex string: {}", e)))?);
         self.update_state(|state| match state {
-            State::Constructor(pskt) => Ok(State::Constructor(pskt.input(input))),
+            State::Constructor(pskt) => Ok(State::Constructor(pskt.input(input)?)),
             _ => Err(Error::expected_state("Constructor")),
         })
     }
@@ -319,7 +319,7 @@ impl PSKT {
     pub fn input(&self, input: &TransactionInputT) -> Result<PSKT> {
         let input = TransactionInput::try_owned_from(input)?;
         self.update_state(|state| match state {
-            State::Constructor(pskt) => Ok(State::Constructor(pskt.input(input.try_into()?))),
+            State::Constructor(pskt) => Ok(State::Constructor(pskt.input(input.try_into()?)?)),
             _ => Err(Error::expected_state("Constructor")),
         })
     }
@@ -327,7 +327,7 @@ impl PSKT {
     pub fn output(&self, output: &TransactionOutputT) -> Result<PSKT> {
         let output = TransactionOutput::try_owned_from(output)?;
         self.update_state(|state| match state {
-            State::Constructor(pskt) => Ok(State::Constructor(pskt.output(output.try_into()?))),
+            State::Constructor(pskt) => Ok(State::Constructor(pskt.output(output.try_into()?)?)),
             _ => Err(Error::expected_state("Constructor")),
         })
     }
@@ -391,6 +391,21 @@ impl PSKT {
 #[cfg(test)]
 mod wasm_pskt_tests {
     use super::*;
+
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn output_rejection_preserves_closed_constructor_state() {
+        let pskt = PSKT::from(State::Creator(Native::<Creator>::default())).outputs_modifiable().unwrap().constructor().unwrap();
+        let output = TransactionOutputT::from(JsValue::from(TransactionOutput::new(1, Default::default())));
+        let pskt = pskt.output(&output).unwrap().no_more_outputs().unwrap();
+        let before = pskt.serialize();
+        let err = pskt.output(&output).err().expect("output additions are closed");
+        assert!(matches!(
+            err,
+            Error::Pskt(crate::error::Error::ConstructorError(crate::error::ConstructorError::OutputNotModifiable))
+        ));
+        assert_eq!(pskt.serialize(), before);
+    }
 
     #[test]
     fn state_is_restored_when_transition_returns_error() {

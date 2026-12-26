@@ -357,7 +357,10 @@ impl Wallet {
             }
 
             let previous_nonce = delegation_store.latest_nonce(&anchor_bytes, &header.account_id).unwrap_or(0);
-            header.nonce = target.nonce_hint.unwrap_or(previous_nonce + 1);
+            header.nonce = match target.nonce_hint {
+                Some(nonce) => nonce,
+                None => next_delegation_nonce(header.account_id, previous_nonce)?,
+            };
             if header.nonce <= previous_nonce {
                 return Err(Error::MasterDelegationStaleNonce {
                     account_id: header.account_id,
@@ -366,6 +369,7 @@ impl Wallet {
                 });
             }
 
+            ensure_delegation_nonce_available(header.account_id, header.nonce, &header.status)?;
             delegations.push(header);
         }
         drop(guard);
@@ -410,7 +414,7 @@ impl Wallet {
         request: MasterDelegationRequestBodyV1,
         force_network_mismatch: bool,
     ) -> Result<MasterDelegationSignResponse> {
-        ensure_request_versions(&request)?;
+        validate_delegation_request_headers(&request)?;
         let checksum = calc_request_id(&request)?;
         if checksum != request.request_id {
             return Err(Error::MasterDelegationInvalidChecksum {
@@ -437,35 +441,38 @@ impl Wallet {
             return Err(Error::Custom("master level mismatch".to_string()));
         }
 
-        let prv_store = self.inner.store.as_prv_key_data_store()?;
-        let prv_key_data_id = *master.prv_key_data_id()?;
-        let prv_key_data = prv_store
-            .load_key_data(wallet_secret, &prv_key_data_id)
-            .await?
-            .ok_or_else(|| Error::PrivateKeyNotFound(prv_key_data_id))?;
-
-        let payload = prv_key_data
-            .as_mldsa_master(None)?
-            .ok_or_else(|| Error::Custom("Specified key is not an MLDSA master record".to_string()))?;
-        let master_seed = MasterSeed::from_slice(&payload.decrypt_seed(wallet_secret)?)
-            .map_err(|err| Error::Custom(format!("invalid master seed: {err}")))?;
-        master.unlock_with_master_seed(&master_seed, master.level()).await?;
-
-        let mut signed = Vec::with_capacity(request.delegations.len());
-        for header in request.delegations.iter() {
+        // Validate and hash the entire request before loading any signing material.
+        let mut hashes = Vec::with_capacity(request.delegations.len());
+        for header in &request.delegations {
             if header.anchor != *anchor.as_bytes() {
                 return Err(Error::Custom("delegation anchor mismatch".to_string()));
             }
             if header.level != request.master_level {
                 return Err(Error::Custom("delegation level mismatch".to_string()));
             }
-            let hash = hash_delegation_header(header)?;
-            let sig = master.sign_delegation_hash(&hash).await?;
-            let mut record = DelegationRecordV1::from(header);
-            record.signature = sig.as_bytes().to_vec();
-            signed.push(record);
+            hashes.push(hash_delegation_header(header)?);
         }
 
+        // Keep the keypair local to this request so errors and cancellation cannot
+        // leave its signing authority installed on the shared master account.
+        let signed = {
+            let master_seed = self.load_delegation_master_seed(wallet_secret, &master).await?;
+            let (keypair, derived_anchor) = MlDsaKeypair::from_master_seed(&master_seed, master.level())?;
+            if derived_anchor != anchor {
+                return Err(Error::Custom("Master anchor mismatch during unlock".to_string()));
+            }
+
+            let mut signed = Vec::with_capacity(request.delegations.len());
+            for (header, hash) in request.delegations.iter().zip(hashes) {
+                let sig = MldsaMasterAccount::sign_delegation_hash_with_keypair(&keypair, &hash)?;
+                let mut record = DelegationRecordV1::from(header);
+                record.signature = sig.as_bytes().to_vec();
+                signed.push(record);
+            }
+            signed
+        };
+
+        // Preserve the lock on success if the master was already unlocked.
         master.lock().await;
 
         let response_body = MasterDelegationResponseBodyV1 {
@@ -480,6 +487,21 @@ impl Wallet {
             serde_json::to_string_pretty(&response_body).map_err(|e| Error::Custom(format!("serialize response: {e}")))?;
 
         Ok(MasterDelegationSignResponse { response: response_body, response_json })
+    }
+
+    async fn load_delegation_master_seed(&self, wallet_secret: &Secret, master: &MldsaMasterAccount) -> Result<MasterSeed> {
+        let prv_store = self.inner.store.as_prv_key_data_store()?;
+        let prv_key_data_id = *master.prv_key_data_id()?;
+        let prv_key_data = prv_store
+            .load_key_data(wallet_secret, &prv_key_data_id)
+            .await?
+            .ok_or_else(|| Error::PrivateKeyNotFound(prv_key_data_id))?;
+
+        let payload = prv_key_data
+            .as_mldsa_master(None)?
+            .ok_or_else(|| Error::Custom("Specified key is not an MLDSA master record".to_string()))?;
+        MasterSeed::from_slice(&payload.decrypt_seed(wallet_secret)?)
+            .map_err(|err| Error::Custom(format!("invalid master seed: {err}")))
     }
 
     pub async fn apply_master_delegation_response(
@@ -537,7 +559,7 @@ impl Wallet {
         response: MasterDelegationResponseBodyV1,
         force_network_mismatch: bool,
     ) -> Result<MasterDelegationApplyResponse> {
-        ensure_request_versions(&request)?;
+        validate_delegation_request_headers(&request)?;
         ensure_response_versions(&response)?;
 
         // Protection from replacing the request between offline signing and apply: recompute the checksum.
@@ -726,8 +748,20 @@ impl Wallet {
         Ok(MasterDelegationApplyResponse { applied, skipped, missing_accounts })
     }
 
+    pub(crate) fn local_store_session(&self) -> Result<Option<Arc<storage::local::interface::LocalStoreInner>>> {
+        self.store().as_ref().downcast_ref::<LocalStore>().ok().map(LocalStore::inner).transpose()
+    }
+
     async fn save_delegations(&self, wallet_secret: &Secret) -> Result<()> {
-        if let Ok(descriptor) = self.store().location()
+        let session = self.local_store_session()?;
+        let (_writer, descriptor) = if let Some(session) = &session {
+            let writer = session.writer().await?;
+            session.authenticate_sidecar_secret(wallet_secret)?;
+            (Some(writer), session.location())
+        } else {
+            (None, self.store().location())
+        };
+        if let Ok(descriptor) = descriptor
             && let Some(wallet_folder) = descriptor.data_root()
             && let Ok(network_id) = self.network_id()
         {
@@ -974,11 +1008,11 @@ impl Wallet {
                     log_info!("create_private_context, open_impl: receive_address: {:?}", account.receive_address());
                     self.legacy_accounts().insert(account.clone());
                 }
-                // Auto-unlock stealth accounts on wallet open
+                // Auto-unlock only stealth accounts that do not require a payment secret.
                 if account.account_kind().as_ref() == stealth::STEALTH_ACCOUNT_KIND
                     && let Ok(stealth_account) = account.clone().as_stealth_account()
                 {
-                    stealth_account.unlock(wallet_secret, None).await?;
+                    stealth_account.auto_unlock(wallet_secret).await?;
                 }
             }
         }
@@ -1936,15 +1970,9 @@ impl Wallet {
             (_, None) => None,
         };
 
-        let next_nonce = self
-            .delegation_store()
-            .by_anchor(anchor.as_bytes())
-            .into_iter()
-            .filter(|(_, rec)| rec.account_id == stealth_id)
-            .map(|(_, rec)| rec.nonce)
-            .max()
-            .unwrap_or(0)
-            .saturating_add(1);
+        let previous_nonce = self.delegation_store().latest_nonce(anchor.as_bytes(), &stealth_id).unwrap_or(0);
+        let next_nonce = next_delegation_nonce(stealth_id, previous_nonce)?;
+        ensure_delegation_nonce_available(stealth_id, next_nonce, &DelegationStatus::Active)?;
 
         let mut record = DelegationRecordV1::new(
             level,
@@ -1958,6 +1986,8 @@ impl Wallet {
             DelegationStatus::Active,
         );
 
+        // Authenticate before using the cached signer or changing any delegation state.
+        drop(self.load_delegation_master_seed(wallet_secret, &master).await?);
         let hash = delegation_message_hash(&record)?;
         let signature = master.sign_delegation_hash(&hash).await?;
         record.signature = signature.as_bytes().to_vec();
@@ -2015,10 +2045,12 @@ impl Wallet {
 
         let current_daa = self.current_daa_score().unwrap_or(0);
         let mut new_record = record.clone();
-        new_record.nonce = record.nonce + 1;
+        new_record.nonce = next_delegation_nonce(record.account_id, record.nonce)?;
         new_record.status = DelegationStatus::Revoked { revoked_daa: current_daa };
         new_record.signature.clear();
 
+        // Authenticate before using the cached signer or changing any delegation state.
+        drop(self.load_delegation_master_seed(wallet_secret, &master).await?);
         let hash = delegation_message_hash(&new_record)?;
         let signature = master.sign_delegation_hash(&hash).await?;
         new_record.signature = signature.as_bytes().to_vec();
@@ -2073,7 +2105,7 @@ impl Wallet {
         let guard = guard.lock().await;
         let account = self.get_account_by_id(account_id, &guard).await?.ok_or(Error::AccountNotFound(*account_id))?;
         let stealth = account.as_stealth_account()?;
-        stealth.lock().await;
+        stealth.lock().await?;
         Ok(())
     }
 
@@ -3236,7 +3268,19 @@ impl Wallet {
     }
 }
 
-fn ensure_request_versions(request: &MasterDelegationRequestBodyV1) -> Result<()> {
+fn next_delegation_nonce(account_id: AccountId, previous_nonce: u64) -> Result<u64> {
+    previous_nonce.checked_add(1).ok_or(Error::MasterDelegationNonceExhausted { account_id })
+}
+
+fn ensure_delegation_nonce_available(account_id: AccountId, nonce: u64, status: &DelegationStatus) -> Result<()> {
+    // Only a revocation can consume the final nonce: other statuses can leave earlier grants in force.
+    if nonce == u64::MAX && !matches!(status, DelegationStatus::Revoked { .. }) {
+        return Err(Error::MasterDelegationFinalNonceReserved { account_id });
+    }
+    Ok(())
+}
+
+fn validate_delegation_request_headers(request: &MasterDelegationRequestBodyV1) -> Result<()> {
     if request.version != 1 && request.version != 2 {
         return Err(Error::MasterDelegationUnsupportedVersion { context: "request", expected: 1, found: request.version });
     }
@@ -3244,6 +3288,7 @@ fn ensure_request_versions(request: &MasterDelegationRequestBodyV1) -> Result<()
         if header.version != 1 && header.version != 2 {
             return Err(Error::MasterDelegationUnsupportedVersion { context: "header", expected: 1, found: header.version });
         }
+        ensure_delegation_nonce_available(header.account_id, header.nonce, &header.status)?;
     }
     Ok(())
 }

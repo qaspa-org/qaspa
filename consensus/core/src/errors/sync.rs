@@ -3,6 +3,12 @@ use thiserror::Error;
 
 #[derive(Error, Debug, Clone)]
 pub enum SyncManagerError {
+    #[error("cannot read GHOSTDAG data for block {0}")]
+    MissingGhostdagData(Hash),
+
+    #[error("blocks {0} and {1} have no retained common chain block")]
+    NoCommonChainBlock(Hash, Hash),
+
     #[error("low hash {0} is not in selected parent chain")]
     BlockNotInSelectedParentChain(Hash),
 

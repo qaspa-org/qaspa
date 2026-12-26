@@ -492,6 +492,29 @@ fn output_matches_the_contract() {
     }
 }
 
+#[test]
+fn rpc_error_is_safe_in_terminal_output() {
+    let reason = "échec password='test-secret'\r\n\t\x1b\x07\x7f\u{85}\u{9b}\u{2028}\u{2029}";
+    let chain = |reason: &str| json!({ "status": "unavailable", "state": "unavailable", "reason": reason });
+    let make_report = |reason| {
+        let mut obs = observation(json!({ "status": "ok", "state": "running", "restarts": 0 }));
+        obs.chain = Ok(chain(reason));
+        let facts = facts(&obs, false, Value::Null, Value::Null, Value::Null);
+        let report = report(&test_config(), &obs, &facts, std::time::Instant::now());
+        Report { json: redact_json(&report.json), ..report }
+    };
+
+    let report = make_report(reason);
+    let plain = make_report("échec");
+    let output = text(&report);
+    let escaped = r"échec password=***\r\n\t\u{1b}\u{7}\u{7f}\u{85}\u{9b}\u{2028}\u{2029}";
+    assert!(output.lines().any(|line| line.contains("node.rpc_port") && line.ends_with(escaped)));
+    assert_eq!(output.replace(escaped, "échec"), text(&plain));
+
+    let decoded: Value = serde_json::from_str(&report.json.to_string()).unwrap();
+    assert_eq!(decoded["observation"]["chain"]["reason"], reason.replace("'test-secret'", "***"));
+}
+
 /// `status.v1` keeps its sections; a source past the deadline is folded into `unavailable` with its reason (plan 2.4).
 #[test]
 fn status_keeps_its_shape_on_the_collector() {

@@ -777,6 +777,19 @@ pub fn report(config: &Config, obs: &Observation, facts: &Value, started: std::t
     Report { verdict, code, json }
 }
 
+/// Keep observation text on one terminal line without changing printable text.
+fn terminal_reason(reason: &str) -> String {
+    let mut escaped = String::with_capacity(reason.len());
+    for c in reason.chars() {
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            escaped.extend(c.escape_debug());
+        } else {
+            escaped.push(c);
+        }
+    }
+    escaped
+}
+
 /// Text for a terminal: one line per check, the next action under it, the verdict last.
 pub fn text(report: &Report) -> String {
     let mut out = String::new();
@@ -785,7 +798,7 @@ pub fn text(report: &Report) -> String {
         out.push_str(&format!(
             "{status:<15} {:<18} {}\n",
             c["id"].as_str().unwrap_or_default(),
-            c["reason"].as_str().unwrap_or_default()
+            terminal_reason(c["reason"].as_str().unwrap_or_default())
         ));
         if let Some(action) = c["next_action"].as_str() {
             out.push_str(&format!("{:<15} {:<18} → {action} ({})\n", "", "", c["doc"].as_str().unwrap_or_default()));
@@ -813,7 +826,7 @@ pub async fn doctor(config: &Config, as_json: bool) -> (String, u8) {
     let facts = facts(&obs, root, ports, bridge_ports, section(clock));
     let report = report(config, &obs, &facts, started);
     let report = Report { json: redact_json(&report.json), ..report };
-    let printed = if as_json { report.json.to_string() } else { redact(&text(&report)) };
+    let printed = if as_json { report.json.to_string() } else { text(&report) };
     (printed, report.code)
 }
 

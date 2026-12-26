@@ -12,6 +12,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import pgconn
 import upgrade_steps as steps
@@ -142,11 +143,26 @@ class Holder(unittest.TestCase):
         self.addCleanup(lambda: steps.alive(ident) and os.kill(ident["pid"], signal.SIGKILL))
         self.assertTrue(steps.alive(ident))
         self.assertFalse(self.flock_free(), "a pilot.sh would get the lock")
+        self.assertEqual(steps.find_holders(self.home, HERE), [ident])
+        with patch.object(steps.os, "geteuid", return_value=os.geteuid() + 1):
+            self.assertEqual(steps.find_holders(self.home, HERE), [])
         with self.assertRaisesRegex(steps.Refused, "another pilot.sh"):
             steps.start_holder(self.home, HERE)
         steps.release_holder(ident)
         self.assertFalse(steps.alive(ident))
         self.assertTrue(self.flock_free())
+
+    def test_only_exclusive_flock_on_the_expected_file_counts(self):
+        import fcntl
+        entry = Path("/proc") / str(os.getpid())
+        with (self.home / "pilot.lock").open("w") as lock, (self.home / "other.lock").open("w") as other:
+            expected = os.fstat(lock.fileno())
+            fcntl.flock(other, fcntl.LOCK_EX)
+            self.assertFalse(steps.holds_pilot_lock(entry, expected))
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            self.assertFalse(steps.holds_pilot_lock(entry, expected))
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertTrue(steps.holds_pilot_lock(entry, expected))
 
     def test_a_running_pilot_sh_refuses_the_holder(self):
         with open(self.home / "pilot.lock", "a") as lock:

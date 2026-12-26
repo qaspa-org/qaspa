@@ -17,13 +17,19 @@ pub enum ScanExtent {
     /// Scan until an empty range is found
     #[default]
     EmptyWindow,
-    /// Scan until a specific depth (a particular derivation index)
+    /// Scan through this derivation index, inclusive.
     Depth(u32),
 }
 
 enum Provider {
     AddressManager(Arc<AddressManager>),
     AddressSet(HashSet<Address>),
+}
+
+fn next_scan_window(cursor: u32, window_size: u32, last_address_index: u32, scan_end: u32) -> Option<std::ops::Range<u32>> {
+    let last = if cursor == 0 { max(last_address_index.saturating_add(1), window_size) } else { cursor.saturating_add(window_size) };
+    let last = last.min(scan_end);
+    (cursor < last).then_some(cursor..last)
 }
 
 fn filter_scan_window_utxos<T>(
@@ -105,22 +111,29 @@ impl Scan {
     }
 
     pub async fn scan_with_address_manager(&self, address_manager: &Arc<AddressManager>, utxo_context: &UtxoContext) -> Result<()> {
-        let window_size = self.window_size.unwrap_or(DEFAULT_WINDOW_SIZE) as u32;
         let extent = self.extent.ok_or_else(|| Error::Custom("scan_with_address_manager requires an extent".to_string()))?;
+        let window_size = u32::try_from(self.window_size.unwrap_or(DEFAULT_WINDOW_SIZE))
+            .ok()
+            .filter(|size| *size != 0)
+            .ok_or_else(|| Error::Custom("Invalid address scan window size".to_string()))?;
+        let scan_end = match extent {
+            ScanExtent::EmptyWindow => u32::MAX,
+            ScanExtent::Depth(depth) => depth.checked_add(1).ok_or_else(|| Error::Custom("Invalid address scan depth".to_string()))?,
+        };
 
         let params = utxo_context.processor().network_params()?;
 
         let mut cursor: u32 = 0;
         let mut last_address_index = address_manager.index();
 
-        'scan: loop {
-            // scan first up to address index, then in window chunks
-            let first = cursor;
-            let last = if cursor == 0 { max(last_address_index + 1, window_size) } else { cursor + window_size };
+        // Scan first up to the known address index, then in window chunks, capped before derivation or registration.
+        while let Some(range) = next_scan_window(cursor, window_size, last_address_index, scan_end) {
+            let first = range.start;
+            let last = range.end;
             cursor = last;
 
             // generate address derivations
-            let addresses = address_manager.get_range(first..last)?;
+            let addresses = address_manager.get_range(range)?;
             let mut local_address_to_index_map = HashMap::with_capacity(addresses.len());
             for (offset, address) in addresses.iter().enumerate() {
                 local_address_to_index_map.insert(address.clone(), first + offset as u32);
@@ -155,19 +168,8 @@ impl Scan {
                 utxo_context.extend_from_scan(refs, self.current_daa_score).await?;
 
                 self.balance.add(balance);
-            } else {
-                match &extent {
-                    ScanExtent::EmptyWindow => {
-                        if cursor > last_address_index + window_size {
-                            break 'scan;
-                        }
-                    }
-                    ScanExtent::Depth(depth) => {
-                        if &cursor > depth {
-                            break 'scan;
-                        }
-                    }
-                }
+            } else if matches!(extent, ScanExtent::EmptyWindow) && cursor > last_address_index.saturating_add(window_size) {
+                break;
             }
             yield_executor().await;
         }
@@ -214,6 +216,18 @@ mod tests {
     use kaspa_addresses::Version;
     use kaspa_rpc_core::{RpcTransactionOutpoint, RpcUtxoEntry, RpcUtxosByAddressesEntry};
     use std::sync::Arc;
+
+    #[test]
+    fn bounded_scan_clamps_initial_and_final_windows() {
+        // Depth 0 includes index 0 even when the address manager already knows later indices.
+        assert_eq!(next_scan_window(0, 8, 12, 1), Some(0..1));
+        assert_eq!(next_scan_window(1, 8, 12, 1), None);
+
+        // Depth 5000 includes index 5000, then stops without scheduling another window.
+        assert_eq!(next_scan_window(0, 100, 0, 5001), Some(0..100));
+        assert_eq!(next_scan_window(5000, 100, 4999, 5001), Some(5000..5001));
+        assert_eq!(next_scan_window(5001, 100, 5000, 5001), None);
+    }
 
     #[test]
     fn filter_scan_window_utxos_skips_unknown_addresses_instead_of_panicking() {

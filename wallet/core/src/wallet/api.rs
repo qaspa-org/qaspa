@@ -198,6 +198,8 @@ impl WalletApi for super::Wallet {
 
     async fn wallet_change_secret_call(self: Arc<Self>, request: WalletChangeSecretRequest) -> Result<WalletChangeSecretResponse> {
         let WalletChangeSecretRequest { old_wallet_secret, new_wallet_secret } = request;
+        let guard = self.guard();
+        let _guard = guard.lock().await;
         self.store().change_secret(&old_wallet_secret, &new_wallet_secret).await?;
         Ok(WalletChangeSecretResponse {})
     }

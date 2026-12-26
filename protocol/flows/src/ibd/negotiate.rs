@@ -23,8 +23,16 @@ pub struct ChainNegotiationOutput {
 impl IbdFlow {
     pub(super) async fn negotiate_missing_syncer_chain_segment(
         &mut self,
-        consensus: &ConsensusProxy,
-    ) -> Result<ChainNegotiationOutput, ProtocolError> {
+    ) -> Result<(ChainNegotiationOutput, ConsensusProxy), ProtocolError> {
+        // One budget for the initial locator, zooms and any peer-requested restarts.
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep(DEFAULT_TIMEOUT) => Err(ProtocolError::Timeout(DEFAULT_TIMEOUT)),
+            result = self.negotiate_chain() => result,
+        }
+    }
+
+    async fn negotiate_chain(&mut self) -> Result<(ChainNegotiationOutput, ConsensusProxy), ProtocolError> {
         /*
             Algorithm:
                 Request full selected chain block locator from syncer
@@ -48,11 +56,13 @@ impl IbdFlow {
         );
 
         let mut syncer_virtual_selected_parent = locator_hashes[0]; // Syncer sink (virtual selected parent)
-        let highest_known_syncer_chain_hash: Option<Hash>;
+        let mut zoom_bounds = None;
         let mut negotiation_restart_counter = 0;
         let mut negotiation_zoom_counts = 0;
         let mut initial_locator_len = locator_hashes.len();
-        loop {
+        let (highest_known_syncer_chain_hash, session) = loop {
+            // Keep pruning excluded during local checks, but let it run while waiting for the peer.
+            let consensus = self.ctx.consensus().session().await;
             let mut lowest_unknown_syncer_chain_hash: Option<Hash> = None;
             let mut current_highest_known_syncer_chain_hash: Option<Hash> = None;
             for &syncer_chain_hash in locator_hashes.iter() {
@@ -70,29 +80,26 @@ impl IbdFlow {
                     }
                 }
             }
-            // No unknown blocks, break. Note this can only happen in the first iteration
-            if lowest_unknown_syncer_chain_hash.is_none() {
-                highest_known_syncer_chain_hash = current_highest_known_syncer_chain_hash;
-                break;
+            if zoom_bounds.is_some() && current_highest_known_syncer_chain_hash.is_none() {
+                // The previous lower bound was known, but can have been pruned while awaiting the reply.
+                return Err(ProtocolError::Other("IBD locator no longer has a known block after zooming"));
             }
-            // No shared block, break
-            if current_highest_known_syncer_chain_hash.is_none() {
-                highest_known_syncer_chain_hash = None;
-                break;
+            if lowest_unknown_syncer_chain_hash.is_none()
+                || current_highest_known_syncer_chain_hash.is_none()
+                || (zoom_bounds.is_some() && locator_hashes.len() == 2)
+            {
+                // A two-hash zoom reply claims adjacent blocks. Pass the session that checked the
+                // common block to IBD type selection so pruning cannot invalidate it in between.
+                break (current_highest_known_syncer_chain_hash, consensus);
             }
-            // No point in zooming further
-            if locator_hashes.len() == 1 {
-                highest_known_syncer_chain_hash = current_highest_known_syncer_chain_hash;
-                break;
+
+            let next_bounds = (current_highest_known_syncer_chain_hash, lowest_unknown_syncer_chain_hash);
+            if zoom_bounds == Some(next_bounds) {
+                return Err(ProtocolError::Other("IBD locator did not narrow the search bounds"));
             }
-            // Zoom in
-            locator_hashes = self
-                .get_syncer_chain_block_locator(
-                    current_highest_known_syncer_chain_hash,
-                    lowest_unknown_syncer_chain_hash, // Note: both passed hashes are some
-                    Duration::from_secs(10),          // We use a short timeout here to prevent a long spam negotiation
-                )
-                .await?;
+
+            drop(consensus);
+            locator_hashes = self.get_syncer_chain_block_locator(next_bounds.0, next_bounds.1, Duration::from_secs(10)).await?;
             if !locator_hashes.is_empty() {
                 if locator_hashes.first().copied() != lowest_unknown_syncer_chain_hash
                     || locator_hashes.last().copied() != current_highest_known_syncer_chain_hash
@@ -109,13 +116,8 @@ impl IbdFlow {
                     locator_hashes.last().unwrap()
                 );
 
-                if locator_hashes.len() == 2 {
-                    // We found our search target
-                    highest_known_syncer_chain_hash = current_highest_known_syncer_chain_hash;
-                    break;
-                }
-
-                if negotiation_zoom_counts > initial_locator_len * 2 {
+                zoom_bounds = Some(next_bounds);
+                if locator_hashes.len() > 2 && negotiation_zoom_counts > initial_locator_len * 2 {
                     // Since the zoom-in always queries two consecutive entries in the previous locator, it is
                     // expected to decrease in size at least every two iterations
                     return Err(ProtocolError::OtherOwned(format!(
@@ -125,6 +127,7 @@ impl IbdFlow {
                 }
             } else {
                 // Empty locator signals a restart due to chain changes
+                zoom_bounds = None;
                 negotiation_zoom_counts = 0;
                 negotiation_restart_counter += 1;
                 if negotiation_restart_counter > 32 {
@@ -161,10 +164,10 @@ impl IbdFlow {
                 syncer_virtual_selected_parent = locator_hashes[0];
                 syncer_pruning_point = *locator_hashes.last().unwrap();
             }
-        }
+        };
 
         debug!("Found highest known syncer chain block {:?} from peer {}", highest_known_syncer_chain_hash, self.router);
-        Ok(ChainNegotiationOutput { syncer_virtual_selected_parent, highest_known_syncer_chain_hash, syncer_pruning_point })
+        Ok((ChainNegotiationOutput { syncer_virtual_selected_parent, highest_known_syncer_chain_hash, syncer_pruning_point }, session))
     }
 
     async fn get_syncer_chain_block_locator(

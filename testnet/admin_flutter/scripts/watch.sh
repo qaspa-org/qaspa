@@ -6,7 +6,6 @@
 set -e
 
 DEVICE="${1:-chrome}"
-PID_FILE="/tmp/flutter-admin-$$.pid"
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_DIR="$PROJECT_ROOT/apps/admin"
 
@@ -16,15 +15,21 @@ if ! command -v entr &> /dev/null; then
     exit 1
 fi
 
+PID_DIR="$(mktemp -d /tmp/flutter-admin.XXXXXXXXXX)"
+PID_FILE="$PID_DIR/flutter.pid"
+WATCHER_PID=
+
 cleanup() {
     echo ""
     echo "Stopping watcher..."
-    [ -n "$WATCHER_PID" ] && kill $WATCHER_PID 2>/dev/null
-    rm -f "$PID_FILE"
-    exit 0
+    if [ -n "$WATCHER_PID" ]; then
+        kill "$WATCHER_PID" 2>/dev/null || true
+    fi
+    rm -rf "$PID_DIR"
 }
 
-trap cleanup INT TERM
+trap cleanup EXIT
+trap 'exit 0' INT TERM
 
 echo "Starting Flutter with auto hot reload..."
 echo "Device: $DEVICE"
@@ -45,13 +50,16 @@ echo ""
             -not -name '*.g.dart' \
             -not -name '*.freezed.dart' \
             2>/dev/null | \
-        entr -d -p sh -c "
-            PID=\$(cat \"$PID_FILE\" 2>/dev/null)
-            if [ -n \"\$PID\" ] && kill -0 \$PID 2>/dev/null; then
-                echo '[watcher] Change detected, hot reloading...'
-                kill -USR1 \$PID
+        entr -d -p sh -c '
+            PID=$(cat "$1" 2>/dev/null) || exit 0
+            case "$PID" in
+                ""|0*|*[!0123456789]*) exit 0 ;;
+            esac
+            if [ "$PID" -le 2147483647 ] 2>/dev/null && kill -0 "$PID" 2>/dev/null; then
+                echo "[watcher] Change detected, hot reloading..."
+                kill -USR1 "$PID"
             fi
-        " 2>/dev/null || true
+        ' sh "$PID_FILE" 2>/dev/null || true
 
         # entr exits with -d when new files are added, restart watching
         sleep 0.5
@@ -62,5 +70,3 @@ WATCHER_PID=$!
 # Flutter in foreground (interactive)
 cd "$APP_DIR"
 flutter run -d "$DEVICE" --web-port=8082 --pid-file "$PID_FILE"
-
-cleanup

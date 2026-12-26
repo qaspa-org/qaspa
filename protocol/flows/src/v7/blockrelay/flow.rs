@@ -160,6 +160,7 @@ impl HandleRelayInvsFlow {
                 continue;
             }
 
+            let pre_insert_sink = self.ctx.mining_manager().begin_virtual_acceptance_tracking(&session).await;
             let BlockValidationFutures { block_task, mut virtual_state_task } = session.validate_and_insert_block(block.clone());
 
             let ancestor_batch = match block_task.await {
@@ -224,7 +225,7 @@ impl HandleRelayInvsFlow {
             // can continue processing the following relay blocks
             let ctx = self.ctx.clone();
             tokio::spawn(async move {
-                ctx.on_new_block(&session, ancestor_batch, block, virtual_state_task).await;
+                ctx.on_new_block(&session, ancestor_batch, block, virtual_state_task, pre_insert_sink).await;
                 ctx.log_block_event(BlockLogEvent::Relay(inv.hash));
             });
         }

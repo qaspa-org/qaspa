@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const nodeUtil = require('node:util');
 const { parseArgs: nodeParseArgs, } = nodeUtil;
+const configFile = require('./config-path');
 
 const {
     Address,
@@ -52,7 +53,6 @@ function parseArgs(options = {
 
     let config = null;
     // TODO load address from config file if no argument is specified
-    let configFile = path.join(__dirname, '../../data/config.json');
     if (fs.existsSync(configFile)) {
         config = JSON.parse(fs.readFileSync(configFile, "utf8"));
     } else {

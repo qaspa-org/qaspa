@@ -64,7 +64,9 @@ impl TransactionValidator {
 
         match flags {
             TxValidationFlags::Full | TxValidationFlags::SkipMassCheck => {
-                self.check_scripts(tx)?;
+                // Block and mempool callers already ran isolation checks and
+                // populated inputs from the consensus UTXO view.
+                check_scripts_with_pq_chain_id(&self.sig_cache, tx, self.pq_chain_id, true)?;
             }
             TxValidationFlags::SkipScriptChecks => {}
         }
@@ -166,61 +168,68 @@ impl TransactionValidator {
     }
 
     pub fn check_scripts(&self, tx: &(impl VerifiableTransaction + Sync)) -> TxResult<()> {
-        check_scripts_with_pq_chain_id(&self.sig_cache, tx, self.pq_chain_id)
+        check_scripts_with_pq_chain_id(&self.sig_cache, tx, self.pq_chain_id, false)
     }
 }
 
 pub fn check_scripts(sig_cache: &Cache<SigCacheKey, bool>, tx: &(impl VerifiableTransaction + Sync)) -> TxResult<()> {
-    check_scripts_with_pq_chain_id(sig_cache, tx, None)
+    check_scripts_with_pq_chain_id(sig_cache, tx, None, false)
 }
 
 fn check_scripts_with_pq_chain_id(
     sig_cache: &Cache<SigCacheKey, bool>,
     tx: &(impl VerifiableTransaction + Sync),
     chain_id: Option<[u8; 32]>,
+    prevalidated_script_sizes: bool,
 ) -> TxResult<()> {
     if tx.inputs().len() > CHECK_SCRIPTS_PARALLELISM_THRESHOLD {
-        check_scripts_par_iter_with_pq_chain_id(sig_cache, tx, chain_id)
+        check_scripts_par_iter_with_pq_chain_id(sig_cache, tx, chain_id, prevalidated_script_sizes)
     } else {
-        check_scripts_sequential_with_pq_chain_id(sig_cache, tx, chain_id)
+        check_scripts_sequential_with_pq_chain_id(sig_cache, tx, chain_id, prevalidated_script_sizes)
     }
 }
 
 pub fn check_scripts_sequential(sig_cache: &Cache<SigCacheKey, bool>, tx: &impl VerifiableTransaction) -> TxResult<()> {
-    check_scripts_sequential_with_pq_chain_id(sig_cache, tx, None)
+    check_scripts_sequential_with_pq_chain_id(sig_cache, tx, None, false)
 }
 
 fn check_scripts_sequential_with_pq_chain_id(
     sig_cache: &Cache<SigCacheKey, bool>,
     tx: &impl VerifiableTransaction,
     chain_id: Option<[u8; 32]>,
+    prevalidated_script_sizes: bool,
 ) -> TxResult<()> {
     let reused_values = SigHashReusedValuesUnsync::new();
     for (i, (input, entry)) in tx.populated_inputs().enumerate() {
-        TxScriptEngine::from_transaction_input(tx, input, i, entry, &reused_values, sig_cache)
-            .with_pq_chain_id(chain_id)
-            .execute()
-            .map_err(|err| map_script_err(err, input))?;
+        let mut engine =
+            TxScriptEngine::from_transaction_input(tx, input, i, entry, &reused_values, sig_cache).with_pq_chain_id(chain_id);
+        if prevalidated_script_sizes {
+            engine = engine.with_prevalidated_script_sizes();
+        }
+        engine.execute().map_err(|err| map_script_err(err, input))?;
     }
     Ok(())
 }
 
 pub fn check_scripts_par_iter(sig_cache: &Cache<SigCacheKey, bool>, tx: &(impl VerifiableTransaction + Sync)) -> TxResult<()> {
-    check_scripts_par_iter_with_pq_chain_id(sig_cache, tx, None)
+    check_scripts_par_iter_with_pq_chain_id(sig_cache, tx, None, false)
 }
 
 fn check_scripts_par_iter_with_pq_chain_id(
     sig_cache: &Cache<SigCacheKey, bool>,
     tx: &(impl VerifiableTransaction + Sync),
     chain_id: Option<[u8; 32]>,
+    prevalidated_script_sizes: bool,
 ) -> TxResult<()> {
     let reused_values = SigHashReusedValuesSync::new();
     (0..tx.inputs().len()).into_par_iter().try_for_each(|idx| {
         let (input, utxo) = tx.populated_input(idx);
-        TxScriptEngine::from_transaction_input(tx, input, idx, utxo, &reused_values, sig_cache)
-            .with_pq_chain_id(chain_id)
-            .execute()
-            .map_err(|err| map_script_err(err, input))
+        let mut engine =
+            TxScriptEngine::from_transaction_input(tx, input, idx, utxo, &reused_values, sig_cache).with_pq_chain_id(chain_id);
+        if prevalidated_script_sizes {
+            engine = engine.with_prevalidated_script_sizes();
+        }
+        engine.execute().map_err(|err| map_script_err(err, input))
     })
 }
 

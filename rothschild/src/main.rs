@@ -221,7 +221,7 @@ async fn main() {
     } else {
         let (sk, pk) = &secp256k1::generate_keypair(&mut thread_rng());
         let kaspa_addr = Address::new(address_prefix, ADDRESS_VERSION, &pk.x_only_public_key().0.serialize());
-        info!(
+        println!(
             "Generated private key {} and address {}. Send some funds to this address and rerun rothschild with `--private-key {}`",
             sk.display_secret(),
             String::from(&kaspa_addr),
@@ -255,10 +255,8 @@ async fn main() {
     let mut log_message = format!(
         "Using Rothschild with:\n\
         \tnetwork: {}\n\
-        \tprivate key: {}\n\
         \tfrom address: {}",
         args.network,
-        schnorr_key.display_secret(),
         String::from(&kaspa_addr)
     );
     if args.addr.is_some() {

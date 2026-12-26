@@ -3,9 +3,8 @@
 from fastapi_utils.tasks import repeat_every
 
 from endpoints.get_virtual_chain_blue_score import get_virtual_selected_parent_blue_score
-from server import sio, app
-
-BLOCKS_CACHE = []
+from server import app
+from sockets.snapshots import publish_snapshot
 
 
 @app.on_event("startup")
@@ -16,4 +15,4 @@ async def periodical_blue_score():
 
 async def emit_bluescore():
     resp = await get_virtual_selected_parent_blue_score()
-    await sio.emit("bluescore", resp, room="bluescore")
+    await publish_snapshot("bluescore", resp)

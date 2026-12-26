@@ -74,14 +74,11 @@ impl Mnemonic {
         self.entropy.to_hex()
     }
 
+    /// Replace the entropy and regenerate its mnemonic phrase. Invalid input leaves both unchanged.
     #[wasm_bindgen(setter, js_name = entropy)]
     pub fn set_entropy(&mut self, entropy: String) -> Result<()> {
         let vec = Vec::<u8>::from_hex(&entropy).map_err(|err| Error::String(format!("invalid entropy `{entropy}`: {err}")))?;
-        let len = vec.len();
-        if len != 16 && len != 32 {
-            return Err(Error::String(format!("Entropy length should be 16 or 32 (got {len}).")));
-        }
-        self.entropy = vec;
+        *self = Self::from_entropy(vec, self.language)?;
         Ok(())
     }
 
@@ -96,9 +93,11 @@ impl Mnemonic {
         self.phrase.clone()
     }
 
+    /// Replace the phrase and recover its entropy. Invalid input leaves both unchanged.
     #[wasm_bindgen(setter, js_name = phrase)]
-    pub fn set_phrase(&mut self, phrase: &str) {
-        self.phrase = phrase.to_string();
+    pub fn set_phrase(&mut self, phrase: &str) -> Result<()> {
+        *self = Self::new(phrase, self.language)?;
+        Ok(())
     }
 
     #[wasm_bindgen(js_name = toSeed)]
@@ -255,14 +254,42 @@ mod tests {
     use crate::SecretKey;
 
     #[test]
-    fn set_entropy_rejects_invalid_hex_and_length() {
-        let mut mnemonic = Mnemonic::random(12.try_into().unwrap(), Language::English).unwrap();
+    fn setters_keep_recovery_representations_in_sync() {
+        let language = Language::English;
+        let original = Mnemonic::from_entropy(vec![0; 16], language).unwrap();
+        let replacement = Mnemonic::from_entropy(vec![1; 32], language).unwrap();
+        let mut mnemonic = original.clone();
+
+        mnemonic.set_entropy(replacement.get_entropy()).unwrap();
+        assert_eq!(mnemonic.phrase(), replacement.phrase());
+        assert_eq!(mnemonic.entropy(), replacement.entropy());
+        assert_eq!(mnemonic.to_seed("password").as_bytes(), replacement.to_seed("password").as_bytes());
+
+        mnemonic.set_phrase(original.phrase()).unwrap();
+        assert_eq!(mnemonic.phrase(), original.phrase());
+        assert_eq!(mnemonic.entropy(), original.entropy());
+    }
+
+    #[test]
+    fn setters_leave_mnemonic_unchanged_on_invalid_input() {
+        let original = Mnemonic::from_entropy(vec![0; 16], Language::English).unwrap();
+        let mut mnemonic = original.clone();
 
         let err = mnemonic.set_entropy("not-hex".to_string()).unwrap_err();
         assert!(matches!(err, Error::String(_)));
+        assert_eq!(mnemonic.phrase(), original.phrase());
+        assert_eq!(mnemonic.entropy(), original.entropy());
 
         let err = mnemonic.set_entropy("00".to_string()).unwrap_err(); // 1 byte
         assert!(matches!(err, Error::String(_)));
+        assert_eq!(mnemonic.phrase(), original.phrase());
+        assert_eq!(mnemonic.entropy(), original.entropy());
+
+        // Twelve valid words, but an invalid checksum.
+        let invalid_phrase = ["abandon"; 12].join(" ");
+        assert!(mnemonic.set_phrase(&invalid_phrase).is_err());
+        assert_eq!(mnemonic.phrase(), original.phrase());
+        assert_eq!(mnemonic.entropy(), original.entropy());
     }
 
     #[test]

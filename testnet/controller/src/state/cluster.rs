@@ -28,6 +28,8 @@ pub enum ClusterStatus {
 #[derive(Debug, Clone, Serialize)]
 pub struct NodeState {
     pub id: String,
+    #[serde(skip)]
+    pub(crate) docker_id: Option<String>,
     pub name: String,
     pub container_name: String,
     pub role: String,
@@ -50,6 +52,8 @@ pub struct NodeMetrics {
 #[derive(Debug, Clone, Serialize)]
 pub struct MinerState {
     pub id: String,
+    #[serde(skip)]
+    pub(crate) docker_id: Option<String>,
     pub name: String,
     pub container_name: String,
     pub status: String,
@@ -85,6 +89,7 @@ impl ClusterState {
 
                     // Update existing node or insert new one, preserving metrics
                     if let Some(existing) = self.nodes.get_mut(&container.id) {
+                        existing.docker_id.clone_from(&container.docker_id);
                         existing.name = container.name.clone();
                         existing.container_name = container.container_name.clone();
                         existing.role = container.role.clone();
@@ -100,6 +105,7 @@ impl ClusterState {
                             container.id.clone(),
                             NodeState {
                                 id: container.id.clone(),
+                                docker_id: container.docker_id.clone(),
                                 name: container.name.clone(),
                                 container_name: container.container_name.clone(),
                                 role: container.role.clone(),
@@ -116,6 +122,7 @@ impl ClusterState {
 
                     // Update existing miner or insert new one, preserving hashrate/blocks
                     if let Some(existing) = self.miners.get_mut(&container.id) {
+                        existing.docker_id.clone_from(&container.docker_id);
                         existing.name = container.name.clone();
                         existing.container_name = container.container_name.clone();
                         existing.status = container.status.clone();
@@ -130,6 +137,7 @@ impl ClusterState {
                             container.id.clone(),
                             MinerState {
                                 id: container.id.clone(),
+                                docker_id: container.docker_id.clone(),
                                 name: container.name.clone(),
                                 container_name: container.container_name.clone(),
                                 status: container.status.clone(),
@@ -250,6 +258,7 @@ mod tests {
     fn miner(status: &str) -> ContainerInfo {
         ContainerInfo {
             id: "miner-1".into(),
+            docker_id: None,
             name: "miner-1".into(),
             container_name: "127.0.0.1".into(),
             role: "miner".into(),
@@ -264,6 +273,7 @@ mod tests {
     fn node(status: &str) -> ContainerInfo {
         ContainerInfo {
             id: "node-a".into(),
+            docker_id: None,
             name: "node-a".into(),
             container_name: "127.0.0.1".into(),
             role: "peer".into(),

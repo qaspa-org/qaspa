@@ -88,37 +88,80 @@ def start_holder(home, tool):
     return identity(process.pid)
 
 
+def holds_pilot_lock(entry, lock):
+    """Match the lock file by device and inode, and confirm a held lock on that descriptor."""
+    for fd in (entry / "fd").iterdir():
+        try:
+            opened = fd.stat()
+            if (opened.st_dev, opened.st_ino) != (lock.st_dev, lock.st_ino):
+                continue
+            for line in (entry / "fdinfo" / fd.name).read_text().splitlines():
+                # A waiting lock has an extra '->' field; an inherited lock may name another PID.
+                if line.split()[2:6] == ["FLOCK", "ADVISORY", "WRITE", entry.name] and line.startswith("lock:"):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
 def find_holders(home, tool):
     """Running holders this operation's tool started (`tool/holder.py <home>`), found in /proc: a tool killed between
     starting its holder and journaling it leaves one that no record names."""
     script, home = str(Path(tool) / "holder.py"), str(home)
+    try:
+        lock = (Path(home) / "pilot.lock").stat()
+    except FileNotFoundError:
+        return []
+    uid = str(os.geteuid())
     found = []
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit():
             continue
+        ident = identity(int(entry.name))
+        if ident["start"] is None:
+            continue
         try:
             args = [a.decode(errors="replace") for a in (entry / "cmdline").read_bytes().split(b"\0")[:-1]]
+            if args[-2:] != [script, home]:
+                continue
+            # /proc status lists real, effective, saved and filesystem UIDs in that order.
+            if not any(line.split()[:3] == ["Uid:", uid, uid]
+                       for line in (entry / "status").read_text(errors="replace").splitlines()):
+                continue
+            if holds_pilot_lock(entry, lock) and alive(ident):
+                found.append(ident)
         except OSError:
             continue
-        if args[-2:] == [script, home]:
-            ident = identity(int(entry.name))
-            if ident["start"] is not None:
-                found.append(ident)
     return found
 
 
 def release_holder(ident):
-    if alive(ident):
-        os.kill(ident["pid"], signal.SIGTERM)
+    if not alive(ident):
+        return
+    pid = ident["pid"]
+    try:
+        # Pin the signal target before rechecking its identity, so PID reuse cannot redirect SIGTERM.
+        fd = os.pidfd_open(pid)
+        try:
+            if not alive(ident):
+                return
+            signal.pidfd_send_signal(fd, signal.SIGTERM)
+        finally:
+            os.close(fd)
+    except ProcessLookupError:
+        return
+    except PermissionError as e:
+        raise Refused(f"permission denied releasing the lock holder (pid {pid})") from e
+    else:
         for _ in range(50):
             try:
-                os.waitpid(ident["pid"], os.WNOHANG)   # reaps it when this process started it
+                os.waitpid(pid, os.WNOHANG)   # reaps it when this process started it
             except ChildProcessError:
                 pass
             if not alive(ident):
                 return
             time.sleep(0.1)
-        raise Refused(f"the lock holder (pid {ident['pid']}) did not exit")
+        raise Refused(f"the lock holder (pid {pid}) did not exit")
 
 
 # --- fingerprint (4.4) ------------------------------------------------------------------------------------------------

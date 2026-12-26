@@ -3,6 +3,7 @@
 //!
 
 use kaspa_consensus_core::{
+    BlockHashSet,
     errors::consensus::ConsensusError,
     header::Header,
     tx::{TransactionOutpoint, UtxoEntry},
@@ -14,25 +15,43 @@ use kaspa_p2p_lib::{
     convert::{header::HeaderFormat, header::Versioned, model::trusted::TrustedDataEntry},
     make_message,
     pb::{
-        RequestNextHeadersMessage, RequestNextPruningPointAndItsAnticoneBlocksMessage, RequestNextPruningPointUtxoSetChunkMessage,
-        kaspad_message::Payload,
+        KaspadMessage, RequestNextHeadersMessage, RequestNextPruningPointAndItsAnticoneBlocksMessage,
+        RequestNextPruningPointUtxoSetChunkMessage, kaspad_message::Payload,
     },
 };
 use std::sync::Arc;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 
 pub const IBD_BATCH_SIZE: usize = 99;
+
+async fn receive_before(route: &mut IncomingRoute, deadline: Instant) -> Result<Option<KaspadMessage>, ProtocolError> {
+    if Instant::now() >= deadline {
+        return Err(ProtocolError::Timeout(DEFAULT_TIMEOUT));
+    }
+    let received = timeout_at(deadline, route.recv()).await.map_err(|_| ProtocolError::Timeout(DEFAULT_TIMEOUT))?;
+    // Tokio can return a ready message even if the timer has expired.
+    if Instant::now() >= deadline {
+        return Err(ProtocolError::Timeout(DEFAULT_TIMEOUT));
+    }
+    Ok(received)
+}
 
 pub struct TrustedEntryStream<'a, 'b> {
     router: &'a Router,
     incoming_route: &'b mut IncomingRoute,
     header_format: HeaderFormat,
+    eligible_hashes: BlockHashSet,
     i: usize,
 }
 
 impl<'a, 'b> TrustedEntryStream<'a, 'b> {
-    pub fn new(router: &'a Router, incoming_route: &'b mut IncomingRoute, header_format: HeaderFormat) -> Self {
-        Self { router, incoming_route, header_format, i: 0 }
+    pub fn new(
+        router: &'a Router,
+        incoming_route: &'b mut IncomingRoute,
+        header_format: HeaderFormat,
+        eligible_hashes: BlockHashSet,
+    ) -> Self {
+        Self { router, incoming_route, header_format, eligible_hashes, i: 0 }
     }
 
     pub async fn next(&mut self) -> Result<Option<TrustedDataEntry>, ProtocolError> {
@@ -44,6 +63,8 @@ impl<'a, 'b> TrustedEntryStream<'a, 'b> {
                             let entry: TrustedDataEntry = Versioned(self.header_format, payload).try_into()?;
                             if entry.block.is_header_only() {
                                 Err(ProtocolError::OtherOwned(format!("trusted entry block {} is header only", entry.block.hash())))
+                            } else if !self.eligible_hashes.remove(&entry.block.hash()) {
+                                Err(ProtocolError::Other("duplicate trusted entry or missing ghostdag data"))
                             } else {
                                 Ok(Some(entry))
                             }
@@ -97,8 +118,8 @@ impl<'a, 'b> HeadersChunkStream<'a, 'b> {
         Self { router, incoming_route, header_format, i: 0 }
     }
 
-    pub async fn next(&mut self) -> Result<Option<HeadersChunk>, ProtocolError> {
-        let res = match timeout(DEFAULT_TIMEOUT, self.incoming_route.recv()).await {
+    pub async fn next(&mut self, progress_deadline: Instant) -> Result<Option<HeadersChunk>, ProtocolError> {
+        let res = match receive_before(self.incoming_route, progress_deadline).await {
             Ok(op) => {
                 if let Some(msg) = op {
                     match msg.payload {
@@ -123,7 +144,7 @@ impl<'a, 'b> HeadersChunkStream<'a, 'b> {
                     Err(ProtocolError::ConnectionClosed)
                 }
             }
-            Err(_) => Err(ProtocolError::Timeout(DEFAULT_TIMEOUT)),
+            Err(err) => Err(err),
         };
 
         // Request the next batch only if the stream is still live
@@ -144,19 +165,29 @@ pub struct PruningPointUtxosetChunkStream<'a, 'b> {
     incoming_route: &'b mut IncomingRoute,
     i: usize, // Chunk index
     utxo_count: usize,
+    expect_done: bool,
 }
 
 impl<'a, 'b> PruningPointUtxosetChunkStream<'a, 'b> {
     pub fn new(router: &'a Router, incoming_route: &'b mut IncomingRoute) -> Self {
-        Self { router, incoming_route, i: 0, utxo_count: 0 }
+        Self { router, incoming_route, i: 0, utxo_count: 0, expect_done: false }
     }
 
-    pub async fn next(&mut self) -> Result<Option<UtxosetChunk>, ProtocolError> {
-        let res: Result<Option<UtxosetChunk>, ProtocolError> = match timeout(DEFAULT_TIMEOUT, self.incoming_route.recv()).await {
+    pub async fn next(&mut self, progress_deadline: Instant) -> Result<Option<UtxosetChunk>, ProtocolError> {
+        let res: Result<Option<UtxosetChunk>, ProtocolError> = match receive_before(self.incoming_route, progress_deadline).await {
             Ok(op) => {
                 if let Some(msg) = op {
                     match msg.payload {
-                        Some(Payload::PruningPointUtxoSetChunk(payload)) => Ok(Some(payload.try_into()?)),
+                        Some(Payload::PruningPointUtxoSetChunk(payload)) => {
+                            if self.expect_done {
+                                return Err(ProtocolError::Other("received another UTXO chunk after an empty chunk"));
+                            }
+                            let chunk: UtxosetChunk = payload.try_into()?;
+                            // An empty final page is valid (for example, after an exact
+                            // multiple of the page size). It must be followed by Done.
+                            self.expect_done = chunk.is_empty();
+                            Ok(Some(chunk))
+                        }
                         Some(Payload::DonePruningPointUtxoSetChunks(_)) => {
                             info!("Finished receiving the UTXO set. Total UTXOs: {}", self.utxo_count);
                             Ok(None)
@@ -179,7 +210,7 @@ impl<'a, 'b> PruningPointUtxosetChunkStream<'a, 'b> {
                     Err(ProtocolError::ConnectionClosed)
                 }
             }
-            Err(_) => Err(ProtocolError::Timeout(DEFAULT_TIMEOUT)),
+            Err(err) => Err(err),
         };
 
         // Request the next batch only if the stream is still live
@@ -199,5 +230,23 @@ impl<'a, 'b> PruningPointUtxosetChunkStream<'a, 'b> {
         } else {
             res
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_p2p_lib::pb::DoneHeadersMessage;
+    use tokio::sync::mpsc;
+
+    #[tokio::test]
+    async fn buffered_completion_respects_the_progress_deadline() {
+        let (send, recv) = mpsc::channel(1);
+        let mut route = IncomingRoute::new(recv);
+        send.try_send(make_message!(Payload::DoneHeaders, DoneHeadersMessage {})).unwrap();
+
+        assert!(matches!(receive_before(&mut route, Instant::now()).await, Err(ProtocolError::Timeout(_))));
+        let received = receive_before(&mut route, Instant::now() + DEFAULT_TIMEOUT).await.unwrap().unwrap();
+        assert!(matches!(received.payload, Some(Payload::DoneHeaders(_))));
     }
 }

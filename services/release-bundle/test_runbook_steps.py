@@ -74,8 +74,8 @@ def functions(text, indent="", name="verify_bundle"):
     return found
 
 
-def make_tar(path, files, links=(), traversal=False):
-    with tarfile.open(path, "w") as tar:
+def make_tar(path, files, links=(), traversal=False, mode="w", format=tarfile.GNU_FORMAT):
+    with tarfile.open(path, mode, format=format) as tar:
         for name, data in files.items():
             info = tarfile.TarInfo(name)
             info.size, info.mode = len(data), 0o755 if name.endswith(".py") or "/bin/" in name else 0o644
@@ -241,10 +241,11 @@ class VerifiedExtractionRejects(unittest.TestCase):
 
     CALL = 'verify_bundle "$QASPA_BUNDLE_TAR" "$QASPA_HOME/bundle" "$QASPA_EXPECT_SEAL" "$QASPA_EXPECT_COMMIT"\n'
 
-    def fetch(self, archive, seal=None, shell=("bash", "-euo", "pipefail"), guarded=False):
+    def fetch(self, archive, seal=None, shell=("bash", "-euo", "pipefail"), guarded=False, script=None):
         """RUNBOOK.md `fetch`, then (as a human pasting on would) the first line of `install`. guarded: the call is an
         `if` condition, where bash suspends errexit even inside the function's own `set -e`."""
-        script = step(HERE / "RUNBOOK.md", "fetch")
+        if script is None:
+            script = step(HERE / "RUNBOOK.md", "fetch")
         if guarded:
             self.assertEqual(script.count(self.CALL), 1)
             script = script.replace(self.CALL, f"if ! {self.CALL.strip()}; then exit 1; fi\n")
@@ -268,9 +269,37 @@ class VerifiedExtractionRejects(unittest.TestCase):
         }
 
     def test_valid_bundle_is_extracted_and_verified(self):
-        r = self.fetch(self.tar(files=dict(self.files)))
+        long_path = "nested/" + "x" * 110
+        files = dict(self.files)
+        files[long_path] = b"long name\n"
+        sums = files["artifact-inputs.sha256"] + f"{hashlib.sha256(files[long_path]).hexdigest()}  {long_path}\n".encode()
+        files["artifact-inputs.sha256"] = sums
+        r = self.fetch(self.tar(files=files), hashlib.sha256(sums).hexdigest())
         self.assertTrue(self.marker.exists(), r.stderr)
         self.assertEqual((self.home / "bundle" / "payload.txt").read_bytes(), b"payload\n")
+        self.assertEqual((self.home / "bundle" / long_path).read_bytes(), b"long name\n")
+
+    def test_compressed_archive_is_rejected_even_with_a_valid_seal(self):
+        r = self.fetch(self.tar(mode="w:gz"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("BUNDLE REJECTED", r.stderr)
+        self.assertFalse((self.home / "bundle").exists())
+        self.assertFalse(self.marker.exists())
+
+    def test_limits_reject_small_fixtures_without_running_bundle_code(self):
+        archive = self.tar()
+        original = step(HERE / "RUNBOOK.md", "fetch")
+        for limit, small, reason in (("MAX_HEADERS", 2, "tar header limit"),
+                                     ("MAX_PATHS", 3, "filesystem entry limit"),
+                                     ("MAX_BYTES", max(map(len, self.files.values())), "expanded byte limit")):
+            with self.subTest(limit=limit):
+                # Lower one limit in the copied runbook script to exercise the same check with a tiny, valid tar.
+                r = self.fetch(archive, script=original.replace("class ReleaseHeader", f"{limit} = {small}\n\nclass ReleaseHeader"))
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(reason, r.stderr)
+                self.assertIn("BUNDLE REJECTED", r.stderr)
+                self.assertFalse((self.home / "bundle").exists())
+                self.assertFalse(self.marker.exists())
 
     def test_invalid_archive_is_rejected_before_bundle_code_and_leaves_no_bundle(self):
         # also an operator shell without set -e, and a call whose errexit is suspended by an `if`

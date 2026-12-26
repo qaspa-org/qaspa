@@ -249,13 +249,27 @@ export class ShareValidator {
   }
 
   /**
-   * Mark job as stale (new block found)
+   * Mark one job (or all jobs for null) stale in the local validation cache.
    */
-  markStale(jobId: string): void {
+  markStaleLocally(jobId: string | null): void {
+    if (jobId === null) {
+      for (const job of this.jobCache.values()) {
+        job.isStale = true;
+      }
+      return;
+    }
+
     const job = this.jobCache.get(jobId);
     if (job) {
       job.isStale = true;
     }
+  }
+
+  /**
+   * Mark job as stale (new block found)
+   */
+  markStale(jobId: string): void {
+    this.markStaleLocally(jobId);
 
     // Sync to Redis for multi-instance (fire-and-forget)
     if (this.multiInstanceEnabled) {
@@ -269,9 +283,7 @@ export class ShareValidator {
    * Mark all jobs as stale
    */
   markAllStale(): void {
-    for (const job of this.jobCache.values()) {
-      job.isStale = true;
-    }
+    this.markStaleLocally(null);
 
     // Broadcast to all instances via Redis Pub/Sub (fire-and-forget)
     if (this.multiInstanceEnabled) {

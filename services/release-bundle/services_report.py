@@ -56,21 +56,28 @@ def rpc(endpoint, command, params=None):
     return body
 
 
+def identity_hash(value):
+    # GetServerInfo sends RpcHash as hex (32 bytes); never retain an oversized field or a prefix of it.
+    if isinstance(value, str) and 0 < len(value) <= 64 and value.isascii():
+        return value.lower()
+    return None
+
+
 def node_view(index, endpoint, profile):
     try:
         dag = rpc(endpoint, "getBlockDagInfoRequest")
         server = rpc(endpoint, "getServerInfoRequest")
     except Exception as e:
         return {"index": index, "endpoint": endpoint, "status": "unavailable", "reason": type(e).__name__}
-    theirs = {"chain_id": str(server.get("pqChainId") or "").lower() or None,
-              "genesis_hash": str(server.get("genesisHash") or "").lower() or None,
+    theirs = {"chain_id": identity_hash(server.get("pqChainId")),
+              "genesis_hash": identity_hash(server.get("genesisHash")),
               "payment_version": int(server["pqPaymentVersion"]) if server.get("pqPaymentVersion") else None}
     expected = (profile.get("chain_id"), profile.get("genesis_hash"), 1)
+    observed = (theirs["chain_id"], theirs["genesis_hash"], theirs["payment_version"])
     return {"index": index, "endpoint": endpoint, "status": "ok", "network": dag.get("networkName"),
             "blocks": int(dag.get("blockCount") or 0), "virtual_daa": int(dag.get("virtualDaaScore") or 0),
             "pruning_point": dag.get("pruningPointHash") or "", "synced": bool(server.get("isSynced")),
-            "identity": {**theirs, "match": (theirs["chain_id"], theirs["genesis_hash"], theirs["payment_version"])
-                         == expected}}
+            "identity": {**theirs, "match": None not in observed and observed == expected}}
 
 
 def cursor_view(node, cursor):
@@ -161,6 +168,11 @@ def healthy(report):
             and report["explorer"]["code"] == 200)
 
 
+def terminal_field(value):
+    """Show control characters as literal escapes without changing printable text."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(value))
+
+
 def text(report):
     """The `pilot.sh status` lines between its first line and STATUS=: one renderer for the one report."""
     out = ["  %-16s %-8s %-8s %s" % ("process", "pid", "state", "rss_mib")]
@@ -176,8 +188,9 @@ def text(report):
     for n in report["nodes"]:
         if n["status"] == "ok":
             virtual[n["index"]] = n["virtual_daa"]
-            out.append(f"  node {n['index']} {n['endpoint']}: {n['network']} blocks {n['blocks']} virtual_daa {n['virtual_daa']} "
-                       f"pruning_point {n['pruning_point'][:16]}")
+            out.append(f"  node {n['index']} {n['endpoint']}: {terminal_field(n['network'])} "
+                       f"blocks {n['blocks']} virtual_daa {n['virtual_daa']} "
+                       f"pruning_point {terminal_field(n['pruning_point'][:16])}")
         else:
             out.append(f"  node {n['index']} {n['endpoint']}: UNREACHABLE ({n['reason']})")
     ready = report["ready"]["body"]
@@ -185,13 +198,15 @@ def text(report):
         out.append(f"  /ready: no answer ({report['ready']['code']})")
     else:
         c = ready.get("coverage") or {}
-        out.append(f"  /ready: {ready.get('status')} checks {json.dumps(ready.get('checks'), sort_keys=True)}")
-        out.append(f"  coverage: history_from_genesis {c.get('history_from_genesis')} start {c.get('history_start_hash')} "
-                   f"network {c.get('network_name')} views {json.dumps(c.get('views'), sort_keys=True)}")
+        out.append(f"  /ready: {terminal_field(ready.get('status'))} checks {json.dumps(ready.get('checks'), sort_keys=True)}")
+        out.append(f"  coverage: history_from_genesis {terminal_field(c.get('history_from_genesis'))} "
+                   f"start {terminal_field(c.get('history_start_hash'))} network {terminal_field(c.get('network_name'))} "
+                   f"views {json.dumps(c.get('views'), sort_keys=True)}")
         cursor = report["cursor"]
         if cursor and 1 in virtual:
             behind = cursor["behind"]
-            out.append(f"  cursor {cursor['cursor']} daa {cursor['cursor_daa']}; node 1 virtual daa {virtual[1]}; "
+            out.append(f"  cursor {terminal_field(cursor['cursor'])} daa {terminal_field(cursor['cursor_daa'])}; "
+                       f"node 1 virtual daa {virtual[1]}; "
                        f"chain blocks between cursor and node 1 sink: {behind}" + (" (cursor is the sink)" if behind == 0 else ""))
     h, s = report["socket"]["handshake"], report["socket"]["ready"]
     out.append("  socket.io: " + ("handshake ok" if h["ok"] else f"NO HANDSHAKE ({h['code']})"))

@@ -15,7 +15,7 @@ pub enum ProtocolError {
     #[error("P2P protocol version mismatch - local: {0}, remote: {1}")]
     VersionMismatch(u32, u32),
 
-    #[error("Network mismatch - local: {0}, remote: {1}")]
+    #[error("Network mismatch - local: {0:?}, remote: {1:?}")]
     WrongNetwork(String, String),
 
     #[error("expected message type/s {0} but got {1:?}")]
@@ -110,6 +110,8 @@ impl ProtocolError {
         match self {
             Self::LoopbackConnection(_) => LOOPBACK_CONNECTION_MESSAGE.to_owned(),
             Self::PeerAlreadyExists(_) => DUPLICATE_CONNECTION_MESSAGE.to_owned(),
+            // Keep the wire reject text independent of the escaped diagnostic.
+            Self::WrongNetwork(local, remote) => format!("Network mismatch - local: {local}, remote: {remote}"),
             err => err.to_string(),
         }
     }
@@ -237,6 +239,14 @@ macro_rules! dequeue_with_request_id {
 #[cfg(test)]
 mod reject_reason_tests {
     use super::*;
+
+    #[test]
+    fn wrong_network_diagnostic_is_single_line_and_preserves_wire_reason() {
+        let remote = "other\r\n\t\u{1b}\u{85}\u{2028}\u{2029}";
+        let err = ProtocolError::WrongNetwork("local".into(), remote.into());
+        assert_eq!(err.to_string(), r#"Network mismatch - local: "local", remote: "other\r\n\t\u{1b}\u{85}\u{2028}\u{2029}""#);
+        assert_eq!(err.to_reject_message(), format!("Network mismatch - local: local, remote: {remote}"));
+    }
 
     #[test]
     fn reject_reason_is_bounded_on_a_char_boundary() {

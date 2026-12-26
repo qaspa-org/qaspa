@@ -6,6 +6,9 @@ pub enum ConversionError {
     #[error("General p2p conversion error")]
     General,
 
+    #[error("Compact target {0:#010x} has a shift or magnitude out of range")]
+    InvalidCompactTarget(u32),
+
     #[error("Optional field is None while expected to be Some")]
     NoneValue,
 

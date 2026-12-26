@@ -23,6 +23,7 @@ use crate::{
 };
 use itertools::Itertools;
 use kaspa_consensus_core::{
+    Hash,
     api::{
         ConsensusApi,
         args::{TransactionValidationArgs, TransactionValidationBatchArgs},
@@ -35,14 +36,16 @@ use kaspa_consensus_core::{
 use kaspa_consensusmanager::{ConsensusProxy, spawn_blocking};
 use kaspa_core::{debug, error, info, time::Stopwatch, warn};
 use kaspa_mining_errors::{manager::MiningManagerError, mempool::RuleError};
-use parking_lot::RwLock;
-use std::sync::Arc;
+use parking_lot::{Mutex, RwLock};
+use std::sync::{Arc, OnceLock, atomic::Ordering};
 use tokio::sync::mpsc::UnboundedSender;
 
 pub struct MiningManager {
     config: Arc<Config>,
     block_template_cache: BlockTemplateCache,
     mempool: RwLock<Mempool>,
+    initial_acceptance_sink: OnceLock<Hash>,
+    acceptance_sink: Mutex<Option<Hash>>,
     counters: Arc<MiningCounters>,
 }
 
@@ -110,7 +113,14 @@ impl MiningManager {
         let config = Arc::new(config);
         let mempool = RwLock::new(Mempool::new(config.clone(), counters.clone()));
         let block_template_cache = BlockTemplateCache::new(cache_lifetime);
-        Self { config, block_template_cache, mempool, counters }
+        Self {
+            config,
+            block_template_cache,
+            mempool,
+            initial_acceptance_sink: OnceLock::new(),
+            acceptance_sink: Mutex::new(None),
+            counters,
+        }
     }
 
     pub fn get_block_template(&self, consensus: &dyn ConsensusApi, miner_data: &MinerData) -> MiningManagerResult<BlockTemplate> {
@@ -152,6 +162,7 @@ impl MiningManager {
             };
             match block_template_builder.build_block_template(consensus, miner_data, selector, build_mode) {
                 Ok(block_template) => {
+                    // Consensus checks the complete coinbase payload before returning a template to cache.
                     let block_template = cache_lock.set_immutable_cached_template(block_template);
                     match attempts {
                         1 => {
@@ -186,7 +197,7 @@ impl MiningManager {
                     let mut mempool_write = self.mempool.write();
                     invalid_transactions.iter().for_each(|(x, err)| {
                         // On missing outpoints, the most likely is that the tx was already in a block accepted by
-                        // the consensus but not yet processed by handle_new_block_transactions(). Another possibility
+                        // the consensus but not yet processed by handle_accepted_transactions(). Another possibility
                         // is a double spend. In both cases, we simply remove the transaction but keep its redeemers.
                         // Those will either be valid in a next block template or invalidated if it's a double spend.
                         //
@@ -380,9 +391,9 @@ impl MiningManager {
         // get validated and inserted into the mempool.
         while !incoming_transactions.is_empty() {
             // Since the consensus validation requires a slice of MutableTransaction, we destructure the vector of
-            // MempoolTransaction into 2 distinct vectors holding respectively the needed MutableTransaction and Priority.
-            let (mut transactions, priorities): (Vec<MutableTransaction>, Vec<Priority>) =
-                incoming_transactions.into_iter().map(|x| (x.mtx, x.priority)).unzip();
+            // MempoolTransaction into separate vectors for the transactions and their admission policies.
+            let (mut transactions, admission_policies): (Vec<_>, Vec<_>) =
+                incoming_transactions.into_iter().map(|x| (x.mtx, (x.priority, x.rbf_policy))).unzip();
 
             // no lock on mempool
             // We process the transactions by chunks of max block mass to prevent locking the virtual processor for too long.
@@ -403,11 +414,10 @@ impl MiningManager {
             let mut mempool = self.mempool.write();
             incoming_transactions = transactions
                 .into_iter()
-                .zip(priorities)
+                .zip(admission_policies)
                 .zip(validation_results)
-                .flat_map(|((transaction, priority), validation_result)| {
+                .flat_map(|((transaction, (priority, rbf_policy)), validation_result)| {
                     let orphan_id = transaction.id();
-                    let rbf_policy = Mempool::get_orphan_transaction_rbf_policy(priority);
                     match mempool.post_validate_and_insert_transaction(
                         consensus,
                         validation_result,
@@ -611,26 +621,30 @@ impl MiningManager {
         script_public_keys: &ScriptPublicKeySet,
         query: TransactionQuery,
     ) -> GroupedOwnerTransactions {
-        // TODO: break the monolithic lock
-        self.mempool.read().get_transactions_by_addresses(script_public_keys, query)
+        let mut owner_set = GroupedOwnerTransactions::default();
+        if !script_public_keys.is_empty() {
+            // Prepare every requested group before taking the lock, including groups with no matches.
+            owner_set.owners = script_public_keys.iter().cloned().map(|script| (script, Default::default())).collect();
+            self.mempool.read().fill_owner_set_transactions(&mut owner_set, query);
+        }
+        owner_set
     }
 
     pub fn transaction_count(&self, query: TransactionQuery) -> usize {
         self.mempool.read().transaction_count(query)
     }
 
-    pub fn handle_new_block_transactions(
+    pub(crate) fn handle_accepted_transactions(
         &self,
         consensus: &dyn ConsensusApi,
-        block_daa_score: u64,
-        block_transactions: &[Transaction],
+        accepting_daa_score: u64,
+        accepted_transactions: &[Transaction],
     ) -> MiningManagerResult<Vec<Arc<Transaction>>> {
-        // TODO: should use tx acceptance data to verify that new block txs are actually accepted into virtual state.
         // TODO: avoid returning a result from this function (and the underlying function). Any possible error is a
         // problem of the internal implementation and unrelated to the caller
 
         // write lock on mempool
-        let unorphaned_transactions = self.mempool.write().handle_new_block_transactions(block_daa_score, block_transactions)?;
+        let unorphaned_transactions = self.mempool.write().handle_accepted_transactions(accepting_daa_score, accepted_transactions)?;
 
         // alternate no & write lock on mempool
         let accepted_transactions = self.validate_and_insert_unorphaned_transactions(consensus, unorphaned_transactions);
@@ -789,7 +803,7 @@ impl MiningManager {
                             .collect::<Vec<_>>();
 
                         // A transaction may have missing outpoints for legitimate reasons related to concurrency, like a race condition between
-                        // an accepted block having not started yet or unfinished call to handle_new_block_transactions but already processed by
+                        // an accepted block having not started yet or unfinished mempool cleanup but already processed by
                         // the consensus and this ongoing call to revalidate.
                         //
                         // So we only remove the transaction and keep its redeemers in the mempool because we cannot be sure they are invalid, in
@@ -957,15 +971,51 @@ impl MiningManagerProxy {
             .await
     }
 
-    pub async fn handle_new_block_transactions(
-        self,
-        consensus: &ConsensusProxy,
-        block_daa_score: u64,
-        block_transactions: Arc<Vec<Transaction>>,
-    ) -> MiningManagerResult<Vec<Arc<Transaction>>> {
+    /// Records block body transaction volume for throughput metrics only.
+    pub fn record_block_transaction_count(&self, count: u64) {
+        self.inner.counters.block_tx_counts.fetch_add(count, Ordering::Relaxed);
+    }
+
+    /// Capture the first sink before submitting any blocks for mempool post-processing.
+    pub async fn begin_virtual_acceptance_tracking(&self, consensus: &ConsensusProxy) -> Hash {
+        let manager = self.inner.clone();
         consensus
             .clone()
-            .spawn_blocking(move |c| self.inner.handle_new_block_transactions(c, block_daa_score, &block_transactions))
+            .spawn_blocking(move |c| {
+                let sink = c.get_sink();
+                manager.initial_acceptance_sink.get_or_init(|| sink);
+                sink
+            })
+            .await
+    }
+
+    pub async fn handle_virtual_acceptance(self, consensus: &ConsensusProxy, pre_insert_sink: Hash) -> Vec<Arc<Transaction>> {
+        consensus
+            .clone()
+            .spawn_blocking(move |c| {
+                // Serialize post-processing across peer and RPC tasks. Read acceptance only
+                // after taking the cursor lock so a delayed task cannot replay an older snapshot.
+                let mut cursor = self.inner.acceptance_sink.lock();
+                let previous_sink = (*cursor).or_else(|| self.inner.initial_acceptance_sink.get().copied());
+                let (sink, daa_score, transactions) = match c.get_virtual_accepted_transactions([previous_sink, Some(pre_insert_sink)])
+                {
+                    Ok(update) => update,
+                    Err(err) => {
+                        warn!("Failed to read virtual transaction acceptance: {err}");
+                        return vec![];
+                    }
+                };
+                match self.inner.handle_accepted_transactions(c, daa_score, &transactions) {
+                    Ok(unorphaned) => {
+                        *cursor = Some(sink);
+                        unorphaned
+                    }
+                    Err(err) => {
+                        warn!("Failed to apply virtual transaction acceptance to the mempool: {err}");
+                        vec![]
+                    }
+                }
+            })
             .await
     }
 

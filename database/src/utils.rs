@@ -41,14 +41,20 @@ impl Drop for DbLifetime {
     }
 }
 
+/// Creates a uniquely named directory directly under the OS temporary root.
+/// The root must prevent other users from replacing entries owned by this process.
 pub fn get_kaspa_tempdir() -> TempDir {
-    let global_tempdir = std::env::temp_dir();
-    let kaspa_tempdir = global_tempdir.join("rusty-kaspa");
-    std::fs::create_dir_all(kaspa_tempdir.as_path()).unwrap();
-    tempfile::tempdir_in(kaspa_tempdir.as_path()).unwrap()
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("rusty-kaspa-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir_in(std::env::temp_dir()).unwrap()
 }
 
-/// Creates a DB within a temp directory under `<OS SPECIFIC TEMP DIR>/rusty-kaspa`
+/// Creates a DB in a uniquely named directory directly under the OS temporary root.
 /// Callers must keep the `TempDbLifetime` guard for as long as they wish the DB to exist.
 #[macro_export]
 macro_rules! create_temp_db {
@@ -86,4 +92,20 @@ macro_rules! load_existing_db {
         let db = $conn_builder.with_db_path(db_dir).with_create_if_missing(false).build().unwrap();
         ($crate::utils::DbLifetime::without_destroy(std::sync::Arc::downgrade(&db)), db)
     }};
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::get_kaspa_tempdir;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn database_tempdir_is_private_and_directly_under_temp_root() {
+        let dir = get_kaspa_tempdir();
+        let path = dir.path().canonicalize().unwrap();
+        assert_eq!(path.parent().unwrap(), std::env::temp_dir().canonicalize().unwrap());
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+        drop(dir);
+        assert!(!path.exists());
+    }
 }

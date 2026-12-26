@@ -210,7 +210,7 @@ else
     harness stage-b-demo-on-bundle 0 "NOT_RUN (kaspa-cli of this commit has no pq wallet)"
 fi
 
-pg_bytes=$(. "$ops"; load_services_env; psql "$DATABASE_URL" -tAc 'SELECT pg_database_size(current_database())')
+pg_bytes=$(. "$ops"; load_services_env; QASPA_PG_URL_ENV=DATABASE_URL pg psql -tAc 'SELECT pg_database_size(current_database())')
 step backup
 backup_bytes=$(stat -L -c %s "$QASPA_HOME/backups/latest.dump")
 step restore

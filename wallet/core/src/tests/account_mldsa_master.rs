@@ -211,6 +211,29 @@ async fn apply_delegation_relinks_account_when_record_already_present() {
         delegations: vec![record.clone()],
     };
 
+    // Neither the offline signer nor the importing wallet may accept a record that
+    // consumes the final revocation nonce, even with a valid checksum and signature.
+    for status in [DelegationStatus::Active, DelegationStatus::Expired { expired_daa: 100 }] {
+        let mut terminal_request = request.clone();
+        terminal_request.delegations[0].nonce = u64::MAX;
+        terminal_request.delegations[0].status = status;
+        terminal_request.request_id = calc_request_id(&terminal_request).expect("terminal request checksum");
+        let mut terminal_record = DelegationRecordV1::from(&terminal_request.delegations[0]);
+        sign_with_master(&master_key, &mut terminal_record).expect("sign fixture");
+        let terminal_response = MasterDelegationResponseBodyV1 {
+            request_id: terminal_request.request_id,
+            delegations: vec![terminal_record],
+            ..response.clone()
+        };
+
+        let sign_result = wallet.sign_master_delegation_request(&wallet_secret, terminal_request.clone(), false).await;
+        assert!(matches!(sign_result, Err(crate::error::Error::MasterDelegationFinalNonceReserved { .. })));
+        let apply_result = wallet.apply_master_delegation_response(&wallet_secret, terminal_request, terminal_response, false).await;
+        assert!(matches!(apply_result, Err(crate::error::Error::MasterDelegationFinalNonceReserved { .. })));
+        assert!(wallet.delegation_store().by_anchor(&anchor_bytes).is_empty());
+        assert_eq!(stealth.delegation_id(), None);
+    }
+
     // Emulate partial apply: record exists in store, but account has no link to it.
     let existing_id = wallet.delegation_store().upsert(record, Some(request_id)).expect("upsert record");
     assert_eq!(stealth.master_anchor(), None);
