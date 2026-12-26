@@ -8,7 +8,7 @@
  * - Cross-instance ban enforcement
  * - Local cache for fast lookups
  * - Automatic expiration via Redis TTL
- * - Fallback to local-only when Redis unavailable
+ * - Retained local bans are enforced even when Redis is unavailable
  */
 
 import { getRedis, isRedisInitialized } from '../redis';
@@ -85,7 +85,8 @@ export class RedisBanList {
   }
 
   /**
-   * Check if IP is banned (local cache first, then Redis)
+   * Check if IP is banned (local cache first, then Redis).
+   * Rejects if Redis cannot confirm the ban status and no active cached ban exists.
    */
   async isBanned(ip: string): Promise<boolean> {
     // Check local cache first (fast path)
@@ -99,38 +100,33 @@ export class RedisBanList {
     }
 
     if (!isRedisInitialized()) {
+      throw new Error('Redis not ready for shared ban lookup');
+    }
+
+    const redis = getRedis();
+    const key = BAN_PREFIX + ip;
+    const data = await redis.hGetAll(key);
+
+    if (!data.expiresAt) {
       return false;
     }
 
-    try {
-      const redis = getRedis();
-      const key = BAN_PREFIX + ip;
-      const data = await redis.hGetAll(key);
-
-      if (!data.expiresAt) {
-        return false;
-      }
-
-      const expiresAt = parseInt(data.expiresAt, 10);
-      if (Date.now() >= expiresAt) {
-        // Expired, clean up
-        await redis.del(key);
-        return false;
-      }
-
-      // Cache locally for fast subsequent checks
-      localBanCache.set(ip, {
-        reason: data.reason,
-        bannedAt: parseInt(data.bannedAt, 10),
-        expiresAt,
-        bannedBy: data.bannedBy,
-      });
-
-      return true;
-    } catch (error) {
-      logger.warn(`Redis isBanned check failed: ${String(error)}`);
+    const expiresAt = parseInt(data.expiresAt, 10);
+    if (Date.now() >= expiresAt) {
+      // Expired, clean up
+      await redis.del(key);
       return false;
     }
+
+    // Cache locally for fast subsequent checks
+    localBanCache.set(ip, {
+      reason: data.reason,
+      bannedAt: parseInt(data.bannedAt, 10),
+      expiresAt,
+      bannedBy: data.bannedBy,
+    });
+
+    return true;
   }
 
   /**
