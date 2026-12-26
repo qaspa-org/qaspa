@@ -211,7 +211,7 @@ impl borsh::BorshDeserialize for EphemeralKeyEntry {
 // ============================================================================
 
 // The existing Borsh Encrypted envelope starts with encryption kind 0.
-const PAYMENT_PROTECTED_V1: &[u8] = b"\x01stealth-keys";
+pub(crate) const PAYMENT_PROTECTED_V1: &[u8] = b"\x01stealth-keys";
 
 pub(crate) enum EphemeralKeyStorageSecret {
     Wallet(Secret),
