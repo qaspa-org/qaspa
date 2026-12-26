@@ -103,6 +103,11 @@ export class StratumServer extends EventEmitter {
 
     // For multi-instance: blocking Redis ban check (fail-closed on error)
     if (this.config.multiInstance.enabled) {
+      // The connection adds its own listeners later. Until then a reset would be an uncaught error.
+      const onEarlyError = (error: Error): void => {
+        logger.debug(`Socket error before admission (${connectionId}): ${error.message}`);
+      };
+      socket.on('error', onEarlyError);
       try {
         const banned = await this.protection.isBannedAsync(remoteAddress);
         if (banned) {
@@ -116,6 +121,9 @@ export class StratumServer extends EventEmitter {
         socket.destroy();
         return;
       }
+      // A socket that closed meanwhile emits no further 'close', so its slot would never be released.
+      if (socket.destroyed) return;
+      socket.off('error', onEarlyError);
     }
 
     // Check max connections
