@@ -12,7 +12,7 @@ use kaspa_grpc_core::{
     RPC_MAX_MESSAGE_SIZE,
     channel::NotificationChannel,
     ops::KaspadPayloadOps,
-    protowire::{GetInfoRequestMessage, KaspadRequest, KaspadResponse, kaspad_request, rpc_client::RpcClient},
+    protowire::{GetInfoRequestMessage, KaspadRequest, KaspadResponse, kaspad_request, kaspad_response, rpc_client::RpcClient},
 };
 use kaspa_notify::{
     collector::{Collector, CollectorFrom},
@@ -918,7 +918,15 @@ impl Inner {
     /// Start sending notifications of some type to the client.
     async fn start_notify_to_client(&self, scope: Scope) -> RpcResult<()> {
         let request = kaspad_request::Payload::try_from_notification_type(&scope, Command::Start)?;
-        self.call((&request).into(), request).await?;
+        let op = (&request).into();
+        let response = self.call(op, request).await?;
+        if op == KaspadPayloadOps::NotifyUtxosChanged {
+            // An RPC policy rejection is carried in the response payload.
+            let Some(kaspad_response::Payload::NotifyUtxosChangedResponse(response)) = response.payload else {
+                return Err(Error::MissingResponsePayload.into());
+            };
+            NotifyUtxosChangedResponse::try_from(&response)?;
+        }
         Ok(())
     }
 

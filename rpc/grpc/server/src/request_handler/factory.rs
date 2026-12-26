@@ -13,7 +13,7 @@ use crate::{
 };
 use kaspa_grpc_core::protowire::{kaspad_request::Payload, *};
 use kaspa_grpc_core::{ops::KaspadPayloadOps, protowire::NotifyFinalityConflictResponseMessage};
-use kaspa_notify::{scope::FinalityConflictResolvedScope, subscriber::SubscriptionManager};
+use kaspa_notify::scope::FinalityConflictResolvedScope;
 use kaspa_rpc_core::{SubmitBlockRejectReason, SubmitBlockReport, SubmitBlockResponse};
 use kaspa_rpc_macros::build_grpc_server_interface;
 
@@ -111,22 +111,15 @@ impl Factory {
                             Ok(request) => {
                                 let listener_id = connection.get_or_register_listener_id()?;
                                 let command = request.command;
-                                let result = server_ctx
-                                    .notifier
-                                    .clone()
-                                    .execute_subscribe_command(listener_id, request.into(), command)
-                                    .await
-                                    .and(
-                                        server_ctx
-                                            .notifier
-                                            .clone()
-                                            .execute_subscribe_command(
-                                                listener_id,
-                                                FinalityConflictResolvedScope::default().into(),
-                                                command,
-                                            )
-                                            .await,
-                                    );
+                                let result = server_ctx.execute_subscribe_command(listener_id, request.into(), command).await.and(
+                                    server_ctx
+                                        .execute_subscribe_command(
+                                            listener_id,
+                                            FinalityConflictResolvedScope::default().into(),
+                                            command,
+                                        )
+                                        .await,
+                                );
                                 NotifyFinalityConflictResponseMessage::from(result).into()
                             }
                             Err(err) => NotifyFinalityConflictResponseMessage::from(err).into(),

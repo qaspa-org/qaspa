@@ -101,8 +101,6 @@ impl ToTokens for RpcTable {
                                                     let listener_id = connection.get_or_register_listener_id()?;
                                                     let command = request.command;
                                                     let result = server_ctx
-                                                        .notifier
-                                                        .clone()
                                                         .execute_subscribe_command(listener_id, request.into(), command)
                                                         .await;
                                                     #response_message_type::from(result).into()

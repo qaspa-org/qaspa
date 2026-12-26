@@ -16,10 +16,11 @@ use kaspa_grpc_core::{
 use kaspa_notify::{
     connection::ChannelType,
     events::EVENT_TYPE_ARRAY,
-    listener::ListenerLifespan,
+    listener::{ListenerId, ListenerLifespan},
     notifier::Notifier,
-    subscriber::Subscriber,
-    subscription::{MutationPolicies, UtxosChangedMutationPolicy, context::SubscriptionContext},
+    scope::Scope,
+    subscriber::{Subscriber, SubscriptionManager},
+    subscription::{Command, MutationPolicies, UtxosChangedMutationPolicy, context::SubscriptionContext},
 };
 use kaspa_rpc_core::{
     Notification, RpcResult,
@@ -59,6 +60,14 @@ pub struct ServerContext {
 impl ServerContext {
     pub fn new(core_service: DynRpcService, notifier: Arc<Notifier<Notification, Connection>>) -> Self {
         Self { core_service, notifier }
+    }
+
+    pub(crate) async fn execute_subscribe_command(&self, listener_id: ListenerId, scope: Scope, command: Command) -> RpcResult<()> {
+        if matches!(command, Command::Start) {
+            self.core_service.validate_subscription(&scope)?;
+        }
+        self.notifier.clone().execute_subscribe_command(listener_id, scope, command).await?;
+        Ok(())
     }
 }
 
