@@ -20,6 +20,9 @@ import logger from '../utils/logger';
 // TYPES
 // =============================================================================
 
+// Admission counts the submission, then verdict records validity without counting it again.
+export type ShareRecordPhase = 'all' | 'rate' | 'verdict';
+
 export interface RateLimitResult {
   allowed: boolean;
   totalShares: number;
@@ -83,26 +86,27 @@ export class RedisRateLimiter {
    * Record a share and check rate limit
    * Rate limiting is per IP address (not per connection)
    */
-  async recordShare(ip: string, isValid: boolean): Promise<RateLimitResult> {
+  async recordShare(ip: string, isValid: boolean, phase: ShareRecordPhase = 'all'): Promise<RateLimitResult> {
     const maxShares = this.maxSharesPerSecond * this.windowSeconds;
 
     // Try Redis first
     if (isRedisInitialized()) {
       try {
-        return await this.recordShareRedis(ip, isValid, maxShares);
+        return await this.recordShareRedis(ip, isValid, maxShares, phase);
       } catch (error) {
         logger.warn(`Redis rate limit failed, using local: ${String(error)}`);
       }
     }
 
     // Local fallback
-    return this.recordShareLocal(ip, isValid, maxShares);
+    return this.recordShareLocal(ip, isValid, maxShares, phase);
   }
 
   private async recordShareRedis(
     ip: string,
     isValid: boolean,
-    maxShares: number
+    maxShares: number,
+    phase: ShareRecordPhase
   ): Promise<RateLimitResult> {
     const redis = getRedis();
     const now = Date.now();
@@ -122,8 +126,8 @@ export class RedisRateLimiter {
     multi.zRemRangeByScore(invalidKey, '-inf', windowStart);
 
     // Add current share
-    multi.zAdd(totalKey, { score: now, value: shareId });
-    if (!isValid) {
+    if (phase !== 'verdict') multi.zAdd(totalKey, { score: now, value: shareId });
+    if (phase !== 'rate' && !isValid) {
       multi.zAdd(invalidKey, { score: now, value: shareId });
     }
 
@@ -159,7 +163,8 @@ export class RedisRateLimiter {
   private recordShareLocal(
     ip: string,
     isValid: boolean,
-    maxShares: number
+    maxShares: number,
+    phase: ShareRecordPhase
   ): RateLimitResult {
     const now = Date.now();
     let entry = localRates.get(ip);
@@ -170,8 +175,8 @@ export class RedisRateLimiter {
       localRates.set(ip, entry);
     }
 
-    entry.total++;
-    if (!isValid) {
+    if (phase !== 'verdict') entry.total++;
+    if (phase !== 'rate' && !isValid) {
       entry.invalid++;
     }
 

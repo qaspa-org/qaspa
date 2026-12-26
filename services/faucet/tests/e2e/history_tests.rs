@@ -5,7 +5,10 @@
 use reqwest::StatusCode;
 use serial_test::serial;
 
-use crate::common::{assert_security_headers, TestServer, VALID_CAPTCHA_TOKEN};
+use crate::common::{
+    assert_security_headers, MockClaimService, MockE2ERateLimiter, MockHealthChecker,
+    MockMetricsCollector, MockStatusHandler, TestServer, VALID_CAPTCHA_TOKEN,
+};
 
 const VALID_TESTNET_ADDRESS: &str =
     "kaspatest:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqkx9awp4e";
@@ -105,15 +108,21 @@ async fn test_history_different_network_prefix() {
     assert_eq!(response.status(), StatusCode::OK);
 }
 
-/// Test: History for unknown network
-/// Note: Unlike claim endpoint, history does NOT validate network parameter
+/// History rejects names the claim endpoint does not recognize.
 #[tokio::test]
 #[serial]
-async fn test_history_unknown_network_accepted() {
-    let server = TestServer::new().await;
-
-    // History endpoint doesn't validate network parameter
-    // It only validates address format
+async fn test_history_unknown_network_rejected_before_rate_limit() {
+    let server = TestServer::with_mocks(
+        MockHealthChecker::all_healthy(),
+        MockMetricsCollector::default(),
+        MockE2ERateLimiter {
+            should_allow: false.into(),
+        },
+        MockClaimService::default(),
+        MockStatusHandler::default(),
+        false,
+    )
+    .await;
     let response = server
         .get(&format!(
             "/api/v1/unknown/claim/{}/history",
@@ -121,9 +130,7 @@ async fn test_history_unknown_network_accepted() {
         ))
         .await;
 
-    // History endpoint accepts any network (returns empty array)
-    // (different from claim endpoint which validates network)
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 /// Test: History has security headers

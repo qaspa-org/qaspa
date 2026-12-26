@@ -7,7 +7,7 @@
 
 import logger from '../utils/logger';
 import { redisBanList } from './redis-ban-list';
-import { RedisRateLimiter } from './redis-rate-limiter';
+import { RedisRateLimiter, type ShareRecordPhase } from './redis-rate-limiter';
 import { poolMetrics } from '../monitoring/metrics';
 
 export interface RateLimitConfig {
@@ -175,7 +175,7 @@ export class ConnectionProtection {
    * Record share - sync version for single-instance
    * For multi-instance, use recordShareMultiInstance instead
    */
-  recordShare(connectionId: string, ip: string, isValid: boolean): string | null {
+  recordShare(connectionId: string, ip: string, isValid: boolean, phase: ShareRecordPhase = 'all'): string | null {
     // Check if already banned
     if (this.isBanned(ip)) {
       return 'IP is banned';
@@ -196,9 +196,11 @@ export class ConnectionProtection {
     }
 
     // Add share timestamp
-    history.shares.push(now);
-    history.totalShares++;
-    if (!isValid) {
+    if (phase !== 'verdict') {
+      history.shares.push(now);
+      history.totalShares++;
+    }
+    if (phase !== 'rate' && !isValid) {
       history.invalidShares++;
     }
 
@@ -232,7 +234,8 @@ export class ConnectionProtection {
   async recordShareMultiInstance(
     connectionId: string,
     ip: string,
-    isValid: boolean
+    isValid: boolean,
+    phase: ShareRecordPhase = 'all'
   ): Promise<string | null> {
     // Check if already banned (local first)
     if (this.isBanned(ip)) {
@@ -242,7 +245,7 @@ export class ConnectionProtection {
     // Redis rate limit check (blocking)
     if (this.redisRateLimiter) {
       try {
-        const result = await this.redisRateLimiter.recordShare(ip, isValid);
+        const result = await this.redisRateLimiter.recordShare(ip, isValid, phase);
         poolMetrics.redisRateLimitChecks.inc({ result: result.allowed ? 'allowed' : 'blocked' });
 
         if (!result.allowed) {
@@ -276,9 +279,11 @@ export class ConnectionProtection {
       this.shareHistory.set(connectionId, history);
     }
 
-    history.shares.push(now);
-    history.totalShares++;
-    if (!isValid) {
+    if (phase !== 'verdict') {
+      history.shares.push(now);
+      history.totalShares++;
+    }
+    if (phase !== 'rate' && !isValid) {
       history.invalidShares++;
     }
 

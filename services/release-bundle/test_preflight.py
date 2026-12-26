@@ -27,6 +27,15 @@ def free_port():
         return s.getsockname()[1]
 
 
+class DestinationEnvironment(unittest.TestCase):
+    def test_hidden_hostaddr_is_refused_before_psycopg_can_connect(self):
+        parsed = {"host": preflight.pgconn.Field("host", "PGHOST", "localhost", False)}
+        with mock.patch.dict(os.environ, {"PGHOSTADDR": "192.0.2.10"}, clear=True):
+            with mock.patch.object(preflight.pgconn, "fields", return_value=parsed):
+                with self.assertRaisesRegex(preflight.Failed, "destination refused: inherited PGHOSTADDR"):
+                    preflight.database_state("host=localhost dbname=qaspa")
+
+
 class PreflightFixture(Fixture):
     def setUp(self):
         super().setUp()
