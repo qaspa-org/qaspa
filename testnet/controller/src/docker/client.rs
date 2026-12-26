@@ -3,6 +3,8 @@ use bollard::container::{
     Config, CreateContainerOptions, ListContainersOptions, LogOutput, LogsOptions, RemoveContainerOptions, StartContainerOptions,
     StopContainerOptions,
 };
+use bollard::errors::Error as DockerError;
+use bollard::models::ContainerInspectResponse;
 use bollard::network::CreateNetworkOptions;
 use futures::StreamExt;
 use regex::Regex;
@@ -21,6 +23,7 @@ fn strip_ansi_codes(s: &str) -> String {
 
 use crate::config::Config as AppConfig;
 use crate::error::{ControllerError, Result};
+use crate::ports::PortPair;
 
 use super::labels;
 
@@ -370,14 +373,69 @@ impl DockerManager {
         Ok(())
     }
 
-    /// Get container by ID or name
-    pub async fn get_container(&self, id_or_name: &str) -> Result<ContainerInfo> {
-        let containers = self.list_containers().await?;
+    /// Resolve a lifecycle target against Docker's current cluster and role labels.
+    pub(crate) async fn resolve_lifecycle_target(&self, selector: &str, role: LifecycleRole) -> Result<LifecycleTarget> {
+        let not_found = || ControllerError::ContainerNotFound(selector.to_string());
+        // Bollard interpolates this value into the URL path. Accept only Docker name/ID characters.
+        if !selector.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            || !selector.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+        {
+            return Err(not_found());
+        }
 
-        containers
-            .into_iter()
-            .find(|c| c.id == id_or_name || c.name == id_or_name)
-            .ok_or_else(|| ControllerError::ContainerNotFound(id_or_name.to_string()))
+        let container = match self.docker.inspect_container(selector, None).await {
+            Ok(container) => container,
+            Err(DockerError::DockerResponseServerError { status_code: 404, .. }) => return Err(not_found()),
+            Err(error) => return Err(error.into()),
+        };
+
+        LifecycleTarget::from_inspect(container, &self.config.cluster_label, role).ok_or_else(not_found)
+    }
+
+    /// Confirm disappearance after a failed removal before releasing state or ports.
+    pub(crate) async fn container_is_gone(&self, id: &str) -> bool {
+        matches!(self.docker.inspect_container(id, None).await, Err(DockerError::DockerResponseServerError { status_code: 404, .. }))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum LifecycleRole {
+    Node,
+    Miner,
+}
+
+pub(crate) struct LifecycleTarget {
+    pub id: String,
+    pub ports: Option<PortPair>,
+}
+
+impl LifecycleTarget {
+    pub fn inventory_id(&self) -> String {
+        safe_truncate(&self.id, CONTAINER_ID_LENGTH)
+    }
+
+    fn from_inspect(container: ContainerInspectResponse, cluster: &str, role: LifecycleRole) -> Option<Self> {
+        let labels = container.config?.labels?;
+        let expected_roles = match role {
+            LifecycleRole::Node => &[labels::ROLE_SEED, labels::ROLE_PEER][..],
+            LifecycleRole::Miner => &[labels::ROLE_MINER][..],
+        };
+        if labels.get(labels::LABEL_CLUSTER)?.as_str() != cluster
+            || !expected_roles.contains(&labels.get(labels::LABEL_ROLE)?.as_str())
+        {
+            return None;
+        }
+
+        // Use the full daemon ID for the mutation instead of resolving the request selector a second time.
+        let id = container.id.filter(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))?;
+        let port = |label: &str| labels.get(label)?.parse::<u16>().ok().filter(|&port| port > 0);
+        let ports = match role {
+            LifecycleRole::Node => {
+                port(labels::LABEL_P2P_PORT).zip(port(labels::LABEL_GRPC_PORT)).map(|(p2p, grpc)| PortPair { p2p, grpc })
+            }
+            LifecycleRole::Miner => None,
+        };
+        Some(Self { id, ports })
     }
 }
 
@@ -454,5 +512,60 @@ impl ContainerInfo {
             stats_port,
             target_node,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bollard::models::ContainerConfig;
+
+    fn inspected(cluster: Option<&str>, role: Option<&str>) -> ContainerInspectResponse {
+        let mut labels = HashMap::from([
+            (labels::LABEL_P2P_PORT.to_string(), "16111".to_string()),
+            (labels::LABEL_GRPC_PORT.to_string(), "16110".to_string()),
+        ]);
+        for (key, value) in [(labels::LABEL_CLUSTER, cluster), (labels::LABEL_ROLE, role)] {
+            if let Some(value) = value {
+                labels.insert(key.to_string(), value.to_string());
+            }
+        }
+        ContainerInspectResponse {
+            id: Some("ab".repeat(32)),
+            config: Some(ContainerConfig { labels: Some(labels), ..Default::default() }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn lifecycle_role_and_cluster_must_both_match() {
+        for (expected, allowed, wrong) in [
+            (LifecycleRole::Miner, labels::ROLE_MINER, labels::ROLE_SEED),
+            (LifecycleRole::Node, labels::ROLE_SEED, labels::ROLE_MINER),
+            (LifecycleRole::Node, labels::ROLE_PEER, labels::ROLE_TXGEN),
+        ] {
+            for (cluster, role) in
+                [(Some("other-cluster"), Some(allowed)), (None, Some(allowed)), (Some("devnet"), Some(wrong)), (Some("devnet"), None)]
+            {
+                assert!(LifecycleTarget::from_inspect(inspected(cluster, role), "devnet", expected).is_none());
+            }
+            let target = LifecycleTarget::from_inspect(inspected(Some("devnet"), Some(allowed)), "devnet", expected).unwrap();
+            assert_eq!(target.id, "ab".repeat(32));
+            assert_eq!(target.inventory_id(), "ab".repeat(8));
+            let expected_ports = match expected {
+                LifecycleRole::Node => Some((16111, 16110)),
+                LifecycleRole::Miner => None,
+            };
+            assert_eq!(target.ports.map(|ports| (ports.p2p, ports.grpc)), expected_ports);
+        }
+    }
+
+    #[test]
+    fn lifecycle_target_requires_a_full_container_id() {
+        let mut container = inspected(Some("devnet"), Some(labels::ROLE_MINER));
+        container.id = Some("ab".repeat(8));
+        assert!(LifecycleTarget::from_inspect(container.clone(), "devnet", LifecycleRole::Miner).is_none());
+        container.id = None;
+        assert!(LifecycleTarget::from_inspect(container, "devnet", LifecycleRole::Miner).is_none());
     }
 }

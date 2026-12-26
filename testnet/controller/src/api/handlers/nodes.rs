@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use crate::api::AppState;
 use crate::api::dto::{CreateNodeRequest, CreateNodeResponse, NodePortsResponse, NodeSummaryResponse, SuccessResponse};
+use crate::docker::client::LifecycleRole;
 use crate::error::{ControllerError, Result};
 
 const MAX_NAME_LENGTH: usize = 64;
@@ -124,39 +125,19 @@ pub async fn create_node(State(state): State<AppState>, Json(request): Json<Crea
 /// DELETE /api/v1/nodes/:id
 /// Remove a node
 pub async fn delete_node(State(state): State<AppState>, Path(node_id): Path<String>) -> Result<Json<SuccessResponse>> {
-    // Get container info first (for port release later)
-    let container = state.docker.get_container(&node_id).await?;
-    // Only release ports for node roles (seed/peer) - miners don't allocate ports
-    // Check role first, then validate port values to handle edge cases
-    let ports_to_release =
-        if (container.role == "seed" || container.role == "peer") && container.p2p_port > 0 && container.grpc_port > 0 {
-            Some(crate::ports::PortPair { p2p: container.p2p_port, grpc: container.grpc_port })
-        } else {
-            None
-        };
-
-    // Remove container - handle port release based on container state
-    let removal_result = state.docker.remove_container(&node_id).await;
-
-    // Determine if we should update state and release ports
-    let should_remove_from_state = match &removal_result {
-        Ok(_) => true,
-        Err(_) => {
-            // On error, check if container still exists
-            // If not (e.g., timeout after actual removal), still update state
-            state.docker.get_container(&node_id).await.is_err()
-        }
-    };
+    let target = state.docker.resolve_lifecycle_target(&node_id, LifecycleRole::Node).await?;
+    let removal_result = state.docker.remove_container(&target.id).await;
+    let should_remove_from_state = removal_result.is_ok() || state.docker.container_is_gone(&target.id).await;
 
     // Release ports if container no longer exists
-    if let Some(ports) = ports_to_release.filter(|_| should_remove_from_state) {
+    if let Some(ports) = target.ports.filter(|_| should_remove_from_state) {
         state.port_allocator.release(ports);
     }
 
     // Update cluster state to prevent stale nodes in UI
     if should_remove_from_state {
         let mut cluster_state = state.cluster_state.write();
-        cluster_state.nodes.remove(&node_id);
+        cluster_state.nodes.remove(&target.inventory_id());
     }
 
     // Propagate any removal error after state cleanup
@@ -170,7 +151,8 @@ pub async fn delete_node(State(state): State<AppState>, Path(node_id): Path<Stri
 /// POST /api/v1/nodes/:id/start
 /// Start a node
 pub async fn start_node(State(state): State<AppState>, Path(node_id): Path<String>) -> Result<Json<SuccessResponse>> {
-    state.docker.start_container(&node_id).await?;
+    let target = state.docker.resolve_lifecycle_target(&node_id, LifecycleRole::Node).await?;
+    state.docker.start_container(&target.id).await?;
     info!("Started node {}", node_id);
     Ok(Json(SuccessResponse::ok(format!("Node {} started", node_id))))
 }
@@ -178,7 +160,8 @@ pub async fn start_node(State(state): State<AppState>, Path(node_id): Path<Strin
 /// POST /api/v1/nodes/:id/stop
 /// Stop a node
 pub async fn stop_node(State(state): State<AppState>, Path(node_id): Path<String>) -> Result<Json<SuccessResponse>> {
-    state.docker.stop_container(&node_id).await?;
+    let target = state.docker.resolve_lifecycle_target(&node_id, LifecycleRole::Node).await?;
+    state.docker.stop_container(&target.id).await?;
     info!("Stopped node {}", node_id);
     Ok(Json(SuccessResponse::ok(format!("Node {} stopped", node_id))))
 }
@@ -186,8 +169,9 @@ pub async fn stop_node(State(state): State<AppState>, Path(node_id): Path<String
 /// POST /api/v1/nodes/:id/restart
 /// Restart a node
 pub async fn restart_node(State(state): State<AppState>, Path(node_id): Path<String>) -> Result<Json<SuccessResponse>> {
-    state.docker.stop_container(&node_id).await?;
-    state.docker.start_container(&node_id).await?;
+    let target = state.docker.resolve_lifecycle_target(&node_id, LifecycleRole::Node).await?;
+    state.docker.stop_container(&target.id).await?;
+    state.docker.start_container(&target.id).await?;
     info!("Restarted node {}", node_id);
     Ok(Json(SuccessResponse::ok(format!("Node {} restarted", node_id))))
 }
