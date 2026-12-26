@@ -366,8 +366,9 @@ removes the extraction. Each line is `OK`, `WARN` or `FAIL`, followed by `UPGRAD
 ( set -euo pipefail
 . "$QASPA_HOME/bundle/services/release-bundle/ops.sh"
 mkdir -p "$QASPA_HOME/upgrades"
-check=$QASPA_HOME/upgrades/check-$(date -u +%Y%m%dT%H%M%SZ)
-trap 'chmod -R u+w "$check" 2>/dev/null; rm -rf "$check"' EXIT
+work=$(mktemp -d "$QASPA_HOME/upgrades/check-XXXXXXXX")
+check=$work/bundle
+trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 verify_bundle "$NEW_BUNDLE_TAR" "$check" "$NEW_SEAL" "$NEW_COMMIT"
 python3.11 -I -B "$check/services/release-bundle/upgrade.py" check --home "$QASPA_HOME" --candidate "$check" )
 ```
