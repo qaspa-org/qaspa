@@ -3,6 +3,7 @@ use crate::account::variants::mldsa_master::{MasterSignDomain, MasterStatus, Mld
 use crate::account::variants::stealth::StealthAccount;
 use crate::api::traits::WalletApi;
 use crate::encryption::{EncryptionKind, encrypt_xchacha20poly1305};
+use crate::error::Error;
 use crate::message::{DelegationRecordHeaderV1, MasterDelegationRequestBodyV1, MasterDelegationResponseBodyV1, calc_request_id};
 use crate::storage::keydata::PrvKeyData;
 use crate::storage::keydata::PrvKeyDataId;
@@ -274,6 +275,13 @@ async fn apply_delegation_relinks_account_when_record_already_present() {
     assert!(reopened.by_id(existing_id).is_some());
     std::fs::remove_dir(&wallet_file).expect("unblock wallet file replacement");
     std::fs::rename(&backup, &wallet_file).expect("restore wallet file");
+    let err = wallet
+        .apply_master_delegation_response(&Secret::from("incorrect wallet password"), request.clone(), response.clone(), false)
+        .await
+        .expect_err("reject apply");
+    assert!(matches!(err, Error::Chacha20poly1305(_)), "{err}");
+    assert_eq!(stealth.master_anchor(), None);
+    assert_eq!(stealth.delegation_id(), None);
 
     wallet.apply_master_delegation_response(&wallet_secret, request, response, false).await.expect("apply");
 

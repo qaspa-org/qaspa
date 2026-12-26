@@ -155,6 +155,36 @@ async fn offline_delegation_signing_returns_a_valid_signature_and_leaves_the_mas
     assert!(matches!(master.sign_message(&MasterSignDomain::AnchorExport, b"locked").await, Err(crate::error::Error::AccountLocked)));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delegation_password_failure_preserves_inventory() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = populate(create_wallet(Arc::new(LocalStore::at_folder(dir.path().to_str().unwrap()))).await).await;
+    let anchor = *f.anchor.as_bytes();
+    let anchor_hex = f.anchor.to_string();
+    let id = f.wallet.clone().delegation_create(secret(), anchor_hex.clone(), f.stealth_id, None).await.expect("create");
+    let root = f.wallet.store().location().unwrap().data_root().unwrap();
+    let path = std::path::Path::new(&root).join("delegations").join(network().to_string()).join("delegations.dlgt");
+    let original = std::fs::read(&path).expect("saved inventory");
+    let records = f.wallet.list_delegations_for_master(anchor).await.unwrap();
+    let wrong = Secret::from("incorrect wallet password");
+
+    let err = f.wallet.clone().delegation_create(wrong.clone(), anchor_hex, f.stealth_id, None).await.expect_err("reject create");
+    assert!(matches!(err, Error::Chacha20poly1305(_)), "{err}");
+    assert_eq!(f.wallet.list_delegations_for_master(anchor).await.unwrap(), records);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+
+    let err = f.wallet.clone().delegation_revoke(wrong, id).await.expect_err("reject revoke");
+    assert!(matches!(err, Error::Chacha20poly1305(_)), "{err}");
+    assert_eq!(f.wallet.list_delegations_for_master(anchor).await.unwrap(), records);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+
+    f.wallet.close().await.expect("close without pending changes");
+    let wallet = reopen(dir.path()).await;
+    assert_eq!(wallet.list_delegations_for_master(anchor).await.unwrap(), records);
+    activate_and_unlock(&wallet, f.master_id, f.stealth_id, &f.seed, MlDsaLevel::Level2).await;
+    wallet.delegation_revoke(secret(), id).await.expect("revoke with the correct password");
+}
+
 /// The reproduction from #76, on a wallet stored on disk: an active delegation without expiry blocks rotation, so the
 /// old key is still there after a reopen to revoke it; rotation then succeeds and every old record is preserved.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

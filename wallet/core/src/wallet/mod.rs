@@ -591,6 +591,7 @@ impl Wallet {
         // Held from resolving the master until the commit, so a rotation cannot change the anchor in between (#76).
         let guard_handle = self.guard();
         let guard = guard_handle.lock().await;
+        self.store().verify_wallet_secret(wallet_secret)?;
 
         let anchor = MasterAnchor::new(response.master_anchor);
         let master = self.find_active_master_by_anchor(&anchor).ok_or_else(|| Error::Custom("master anchor not found".to_string()))?;
@@ -749,12 +750,15 @@ impl Wallet {
             applied += 1;
         }
 
-        self.inner.store.commit(wallet_secret).await?;
-        // Do not replace the readable sidecar if the wallet store rejects the commit.
-        self.save_delegations(wallet_secret).await?;
+        self.commit_delegations(wallet_secret).await?;
         drop(guard);
 
         Ok(MasterDelegationApplyResponse { applied, skipped, missing_accounts })
+    }
+
+    async fn commit_delegations(&self, wallet_secret: &Secret) -> Result<()> {
+        self.inner.store.commit(wallet_secret).await?;
+        self.save_delegations(wallet_secret).await
     }
 
     pub(crate) fn local_store_session(&self) -> Result<Option<Arc<storage::local::interface::LocalStoreInner>>> {
@@ -1961,6 +1965,7 @@ impl Wallet {
 
         let guard = self.guard();
         let guard = guard.lock().await;
+        self.store().verify_wallet_secret(wallet_secret)?;
 
         let anchor = MasterAnchor::new(master_anchor);
         let stealth_account = self.get_account_by_id(&stealth_id, &guard).await?.ok_or(Error::AccountNotFound(stealth_id))?;
@@ -2017,7 +2022,6 @@ impl Wallet {
             id.0,
             valid_until
         );
-        self.save_delegations(wallet_secret).await?;
 
         // Update stealth payload
         stealth.set_delegation(master_anchor, Some(id));
@@ -2042,7 +2046,7 @@ impl Wallet {
             account_store.store_single(&updated, None).await?;
         }
 
-        self.inner.store.commit(wallet_secret).await?;
+        self.commit_delegations(wallet_secret).await?;
 
         Ok(id)
     }
@@ -2055,6 +2059,7 @@ impl Wallet {
         // One guard from reading the record to the commit: rotation cannot replace the signing master in between (#76).
         let guard_handle = self.guard();
         let guard = guard_handle.lock().await;
+        self.store().verify_wallet_secret(wallet_secret)?;
 
         let record = self.delegation_store().by_id(delegation_id).ok_or(Error::Custom("delegation not found".to_string()))?;
         let anchor = MasterAnchor::new(record.anchor);
@@ -2088,8 +2093,7 @@ impl Wallet {
             account_store.store_single(&stealth.to_storage()?, None).await?;
         }
 
-        self.save_delegations(wallet_secret).await?;
-        self.inner.store.commit(wallet_secret).await?;
+        self.commit_delegations(wallet_secret).await?;
 
         self.notify(Events::MasterDelegationRevoked {
             account_id: record.account_id,
