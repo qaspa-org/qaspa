@@ -12,7 +12,7 @@ import { disconnectPrisma, checkDatabaseConnection } from './core/infrastructure
 import { initRedis, closeRedis } from './redis';
 import { initInstanceId, getInstanceId } from './instance-identity';
 import { redisJobCache } from './stratum/redis-job-cache';
-import { claimAcceptedShare, checkAcceptedShareStore } from './stratum/accepted-shares';
+import { AcceptedShareCleanupJob, claimAcceptedShare, checkAcceptedShareStore } from './stratum/accepted-shares';
 import type { ShareResult } from './stratum/shares';
 import { handleValidatedShare } from './stratum/share-handler';
 import { QaspaNetworkAdapter } from './network/qaspa-adapter';
@@ -259,6 +259,8 @@ async function main(): Promise<void> {
   blockConfirmationJob.start();
   payoutRetryJob.start();
   hashrateAggregationJob.start();
+  const acceptedShareCleanupJob = new AcceptedShareCleanupJob();
+  acceptedShareCleanupJob.start();
   logger.info('Block confirmation, payout retry, and hashrate aggregation jobs started');
 
   // Initialize Redis job cache Pub/Sub for multi-instance (will be connected after stratum init)
@@ -337,6 +339,7 @@ async function main(): Promise<void> {
     blockConfirmationJob.stop();
     payoutRetryJob.stop();
     hashrateAggregationJob.stop();
+    acceptedShareCleanupJob.stop();
     logger.info('DDD jobs stopped');
     return Promise.resolve();
   });

@@ -88,8 +88,10 @@ CREATE INDEX IF NOT EXISTS idx_shares_blocks ON shares(is_block) WHERE is_block 
 -- CREATE TABLE shares_2024_01 PARTITION OF shares FOR VALUES FROM ('2024-01-01') TO ('2024-02-01');
 
 CREATE TABLE IF NOT EXISTS accepted_share_claims (
-    pow_hash BYTEA PRIMARY KEY
+    pow_hash BYTEA PRIMARY KEY,
+    claimed_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
 );
+CREATE INDEX IF NOT EXISTS idx_accepted_share_claims_claimed_at ON accepted_share_claims(claimed_at);
 
 -- =============================================================================
 -- BLOCKS
