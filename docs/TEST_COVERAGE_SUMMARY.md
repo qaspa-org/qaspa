@@ -4,7 +4,7 @@
 
 The ML-DSA (CRYSTALS-Dilithium) post-quantum signature implementation for QUBIC blockchain has comprehensive test coverage exceeding 85% of all code paths and functionality.
 
-**Iteration 10 (observability) сейчас в отладке:** существующие тесты покрывают метрики (`master_metrics_increments_and_snapshot`); дополнительные сценарии для watcher/notify будут добавлены после включения фичефлагов.
+**Iteration 10 (observability) is still being debugged:** existing tests cover the metrics (`master_metrics_increments_and_snapshot`); more watcher/notify scenarios will be added once the feature flags are enabled.
 
 ## Test Statistics
 
@@ -231,13 +231,13 @@ These additions increase the ML-DSA-related regression suite by **+12 tests**, b
 ## Iteration 7 Additions (wallet/core)
 
 - Property tests (proptest):
-  - `wallet/core/src/tests/delegation_properties.rs` — подделки подписи, семантика окна валидности, исключение истёкших делегаций из `select_active`.
-  - `wallet/core/src/tests/stealth_payload_migration.rs` — Borsh v0 → v1 совместимость стелс-payload (master_anchor/delegation_id остаются `None`).
+  - `wallet/core/src/tests/delegation_properties.rs`: forged signatures, validity window semantics, exclusion of expired delegations from `select_active`.
+  - `wallet/core/src/tests/stealth_payload_migration.rs`: Borsh v0 → v1 compatibility of the stealth payload (master_anchor/delegation_id stay `None`).
 - Fuzz:
-  - `wallet/core/fuzz/fuzz_targets/wallet_mldsa_delegation.rs` — безопасный парсинг/валидация DelegationRecord (borsh + serde JSON).
-  - `wallet/core/fuzz/fuzz_targets/wallet_mldsa_master_state.rs` — state-machine master ↔ stealth (anchor меняется только через rotate, Revoked не возвращается в Active, стелс-id не прыгает между anchor).
-- CI (nightly/dispatch): `.github/workflows/mldsa-tests.yml` добавлен job `wallet-core-fuzz` (`cargo fuzz run wallet_mldsa_delegation --fuzz-dir wallet/core/fuzz -- -max_total_time=600` и `wallet_mldsa_master_state --fuzz-dir wallet/core/fuzz -- -max_total_time=300`).
-- Локальные команды:
+  - `wallet/core/fuzz/fuzz_targets/wallet_mldsa_delegation.rs`: safe parsing and validation of DelegationRecord (borsh + serde JSON).
+  - `wallet/core/fuzz/fuzz_targets/wallet_mldsa_master_state.rs`: master ↔ stealth state machine (the anchor changes only through rotate, Revoked does not return to Active, a stealth id does not jump between anchors).
+- CI (nightly/dispatch): `.github/workflows/mldsa-tests.yml` has a new job `wallet-core-fuzz` (`cargo fuzz run wallet_mldsa_delegation --fuzz-dir wallet/core/fuzz -- -max_total_time=600` and `wallet_mldsa_master_state --fuzz-dir wallet/core/fuzz -- -max_total_time=300`).
+- Local commands:
   - `cargo test -p kaspa-wallet-core --features proptest delegation_properties stealth_payload_migration`
   - `cargo fuzz run wallet_mldsa_delegation --fuzz-dir wallet/core/fuzz -- -runs=100`
   - `cargo fuzz run wallet_mldsa_master_state --fuzz-dir wallet/core/fuzz -- -runs=100`

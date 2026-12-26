@@ -5,10 +5,10 @@
 This guide covers the network-level end-to-end tests for QUBIC ML-DSA implementation. These tests spawn multiple nodes and verify network behavior, block propagation, and transaction handling.
 
 ### Observability (Iteration 10)
-- Метрики кошелька `wallet_master_*` экспортируются через `Events::Metrics`; экспортер должен маппить `network`/`instance` и строить графики `rate(sign_ops_total)`, `rate(rotations_total)`, `delegations_{issued,revoked,expiring_soon}`, `delegation_responses_failed_total`, `healthcheck_failures_total`.
-- Алерты: рост `delegations_expiring_soon_total` без компенсирующих `issued/revoked` в окне, доля `delegation_responses_failed_total` >5% за 15m, любой рост `healthcheck_failures_total` на mainnet.
-- Логи: поиск по `master_anchor=<hex8>` для корреляции метрик с конкретным мастером/делегацией.
-- Статус: блок наблюдаемости Iteration 10 сейчас в отладке (не выкатываем); включение master-метрик и алертов делаем по готовности после фичефлага TLV/notify.
+- The wallet metrics `wallet_master_*` are exported through `Events::Metrics`; the exporter must map `network`/`instance` and chart `rate(sign_ops_total)`, `rate(rotations_total)`, `delegations_{issued,revoked,expiring_soon}`, `delegation_responses_failed_total`, `healthcheck_failures_total`.
+- Alerts: growth of `delegations_expiring_soon_total` without matching `issued/revoked` in the window, a share of `delegation_responses_failed_total` above 5% over 15m, any growth of `healthcheck_failures_total` on mainnet.
+- Logs: search for `master_anchor=<hex8>` to correlate metrics with a specific master or delegation.
+- Status: the Iteration 10 observability block is still being debugged (not rolled out); master metrics and alerts are turned on when ready, after the TLV/notify feature flag.
 
 ## Available Tests
 
