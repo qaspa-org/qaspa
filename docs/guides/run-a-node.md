@@ -32,7 +32,8 @@ docker run -d --name qaspa-node --network qaspa \
   -v qaspa-data:/app/data \
   ghcr.io/qaspa-org/kaspad:pq-testnet-2-0.1.0 \
   /app/kaspad --pq-testnet --utxoindex --appdir=/app/data --nologfiles \
-  --listen=0.0.0.0:16411 --rpclisten=0.0.0.0:16210 --rpclisten-borsh=0.0.0.0:17210 \
+  --listen=0.0.0.0:16411 --rpclisten=0.0.0.0:16210 \
+  --rpclisten-borsh=0.0.0.0:17210 \
   --nodnsseed --disable-upnp \
   --addpeer=NODE1_IP:16411 --addpeer=NODE2_IP:16411
 ```
@@ -60,7 +61,8 @@ Press Ctrl+C to stop reading the log; the node keeps running. Look for these lin
 To check that you are on the right network:
 
 ```sh
-docker run --rm ghcr.io/qaspa-org/kaspad:pq-testnet-2-0.1.0 /app/kaspad --pq-testnet --print-pq-profile
+docker run --rm ghcr.io/qaspa-org/kaspad:pq-testnet-2-0.1.0 \
+  /app/kaspad --pq-testnet --print-pq-profile
 ```
 
 The genesis hash in the output must be `b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4`.

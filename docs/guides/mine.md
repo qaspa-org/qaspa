@@ -19,7 +19,8 @@ Many hosting providers forbid mining or stop servers that do it. Read their term
 Run this on the computer with the node. Replace `YOUR_PAYOUT_ADDRESS`. `THREADS` is the number of processor cores to use; leave at least one for the node.
 
 ```sh
-docker run -d --init --name qaspa-miner --network qaspa --restart unless-stopped \
+docker run -d --init --name qaspa-miner --network qaspa \
+  --restart unless-stopped \
   -e MINING_MODE=solo \
   -e NODE_GRPC_URL=grpc://qaspa-node:16210 \
   -e PAYOUT_ADDRESS=YOUR_PAYOUT_ADDRESS \

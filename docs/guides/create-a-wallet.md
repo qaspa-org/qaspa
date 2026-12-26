@@ -13,8 +13,9 @@ The wallet holds the keys that own your coins. You need it before mining, becaus
 
 ```sh
 mkdir -p ~/qaspa ~/qaspa-backups && cd ~/qaspa
-curl -fLO https://github.com/qaspa-org/qaspa/releases/download/pq-testnet-2-0.1.0/qaspa-pq-testnet-2-programs-linux-x86_64.tar.gz
-curl -fLO https://github.com/qaspa-org/qaspa/releases/download/pq-testnet-2-0.1.0/SHA256SUMS
+URL=https://github.com/qaspa-org/qaspa/releases/download/pq-testnet-2-0.1.0
+curl -fLO $URL/qaspa-pq-testnet-2-programs-linux-x86_64.tar.gz
+curl -fLO $URL/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 tar -xzf qaspa-pq-testnet-2-programs-linux-x86_64.tar.gz
 ./kaspa-cli
