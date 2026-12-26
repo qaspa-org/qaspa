@@ -3,6 +3,7 @@ use bollard::container::{
     Config, CreateContainerOptions, ListContainersOptions, LogOutput, LogsOptions, RemoveContainerOptions, StartContainerOptions,
     StopContainerOptions,
 };
+use bollard::models::ContainerSummary;
 use bollard::network::CreateNetworkOptions;
 use futures::StreamExt;
 use regex::Regex;
@@ -29,6 +30,7 @@ use super::labels;
 /// Container ID display length - 16 chars for better uniqueness while remaining readable.
 /// Docker short IDs are typically 12, but with many containers this can cause collisions.
 const CONTAINER_ID_LENGTH: usize = 16;
+const FULL_CONTAINER_ID_LENGTH: usize = 64;
 
 fn safe_truncate(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
@@ -80,46 +82,30 @@ impl DockerManager {
 
     /// List all containers in the cluster
     pub async fn list_containers(&self) -> Result<Vec<ContainerInfo>> {
-        let filter = labels::cluster_filter(&self.config.cluster_label);
-
-        let options = ListContainersOptions::<String> {
-            all: true,
-            filters: HashMap::from([("label".to_string(), vec![filter])]),
-            ..Default::default()
-        };
-
-        let containers = self.docker.list_containers(Some(options)).await?;
-
-        let mut result = Vec::new();
-        for container in containers {
-            if let Some(info) = ContainerInfo::from_bollard(&container) {
-                result.push(info);
-            }
-        }
-
-        Ok(result)
+        Ok(self.list_cluster_summaries().await?.iter().filter_map(ContainerInfo::from_bollard).collect())
     }
 
-    /// List containers by role
-    pub async fn list_by_role(&self, role: &str) -> Result<Vec<ContainerInfo>> {
-        let filters = labels::role_filter(&self.config.cluster_label, role);
+    async fn list_cluster_summaries(&self) -> Result<Vec<ContainerSummary>> {
+        self.list_summaries(vec![labels::cluster_filter(&self.config.cluster_label)]).await
+    }
 
+    async fn list_summaries(&self, label_filters: Vec<String>) -> Result<Vec<ContainerSummary>> {
         let options = ListContainersOptions::<String> {
             all: true,
-            filters: HashMap::from([("label".to_string(), filters)]),
+            filters: HashMap::from([("label".to_string(), label_filters)]),
             ..Default::default()
         };
+        Ok(self.docker.list_containers(Some(options)).await?)
+    }
 
-        let containers = self.docker.list_containers(Some(options)).await?;
+    pub(crate) async fn resolve_lifecycle_target(&self, selector: &str, kind: LifecycleKind) -> Result<LifecycleTarget> {
+        let containers = self.list_cluster_summaries().await?;
+        resolve_lifecycle_target(&containers, &self.config.cluster_label, selector, kind)
+    }
 
-        let mut result = Vec::new();
-        for container in containers {
-            if let Some(info) = ContainerInfo::from_bollard(&container) {
-                result.push(info);
-            }
-        }
-
-        Ok(result)
+    pub(crate) async fn first_txgen(&self) -> Result<Option<LifecycleTarget>> {
+        let containers = self.list_summaries(labels::role_filter(&self.config.cluster_label, labels::ROLE_TXGEN)).await?;
+        Ok(containers.iter().find_map(|c| LifecycleTarget::from_summary(c, &self.config.cluster_label, LifecycleKind::Txgen)))
     }
 
     /// Create a new kaspad node container
@@ -207,6 +193,7 @@ impl DockerManager {
 
         Ok(ContainerInfo {
             id: safe_truncate(&response.id, CONTAINER_ID_LENGTH),
+            docker_id: Some(response.id),
             name: name.to_string(),
             container_name: container_name.clone(),
             role: role.to_string(),
@@ -294,6 +281,7 @@ impl DockerManager {
 
         Ok(ContainerInfo {
             id: safe_truncate(&response.id, CONTAINER_ID_LENGTH),
+            docker_id: Some(response.id),
             name: name.to_string(),
             container_name: container_name.clone(),
             role: labels::ROLE_MINER.to_string(),
@@ -306,29 +294,29 @@ impl DockerManager {
     }
 
     /// Start a container
-    pub async fn start_container(&self, container_id: &str) -> Result<()> {
-        self.docker.start_container(container_id, None::<StartContainerOptions<String>>).await?;
+    pub(crate) async fn start_container(&self, target: &LifecycleTarget) -> Result<()> {
+        self.docker.start_container(&target.full_id, None::<StartContainerOptions<String>>).await?;
         Ok(())
     }
 
     /// Stop a container
-    pub async fn stop_container(&self, container_id: &str) -> Result<()> {
-        self.docker.stop_container(container_id, Some(StopContainerOptions { t: 10 })).await?;
+    pub(crate) async fn stop_container(&self, target: &LifecycleTarget) -> Result<()> {
+        self.docker.stop_container(&target.full_id, Some(StopContainerOptions { t: 10 })).await?;
         Ok(())
     }
 
     /// Remove a container with graceful shutdown
-    pub async fn remove_container(&self, container_id: &str) -> Result<()> {
+    pub(crate) async fn remove_container(&self, target: &LifecycleTarget) -> Result<()> {
         // First try to stop gracefully (10 second timeout)
-        if let Err(e) = self.stop_container(container_id).await {
+        if let Err(e) = self.stop_container(target).await {
             // Container might already be stopped, log but continue
-            tracing::debug!("Container {} stop failed during removal (may already be stopped): {}", container_id, e);
+            tracing::debug!("Container {} stop failed during removal (may already be stopped): {}", target.full_id, e);
         }
 
         // Then remove without force
         self.docker
             .remove_container(
-                container_id,
+                &target.full_id,
                 Some(RemoveContainerOptions {
                     force: false, // Graceful removal after stop
                     v: true,
@@ -339,8 +327,11 @@ impl DockerManager {
         Ok(())
     }
 
-    /// Stream logs from a container
+    /// Stream logs using the full Docker ID of a tracked container.
     pub async fn stream_logs(&self, container_id: &str, tail: u64, tx: broadcast::Sender<String>) -> Result<()> {
+        if container_id.len() != 64 || !container_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(ControllerError::Internal("Log streaming requires a full Docker container ID".to_string()));
+        }
         let options = LogsOptions::<String> { follow: true, stdout: true, stderr: true, tail: tail.to_string(), ..Default::default() };
 
         let mut stream = self.docker.logs(container_id, Some(options));
@@ -370,21 +361,79 @@ impl DockerManager {
         Ok(())
     }
 
-    /// Get container by ID or name
-    pub async fn get_container(&self, id_or_name: &str) -> Result<ContainerInfo> {
-        let containers = self.list_containers().await?;
-
-        containers
-            .into_iter()
-            .find(|c| c.id == id_or_name || c.name == id_or_name)
-            .ok_or_else(|| ControllerError::ContainerNotFound(id_or_name.to_string()))
+    /// After an uncertain removal, only update state if this exact container is gone.
+    pub(crate) async fn target_is_gone(&self, target: &LifecycleTarget) -> bool {
+        match self.docker.inspect_container(&target.full_id, None).await {
+            Ok(container) => container.id.is_some_and(|id| id != target.full_id),
+            Err(bollard::errors::Error::DockerResponseServerError { status_code: 404, .. }) => true,
+            Err(_) => false,
+        }
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum LifecycleKind {
+    Node,
+    Miner,
+    Txgen,
+}
+
+// Only construct this from Docker metadata after checking the cluster and role.
+pub(crate) struct LifecycleTarget {
+    full_id: String,
+    pub(crate) info: ContainerInfo,
+}
+
+impl LifecycleTarget {
+    fn from_summary(container: &ContainerSummary, cluster: &str, kind: LifecycleKind) -> Option<Self> {
+        let labels_map = container.labels.as_ref()?;
+        if labels_map.get(labels::LABEL_CLUSTER)?.as_str() != cluster {
+            return None;
+        }
+        let role = labels_map.get(labels::LABEL_ROLE)?.as_str();
+        let allowed = match kind {
+            LifecycleKind::Node => matches!(role, labels::ROLE_SEED | labels::ROLE_PEER),
+            LifecycleKind::Miner => role == labels::ROLE_MINER,
+            LifecycleKind::Txgen => role == labels::ROLE_TXGEN,
+        };
+        let id = container.id.as_ref()?;
+        if !allowed || id.len() != FULL_CONTAINER_ID_LENGTH || !id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            return None;
+        }
+        Some(Self { full_id: id.clone(), info: ContainerInfo::from_bollard(container)? })
+    }
+}
+
+fn resolve_lifecycle_target(
+    containers: &[ContainerSummary],
+    cluster: &str,
+    selector: &str,
+    kind: LifecycleKind,
+) -> Result<LifecycleTarget> {
+    let not_found = || ControllerError::ContainerNotFound(selector.to_string());
+    if selector.is_empty() {
+        return Err(not_found());
+    }
+    // Interpret aliases here; only the selected full ID goes back to Docker.
+    let mut matches = containers.iter().filter_map(|container| {
+        let target = LifecycleTarget::from_summary(container, cluster, kind)?;
+        let docker_name_matches =
+            container.names.iter().flatten().any(|name| name == selector || name.strip_prefix('/') == Some(selector));
+        (target.full_id.starts_with(selector) || target.info.name == selector || docker_name_matches).then_some(target)
+    });
+    let target = matches.next().ok_or_else(not_found)?;
+    if matches.next().is_some() {
+        return Err(not_found());
+    }
+    Ok(target)
 }
 
 /// Container information
 #[derive(Debug, Clone)]
 pub struct ContainerInfo {
     pub id: String,
+    /// Full daemon ID; absent for pilot endpoints.
+    pub(crate) docker_id: Option<String>,
     pub name: String,
     /// Docker container name (for DNS resolution within Docker network)
     pub container_name: String,
@@ -397,7 +446,7 @@ pub struct ContainerInfo {
 }
 
 impl ContainerInfo {
-    fn from_bollard(container: &bollard::models::ContainerSummary) -> Option<Self> {
+    fn from_bollard(container: &ContainerSummary) -> Option<Self> {
         let labels = container.labels.as_ref()?;
 
         let id = container.id.as_ref()?;
@@ -445,6 +494,7 @@ impl ContainerInfo {
 
         Some(Self {
             id: safe_truncate(id, CONTAINER_ID_LENGTH),
+            docker_id: Some(id.clone()),
             name,
             container_name,
             role,
@@ -454,5 +504,126 @@ impl ContainerInfo {
             stats_port,
             target_node,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary(id: &str, cluster: &str, role: &str, label_name: &str, docker_name: &str) -> ContainerSummary {
+        ContainerSummary {
+            id: Some(id.to_string()),
+            names: Some(vec![format!("/{docker_name}")]),
+            labels: Some(HashMap::from([
+                (labels::LABEL_CLUSTER.to_string(), cluster.to_string()),
+                (labels::LABEL_ROLE.to_string(), role.to_string()),
+                (labels::LABEL_NAME.to_string(), label_name.to_string()),
+            ])),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn lifecycle_selectors_resolve_to_the_same_full_id() {
+        let id = "a".repeat(64);
+        let containers = [
+            summary(&id, "local", labels::ROLE_SEED, "seed", "qaspa_seed"),
+            summary(&"b".repeat(64), "other", labels::ROLE_PEER, "unmanaged", "seed"),
+        ];
+
+        for selector in [id.as_str(), &id[..CONTAINER_ID_LENGTH], "seed", "qaspa_seed", "/qaspa_seed"] {
+            let target = resolve_lifecycle_target(&containers, "local", selector, LifecycleKind::Node).unwrap();
+            assert_eq!(target.full_id, id);
+            assert_eq!(target.info.id, id[..CONTAINER_ID_LENGTH]);
+        }
+    }
+
+    #[test]
+    fn lifecycle_selectors_require_the_cluster_and_role() {
+        let foreign_id = "b".repeat(64);
+        let miner_id = "c".repeat(64);
+        let containers = [
+            summary(&foreign_id, "other", labels::ROLE_PEER, "remote", "remote"),
+            summary(&miner_id, "local", labels::ROLE_MINER, "worker", "worker"),
+            summary(&"d".repeat(64), "local", labels::ROLE_CONTROLLER, "controller", "controller"),
+            summary("abcd", "local", labels::ROLE_PEER, "incomplete", "incomplete"),
+            summary(&"e".repeat(64), "local", labels::ROLE_PEER, "peer", "qaspa_peer"),
+            summary(&"f".repeat(64), "local", labels::ROLE_TXGEN, "txgen", "qaspa_txgen"),
+        ];
+
+        for selector in [foreign_id.as_str(), "remote", "worker", "controller", "incomplete", "txgen", "", "missing"] {
+            assert!(matches!(
+                resolve_lifecycle_target(&containers, "local", selector, LifecycleKind::Node),
+                Err(ControllerError::ContainerNotFound(_))
+            ));
+        }
+        let miner = resolve_lifecycle_target(&containers, "local", "worker", LifecycleKind::Miner).unwrap();
+        assert_eq!(miner.full_id, miner_id);
+        assert!(resolve_lifecycle_target(&containers, "local", "peer", LifecycleKind::Miner).is_err());
+        assert!(resolve_lifecycle_target(&containers, "local", "peer", LifecycleKind::Node).is_ok());
+        assert!(resolve_lifecycle_target(&containers, "local", "txgen", LifecycleKind::Txgen).is_ok());
+    }
+
+    #[test]
+    fn lifecycle_selectors_reject_ambiguity_within_the_allowed_scope() {
+        let containers = [
+            summary(&"1".repeat(64), "local", labels::ROLE_SEED, "seed", "node_a"),
+            summary(&format!("{}2", "1".repeat(63)), "local", labels::ROLE_PEER, "peer", "seed"),
+        ];
+        for selector in ["seed", "1111111111111111"] {
+            assert!(matches!(
+                resolve_lifecycle_target(&containers, "local", selector, LifecycleKind::Node),
+                Err(ControllerError::ContainerNotFound(_))
+            ));
+        }
+    }
+
+    fn inspected(cluster: Option<&str>, role: Option<&str>) -> ContainerSummary {
+        let mut labels = HashMap::from([
+            (labels::LABEL_NAME.to_string(), "test-target".to_string()),
+            (labels::LABEL_P2P_PORT.to_string(), "16111".to_string()),
+            (labels::LABEL_GRPC_PORT.to_string(), "16110".to_string()),
+        ]);
+        for (key, value) in [(labels::LABEL_CLUSTER, cluster), (labels::LABEL_ROLE, role)] {
+            if let Some(value) = value {
+                labels.insert(key.to_string(), value.to_string());
+            }
+        }
+        ContainerSummary { id: Some("ab".repeat(32)), labels: Some(labels), ..Default::default() }
+    }
+
+    #[test]
+    fn lifecycle_role_and_cluster_must_both_match() {
+        for (expected, allowed, wrong) in [
+            (LifecycleKind::Miner, labels::ROLE_MINER, labels::ROLE_SEED),
+            (LifecycleKind::Node, labels::ROLE_SEED, labels::ROLE_MINER),
+            (LifecycleKind::Node, labels::ROLE_PEER, labels::ROLE_TXGEN),
+        ] {
+            for (cluster, role) in
+                [(Some("other-cluster"), Some(allowed)), (None, Some(allowed)), (Some("devnet"), Some(wrong)), (Some("devnet"), None)]
+            {
+                assert!(LifecycleTarget::from_summary(&inspected(cluster, role), "devnet", expected).is_none());
+            }
+            let target = LifecycleTarget::from_summary(&inspected(Some("devnet"), Some(allowed)), "devnet", expected).unwrap();
+            assert_eq!(target.full_id, "ab".repeat(32));
+            assert_eq!(target.info.id, "ab".repeat(8));
+            let expected_ports = match expected {
+                LifecycleKind::Node => Some((16111, 16110)),
+                LifecycleKind::Miner | LifecycleKind::Txgen => None,
+            };
+            let ports = (target.info.p2p_port > 0 && target.info.grpc_port > 0 && !matches!(expected, LifecycleKind::Miner))
+                .then_some((target.info.p2p_port, target.info.grpc_port));
+            assert_eq!(ports, expected_ports);
+        }
+    }
+
+    #[test]
+    fn lifecycle_target_requires_a_full_container_id() {
+        let mut container = inspected(Some("devnet"), Some(labels::ROLE_MINER));
+        container.id = Some("ab".repeat(8));
+        assert!(LifecycleTarget::from_summary(&container, "devnet", LifecycleKind::Miner).is_none());
+        container.id = None;
+        assert!(LifecycleTarget::from_summary(&container, "devnet", LifecycleKind::Miner).is_none());
     }
 }

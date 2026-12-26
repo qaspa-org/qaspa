@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::api::AppState;
 use crate::api::dto::{CreateMinerRequest, CreateMinerResponse, MinerSummaryResponse, SuccessResponse};
+use crate::docker::client::LifecycleKind;
 use crate::error::{ControllerError, Result};
 
 const MAX_NAME_LENGTH: usize = 64;
@@ -130,6 +131,7 @@ pub async fn create_miner(
             container.id.clone(),
             crate::state::MinerState {
                 id: container.id.clone(),
+                docker_id: container.docker_id,
                 name: container.name.clone(),
                 container_name: container.container_name.clone(),
                 status: "created".to_string(),
@@ -147,22 +149,19 @@ pub async fn create_miner(
 /// DELETE /api/v1/miners/:id
 /// Remove a miner
 pub async fn delete_miner(State(state): State<AppState>, Path(miner_id): Path<String>) -> Result<Json<SuccessResponse>> {
-    // Remove container from Docker
-    let removal_result = state.docker.remove_container(&miner_id).await;
+    let target = state.docker.resolve_lifecycle_target(&miner_id, LifecycleKind::Miner).await?;
+    let removal_result = state.docker.remove_container(&target).await;
 
     // Update cluster state regardless of removal result if container no longer exists
     // This prevents stale miners from appearing in UI after deletion
     let should_remove_from_state = match &removal_result {
         Ok(_) => true,
-        Err(_) => {
-            // On error, check if container still exists
-            state.docker.get_container(&miner_id).await.is_err()
-        }
+        Err(_) => state.docker.target_is_gone(&target).await,
     };
 
     if should_remove_from_state {
         let mut cluster_state = state.cluster_state.write();
-        cluster_state.miners.remove(&miner_id);
+        cluster_state.miners.remove(&target.info.id);
     }
 
     // Propagate any removal error after state cleanup
@@ -175,7 +174,8 @@ pub async fn delete_miner(State(state): State<AppState>, Path(miner_id): Path<St
 /// POST /api/v1/miners/:id/start
 /// Start a miner
 pub async fn start_miner(State(state): State<AppState>, Path(miner_id): Path<String>) -> Result<Json<SuccessResponse>> {
-    state.docker.start_container(&miner_id).await?;
+    let target = state.docker.resolve_lifecycle_target(&miner_id, LifecycleKind::Miner).await?;
+    state.docker.start_container(&target).await?;
     info!("Started miner {}", miner_id);
     Ok(Json(SuccessResponse::ok(format!("Miner {} started", miner_id))))
 }
@@ -183,7 +183,8 @@ pub async fn start_miner(State(state): State<AppState>, Path(miner_id): Path<Str
 /// POST /api/v1/miners/:id/stop
 /// Stop a miner
 pub async fn stop_miner(State(state): State<AppState>, Path(miner_id): Path<String>) -> Result<Json<SuccessResponse>> {
-    state.docker.stop_container(&miner_id).await?;
+    let target = state.docker.resolve_lifecycle_target(&miner_id, LifecycleKind::Miner).await?;
+    state.docker.stop_container(&target).await?;
     info!("Stopped miner {}", miner_id);
     Ok(Json(SuccessResponse::ok(format!("Miner {} stopped", miner_id))))
 }
