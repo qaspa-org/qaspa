@@ -24,6 +24,7 @@ members = [
     "math",
     "crypto/hashes",
     "crypto/muhash",
+    "crypto/quhash",
     "crypto/addresses",
     "crypto/merkle",
     "crypto/mldsa",
@@ -128,6 +129,7 @@ kaspa-p2p-lib = { version = "1.1.0", path = "protocol/p2p" }
 kaspa-p2p-mining = { version = "1.1.0", path = "protocol/mining" }
 kaspa-perf-monitor = { version = "1.1.0", path = "metrics/perf_monitor" }
 kaspa-pow = { version = "1.1.0", path = "consensus/pow" }
+kaspa-quhash = { version = "1.1.0", path = "crypto/quhash", default-features = false }
 kaspa-rpc-core = { version = "1.1.0", path = "rpc/core" }
 kaspa-rpc-macros = { version = "1.1.0", path = "rpc/macros" }
 kaspa-rpc-service = { version = "1.1.0", path = "rpc/service" }
@@ -203,6 +205,7 @@ h2 = "0.4.21"
 # h2 = "0.3.21"
 heapless = "0.8.0"
 # heapless = "0.7.16"
+hashbrown = { version = "0.15", default-features = false, features = ["default-hasher", "inline-more", "serde"] }
 hex = { version = "0.4.3", features = ["serde"] }
 hex-literal = "0.4.1"
 hexplay = "0.3.0"
@@ -258,6 +261,7 @@ seqlock = "0.2.0"
 serde = { version = "1.0.190", features = ["derive", "rc"] }
 serde_bytes = "0.11.12"
 serde_json = "1.0.107"
+serde_with = { version = "3.16.1", default-features = false }
 serde_repr = "0.1.18"
 serde-value = "0.7.0"
 serde-wasm-bindgen = "0.6.1"
@@ -285,6 +289,7 @@ wasm-bindgen-futures = "=0.4.50"
 wasm-bindgen-test = "0.3.50"
 web-sys = "=0.3.77"
 xxhash-rust = { version = "0.8.7", features = ["xxh3"] }
+zerocopy = { version = "0.8", features = ["derive"] }
 zeroize = { version = "1.6.0", default-features = false, features = ["alloc"] }
 pin-project-lite = "0.2.13"
 tower-http = { version = "0.5.2", features = [
