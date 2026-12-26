@@ -2,7 +2,7 @@ import KasLink from "../KasLink";
 import PageTable from "../PageTable";
 import Transaction from "../assets/transaction.svg";
 import { AnimatedValue } from "../components/AnimatedValue";
-import { useIncomingBlocks, getOutputAmount } from "../hooks/useIncomingBlocks";
+import { useIncomingBlocks } from "../hooks/useIncomingBlocks";
 import { useMempoolSize } from "../hooks/useMempoolSize";
 import { useTransactionCount } from "../hooks/useTransactionCount";
 import { useTransactionsCount } from "../hooks/useTransactionsCount";
@@ -10,7 +10,7 @@ import Card from "../layout/Card";
 import CardContainer from "../layout/CardContainer";
 import FooterHelper from "../layout/FooterHelper";
 import MainBox from "../layout/MainBox";
-import { formatSompi } from "../utils/sompi";
+import { formatOutputTotal } from "../utils/sompi";
 import numeral from "numeral";
 
 export function meta() {
@@ -59,18 +59,12 @@ export default function Transactions() {
 
         <PageTable
           className="text-black w-full"
-          headers={["Timestamp", "Transaction ID", "Amount"]}
+          headers={["Timestamp", "Transaction ID", "Total outputs (incl. change)"]}
           additionalClassNames={{ 1: "overflow-hidden " }}
           rows={transactions.map((transaction) => [
             "a moment ago",
             <KasLink linkType="transaction" link to={transaction.txId} mono />,
-            <>
-              {formatSompi(
-                transaction.outputs.reduce((acc, output) => acc + getOutputAmount(output), 0n),
-                { group: true, maxDecimals: 2 },
-              )}
-              <span className="text-gray-500 dark:text-gray-400 text-nowrap"> QASPA</span>
-            </>,
+            <OutputTotal sompi={transaction.outputTotalSompi} />,
           ])}
         />
       </MainBox>
@@ -81,3 +75,14 @@ export default function Transactions() {
     </>
   );
 }
+
+const OutputTotal = ({ sompi }: { sompi: string | null | undefined }) => {
+  const total = formatOutputTotal(sompi);
+  if (total === null) return <span className="text-gray-500 dark:text-gray-400">Unknown</span>;
+  return (
+    <>
+      {total}
+      <span className="text-gray-500 dark:text-gray-400 text-nowrap"> QASPA</span>
+    </>
+  );
+};

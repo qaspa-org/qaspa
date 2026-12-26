@@ -1,19 +1,14 @@
-import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/http";
+import { pageOffset } from "../utils/paging";
+import { useAddressPage } from "./useAddressPage";
 
-export const useAddressUtxos = (address: string) =>
-  useQuery({
-    queryKey: ["utxos", { address }],
-    queryFn: async () => {
-      const { data } = await api.get(`/addresses/${address}/utxos`);
-      const utxos = (data.utxos || []) as Utxo[];
-      return utxos.sort((a, b) => {
-        const scoreA = a.utxoEntry.blockDaaScore || 0;
-        const scoreB = b.utxoEntry.blockDaaScore || 0;
-        return scoreB - scoreA;
-      });
-    },
-    enabled: !!address,
+/** One page of an address's unspent outputs in the server's order, which is stable across pages: largest first. */
+export const useAddressUtxos = (address: string, page: number, size: number) =>
+  useAddressPage(["utxos", { address, page, size }], async () => {
+    const { data } = await api.get(`/addresses/${address}/utxos`, {
+      params: { limit: size, offset: pageOffset(page, size) },
+    });
+    return { rows: (data.utxos ?? []) as Utxo[], total: (data.total ?? 0) as number };
   });
 
 export interface Utxo {

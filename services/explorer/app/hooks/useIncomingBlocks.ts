@@ -1,5 +1,4 @@
 import { createBlockDeduper, mergeLiveBlock } from "../utils/liveBlocks";
-import { parseSompi } from "../utils/sompi";
 import { useSocketRoom } from "./useSocketRoom";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -23,11 +22,12 @@ export interface Block {
   totalAmount?: string;
   txs: {
     txId: string;
+    /** The sum of all outputs, change included; null or missing when the node's data had no valid total. */
+    outputTotalSompi?: string | null;
+    /** At most the last 20 outputs: never sum them as the transaction's amount. */
     outputs: BlockOutput[];
   }[];
 }
-
-export const getOutputAmount = (output: BlockOutput): bigint => parseSompi(output.amount);
 
 export const useIncomingBlocks = () => {
   const [blocks, setBlocks] = useState<Block[]>([]);

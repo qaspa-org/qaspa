@@ -58,6 +58,12 @@ export function formatSompi(value: bigint, options: FormatSompiOptions = {}): st
   return `${sign}${integerPart}${fraction ? `.${fraction}` : ""}`;
 }
 
+/** A transaction's output sum from a live event, or null (shown as unknown) when the event has no valid total. */
+export function formatOutputTotal(sompi: string | null | undefined): string | null {
+  if (typeof sompi !== "string" || !CANONICAL_U64.test(sompi) || BigInt(sompi) > U64_MAX) return null;
+  return formatSompi(BigInt(sompi), { group: true, maxDecimals: 2 });
+}
+
 /**
  * Lossy KAS value as a JS number, ONLY for display-side approximations that are
  * inherently floating point (fiat conversion, chart geometry). Never use it for
