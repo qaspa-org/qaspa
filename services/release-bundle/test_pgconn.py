@@ -41,6 +41,11 @@ class Redaction(unittest.TestCase):
         for text, expected in self.CASES:
             self.assertEqual(pgconn.redact(expected), expected)
 
+    def test_adjacent_assignments_keep_their_delimiters(self):
+        source = "password='a\\'b'passfile=/tmp/key&sslkey=\"quoted elsewhere\" # end\n"
+        masked = 'password=***passfile=***&sslkey="quoted elsewhere" # end\n'
+        self.assertEqual(pgconn.redact(source * 1024), masked * 1024)
+
     def test_the_shared_doctor_vectors(self):
         """docs/product/contracts/doctor.v1/redaction.json: the same rules as the helper's doctor."""
         vectors = json.loads((HERE.parents[1] / "docs/product/contracts/doctor.v1/redaction.json").read_text())
