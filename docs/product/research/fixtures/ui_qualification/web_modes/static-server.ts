@@ -19,22 +19,36 @@ const hashes = process.env.SPIKE_HASH_SET === 'all' ? styleHashes.join(' ') : pr
 if (hashes && !/^(?:\s*'sha256-[A-Za-z0-9+/]{43}='\s*)+$/.test(hashes)) throw new Error('invalid style hashes');
 const policy = `default-src 'self'; script-src 'self'; style-src 'self' ${hashes}; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`;
 const server = createServer(async (request, response) => {
-  if (process.env.SPIKE_STRICT === '1') response.setHeader('Content-Security-Policy', policy);
-  const pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
-  if (prefix && pathname !== prefix && !pathname.startsWith(`${prefix}/`)) { response.writeHead(404).end(); return; }
-  const path = prefix ? pathname.slice(prefix.length) || '/' : pathname;
-  const asset = extname(path) !== '';
-  let relative = path === '/' ? '/index.html' : path;
-  if (path !== '/' && !asset && mode === 'static') relative += '.html';
-  const file = resolve(root, `.${relative}`);
-  if (file !== root && !file.startsWith(root + sep)) { response.writeHead(400).end(); return; }
   try {
-    const data = await readFile(file);
+    if (process.env.SPIKE_STRICT === '1') response.setHeader('Content-Security-Policy', policy);
+    let pathname: string;
+    try {
+      pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+    } catch {
+      response.writeHead(400).end();
+      return;
+    }
+    if (prefix && pathname !== prefix && !pathname.startsWith(`${prefix}/`)) { response.writeHead(404).end(); return; }
+    const path = prefix ? pathname.slice(prefix.length) || '/' : pathname;
+    const asset = extname(path) !== '';
+    let relative = path === '/' ? '/index.html' : path;
+    if (path !== '/' && !asset && mode === 'static') relative += '.html';
+    let file = resolve(root, `.${relative}`);
+    if (file !== root && !file.startsWith(root + sep)) { response.writeHead(400).end(); return; }
+    let data = await readFile(file).catch(() => undefined);
+    if (data === undefined) {
+      if (mode !== 'single' || asset || !request.headers.accept?.includes('text/html')) {
+        response.writeHead(404, { 'Content-Type': 'text/plain' }).end('not found');
+        return;
+      }
+      file = resolve(root, 'index.html');
+      data = await readFile(file);
+    }
     response.writeHead(200, { 'Content-Type': contentType[extname(file)] ?? 'application/octet-stream' }).end(data);
   } catch {
-    if (mode === 'single' && !asset && request.headers.accept?.includes('text/html')) {
-      response.writeHead(200, { 'Content-Type': contentType['.html']! }).end(await readFile(resolve(root, 'index.html')));
-    } else response.writeHead(404, { 'Content-Type': 'text/plain' }).end('not found');
+    if (response.destroyed) return;
+    if (response.headersSent) response.destroy();
+    else response.writeHead(500, { 'Content-Type': 'text/plain' }).end('internal server error');
   }
 });
 server.listen(port, '127.0.0.1', () => console.log(JSON.stringify({ port, mode, prefix, strict: process.env.SPIKE_STRICT === '1' })));
