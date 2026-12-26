@@ -54,15 +54,15 @@ pub fn get_kaspa_tempdir() -> io::Result<TempDir> {
     builder.tempdir()
 }
 
-/// Creates a temporary DB, returning errors from temp directory creation.
+/// Creates a temporary DB, returning directory, file descriptor reservation and database open errors.
 /// Callers must keep the `DbLifetime` guard for as long as they wish the DB to exist.
 #[macro_export]
 macro_rules! try_create_temp_db {
     ($conn_builder: expr) => {{
-        $crate::utils::get_kaspa_tempdir().map(|db_tempdir| {
+        $crate::utils::get_kaspa_tempdir().and_then(|db_tempdir| {
             let db_path = db_tempdir.path().to_owned();
-            let db = $conn_builder.with_db_path(db_path).build().unwrap();
-            ($crate::utils::DbLifetime::new(db_tempdir, std::sync::Arc::downgrade(&db)), db)
+            let db = $conn_builder.with_db_path(db_path).build()?;
+            Ok(($crate::utils::DbLifetime::new(db_tempdir, std::sync::Arc::downgrade(&db)), db))
         })
     }};
 }
@@ -71,7 +71,7 @@ macro_rules! try_create_temp_db {
 /// Callers must keep the `DbLifetime` guard for as long as they wish the DB to exist.
 #[macro_export]
 macro_rules! create_temp_db {
-    ($conn_builder: expr) => {{ $crate::try_create_temp_db!($conn_builder).expect("failed to create temporary database directory") }};
+    ($conn_builder: expr) => {{ $crate::try_create_temp_db!($conn_builder).expect("failed to create temporary database") }};
 }
 
 /// Creates a DB within the provided directory path.
@@ -131,5 +131,38 @@ mod tests {
         assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
         drop(dir);
         assert!(!path.exists());
+    }
+}
+
+#[cfg(test)]
+mod setup_tests {
+    use crate::prelude::ConnBuilder;
+
+    #[test]
+    fn temporary_database_fd_reservation_failure_is_retryable() {
+        let unavailable = kaspa_utils::fd_budget::limit().checked_add(1).expect("test requires a finite FD limit");
+        let failed = crate::try_create_temp_db!(ConnBuilder::default().with_files_limit(unavailable));
+        let error = failed.err().expect("the FD budget must reject the reservation");
+        assert!(error.get_ref().unwrap().is::<kaspa_utils::fd_budget::Error>());
+
+        let (lifetime, db) = crate::try_create_temp_db!(ConnBuilder::default().with_files_limit(10)).unwrap();
+        db.put(b"retry", b"ok").unwrap();
+        assert_eq!(db.get(b"retry").unwrap().unwrap(), b"ok");
+        drop(db);
+        drop(lifetime);
+    }
+
+    #[test]
+    fn temporary_database_open_failure_is_returned_and_retryable() {
+        // A fresh temporary directory cannot contain an existing RocksDB database.
+        let failed = crate::try_create_temp_db!(ConnBuilder::default().with_files_limit(10).with_create_if_missing(false));
+        let error = failed.err().expect("opening a missing database must fail");
+        assert!(error.get_ref().unwrap().is::<rocksdb::Error>());
+
+        let (lifetime, db) = crate::try_create_temp_db!(ConnBuilder::default().with_files_limit(10)).unwrap();
+        db.put(b"retry", b"ok").unwrap();
+        assert_eq!(db.get(b"retry").unwrap().unwrap(), b"ok");
+        drop(db);
+        drop(lifetime);
     }
 }

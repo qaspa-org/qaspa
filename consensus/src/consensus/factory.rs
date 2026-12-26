@@ -337,7 +337,7 @@ impl ConsensusFactory for Factory {
         };
         let db = match build_db(desired_files_limit) {
             Ok(db) => db,
-            Err(err) => {
+            Err(kaspa_database::prelude::DbOpenError::FdBudget(err)) => {
                 // In some environments (notably integration tests running multiple daemons in-process),
                 // the global FD budget guard might be partially acquired by other DB instances.
                 // We retry with a reduced limit based on remaining OS-level FD budget.
@@ -349,11 +349,11 @@ impl ConsensusFactory for Factory {
                 );
                 build_db(fallback_files_limit).unwrap_or_else(|err2| {
                     panic!(
-                        "Failed to acquire FD budget for consensus DB even after retry (desired_files_limit={}, retry_files_limit={}, acquired={}, limit={}). Error: {err2}",
-                        desired_files_limit, fallback_files_limit, err2.acquired, err2.limit
+                        "Failed to open consensus DB after retry (desired_files_limit={desired_files_limit}, retry_files_limit={fallback_files_limit}): {err2}"
                     )
                 })
             }
+            Err(err) => panic!("Failed to open consensus DB: {err}"),
         };
 
         let session_lock = SessionLock::new();
@@ -397,7 +397,7 @@ impl ConsensusFactory for Factory {
         };
         let db = match build_db(desired_files_limit) {
             Ok(db) => db,
-            Err(err) => {
+            Err(kaspa_database::prelude::DbOpenError::FdBudget(err)) => {
                 let remainder = (err.limit - err.acquired).max(1);
                 let fallback_files_limit = desired_files_limit.min((remainder / 2).max(1));
                 warn!(
@@ -406,11 +406,11 @@ impl ConsensusFactory for Factory {
                 );
                 build_db(fallback_files_limit).unwrap_or_else(|err2| {
                     panic!(
-                        "Failed to acquire FD budget for staging consensus DB even after retry (desired_files_limit={}, retry_files_limit={}, acquired={}, limit={}). Error: {err2}",
-                        desired_files_limit, fallback_files_limit, err2.acquired, err2.limit
+                        "Failed to open staging consensus DB after retry (desired_files_limit={desired_files_limit}, retry_files_limit={fallback_files_limit}): {err2}"
                     )
                 })
             }
+            Err(err) => panic!("Failed to open staging consensus DB: {err}"),
         };
 
         let session_lock = SessionLock::new();

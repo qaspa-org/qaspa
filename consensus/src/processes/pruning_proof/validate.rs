@@ -97,7 +97,7 @@ impl ProofLevelContext<'_> {
 impl ProofContext {
     fn from_local_proof(ppm: &PruningProofManager, proof: &PruningPointProof) -> PruningImportResult<ControlFlow<(), Self>> {
         match Self::from_proof(ppm, proof, false) {
-            Err(err @ PruningImportError::TemporaryProofDirectory(_)) => Err(err),
+            Err(err @ PruningImportError::TemporaryProofStorage(_)) => Err(err),
             result => Ok(result.expect("local proof must be valid")),
         }
     }

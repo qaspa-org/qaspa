@@ -49,7 +49,7 @@ fn validate_trusted_selected_parents(headers: &[Arc<Header>], trusted_gd_map: &B
         let Some(gd) = trusted_gd_map.get(&header.hash) else { continue };
         let parent = gd.selected_parent;
         if parent != ORIGIN
-            && (!header.direct_parents().contains(&parent) || !work_by_hash.get(&parent).is_some_and(|work| *work < header.blue_work))
+            && (!header.direct_parents().contains(&parent) || work_by_hash.get(&parent).is_none_or(|work| *work >= header.blue_work))
         {
             return Err(PruningImportError::InvalidTrustedSelectedParent(header.hash, parent));
         }

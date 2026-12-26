@@ -481,7 +481,7 @@ impl IbdFlow {
                         info!("Validating the locally built proof (sanity test fallback #2)");
                         // Note: the proof is validated in the context of *current* consensus
                         if let Err(err) = con.validate_pruning_proof(&built_proof, &proof_metadata) {
-                            if matches!(err, PruningImportError::TemporaryProofDirectory(_)) {
+                            if matches!(err, PruningImportError::TemporaryProofStorage(_)) {
                                 return Err(err.into());
                             }
                             panic!("Locally built proof failed validation: {}", err);
