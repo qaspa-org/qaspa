@@ -10,7 +10,7 @@
 set -euo pipefail
 MODE=${1:?usage: artifact_checks.sh pre|interrupt|post EVIDENCE TAR SEAL COMMIT}
 EVIDENCE=${2:?evidence dir}
-TAR=${3:?node-role tar}
+INPUT_TAR=${3:?node-role tar}
 SEAL=${4:?expected seal}
 COMMIT=${5:?expected commit}
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -35,8 +35,7 @@ fail() { log "FAIL [$MODE] $*"; exit 1; }
 [[ "$MODE" == pre || "$MODE" == interrupt || "$MODE" == post ]] || fail "mode must be pre, interrupt or post"
 [[ "$SEAL" =~ ^[0-9a-f]{64}$ ]] || fail "seal must be 64 lowercase hex"
 [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || fail "commit must be a full 40-hex SHA"
-[ -f "$TAR" ] && [ -f "$VERIFY" ] || fail "missing tar $TAR or verifier $VERIFY"
-TAR=$(cd "$(dirname "$TAR")" && pwd)/$(basename "$TAR")
+[ -f "$INPUT_TAR" ] && [ -f "$VERIFY" ] || fail "missing tar $INPUT_TAR or verifier $VERIFY"
 
 # obs CASE KEY VALUE [KEY VALUE ...]: one JSON line; a VALUE that is a JSON object/array is embedded as JSON.
 obs() {
@@ -63,9 +62,9 @@ rsha() { sudo -n cat "$1" | sha256sum | cut -c1-64; }
 rec() { [ -z "${QASPA_FIT_RUN_DIR:-}" ] || python3 -I "$REPO/operator/fit/run_manifest.py" add "$QASPA_FIT_RUN_DIR" "$@"; }
 unrec() { [ -z "${QASPA_FIT_RUN_DIR:-}" ] || python3 -I "$REPO/operator/fit/run_manifest.py" release "$QASPA_FIT_RUN_DIR" "$@"; }
 
-# Scratch root for every DEST, extraction and re-sealed tar of this run; removed on exit.
+# Only the controller and root may access the scratch tree, including fixtures run through sudo.
 SCR=$(mktemp -d /var/tmp/qaspa-fit-artifact.XXXXXXXX)
-chmod 0755 "$SCR"
+chmod 0700 "$SCR"
 rec dir "$SCR"
 CLEANUPS=()
 cleanup() {
@@ -130,24 +129,6 @@ def copy(src, dst, flip=None, add=None):
     if flip is not None and "flipped" not in report:
         raise SystemExit(f"{flip} not in {src}")
     print(json.dumps(report))
-
-
-def extract(src, dest):
-    """Plain extraction of regular files and directories only (fixture editing, not verification)."""
-    os.makedirs(dest)
-    for m, data in read_members(src):
-        name = norm(m.name)
-        if not name or name.startswith("/") or ".." in name.split("/") or not (m.isreg() or m.isdir()):
-            raise SystemExit(f"unexpected member {m.name!r}")
-        path = os.path.join(dest, name)
-        if m.isdir():
-            os.makedirs(path, exist_ok=True)
-            continue
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as f:
-            f.write(data)
-        os.chmod(path, 0o755 if m.mode & 0o111 else 0o644)
-    print(json.dumps({"extracted": src, "dest": dest}))
 
 
 def seal(src):
@@ -250,8 +231,6 @@ if __name__ == "__main__":
     if cmd == "copy":
         opts = dict(zip(args[2::2], args[3::2]))
         copy(args[0], args[1], flip=opts.get("--flip"), add=opts.get("--add"))
-    elif cmd == "extract":
-        extract(*args)
     elif cmd == "seal":
         seal(*args)
     elif cmd == "set-operator-profile":
@@ -304,6 +283,25 @@ refused() { # install refusal: non-zero exit and the result is not a success
 refusal_kind() { local r; r=$(field result <<<"$out"); [ "$r" = refused ] || [ "$(field operation.outcome <<<"$out")" = refused ]; }
 foreign_list() { local f; f=$(field foreign <<<"$out"); [ -n "$f" ] || f=$(field operation.foreign <<<"$out"); echo "$f"; }
 
+# Authenticate the original archive once. Only the verified extraction can supply fixture bytes.
+case "$MODE" in
+    pre) source_case=genuine; SOURCE=$SCR/dest-genuine ;;
+    interrupt) source_case=interrupt-a; SOURCE=$SCR/dest-a ;;
+    post) source_case=fixture-source; SOURCE=$SCR/dest-source ;;
+esac
+verify "$source_case" "$INPUT_TAR" "$SOURCE" "$SEAL" "$COMMIT" "$PROFILE"
+expect_verified "$source_case" "$SOURCE" "$SEAL" "$COMMIT"
+
+copy_fixture() {
+    cp -R -- "$SOURCE" "$1" && chmod -R u+w -- "$1"
+}
+
+# The archive rejection and fresh extraction cases need a tar with the original seal file.
+if [ "$MODE" != interrupt ]; then
+    TAR=$SCR/verified.tar
+    tar -cf "$TAR" -C "$SOURCE" . || fail "cannot pack the verified source"
+fi
+
 if [ "$MODE" = pre ]; then
     # Nothing of the product is installed on this host (§B paths), checked after every case.
     nothing_installed() { # CASE [skip-unit]
@@ -325,6 +323,8 @@ if [ "$MODE" = pre ]; then
     nothing_installed precondition
     present "$APPDIR" && fail "precondition: $APPDIR already exists; the host is not fresh"
     pass "fresh host: no node-bin, unit, instance record, helper link, Cockpit page, operator.json, node.env or appdir"
+    GEN=$SOURCE
+    pass "the genuine artifact verifies ($verified_line) into a read-only DEST; verification installs nothing"
 
     # a) wrong expected seal
     bad_seal=${SEAL%?}$([ "${SEAL: -1}" = 0 ] && echo 1 || echo 0)
@@ -352,7 +352,7 @@ if [ "$MODE" = pre ]; then
     pass "c) an unlisted extra file is REJECTED by the closed set ($reason); nothing installed"
 
     # d) wrong profile: operator_profile pq-testnet, re-sealed so the new seal matches
-    report=$(tool extract "$TAR" "$SCR/x-profile" && tool set-operator-profile "$SCR/x-profile" pq-testnet) \
+    report=$(copy_fixture "$SCR/x-profile" && tool set-operator-profile "$SCR/x-profile" pq-testnet) \
         || fail "d) fixture: cannot edit the operator profile"
     obs wrong-profile step edit report "$report"
     mkdir "$SCR/out-profile"
@@ -379,7 +379,7 @@ if [ "$MODE" = pre ]; then
     sudo -n rm -rf -- "$SCR/x-profile" "$SCR/out-profile"
 
     # d) consistent foreign chain: genesis.json + manifest chain_id changed, digest recomputed, re-sealed
-    report=$(tool extract "$TAR" "$SCR/x-chain" && tool mutate-chain "$SCR/x-chain") || fail "d) fixture: cannot change chain_id"
+    report=$(copy_fixture "$SCR/x-chain" && tool mutate-chain "$SCR/x-chain") || fail "d) fixture: cannot change chain_id"
     obs wrong-chain step mutate report "$report"
     mkdir "$SCR/out-chain"
     reseal_out=$(cd "$SCR" && python3 "$BUILD" reseal --dir "$SCR/x-chain" --out "$SCR/out-chain" 2>&1) || fail "d) chain reseal failed: $reseal_out"
@@ -399,13 +399,6 @@ if [ "$MODE" = pre ]; then
         pass "d) an artifact with another chain_id is REJECTED by the verifier ($reason); recorded as the rejection point; nothing installed"
     fi
     sudo -n rm -rf -- "$SCR/x-chain" "$SCR/out-chain"
-
-    # The genuine artifact verifies into a read-only DEST (used for e, f, g).
-    GEN=$SCR/dest-genuine
-    verify genuine "$TAR" "$GEN" "$SEAL" "$COMMIT" "$PROFILE"
-    expect_verified genuine "$GEN" "$SEAL" "$COMMIT"
-    nothing_installed genuine-verify
-    pass "the genuine artifact verifies ($verified_line) into a read-only DEST; verification installs nothing"
 
     # g) the helper re-checks every file hash: one byte changed in a verified DEST copy
     sudo -n cp -a "$GEN" "$SCR/dest-edited"
@@ -587,7 +580,7 @@ if [ "$MODE" = interrupt ]; then
     stage() { sudo -n cat "$INSTANCE" 2>/dev/null | field stage; }
     make_b() { # NAME FAKE_COMMIT DB|-: B fixture = the same payload as another commit (optionally another DB version)
         local name=$1 fake=$2 db=$3 report
-        report=$(tool extract "$TAR" "$SCR/x-$name" && tool fake-commit "$SCR/x-$name" "$COMMIT" "$fake") || fail "$name: fixture edit failed"
+        report=$(copy_fixture "$SCR/x-$name" && tool fake-commit "$SCR/x-$name" "$COMMIT" "$fake") || fail "$name: fixture edit failed"
         if [ "$db" != - ]; then
             python3 -I -c 'import json,sys; p=sys.argv[1]+"/release-manifest.json"; m=json.load(open(p)); m["node_db_version"]=int(sys.argv[2])
 open(p,"w").write(json.dumps(m, indent=2, sort_keys=True)+"\n")' "$SCR/x-$name" "$db"
@@ -605,8 +598,6 @@ open(p,"w").write(json.dumps(m, indent=2, sort_keys=True)+"\n")' "$SCR/x-$name" 
     fake2=$(printf 'qaspa-fit-interrupt-b-lower-db' | sha1sum | cut -c1-40)
     make_b b "$fake1" -
     make_b b-low "$fake2" 5
-    verify interrupt-a "$TAR" "$SCR/dest-a" "$SEAL" "$COMMIT" "$PROFILE"
-    expect_verified interrupt-a "$SCR/dest-a" "$SEAL" "$COMMIT"
 
     a_fault() { # STAGE: install A with an injected crash right after STAGE
         set +e
@@ -775,7 +766,7 @@ pass "a stopped unit stays stopped across a same-commit reinstall ($(fp active "
 
 # A different commit on the owned instance is refused ("use update"): the same payload presented as another commit.
 fake=${COMMIT%?}$([ "${COMMIT: -1}" = 0 ] && echo 1 || echo 0)
-report=$(tool extract "$TAR" "$SCR/x-commit" && tool fake-commit "$SCR/x-commit" "$COMMIT" "$fake") \
+report=$(copy_fixture "$SCR/x-commit" && tool fake-commit "$SCR/x-commit" "$COMMIT" "$fake") \
     || fail "different-commit fixture: cannot rewrite the source commit"
 obs different-commit step edit report "$report"
 mkdir "$SCR/out-commit"
