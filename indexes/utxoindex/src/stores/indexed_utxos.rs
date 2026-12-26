@@ -94,10 +94,6 @@ impl AsRef<[u8]> for TransactionOutpointKey {
 struct UtxoEntryFullAccessKey(Arc<Vec<u8>>);
 
 impl UtxoEntryFullAccessKey {
-    fn from_boxed_slice(bytes: Box<[u8]>) -> Self {
-        Self(Arc::new(Vec::from(bytes)))
-    }
-
     fn split(&self) -> (ScriptPublicKeyBucket, TransactionOutpointKey) {
         let len = self.0.len();
         let script_bytes = self.0[..len - TRANSACTION_OUTPOINT_KEY_SIZE].to_vec();
@@ -234,36 +230,27 @@ impl UtxoSetByScriptPublicKeyStoreReader for DbUtxoSetByScriptPublicKeyStore {
         cursor_key: Option<Vec<u8>>,
         limit: usize,
     ) -> StoreResult<Vec<(ScriptPublicKey, TransactionOutpoint, CompactUtxoEntry, Vec<u8>)>> {
-        let mut results = Vec::new();
-        // The RPC cursor points to the first row not returned on the previous page
-        // (the handler fetches limit + 1 and stores that lookahead key). Resume
-        // inclusively so the lookahead row is returned. If it was deleted between
-        // requests, the ordered seek naturally starts at the next surviving row.
-        let seek_from = cursor_key.map(|key| UtxoEntryFullAccessKey(Arc::new(key)));
-        let mut iterator = self.access.seek_iterator(None, seek_from, usize::MAX, false);
+        let version_prefix = version.to_le_bytes();
+        // Keep the inclusive lookahead cursor (even if its row was deleted).
+        // Preserve the old seek semantics for foreign cursors in byte order:
+        // below the bucket starts at its first row; above it returns no rows.
+        let seek_from = match cursor_key {
+            Some(key) if key.starts_with(&version_prefix) => Some(UtxoEntryFullAccessKey(Arc::new(key))),
+            Some(key) if key.as_slice() > version_prefix.as_slice() => return Ok(Vec::new()),
+            _ => None,
+        };
 
-        while let Some(item) = iterator.next() {
-            let (key_bytes, entry) = match item {
-                Ok((k, v)) => (k, v),
-                Err(e) => return Err(StoreError::DataInconsistency(e.to_string())),
-            };
-            let key = UtxoEntryFullAccessKey::from_boxed_slice(key_bytes);
-            let script_public_key = key.extract_script_public_key();
-
-            if script_public_key.version() != version {
-                continue;
-            }
-
-            let outpoint = key.extract_transaction_outpoint();
-            let raw_key = key.as_ref().to_vec();
-
-            results.push((script_public_key, outpoint, entry, raw_key));
-            if results.len() >= limit {
-                break;
-            }
-        }
-
-        Ok(results)
+        self.access
+            .seek_iterator(Some(&version_prefix), seek_from, limit, false)
+            .map(|item| {
+                let (key_suffix, entry) = item.map_err(|e| StoreError::DataInconsistency(e.to_string()))?;
+                // Bucket iteration strips the version bytes. Restore the full key
+                // for decoding and for the existing RPC cursor format.
+                let raw_key = [version_prefix.as_slice(), key_suffix.as_ref()].concat();
+                let key = UtxoEntryFullAccessKey(Arc::new(raw_key.clone()));
+                Ok((key.extract_script_public_key(), key.extract_transaction_outpoint(), entry, raw_key))
+            })
+            .collect()
     }
 
     // This can have a big memory footprint, so it should be used only for tests.
@@ -330,6 +317,54 @@ impl UtxoSetByScriptPublicKeyStore for DbUtxoSetByScriptPublicKeyStore {
 mod tests {
     use super::*;
     use kaspa_database::{create_temp_db, prelude::ConnBuilder};
+
+    #[test]
+    fn script_version_query_bounds_reads_and_preserves_cursors() {
+        let (_db_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let store = DbUtxoSetByScriptPublicKeyStore::new(db.clone(), CachePolicy::Empty);
+        let version = 0xff01;
+        let full_key = |version, index| {
+            let script = ScriptPublicKey::new(version, ScriptVec::from_slice(&[0x51]));
+            let outpoint = TransactionOutpoint::new(Hash::from_bytes([0xA5; 32]), index);
+            UtxoEntryFullAccessKey::new(ScriptPublicKeyBucket::from(&script), TransactionOutpointKey::from(&outpoint))
+        };
+        let first = full_key(version, 1);
+        let second = full_key(version, 2);
+        let third = full_key(version, 3);
+        for key in [&first, &second, &third] {
+            store.access.write(DirectDbWriter::new(&db), (*key).clone(), CompactUtxoEntry::new(123, 456, true)).unwrap();
+        }
+
+        // Invalid values outside the range would error if the query read and
+        // deserialized them before filtering. These flank the bucket in byte
+        // order, including an upper bound that carries across the trailing ff.
+        let below = full_key(0xff00, 1);
+        let above = full_key(0x0002, 1);
+        for key in [&below, &above] {
+            db.put([store.access.prefix(), key.as_ref()].concat(), []).unwrap();
+        }
+
+        let page = store.get_utxos_by_script_version(version, None, 1).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].0.version(), version);
+        assert_eq!(page[0].1.index, 1);
+        assert_eq!(page[0].3, first.as_ref());
+
+        let cursor = Some(second.as_ref().to_vec());
+        let page = store.get_utxos_by_script_version(version, cursor.clone(), 10).unwrap();
+        assert_eq!(page.iter().map(|row| row.3.as_slice()).collect::<Vec<_>>(), [second.as_ref(), third.as_ref()]);
+
+        store.access.delete(DirectDbWriter::new(&db), second).unwrap();
+        let page = store.get_utxos_by_script_version(version, cursor, 10).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].3, third.as_ref());
+
+        let page = store.get_utxos_by_script_version(version, Some(below.as_ref().to_vec()), 10).unwrap();
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[0].3, first.as_ref());
+        assert!(store.get_utxos_by_script_version(version, Some(above.as_ref().to_vec()), 10).unwrap().is_empty());
+        assert!(store.get_utxos_by_script_version(0xfe01, None, 10).unwrap().is_empty());
+    }
 
     #[test]
     fn legacy_utxo_index_key_bytes_and_lookup_are_preserved() {
