@@ -571,6 +571,12 @@ pub trait RpcApi: Sync + Send + AnySync {
     /// Stop all notifications for this listener, unregister the id and its associated connection.
     async fn unregister_listener(&self, id: ListenerId) -> RpcResult<()>;
 
+    /// Apply the service policy to an external subscription before installing it locally.
+    /// Clients forward subscription requests to the server for validation.
+    fn validate_subscription(&self, _scope: &Scope) -> RpcResult<()> {
+        Ok(())
+    }
+
     /// Start sending notifications of some type to a listener.
     async fn start_notify(&self, id: ListenerId, scope: Scope) -> RpcResult<()>;
 

@@ -1,4 +1,5 @@
 use crate::{connection_handler::ConnectionHandler, manager::Manager};
+use kaspa_consensus_core::config::Config;
 use kaspa_core::debug;
 use kaspa_notify::{notifier::Notifier, subscription::context::SubscriptionContext};
 use kaspa_rpc_core::{Notification, RpcResult, api::rpc::DynRpcService, notify::connection::ChannelConnection};
@@ -33,7 +34,7 @@ impl Adaptor {
 
     pub fn server(
         serve_address: NetAddress,
-        network_bps: u64,
+        config: &Config,
         manager: Manager,
         core_service: DynRpcService,
         core_notifier: Arc<Notifier<Notification, ChannelConnection>>,
@@ -43,7 +44,7 @@ impl Adaptor {
     ) -> Arc<Self> {
         let (manager_sender, manager_receiver) = mpsc_channel(Self::manager_channel_size());
         let connection_handler = ConnectionHandler::new(
-            network_bps,
+            config,
             manager_sender,
             core_service.clone(),
             core_notifier,

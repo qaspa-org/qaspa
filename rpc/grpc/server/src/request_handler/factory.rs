@@ -13,7 +13,7 @@ use crate::{
 };
 use kaspa_grpc_core::protowire::{kaspad_request::Payload, *};
 use kaspa_grpc_core::{ops::KaspadPayloadOps, protowire::NotifyFinalityConflictResponseMessage};
-use kaspa_notify::{scope::FinalityConflictResolvedScope, subscriber::SubscriptionManager};
+use kaspa_notify::scope::FinalityConflictResolvedScope;
 use kaspa_rpc_core::{SubmitBlockRejectReason, SubmitBlockReport, SubmitBlockResponse};
 use kaspa_rpc_macros::build_grpc_server_interface;
 
@@ -109,24 +109,14 @@ impl Factory {
                     Some(Payload::NotifyFinalityConflictRequest(ref request)) => {
                         match kaspa_rpc_core::NotifyFinalityConflictRequest::try_from(request) {
                             Ok(request) => {
-                                let listener_id = connection.get_or_register_listener_id()?;
                                 let command = request.command;
-                                let result = server_ctx
-                                    .notifier
-                                    .clone()
-                                    .execute_subscribe_command(listener_id, request.into(), command)
-                                    .await
-                                    .and(
-                                        server_ctx
-                                            .notifier
-                                            .clone()
-                                            .execute_subscribe_command(
-                                                listener_id,
-                                                FinalityConflictResolvedScope::default().into(),
-                                                command,
-                                            )
-                                            .await,
-                                    );
+                                let result = server_ctx.execute_subscribe_command(&connection, request.into(), command).and(
+                                    server_ctx.execute_subscribe_command(
+                                        &connection,
+                                        FinalityConflictResolvedScope::default().into(),
+                                        command,
+                                    ),
+                                );
                                 NotifyFinalityConflictResponseMessage::from(result).into()
                             }
                             Err(err) => NotifyFinalityConflictResponseMessage::from(err).into(),
