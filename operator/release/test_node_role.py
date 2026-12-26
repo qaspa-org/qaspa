@@ -308,15 +308,14 @@ def install(dest, log):
     sys.addaudithook(hook)
 install(os.path.realpath(os.environ["QASPA_TEST_DEST"]), open(os.environ["QASPA_TEST_WRITE_LOG"], "a"))
 del install
-exec(compile(sys.stdin.read(), "<stdin>", "exec"))
 """
 
-    def verify_logging_writes(self, tar):
+    def verify_logging_writes(self, tar, setup=""):
         """Run the verifier with python3 replaced by a shim that logs writes under DEST; returns (proc, dest, log)."""
         shim, dest, log = self.fresh("write-shim"), self.fresh("dest"), self.fresh("writes")
         shim.mkdir()
         log.write_text("")
-        (shim / "hook.py").write_text(self.WRITE_HOOK)
+        (shim / "hook.py").write_text(self.WRITE_HOOK + setup + '\nexec(compile(sys.stdin.read(), "<stdin>", "exec"))\n')
         real = shutil.which("python3")
         # The verifier runs `python3 -I - ARGS` with the program on stdin; the shim keeps ARGS and that stdin.
         (shim / "python3").write_text(f'#!/bin/sh\n[ "$1" = -I ] && [ "$2" = - ] || exit 99\nshift 2\n'
@@ -350,6 +349,39 @@ exec(compile(sys.stdin.read(), "<stdin>", "exec"))
                 proc, dest, writes = self.verify_logging_writes(self.tampered(edit))
                 self.assert_rejected(proc, dest, reason)
                 self.assertEqual(writes, [], "members were written before the archive was rejected")
+
+    @linux_only
+    def test_invalid_member_metadata_rejects_before_any_write(self):
+        for change, reason in (("member.size = -1", "negative artifact size"),
+                               ("member.sparse = []", "sparse artifact entry")):
+            with self.subTest(reason=reason):
+                proc, dest, writes = self.verify_logging_writes(self.tar, f"""
+import tarfile
+original_iter = tarfile.TarFile.__iter__
+def members(bundle):
+    for member in original_iter(bundle):
+        if member.name == "built-cli/kaspad":
+            {change}
+        yield member
+tarfile.TarFile.__iter__ = members
+""")
+                self.assert_rejected(proc, dest, f"{reason}: built-cli/kaspad")
+                self.assertEqual(writes, [], "members were written before the archive was rejected")
+
+    @linux_only
+    def test_output_budget_counts_bytes_across_files(self):
+        proc, dest, _ = self.verify_logging_writes(self.tar, """
+import io, tarfile
+original_extractfile = tarfile.TarFile.extractfile
+def extractfile(bundle, member):
+    source = original_extractfile(bundle, member)
+    if member.name == "built-cli/kaspad":
+        with source:
+            return io.BytesIO(source.read() + b"x")
+    return source
+tarfile.TarFile.extractfile = extractfile
+""")
+        self.assert_rejected(proc, dest, "extraction budget")
 
     @linux_only
     def test_option_like_destination_is_verified(self):

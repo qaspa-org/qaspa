@@ -53,7 +53,6 @@ verify_node_role() (
     out=$(python3 -I - "$archive" "$destination" <<'PY'
 import os
 from pathlib import Path, PurePosixPath
-import shutil
 import sys
 import tarfile
 
@@ -75,6 +74,10 @@ try:
         # an oversized archive before the limit could reject it.
         members = []
         for member in bundle:
+            if member.size < 0:
+                raise SystemExit(f"negative artifact size: {member.name}")
+            if member.issparse():
+                raise SystemExit(f"sparse artifact entry: {member.name}")
             members.append(member)
             if len(members) > MAX_MEMBERS:
                 raise SystemExit(f"artifact has more than {MAX_MEMBERS} entries")
@@ -115,6 +118,8 @@ try:
                 raise SystemExit(f"duplicate artifact path: {member.name}")
             seen.add(relative)
             plan.append((member, root / relative))
+        # Enforce the preflight byte budget across all files, checking actual bytes before each write.
+        remaining = declared
         for member, target in plan:
             if member.isdir():
                 target.mkdir(parents=True, exist_ok=True)
@@ -124,7 +129,11 @@ try:
             if source is None:
                 raise SystemExit(f"missing artifact bytes: {member.name}")
             with source, target.open("xb") as output:
-                shutil.copyfileobj(source, output)
+                while chunk := source.read(min(1 << 20, remaining + 1)):
+                    if len(chunk) > remaining:
+                        raise SystemExit(f"artifact exceeds the {declared}-byte extraction budget")
+                    output.write(chunk)
+                    remaining -= len(chunk)
             os.chmod(target, 0o755 if member.mode & 0o111 else 0o644)
 except SystemExit as exc:
     print(exc)
