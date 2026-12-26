@@ -18,6 +18,7 @@ import { Mutex } from 'async-mutex';
 import {
   TransactionStatus,
   type Wallet,
+  type BeforePayoutSubmit,
   type WalletConfig,
   type Utxo,
   type TransactionOutput,
@@ -181,17 +182,19 @@ export class KaspaWalletAdapter implements Wallet {
 
   async sendTransaction(
     outputs: TransactionOutput[],
-    priorityFee = 0n
+    priorityFee = 0n,
+    beforePayoutSubmit?: BeforePayoutSubmit
   ): Promise<TransactionResult> {
     // Use mutex to prevent concurrent transactions
     return this.txMutex.runExclusive(async () => {
-      return this.sendTransactionInternal(outputs, priorityFee);
+      return this.sendTransactionInternal(outputs, priorityFee, beforePayoutSubmit);
     });
   }
 
   private async sendTransactionInternal(
     outputs: TransactionOutput[],
-    priorityFee: bigint
+    priorityFee: bigint,
+    beforePayoutSubmit?: BeforePayoutSubmit
   ): Promise<TransactionResult> {
     if (outputs.length === 0) {
       return { success: false, error: 'No outputs provided' };
@@ -200,6 +203,10 @@ export class KaspaWalletAdapter implements Wallet {
     // Filter dust outputs
     const validOutputs = outputs.filter((o) => o.amount >= DUST_THRESHOLD);
     const skippedCount = outputs.length - validOutputs.length;
+
+    if (skippedCount > 0 && beforePayoutSubmit) {
+      return { success: false, error: 'Payout contains a dust output' };
+    }
 
     if (skippedCount > 0) {
       logger.warn(`Skipping ${String(skippedCount)} dust outputs`);
@@ -268,6 +275,7 @@ export class KaspaWalletAdapter implements Wallet {
       // 6. Generate, sign, and submit transactions
       const txIds: string[] = [];
       let totalFees = 0n;
+      let payoutPrepared = false;
 
       // Note: generator.next() returns Promise<any> in SDK types, but actually returns
       // PendingTransaction | undefined. We cast to unknown first for safety.
@@ -281,21 +289,36 @@ export class KaspaWalletAdapter implements Wallet {
         // Extract input UTXOs before submit for confirmation tracking
         const inputOutpoints = this.extractInputOutpoints(pending);
 
+        // Intermediate generator transactions only consolidate wallet inputs.
+        // Persist the final payment identity before submitting any miner outputs.
+        if (beforePayoutSubmit) {
+          if (payoutPrepared || (pending.type !== 'batch' && pending.type !== 'final')) {
+            throw new Error('Unexpected transaction type in payout generator');
+          }
+          if (pending.type === 'final') {
+            if (pending.paymentAmount !== totalRequired) {
+              throw new Error('Generated payout amount does not match the reserved outputs');
+            }
+            const { sink } = await this.rpc.getSink();
+            await beforePayoutSubmit(pending.id, sink);
+            payoutPrepared = true;
+          }
+        }
+
         // Submit to network using PendingTransaction.submit()
         const txId = await pending.submit(this.rpc);
         txIds.push(txId);
         totalFees += pending.feeAmount;
 
         // Track pending transaction for UTXO-based confirmation verification
-        this.pendingTransactions.set(txId, {
-          inputOutpoints,
-          submittedAt: Date.now(),
-        });
+        if (!beforePayoutSubmit) {
+          this.pendingTransactions.set(txId, { inputOutpoints, submittedAt: Date.now() });
+        }
 
         logger.info(`Transaction submitted (txId: ${txId}, inputs: ${String(inputOutpoints.size)})`);
       }
 
-      if (txIds.length === 0) {
+      if (txIds.length === 0 || (beforePayoutSubmit && !payoutPrepared)) {
         return { success: false, error: 'No transactions generated' };
       }
 
@@ -338,6 +361,25 @@ export class KaspaWalletAdapter implements Wallet {
   // ===========================================================================
   // TRANSACTION TRACKER
   // ===========================================================================
+
+  async getPayoutConfirmation(txId: string, broadcastAnchor: string): ReturnType<Wallet['getPayoutConfirmation']> {
+    // This RPC caps each response. Follow the added chain from the durable anchor.
+    let startHash = broadcastAnchor;
+    const visited = new Set([startHash]);
+    while (true) {
+      const chain = await this.rpc.getVirtualChainFromBlock({ startHash, includeAcceptedTransactionIds: true });
+      const accepted = chain.acceptedTransactionIds.find((block) => block.acceptedTransactionIds.includes(txId));
+      if (accepted) {
+        const blockHash = accepted.acceptingBlockHash;
+        const { block } = await this.rpc.getBlock({ hash: blockHash, includeTransactions: false });
+        return { blockHash, blockDaaScore: block.header.daaScore };
+      }
+      const next = chain.addedChainBlockHashes.at(-1);
+      if (!next || visited.has(next)) return null;
+      visited.add(next);
+      startHash = next;
+    }
+  }
 
   async getTransactionStatus(txId: string): Promise<TransactionStatus> {
     const info = await this.getTransactionInfo(txId);

@@ -146,6 +146,8 @@ CREATE TABLE IF NOT EXISTS stealth_payouts (
 
     -- Transaction info
     transaction_id VARCHAR(255),
+    broadcast_anchor VARCHAR(64),
+    reservation_released BOOLEAN NOT NULL DEFAULT FALSE,
     output_index INTEGER,
     block_hash VARCHAR(255),
     block_daa_score BIGINT,

@@ -109,19 +109,24 @@ export interface WalletReader {
 }
 
 /**
- * Transaction creation and broadcasting
+ * Persists the final payout and its pre-submit chain anchor. A rejection aborts submission.
  */
+export type BeforePayoutSubmit = (transactionId: string, broadcastAnchor: string) => Promise<void>;
+
+/** Transaction creation and broadcasting. */
 export interface WalletWriter {
   /**
    * Send a transaction with multiple outputs
    *
    * @param outputs - Transaction outputs to send
    * @param priorityFee - Optional priority fee in sompi
+   * @param beforePayoutSubmit - Optional reservation callback before the final payout is sent
    * @returns Transaction result with txId(s)
    */
   sendTransaction(
     outputs: TransactionOutput[],
-    priorityFee?: bigint
+    priorityFee?: bigint,
+    beforePayoutSubmit?: BeforePayoutSubmit
   ): Promise<TransactionResult>;
 
   /**
@@ -137,6 +142,11 @@ export interface WalletWriter {
  * Transaction status tracking
  */
 export interface TransactionTracker {
+  getPayoutConfirmation(txId: string, broadcastAnchor: string): Promise<{
+    blockHash: string;
+    blockDaaScore: bigint;
+  } | null>;
+
   /**
    * Get transaction status
    *
