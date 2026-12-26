@@ -4,6 +4,7 @@
  * CRUD operations for stealth miners and payouts using Prisma ORM.
  */
 
+import { Prisma } from '@prisma/client';
 import { prisma } from '../core/infrastructure';
 import type { StealthAddress, StealthPrefix } from './address';
 import { encodeStealthAddress } from './address';
@@ -66,7 +67,10 @@ export interface StealthPayoutRecord {
   confirmedAt: Date | null;
 }
 
-export type StealthPayoutStatus = 'PENDING' | 'BROADCASTING' | 'CONFIRMED' | 'FAILED';
+export type StealthPayoutStatus = 'PENDING' | 'BROADCASTING' | 'CONFIRMED' | 'FAILED' | 'CANCELLED';
+
+// Legacy PENDING/FAILED rows may have been submitted before their tx ID was saved.
+const unresolvedStatuses = ['PENDING', 'BROADCASTING', 'FAILED'];
 
 export interface MinerBalanceUpdate {
   minerId: string;
@@ -177,21 +181,26 @@ export async function getStealthMiner(minerId: string): Promise<StealthMiner | n
 export async function getStealthMinersWithBalance(
   minBalance: bigint
 ): Promise<StealthMiner[]> {
-  const [miners, outstanding] = await Promise.all([
-    prisma.miner.findMany({
-      where: { isStealth: true, balance: { gte: minBalance } },
-      orderBy: { balance: 'desc' },
-    }),
-    prisma.stealthPayout.findMany({
-      where: outstandingPayout,
-      select: { minerId: true },
-      distinct: ['minerId'],
-    }),
-  ]);
-  const reservedMiners = new Set(outstanding.map(({ minerId }) => minerId));
+  const miners = await prisma.miner.findMany({
+    where: {
+      isStealth: true,
+      balance: { gte: minBalance },
+    },
+    orderBy: { balance: 'desc' },
+  });
+
+  const reserved = await prisma.stealthPayout.findMany({
+    where: {
+      minerId: { in: miners.map(m => m.minerId) },
+      status: { in: unresolvedStatuses },
+    },
+    select: { minerId: true },
+    distinct: ['minerId'],
+  });
+  const reservedIds = new Set(reserved.map(payout => payout.minerId));
 
   return miners
-    .filter((miner) => !reservedMiners.has(miner.minerId))
+    .filter(m => !reservedIds.has(m.minerId))
     .filter((m): m is typeof m & { stealthScanPubkey: Buffer; stealthSpendPubkey: Buffer } =>
       m.stealthScanPubkey !== null && m.stealthSpendPubkey !== null
     )
@@ -371,8 +380,30 @@ export async function getLockedMinersCount(): Promise<number> {
 // STEALTH PAYOUTS
 // =============================================================================
 
-// Old FAILED rows can represent an accepted transfer with a lost response.
-const outstandingPayout = { status: { not: 'CONFIRMED' }, reservationReleased: false };
+/**
+ * Create stealth payout record
+ */
+export async function createStealthPayout(
+  minerId: string,
+  workerName: string | null,
+  amount: bigint,
+  ephemeral: EphemeralOutput
+): Promise<number> {
+  const payout = await prisma.stealthPayout.create({
+    data: {
+      minerId,
+      workerName,
+      amount,
+      ephemeralPubkey: Buffer.from(ephemeral.ephemeralPubkey),
+      viewTag: ephemeral.viewTag,
+      destinationPubkey: Buffer.from(ephemeral.destinationPubkey),
+    },
+  });
+
+  logger.info(`Created stealth payout (id: ${String(payout.id)}, miner: ${minerId}, amount: ${amount.toString()})`);
+
+  return payout.id;
+}
 
 export interface PayoutReservation {
   minerId: string;
@@ -381,77 +412,106 @@ export interface PayoutReservation {
   ephemeral: EphemeralOutput;
 }
 
-/**
- * Reserve the full balance for each miner before the signed payout can be sent.
- * The miner row serializes reservations across processes; the ledger stays
- * unchanged until confirmation. New credits wait for the current payout.
- */
-export async function reserveStealthPayouts(
-  payouts: PayoutReservation[],
+/** Save the entire batch before the wallet may submit the final transaction. */
+export async function reservePayoutBatch(
   transactionId: string,
-  broadcastAnchor: string
+  confirmationAnchor: string,
+  payouts: PayoutReservation[]
 ): Promise<void> {
+  const minerIds = payouts.map(payout => payout.minerId);
+  if (payouts.length === 0 || new Set(minerIds).size !== payouts.length) {
+    throw new Error('Invalid payout batch');
+  }
   await prisma.$transaction(async (tx) => {
-    const minerIds = payouts.map(({ minerId }) => minerId).sort();
-    for (const minerId of minerIds) {
-      await tx.$queryRaw`SELECT miner_id FROM miners_balance WHERE miner_id = ${minerId} FOR UPDATE`;
+    // Serialize competing reservations across payment processes. Re-read
+    // outstanding payouts after acquiring the miner row locks.
+    const miners = await tx.$queryRaw<Array<{ miner_id: string; balance: bigint }>>`
+      SELECT miner_id, balance FROM miners_balance
+      WHERE miner_id IN (${Prisma.join(minerIds)})
+      ORDER BY miner_id FOR UPDATE
+    `;
+    const balances = new Map(miners.map(miner => [miner.miner_id, miner.balance]));
+    if (payouts.some(payout => (balances.get(payout.minerId) ?? 0n) < payout.amount)) {
+      throw new Error('Miner balance changed before payout reservation');
     }
+    const unresolved = await tx.stealthPayout.findFirst({
+      where: { minerId: { in: minerIds }, status: { in: unresolvedStatuses } },
+      select: { id: true },
+    });
+    if (unresolved) throw new Error('Miner already has an unresolved payout');
 
-    for (const [outputIndex, payout] of payouts.entries()) {
-      const miner = await tx.miner.findUnique({ where: { minerId: payout.minerId } });
-      const outstanding = await tx.stealthPayout.findFirst({
-        where: { minerId: payout.minerId, ...outstandingPayout },
-        select: { id: true },
-      });
-      if (!miner?.isStealth || payout.amount <= 0n || miner.balance < payout.amount || outstanding) {
-        throw new Error(`Payout balance is no longer available for ${payout.minerId}`);
-      }
+    await tx.stealthPayout.createMany({
+      data: payouts.map(({ minerId, workerName, amount, ephemeral }, outputIndex) => ({
+        minerId,
+        workerName,
+        amount,
+        ephemeralPubkey: Buffer.from(ephemeral.ephemeralPubkey),
+        viewTag: ephemeral.viewTag,
+        destinationPubkey: Buffer.from(ephemeral.destinationPubkey),
+        transactionId,
+        confirmationAnchor,
+        outputIndex,
+        status: 'BROADCASTING',
+      })),
+    });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+}
 
-      await tx.stealthPayout.create({
+/** Settle all outputs together; only the worker that claims the rows can debit them. */
+export async function settlePayoutBatch(
+  transactionId: string,
+  confirmationAnchor: string,
+  blockHash: string,
+  blockDaaScore: bigint
+): Promise<number> {
+  return prisma.$transaction(async (tx) => {
+    const payouts = await tx.stealthPayout.updateManyAndReturn({
+      where: { transactionId, confirmationAnchor, status: 'BROADCASTING' },
+      data: { status: 'CONFIRMED', blockHash, blockDaaScore, confirmedAt: new Date() },
+      select: { minerId: true, amount: true },
+    });
+    for (const payout of payouts) {
+      await tx.miner.update({
+        where: { minerId: payout.minerId },
         data: {
-          minerId: payout.minerId,
-          workerName: payout.workerName,
-          amount: payout.amount,
-          ephemeralPubkey: Buffer.from(payout.ephemeral.ephemeralPubkey),
-          viewTag: payout.ephemeral.viewTag,
-          destinationPubkey: Buffer.from(payout.ephemeral.destinationPubkey),
-          transactionId,
-          broadcastAnchor,
-          outputIndex,
-          status: 'BROADCASTING',
+          balance: { decrement: payout.amount },
+          totalPaid: { increment: payout.amount },
         },
       });
     }
-  }, { isolationLevel: 'ReadCommitted' });
+    return payouts.length;
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 }
 
-/** Settle all outputs of the accepted transaction in one database transaction. */
-export async function confirmStealthPayouts(
-  transactionId: string,
-  broadcastAnchor: string,
-  blockHash: string,
-  blockDaaScore: bigint
-): Promise<void> {
-  await prisma.$transaction(async (tx) => {
-    const where = { transactionId, broadcastAnchor, status: 'BROADCASTING', reservationReleased: false };
-    const payouts = await tx.stealthPayout.findMany({ where, orderBy: { minerId: 'asc' } });
-    for (const payout of payouts) {
-      const updated = await tx.stealthPayout.updateMany({
-        where: { ...where, id: payout.id },
-        data: { status: 'CONFIRMED', blockHash, blockDaaScore, confirmedAt: new Date() },
-      });
-
-      if (updated.count === 1) {
-        await tx.miner.update({
-          where: { minerId: payout.minerId },
-          data: {
-            balance: { decrement: payout.amount },
-            totalPaid: { increment: payout.amount },
-          },
-        });
-      }
-    }
+export async function getTrackedPayoutBatches() {
+  return prisma.stealthPayout.groupBy({
+    by: ['transactionId', 'confirmationAnchor'],
+    _min: { createdAt: true },
+    where: {
+      status: 'BROADCASTING',
+      transactionId: { not: null },
+      confirmationAnchor: { not: null },
+    },
   });
+}
+
+/**
+ * Mark payout as failed
+ */
+export async function failStealthPayout(
+  payoutId: number,
+  errorMessage: string
+): Promise<void> {
+  await prisma.stealthPayout.update({
+    where: { id: payoutId },
+    data: {
+      status: 'FAILED',
+      errorMessage,
+      retryCount: { increment: 1 },
+    },
+  });
+
+  logger.warn(`Stealth payout failed (id: ${String(payoutId)}, error: ${errorMessage})`);
 }
 
 /**
@@ -470,31 +530,18 @@ export async function getPendingStealthPayouts(
 }
 
 /**
- * Only new reservations have a pre-submit chain anchor. Older unresolved
- * records remain reserved pending operator reconciliation.
+ * Get broadcasting payouts (for confirmation checking)
  */
-export async function getBroadcastingPayouts(): Promise<Array<{
-  transactionId: string;
-  broadcastAnchor: string;
-  createdAt: Date;
-}>> {
+export async function getBroadcastingPayouts(
+  limit = 100
+): Promise<StealthPayoutRecord[]> {
   const payouts = await prisma.stealthPayout.findMany({
-    where: {
-      status: 'BROADCASTING',
-      reservationReleased: false,
-      transactionId: { not: null },
-      broadcastAnchor: { not: null },
-    },
+    where: { status: 'BROADCASTING' },
     orderBy: { createdAt: 'asc' },
-    distinct: ['transactionId', 'broadcastAnchor'],
-    select: { transactionId: true, broadcastAnchor: true, createdAt: true },
+    take: limit,
   });
 
-  return payouts.flatMap((payout) => payout.transactionId && payout.broadcastAnchor ? [{
-    transactionId: payout.transactionId,
-    broadcastAnchor: payout.broadcastAnchor,
-    createdAt: payout.createdAt,
-  }] : []);
+  return payouts.map(mapPayoutRecord);
 }
 
 /**
@@ -519,7 +566,6 @@ export async function resetFailedPayouts(maxRetries = 3): Promise<number> {
   const result = await prisma.stealthPayout.updateMany({
     where: {
       status: 'FAILED',
-      reservationReleased: true,
       retryCount: { lt: maxRetries },
     },
     data: {
@@ -562,7 +608,7 @@ export async function getPayoutStats(): Promise<{
       _sum: { amount: true },
     }),
     prisma.stealthPayout.count({
-      where: { status: 'FAILED' },
+      where: { status: { in: ['FAILED', 'CANCELLED'] } },
     }),
   ]);
 

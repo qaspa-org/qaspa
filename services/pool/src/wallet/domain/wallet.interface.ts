@@ -43,6 +43,9 @@ export interface TransactionOutput {
   scriptPublicKey?: string;
 }
 
+/** Commit the final payout reservation before the wallet may submit it. */
+export type ReservePayout = (txId: string, confirmationAnchor: string) => Promise<void>;
+
 /**
  * Result of a transaction operation
  */
@@ -55,6 +58,8 @@ export interface TransactionResult {
   txId?: string;
   /** Error message if failed */
   error?: string;
+  /** Submission or its durable reservation was attempted. Do not rebuild. */
+  submissionStarted?: boolean;
   /** Transaction fees paid in sompi */
   feesPaid?: bigint;
 }
@@ -109,24 +114,21 @@ export interface WalletReader {
 }
 
 /**
- * Persists the final payout and its pre-submit chain anchor. A rejection aborts submission.
+ * Transaction creation and broadcasting
  */
-export type BeforePayoutSubmit = (transactionId: string, broadcastAnchor: string) => Promise<void>;
-
-/** Transaction creation and broadcasting. */
 export interface WalletWriter {
   /**
    * Send a transaction with multiple outputs
    *
    * @param outputs - Transaction outputs to send
    * @param priorityFee - Optional priority fee in sompi
-   * @param beforePayoutSubmit - Optional reservation callback before the final payout is sent
+   * @param reservePayout - Optional durable reservation for the final payout transaction
    * @returns Transaction result with txId(s)
    */
   sendTransaction(
     outputs: TransactionOutput[],
     priorityFee?: bigint,
-    beforePayoutSubmit?: BeforePayoutSubmit
+    reservePayout?: ReservePayout
   ): Promise<TransactionResult>;
 
   /**
@@ -142,11 +144,6 @@ export interface WalletWriter {
  * Transaction status tracking
  */
 export interface TransactionTracker {
-  getPayoutConfirmation(txId: string, broadcastAnchor: string): Promise<{
-    blockHash: string;
-    blockDaaScore: bigint;
-  } | null>;
-
   /**
    * Get transaction status
    *
@@ -159,9 +156,10 @@ export interface TransactionTracker {
    * Get detailed transaction info
    *
    * @param txId - Transaction ID
+   * @param confirmationAnchor - Selected chain block recorded before submission
    * @returns Transaction info or null if not found
    */
-  getTransactionInfo(txId: string): Promise<TransactionInfo | null>;
+  getTransactionInfo(txId: string, confirmationAnchor?: string): Promise<TransactionInfo | null>;
 
   /**
    * Wait for transaction confirmation

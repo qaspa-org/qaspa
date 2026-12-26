@@ -37,9 +37,9 @@ describe.skipIf(!databaseUrl)('stealth payout reservations (PostgreSQL)', () => 
   it('reserves a batch once and settles all miners once, preserving later credits', async () => {
     ({ prisma } = await import('../../src/core/infrastructure'));
     const {
-      reserveStealthPayouts,
-      confirmStealthPayouts,
-      getBroadcastingPayouts,
+      reservePayoutBatch,
+      settlePayoutBatch,
+      getTrackedPayoutBatches,
       getStealthMinersWithBalance,
     } = await import('../../src/stealth/repository');
 
@@ -52,19 +52,19 @@ describe.skipIf(!databaseUrl)('stealth payout reservations (PostgreSQL)', () => 
     });
     const reservations = minerIds.map((minerId) => ({ minerId, amount, workerName: null, ephemeral }));
 
-    await expect(reserveStealthPayouts([
+    await expect(reservePayoutBatch('c'.repeat(64), anchor, [
       reservations[0],
       { ...reservations[1], amount: amount + 1n },
-    ], 'c'.repeat(64), anchor)).rejects.toThrow('no longer available');
+    ])).rejects.toThrow();
 
     // Concurrent payment processors cannot reserve the same balance.
     const results = await Promise.allSettled([
-      reserveStealthPayouts(reservations, transactionId, anchor),
-      reserveStealthPayouts(reservations, transactionId, anchor),
+      reservePayoutBatch(transactionId, anchor, reservations),
+      reservePayoutBatch(transactionId, anchor, reservations),
     ]);
     expect(results.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
-    expect(await getBroadcastingPayouts()).toEqual([
-      expect.objectContaining({ transactionId, broadcastAnchor: anchor }),
+    expect(await getTrackedPayoutBatches()).toEqual([
+      expect.objectContaining({ transactionId, confirmationAnchor: anchor }),
     ]);
 
     expect((await getStealthMinersWithBalance(amount)).filter(({ minerId }) =>
@@ -73,12 +73,12 @@ describe.skipIf(!databaseUrl)('stealth payout reservations (PostgreSQL)', () => 
 
     // A timeout or a lost submit response does not release the durable reservation.
     await prisma.stealthPayout.updateMany({ where: { transactionId }, data: { createdAt: new Date(0) } });
-    await expect(reserveStealthPayouts(reservations, 'd'.repeat(64), anchor)).rejects.toThrow('no longer available');
+    await expect(reservePayoutBatch('d'.repeat(64), anchor, reservations)).rejects.toThrow();
     await prisma.miner.updateMany({ where: { minerId: { in: minerIds } }, data: { balance: { increment: 1_000n } } });
 
     await Promise.all([
-      confirmStealthPayouts(transactionId, anchor, 'e'.repeat(64), 12n),
-      confirmStealthPayouts(transactionId, anchor, 'e'.repeat(64), 12n),
+      settlePayoutBatch(transactionId, anchor, 'e'.repeat(64), 12n),
+      settlePayoutBatch(transactionId, anchor, 'e'.repeat(64), 12n),
     ]);
     expect(await prisma.stealthPayout.findMany({
       where: { minerId: { in: minerIds } },

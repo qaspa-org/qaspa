@@ -4,10 +4,10 @@ import type { Config } from '../../src/config/schema';
 import { prisma } from '../../src/core/infrastructure';
 import type { NetworkAdapter } from '../../src/network/types';
 import {
-  confirmStealthPayout,
+  settlePayoutBatch,
   failStealthPayout,
   getStealthMinersWithBalance,
-  reserveStealthPayouts,
+  reservePayoutBatch,
   updateMinerBalance,
 } from '../../src/stealth/repository';
 import { PayoutProcessor, type PayoutConfig } from '../../src/treasury/payout';
@@ -53,7 +53,7 @@ describe.runIf(process.env.POOL_PAYOUT_DB_TEST === '1')('stealth payout reservat
     const secondMiner = await newMiner();
     const txId = 'a'.repeat(64);
     const sendTransaction = vi.fn<Wallet['sendTransaction']>().mockImplementation(async (_outputs, _fee, reserve) => {
-      await reserve?.(txId);
+      await reserve?.(txId, 'b'.repeat(64));
       const records = await prisma.stealthPayout.findMany({
         where: { transactionId: txId }, orderBy: { outputIndex: 'asc' },
       });
@@ -83,7 +83,7 @@ describe.runIf(process.env.POOL_PAYOUT_DB_TEST === '1')('stealth payout reservat
 
     // Later earnings must survive settlement of the original payout.
     await updateMinerBalance(minerId, amount);
-    getTransactionInfo.mockResolvedValue({ txId, status: TransactionStatus.CONFIRMED });
+    getTransactionInfo.mockResolvedValue({ txId, status: TransactionStatus.CONFIRMED, blockHash: 'c'.repeat(64), blockDaaScore: 42n });
     await Promise.all([restarted['checkConfirmations'](), processor()['checkConfirmations']()]);
     expect(await prisma.miner.findUnique({ where: { minerId } })).toMatchObject({
       balance: amount, totalPaid: amount,
@@ -100,8 +100,8 @@ describe.runIf(process.env.POOL_PAYOUT_DB_TEST === '1')('stealth payout reservat
       ephemeral: { ephemeralPubkey: new Uint8Array(33), destinationPubkey: new Uint8Array(32), viewTag: 0 },
     };
     const reservations = await Promise.allSettled([
-      reserveStealthPayouts('first', [payout]),
-      reserveStealthPayouts('second', [payout]),
+      reservePayoutBatch('first', 'anchor', [payout]),
+      reservePayoutBatch('second', 'anchor', [payout]),
     ]);
     expect(reservations.map(result => result.status).sort()).toEqual(['fulfilled', 'rejected']);
     const record = await prisma.stealthPayout.findFirstOrThrow({ where: { minerId } });
@@ -113,16 +113,18 @@ describe.runIf(process.env.POOL_PAYOUT_DB_TEST === '1')('stealth payout reservat
     expect(await getStealthMinersWithBalance(amount)).not.toEqual(expect.arrayContaining([
       expect.objectContaining({ minerId }),
     ]));
-    await expect(reserveStealthPayouts('third', [payout])).rejects.toThrow('unresolved stealth payout');
+    await expect(reservePayoutBatch('third', 'anchor', [payout])).rejects.toThrow('unresolved payout');
     await prisma.stealthPayout.update({
       where: { id: record.id }, data: { status: 'BROADCASTING', transactionId: record.transactionId },
     });
 
     await failStealthPayout(record.id, 'Definitively failed');
-    await confirmStealthPayout(record.id, record.transactionId!, 0, '', 0n);
+    await settlePayoutBatch(record.transactionId!, 'anchor', '', 0n);
     expect(await prisma.miner.findUnique({ where: { minerId } })).toMatchObject({
       balance: amount, totalPaid: 0n,
     });
-    await expect(reserveStealthPayouts('replacement', [payout])).resolves.toBeUndefined();
+    // Only operator-verified cancellation releases an uncertain failure.
+    await prisma.stealthPayout.update({ where: { id: record.id }, data: { status: 'CANCELLED' } });
+    await expect(reservePayoutBatch('replacement', 'anchor', [payout])).resolves.toBeUndefined();
   });
 });

@@ -29,7 +29,7 @@ const txId = 'a'.repeat(64);
 function setupWallet() {
   const rpc = {
     getUtxosByAddresses: vi.fn().mockResolvedValue({ entries: [{ amount: 10_000n }] }),
-    getBlockDagInfo: vi.fn().mockResolvedValue({ virtualDaaScore: 10n }),
+    getBlockDagInfo: vi.fn().mockResolvedValue({ virtualDaaScore: 10n, sink: 'b'.repeat(64) }),
   };
   const adapter = new KaspaWalletAdapter(rpc as unknown as RpcClient, 'devnet', 'unused', config);
   return { rpc, wallet: new WalletService(adapter, config) };
@@ -45,7 +45,7 @@ describe('payout submission', () => {
   it('records the signed transaction before submit and never rebuilds after a lost response', async () => {
     const reserve = vi.fn().mockResolvedValue(undefined);
     const submit = vi.fn(async () => {
-      expect(reserve).toHaveBeenCalledWith(txId);
+      expect(reserve).toHaveBeenCalledWith(txId, 'b'.repeat(64));
       throw new Error('RPC disconnected');
     });
     const payment = pending(submit);

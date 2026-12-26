@@ -40,7 +40,6 @@ export class PrismaStealthPayoutRepository
     const records = await this.model.findMany({
       where: {
         status: 'FAILED',
-        reservationReleased: true,
         retryCount: { lt: maxRetries },
       },
       orderBy: { updatedAt: 'asc' },
@@ -89,7 +88,6 @@ export class PrismaStealthPayoutRepository
     return this.model.count({
       where: {
         status: 'FAILED',
-        reservationReleased: true,
         retryCount: { lt: maxRetries },
       },
     });

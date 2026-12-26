@@ -62,7 +62,6 @@ model Miner {
   lastRewardAt       DateTime? @map("last_reward_at") @db.Timestamptz(6)
   payoutLocked       Boolean   @default(false) @map("payout_locked")
   payoutLockedAt     DateTime? @map("payout_locked_at") @db.Timestamptz(6)
-  payoutClaimToken   String?   @map("payout_claim_token") @db.Uuid
 
   @@index([lastShareAt], map: "idx_miners_balance_last_share")
   @@map("miners_balance")
@@ -177,8 +176,7 @@ model StealthPayout {
   viewTag          Int       @map("view_tag") @db.SmallInt
   destinationPubkey Bytes    @map("destination_pubkey")
   transactionId    String?   @map("transaction_id") @db.VarChar(255)
-  broadcastAnchor  String?   @map("broadcast_anchor") @db.VarChar(64)
-  reservationReleased Boolean @default(false) @map("reservation_released")
+  confirmationAnchor String? @map("confirmation_anchor") @db.VarChar(64)
   outputIndex      Int?      @map("output_index")
   blockHash        String?   @map("block_hash") @db.VarChar(255)
   blockDaaScore    BigInt?   @map("block_daa_score")

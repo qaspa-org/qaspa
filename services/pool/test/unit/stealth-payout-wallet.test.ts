@@ -29,7 +29,7 @@ describe('stealth payout wallet', () => {
     });
     const rpc = {
       getUtxosByAddresses: async () => ({ entries: [{}] }),
-      getSink: async () => ({ sink: anchor }),
+      getBlockDagInfo: async () => ({ sink: anchor }),
     } as unknown as RpcClient;
     const adapter = new KaspaWalletAdapter(rpc, 'devnet', 'fixture-key', config);
     vi.spyOn(adapter, 'getSpendableUtxos').mockResolvedValue([
@@ -37,10 +37,10 @@ describe('stealth payout wallet', () => {
     ]);
     const wallet = new WalletService(adapter, config);
 
-    const result = await wallet.sendReservedPayout([
+    const result = await wallet.sendPayoutWithRetry([
       { address: '', amount: 10_000n, scriptPublicKey: 'ff', isStealth: true },
-    ], reserve);
-    expect(result).toEqual({ success: false, error: 'response lost' });
+    ], undefined, reserve);
+    expect(result).toMatchObject({ success: false, error: 'response lost' });
     expect(submit).toHaveBeenCalledTimes(1);
     expect(next).toHaveBeenCalledTimes(1);
   });
@@ -50,16 +50,16 @@ describe('stealth payout wallet', () => {
     const cursor = 'd'.repeat(64);
     const rpc = {
       getVirtualChainFromBlock: vi.fn()
-        .mockResolvedValueOnce({ addedChainBlockHashes: [cursor], acceptedTransactionIds: [] })
+        .mockResolvedValueOnce({ addedChainBlockHashes: [cursor], removedChainBlockHashes: [], acceptedTransactionIds: [] })
         .mockResolvedValueOnce({
-          addedChainBlockHashes: [acceptingBlockHash],
+          addedChainBlockHashes: [acceptingBlockHash], removedChainBlockHashes: [],
           acceptedTransactionIds: [{ acceptingBlockHash, acceptedTransactionIds: [transactionId] }],
         }),
       getBlock: vi.fn().mockResolvedValue({ block: { header: { daaScore: 27n } } }),
     };
     const adapter = new KaspaWalletAdapter(rpc as unknown as RpcClient, 'devnet', 'fixture-key', config);
-    await expect(adapter.getPayoutConfirmation(transactionId, anchor))
-      .resolves.toEqual({ blockHash: acceptingBlockHash, blockDaaScore: 27n });
+    await expect(adapter.getTransactionInfo(transactionId, anchor))
+      .resolves.toMatchObject({ blockHash: acceptingBlockHash, blockDaaScore: 27n });
     expect(rpc.getVirtualChainFromBlock).toHaveBeenNthCalledWith(1, { startHash: anchor, includeAcceptedTransactionIds: true });
     expect(rpc.getVirtualChainFromBlock).toHaveBeenNthCalledWith(2, { startHash: cursor, includeAcceptedTransactionIds: true });
   });
