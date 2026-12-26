@@ -143,6 +143,7 @@ pg_ready() { PGCONNECT_TIMEOUT=3 psql "$QASPA_DATABASE_URL" -tAc 'SELECT 1' >/de
 cleanup() {
     local status=$? h f
     [ -z "${browser_pid:-}" ] || kill "$browser_pid" 2>/dev/null || true
+    [ -z "${sampler:-}" ] || kill "$sampler" 2>/dev/null || true   # it holds the job's output pipe open
     [ ! -f "$QASPA_HOME/pilot.json" ] || H nodes-stop >>"$ev/node-cleanup.log" 2>&1 || true
     for h in "$COPY" "$QASPA_HOME"; do
         [ -f "$h/pilot.env" ] || continue
@@ -476,6 +477,7 @@ NEW_BUNDLE_TAR=$QASPA_BUNDLE_TAR NEW_SEAL=$QASPA_EXPECT_SEAL NEW_COMMIT=$QASPA_E
 sed 's/^/   /' "$ev/upgrade-check.txt"
 test "$upgrade_rc" = 1
 for line in '^OK +installed ' '^OK +identity ' '^FAIL +schema .*compatible update' '^OK +connection ' '^OK +role ' \
+            '^OK +db_properties ' '^OK +names ' '^OK +wal ' '^FAIL +space .*set UPGRADE_PG_DATA_FS' \
             '^OK +service_db ' '^FAIL +readers .*upgrade.readers' '^OK +marker ' '^OK +pg_tools ' '^OK +rename_exchange ' \
             '^UPGRADE_CHECK=FAIL'; do
     grep -Eq "$line" "$ev/upgrade-check.txt" || { echo "upgrade check: no line matching $line" >&2; exit 1; }
@@ -631,22 +633,24 @@ test "$(upgrade_step cleanup UPGRADE_OP="$op2")" = 0
 if db_exists "${live_db}__failed_$op2"; then echo "cleanup left ${live_db}__failed_$op2" >&2; exit 1; fi
 touch "$secrets.stop"
 wait "$sampler"
+sampler=
 if [ -s "$secrets" ]; then cat "$secrets" >&2; echo "a connection string or password appeared in a process's argv" >&2; exit 1; fi
 # the sampler must have seen the operation's own programs, or it proves nothing
 for program in holder.py upgrade.py pg_dump api qaspa-indexer; do
     grep -q "$program" "$secrets.seen" || { echo "the argv sampler never saw $program" >&2; sort "$secrets.seen" | uniq -c >&2; exit 1; }
 done
 echo "   argv sampled: $(wc -l <"$secrets.seen") processes ($(sort -u "$secrets.seen" | tr '\n' ' '))"
-if W_URL=$MAIN_URL python3.11 -I - "$QASPA_HOME/upgrades" <<'PY'
+if W_URL=$MAIN_URL python3.11 -I - "$QASPA_HOME/upgrades" "$QASPA_HOME/logs" "$ev"/upgrade-*.txt <<'PY'
 import os, sys, urllib.parse
 from pathlib import Path
 password = urllib.parse.unquote(urllib.parse.urlsplit(os.environ["W_URL"]).password or "")
-hits = [str(p) for p in Path(sys.argv[1]).rglob("*") if p.is_file() and password and password.encode() in p.read_bytes()]
+files = [p for a in map(Path, sys.argv[1:]) for p in (a.rglob("*") if a.is_dir() else [a]) if p.is_file()]
+hits = [str(p) for p in files if password and password.encode() in p.read_bytes()]
 print("\n".join(hits))
 sys.exit(0 if hits else 1)
 PY
 then echo "the database password appears in the files above" >&2; exit 1; fi
-echo "   SECRETS: no URL or password in any argv sampled during the operations, none in upgrades/"
+echo "   SECRETS: no URL or password in any argv sampled during the operations, none in upgrades/, the Services logs or the steps' output"
 rm -rf "$cdir"
 phase upgrade-recover-real-services
 
