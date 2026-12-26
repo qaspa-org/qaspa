@@ -70,9 +70,9 @@ else
 fi
 
 # Build redis-cli command
-REDIS_CLI="redis-cli -h ${REDIS_HOST} -p ${REDIS_PORT}"
+REDIS_CLI=(redis-cli -e -h "${REDIS_HOST}" -p "${REDIS_PORT}" -n "${REDIS_DB}")
 if [[ -n "${REDIS_PASSWORD}" ]]; then
-    REDIS_CLI="${REDIS_CLI} -a ${REDIS_PASSWORD}"
+    REDIS_CLI+=(-a "${REDIS_PASSWORD}")
 fi
 
 # Download from S3 if requested
@@ -115,31 +115,50 @@ fi
 # Parse JSON and restore keys
 log "Restoring Redis keys..."
 
-# Create temp file to store count (avoids subshell variable issue)
-COUNT_FILE=$(mktemp)
-echo "0" > "${COUNT_FILE}"
+# Finish decompression and parsing before issuing any Redis writes.
+ITEMS_FILE=$(mktemp)
+trap 'rm -f -- "${ITEMS_FILE}"' EXIT
+if ! gunzip -c "${BACKUP_FILE}" | jq -cs '
+    if length == 1 and (.[0] | type == "array") then .[0][]
+    else error("expected one Redis snapshot array") end
+' > "${ITEMS_FILE}"; then
+    error "Invalid Redis snapshot: ${BACKUP_FILE}"
+    exit 1
+fi
 
-# Use jq to parse JSON and restore each key
-# NOTE: Using process substitution to avoid subshell which would lose the counter
-while read -r item; do
-    KEY=$(echo "${item}" | jq -r '.key')
-    TYPE=$(echo "${item}" | jq -r '.type')
-    TTL=$(echo "${item}" | jq -r '.ttl')
-    ENCODING=$(echo "${item}" | jq -r '.encoding // "plain"')
-    VALUE=$(echo "${item}" | jq -r '.value // empty')
-
-    if [[ -z "${VALUE}" ]]; then
-        continue
+redis_write() {
+    local command="$1" arg
+    shift
+    if [[ "${KEY_ENCODING}" == "redis-quoted" ]]; then
+        local quoted_args=()
+        for arg in "$@"; do
+            arg=${arg//\\/\\\\}
+            arg=${arg//\"/\\\"}
+            quoted_args+=("\"${arg}\"")
+        done
+        "${REDIS_CLI[@]}" --quoted-input "${command}" "${KEY}" "${quoted_args[@]}"
+    else
+        "${REDIS_CLI[@]}" "${command}" "${KEY}" "$@"
     fi
+}
+
+RESTORED=0
+while IFS= read -r item; do
+    KEY=$(jq -r '.key' <<< "${item}")
+    KEY_ENCODING=$(jq -r '.key_encoding // "plain"' <<< "${item}")
+    TYPE=$(jq -r '.type' <<< "${item}")
+    TTL=$(jq -r '.ttl' <<< "${item}")
+    ENCODING=$(jq -r '.encoding // "plain"' <<< "${item}")
+    VALUE=$(jq -r '.value // empty' <<< "${item}")
 
     case ${TYPE} in
         string)
             # String values are stored as plain text (escaped JSON)
-            ${REDIS_CLI} -n ${REDIS_DB} SET "${KEY}" "${VALUE}" 2>/dev/null
+            redis_write SET "${VALUE}" 2>/dev/null
             ;;
         hash)
             # Hash values are base64 encoded newline-separated field/value pairs
-            ${REDIS_CLI} -n ${REDIS_DB} DEL "${KEY}" 2>/dev/null || true
+            redis_write DEL 2>/dev/null
             if [[ "${ENCODING}" == "base64" ]]; then
                 DECODED=$(echo "${VALUE}" | base64 -d)
                 # Read pairs: field\nvalue\nfield\nvalue...
@@ -148,7 +167,7 @@ while read -r item; do
                     if [[ -z "${FIELD}" ]]; then
                         FIELD="${line}"
                     else
-                        ${REDIS_CLI} -n ${REDIS_DB} HSET "${KEY}" "${FIELD}" "${line}" 2>/dev/null
+                        redis_write HSET "${FIELD}" "${line}" 2>/dev/null
                         FIELD=""
                     fi
                 done <<< "${DECODED}"
@@ -156,31 +175,31 @@ while read -r item; do
             ;;
         set)
             # Set values are base64 encoded newline-separated members
-            ${REDIS_CLI} -n ${REDIS_DB} DEL "${KEY}" 2>/dev/null || true
+            redis_write DEL 2>/dev/null
             if [[ "${ENCODING}" == "base64" ]]; then
                 DECODED=$(echo "${VALUE}" | base64 -d)
                 while IFS= read -r member || [[ -n "$member" ]]; do
                     if [[ -n "${member}" ]]; then
-                        ${REDIS_CLI} -n ${REDIS_DB} SADD "${KEY}" "${member}" 2>/dev/null
+                        redis_write SADD "${member}" 2>/dev/null
                     fi
                 done <<< "${DECODED}"
             fi
             ;;
         list)
             # List values are base64 encoded newline-separated elements
-            ${REDIS_CLI} -n ${REDIS_DB} DEL "${KEY}" 2>/dev/null || true
+            redis_write DEL 2>/dev/null
             if [[ "${ENCODING}" == "base64" ]]; then
                 DECODED=$(echo "${VALUE}" | base64 -d)
                 while IFS= read -r elem || [[ -n "$elem" ]]; do
                     if [[ -n "${elem}" ]]; then
-                        ${REDIS_CLI} -n ${REDIS_DB} RPUSH "${KEY}" "${elem}" 2>/dev/null
+                        redis_write RPUSH "${elem}" 2>/dev/null
                     fi
                 done <<< "${DECODED}"
             fi
             ;;
         zset)
             # Zset values are base64 encoded: member\nscore\nmember\nscore...
-            ${REDIS_CLI} -n ${REDIS_DB} DEL "${KEY}" 2>/dev/null || true
+            redis_write DEL 2>/dev/null
             if [[ "${ENCODING}" == "base64" ]]; then
                 DECODED=$(echo "${VALUE}" | base64 -d)
                 MEMBER=""
@@ -189,7 +208,7 @@ while read -r item; do
                         MEMBER="${line}"
                     else
                         SCORE="${line}"
-                        ${REDIS_CLI} -n ${REDIS_DB} ZADD "${KEY}" "${SCORE}" "${MEMBER}" 2>/dev/null
+                        redis_write ZADD "${SCORE}" "${MEMBER}" 2>/dev/null
                         MEMBER=""
                     fi
                 done <<< "${DECODED}"
@@ -203,17 +222,11 @@ while read -r item; do
 
     # Restore TTL if set
     if [[ "${TTL}" -gt 0 ]]; then
-        ${REDIS_CLI} -n ${REDIS_DB} EXPIRE "${KEY}" "${TTL}" 2>/dev/null
+        redis_write EXPIRE "${TTL}" 2>/dev/null
     fi
 
-    # Increment counter
-    COUNT=$(cat "${COUNT_FILE}")
-    echo "$((COUNT + 1))" > "${COUNT_FILE}"
-
-done < <(gunzip -c "${BACKUP_FILE}" | jq -c '.[]')
-
-RESTORED=$(cat "${COUNT_FILE}")
-rm -f "${COUNT_FILE}"
+    ((++RESTORED))
+done < "${ITEMS_FILE}"
 
 log "Restored ${RESTORED} keys"
 log "Redis restore complete"
