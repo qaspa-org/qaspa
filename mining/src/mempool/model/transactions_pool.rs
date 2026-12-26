@@ -21,7 +21,6 @@ use kaspa_consensus_core::{
 use kaspa_core::{debug, time::unix_now, trace};
 use std::{
     collections::{hash_map::Keys, hash_set::Iter},
-    iter::once,
     sync::Arc,
 };
 
@@ -206,10 +205,23 @@ impl TransactionsPool {
         self.ready_transactions.build_feerate_estimator(args)
     }
 
-    /// Returns the exceeding low-priority transactions having the lowest fee rates in order
-    /// to make room for `transaction`. The returned transactions
-    /// are guaranteed to be unchained (no successor in mempool) and to not be parent of
-    /// `transaction`.
+    fn ancestor_ids_in_pool(&self, transaction: &MutableTransaction) -> TransactionIdSet {
+        let mut ancestors = self.get_parent_transaction_ids_in_pool(transaction);
+        let mut pending: Vec<_> = ancestors.iter().copied().collect();
+        while let Some(id) = pending.pop() {
+            if let Some(parents) = self.parent_transactions.get(&id) {
+                for &parent in parents {
+                    if ancestors.insert(parent) {
+                        pending.push(parent);
+                    }
+                }
+            }
+        }
+        ancestors
+    }
+
+    /// Returns ready low-priority transactions in ascending feerate order to make room for
+    /// `transaction`. None of the selected transactions is an ancestor of `transaction`.
     ///
     /// An error is returned if the mempool is filled with high priority transactions, or
     /// there are not enough lower feerate transactions that can be removed to accommodate `transaction`
@@ -225,7 +237,9 @@ impl TransactionsPool {
             return Ok(Default::default());
         }
 
-        // Returns a vector of transactions to be removed (the caller has to actually remove)
+        // Planning scans each reachable parent list and each ready candidate at most once.
+        // The caller removes the selected transactions and their descendants separately.
+        let protected_ancestors = self.ancestor_ids_in_pool(transaction);
         let feerate_threshold = transaction.calculated_feerate().unwrap();
         let mut txs_to_remove = Vec::with_capacity(1); // Normally we expect a single removal
         let mut selection_overall_size = 0;
@@ -235,9 +249,7 @@ impl TransactionsPool {
             .map(|tx| self.all_transactions.get(&tx.id()).unwrap())
             .filter(|mtx| mtx.priority == Priority::Low)
         {
-            // TODO (optimization): inline the `has_parent_in_set` check within the redeemer traversal and exit early if possible
-            let redeemers = self.get_redeemer_ids_in_pool(&tx.id()).into_iter().chain(once(tx.id())).collect::<TransactionIdSet>();
-            if transaction.has_parent_in_set(&redeemers) {
+            if protected_ancestors.contains(&tx.id()) {
                 continue;
             }
 
