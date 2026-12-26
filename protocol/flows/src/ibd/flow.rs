@@ -20,7 +20,7 @@ use kaspa_hashes::Hash;
 use kaspa_muhash::MuHash;
 use kaspa_p2p_lib::{
     IncomingRoute, Router,
-    common::ProtocolError,
+    common::{DEFAULT_TIMEOUT, ProtocolError},
     convert::{
         header::{HeaderFormat, Versioned},
         model::trusted::TrustedDataPackage,
@@ -37,7 +37,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::time::sleep;
+use tokio::time::{Instant as TokioInstant, sleep};
 
 use super::{HeadersChunk, IBD_BATCH_SIZE, PruningPointUtxosetChunkStream, progress::ProgressReporter};
 type BlockBody = Vec<Transaction>;
@@ -434,7 +434,11 @@ impl IbdFlow {
         let pkg: TrustedDataPackage = Versioned(self.header_format, msg).try_into()?;
         debug!("received trusted data with {} daa entries and {} ghostdag entries", pkg.daa_window.len(), pkg.ghostdag_window.len());
 
-        let mut entry_stream = TrustedEntryStream::new(&self.router, &mut self.incoming_route, self.header_format);
+        // Every body must have metadata in the package. Consume each eligible hash once,
+        // so the number of retained entries is bounded before building the sub-DAG.
+        let eligible_hashes =
+            pkg.ghostdag_window.iter().map(|entry| entry.hash).chain(pkg.daa_window.iter().map(|entry| entry.header.hash)).collect();
+        let mut entry_stream = TrustedEntryStream::new(&self.router, &mut self.incoming_route, self.header_format, eligible_hashes);
         // The first entry of the trusted data is the pruning point itself.
         let Some(pruning_point_entry) = entry_stream.next().await? else {
             return Err(ProtocolError::Other("got `done` message before receiving the pruning point"));
@@ -524,8 +528,8 @@ impl IbdFlow {
         highest_known_syncer_chain_hash: Hash,
         relay_block: &Block,
     ) -> Result<(), ProtocolError> {
-        let highest_shared_header_score = consensus.async_get_header(highest_known_syncer_chain_hash).await?.daa_score;
-        let mut progress_reporter = ProgressReporter::new(highest_shared_header_score, relay_block.header.daa_score, "block headers");
+        let low_header = consensus.async_get_header(highest_known_syncer_chain_hash).await?;
+        let mut progress_reporter = ProgressReporter::new(low_header.daa_score, relay_block.header.daa_score, "block headers");
 
         self.router
             .enqueue(make_message!(
@@ -538,36 +542,26 @@ impl IbdFlow {
             .await?;
         let mut chunk_stream = HeadersChunkStream::new(&self.router, &mut self.incoming_route, self.header_format);
 
-        if let Some(chunk) = chunk_stream.next().await? {
-            let (mut prev_daa_score, mut prev_timestamp) = {
-                let last_header = chunk.last().expect("chunk is never empty");
-                (last_header.daa_score, last_header.timestamp)
-            };
-            let mut prev_jobs: Vec<BlockValidationFuture> =
-                chunk.into_iter().map(|h| consensus.validate_and_insert_block(Block::from_header_arc(h)).virtual_state_task).collect();
-
-            while let Some(chunk) = chunk_stream.next().await? {
-                let (current_daa_score, current_timestamp) = {
-                    let last_header = chunk.last().expect("chunk is never empty");
-                    (last_header.daa_score, last_header.timestamp)
-                };
-                let current_jobs = chunk
-                    .into_iter()
-                    .map(|h| consensus.validate_and_insert_block(Block::from_header_arc(h)).virtual_state_task)
-                    .collect();
-                let prev_chunk_len = prev_jobs.len();
-                // Join the previous chunk so that we always concurrently process a chunk and receive another
-                try_join_all(prev_jobs).await?;
-                // Log the progress
-                progress_reporter.report(prev_chunk_len, prev_daa_score, prev_timestamp);
-                prev_daa_score = current_daa_score;
-                prev_timestamp = current_timestamp;
-                prev_jobs = current_jobs;
+        let mut cursor = low_header;
+        let mut progress_deadline = TokioInstant::now() + DEFAULT_TIMEOUT;
+        while let Some(chunk) = chunk_stream.next(progress_deadline).await? {
+            // The sender puts its new selected chain cursor last in each chunk.
+            let next_cursor = chunk.last().expect("chunk is never empty").clone();
+            if cursor.hash == syncer_virtual_selected_parent || next_cursor.blue_work <= cursor.blue_work {
+                return Err(ProtocolError::Other("header chunk does not advance the requested chain range"));
             }
 
-            let prev_chunk_len = prev_jobs.len();
-            try_join_all(prev_jobs).await?;
-            progress_reporter.report_completion(prev_chunk_len);
+            // A known cursor can occur if the local DAG already contains part of this
+            // range. Allow it to advance the stream but not to renew the progress deadline.
+            let new_cursor = consensus.async_get_block_status(next_cursor.hash).await.is_none();
+            let len = chunk.len();
+            let jobs = chunk.into_iter().map(|h| consensus.validate_and_insert_block(Block::from_header_arc(h)).virtual_state_task);
+            try_join_all(jobs).await?;
+            if new_cursor {
+                progress_deadline = TokioInstant::now() + DEFAULT_TIMEOUT;
+            }
+            cursor = next_cursor;
+            progress_reporter.report(len, cursor.daa_score, cursor.timestamp);
         }
 
         if consensus.async_get_block_status(syncer_virtual_selected_parent).await.is_none() {
@@ -578,6 +572,7 @@ impl IbdFlow {
             )));
         }
 
+        progress_reporter.report_completion(0);
         self.sync_missing_relay_past_headers(consensus, syncer_virtual_selected_parent, relay_block.hash()).await?;
 
         Ok(())
@@ -672,7 +667,11 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
             .await?;
         let mut chunk_stream = PruningPointUtxosetChunkStream::new(&self.router, &mut self.incoming_route);
         let mut multiset = MuHash::new();
-        while let Some(chunk) = chunk_stream.next().await? {
+        let mut progress_deadline = TokioInstant::now() + DEFAULT_TIMEOUT;
+        while let Some(chunk) = chunk_stream.next(progress_deadline).await? {
+            if chunk.is_empty() {
+                continue; // The stream now requires the completion message.
+            }
             multiset = consensus
                 .clone()
                 .spawn_blocking(move |c| {
@@ -680,6 +679,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
                     Ok::<MuHash, kaspa_consensus_core::errors::pruning::PruningImportError>(multiset)
                 })
                 .await?;
+            progress_deadline = TokioInstant::now() + DEFAULT_TIMEOUT;
         }
         consensus.clone().spawn_blocking(move |c| c.import_pruning_point_utxo_set(pruning_point, multiset)).await?;
         Ok(())
