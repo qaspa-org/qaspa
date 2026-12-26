@@ -37,32 +37,28 @@ impl Hub {
             while let Some(new_event) = hub_receiver.recv().await {
                 match new_event {
                     HubEvent::NewPeer(new_router) => {
-                        // If peer is outbound then connection initialization was already performed as part of the connect logic
-                        if new_router.is_outbound() {
-                            info!("P2P Connected to outgoing peer {} (outbound: {})", new_router, self.peers_query(true) + 1);
-                            self.insert_new_router(new_router);
+                        // Outbound handshakes complete before their NewPeer event is queued.
+                        let initialized = if new_router.is_outbound() {
+                            Ok(())
                         } else {
-                            match initializer.initialize_connection(new_router.clone()).await {
-                                Ok(()) => {
-                                    info!("P2P Connected to incoming peer {} (inbound: {})", new_router, self.peers_query(false) + 1);
-                                    self.insert_new_router(new_router);
-                                }
-                                Err(err) => {
-                                    new_router.try_sending_reject_message(&err).await;
-                                    // The failed router was never inserted into the peer map.
-                                    new_router.close_without_notification();
-
-                                    match err {
-                                        ProtocolError::LoopbackConnection(_)
-                                        | ProtocolError::PeerAlreadyExists(_)
-                                        | ProtocolError::VersionMismatch(_, ..=6) => {
-                                            // version 6 and below is prior crescendo, silencing logs on deprecated versions
-                                            debug!("P2P, handshake failed for inbound peer {}: {}", new_router, err);
-                                        }
-                                        _ => {
-                                            warn!("P2P, handshake failed for inbound peer {}: {}", new_router, err);
-                                        }
+                            initializer.initialize_connection(new_router.clone()).await
+                        };
+                        let result = initialized.and_then(|()| self.register_new_router(new_router.clone(), initializer.as_ref()));
+                        match result {
+                            Ok(()) => {
+                                info!("P2P Connected to peer {} (outbound: {})", new_router, new_router.is_outbound());
+                            }
+                            Err(err) => {
+                                new_router.try_sending_reject_message(&err).await;
+                                // The rejected router was never inserted into the peer map.
+                                new_router.close_without_notification();
+                                match err {
+                                    ProtocolError::LoopbackConnection(_)
+                                    | ProtocolError::PeerAlreadyExists(_)
+                                    | ProtocolError::VersionMismatch(_, ..=6) => {
+                                        debug!("P2P, handshake failed for peer {}: {}", new_router, err);
                                     }
+                                    _ => warn!("P2P, handshake failed for peer {}: {}", new_router, err),
                                 }
                             }
                         }
@@ -81,6 +77,10 @@ impl Hub {
             }
             debug!("P2P, Hub event loop exiting");
         });
+    }
+
+    fn register_new_router(&self, new_router: Arc<Router>, initializer: &dyn ConnectionInitializer) -> Result<(), ProtocolError> {
+        initializer.finalize_connection(&new_router, &mut || self.insert_new_router(new_router.clone()))
     }
 
     fn insert_new_router(&self, new_router: Arc<Router>) {
@@ -220,5 +220,82 @@ impl Hub {
 impl Default for Hub {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use parking_lot::Mutex;
+    use std::{sync::mpsc, time::Duration};
+    use tokio::sync::{mpsc::channel, oneshot};
+
+    struct PausedAdmission {
+        banned: Arc<Mutex<bool>>,
+        entered: Mutex<Option<oneshot::Sender<()>>>,
+        resume: Mutex<mpsc::Receiver<()>>,
+        registered: Mutex<Option<oneshot::Sender<()>>>,
+    }
+
+    #[tonic::async_trait]
+    impl ConnectionInitializer for PausedAdmission {
+        async fn initialize_connection(&self, _router: Arc<Router>) -> Result<(), ProtocolError> {
+            Ok(())
+        }
+
+        fn finalize_connection(&self, router: &Router, register: &mut dyn FnMut()) -> Result<(), ProtocolError> {
+            self.entered.lock().take().unwrap().send(()).unwrap();
+            self.resume.lock().recv_timeout(Duration::from_secs(5)).unwrap();
+            let banned = self.banned.lock();
+            if *banned && !router.is_permanent() {
+                return Err(ProtocolError::Other("Peer IP is banned"));
+            }
+            register();
+            self.registered.lock().take().unwrap().send(()).unwrap();
+            Ok(())
+        }
+    }
+
+    async fn admission_after_ban(is_outbound: bool, is_permanent: bool) {
+        let hub = Hub::new();
+        let banned = Arc::new(Mutex::new(false));
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (resume_tx, resume_rx) = mpsc::sync_channel(1);
+        let (registered_tx, registered_rx) = oneshot::channel();
+        let initializer = Arc::new(PausedAdmission {
+            banned: banned.clone(),
+            entered: Mutex::new(Some(entered_tx)),
+            resume: Mutex::new(resume_rx),
+            registered: Mutex::new(Some(registered_tx)),
+        });
+        let (sender, receiver) = channel(1);
+        hub.clone().start_event_loop(receiver, initializer);
+        let (router, closed) = Router::for_admission_test("192.0.2.1:16111".parse().unwrap(), is_outbound, is_permanent);
+        sender.send(HubEvent::NewPeer(router.clone())).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), entered_rx).await.unwrap().unwrap();
+        assert!(!hub.has_peer(router.key()));
+
+        // Model ban publication and its active-peer snapshot while admission is paused.
+        *banned.lock() = true;
+        assert!(hub.active_peers().is_empty());
+        resume_tx.send(()).unwrap();
+        if is_permanent {
+            tokio::time::timeout(Duration::from_secs(5), registered_rx).await.unwrap().unwrap();
+            assert!(hub.has_peer(router.key()));
+        } else {
+            tokio::time::timeout(Duration::from_secs(5), closed).await.unwrap().unwrap();
+            assert!(hub.active_peers().is_empty());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ban_before_hub_insertion_rejects_inbound_and_outbound_peers() {
+        admission_after_ban(false, false).await;
+        admission_after_ban(true, false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn permanent_outbound_admission_preserves_ban_exception() {
+        admission_after_ban(true, true).await;
     }
 }
