@@ -118,8 +118,8 @@ impl PruningProcessor {
     }
 
     pub fn worker(self: &Arc<Self>) {
-        // On start-up, check if any pruning workflows require recovery. We wait for the first processing message to arrive
-        // in order to make sure the node is already connected and receiving blocks before we start background recovery operations
+        // Recover incomplete pruning workflows on startup and after a deferred pruning pass.
+        // Wait for a processing message so the node is connected and receiving blocks before attempting recovery.
         let mut recovered = false;
         while let Ok(PruningProcessingMessage::Process { sink_ghostdag_data }) = self.receiver.recv() {
             if !recovered {
@@ -127,15 +127,15 @@ impl PruningProcessor {
                     // Recovery could fail for several reasons:
                     // (a) Consensus has exited while it was undergoing
                     // (b) Consensus is in a transitional state
-                    // (c) Consensus is no longer in a transitional state per-se but has yet to catch up on sufficient block data
+                    // (c) Consensus has yet to catch up on sufficient block data
+                    // (d) Pruning proof storage could not be allocated
                     // For (a), the best course of measure is to exit the loop
-                    // For (b)+(c), it is to attempt it again
+                    // For (b)-(d), attempt recovery again
                     // Continuing the loop satisfies both since if consensus exited the next iteration of the loop will exit as well
                     continue;
                 }
-                recovered = true;
             }
-            self.advance_pruning_point_if_possible(sink_ghostdag_data);
+            recovered = self.advance_pruning_point_if_possible(sink_ghostdag_data);
         }
     }
 
@@ -191,12 +191,12 @@ impl PruningProcessor {
         // This indicates the node crashed or was forced to stop during a former data prune operation hence
         // we need to complete it
         if retention_checkpoint != retention_period_root {
-            self.prune(pruning_point, retention_period_root);
+            return self.prune(pruning_point, retention_period_root);
         }
         true
     }
 
-    fn advance_pruning_point_if_possible(&self, sink_ghostdag_data: CompactGhostdagData) {
+    fn advance_pruning_point_if_possible(&self, sink_ghostdag_data: CompactGhostdagData) -> bool {
         let pruning_point_read = self.pruning_point_store.upgradable_read();
         let (current_pruning_point, current_index) = pruning_point_read.pruning_point_and_index().unwrap();
         let new_pruning_points = self.pruning_point_manager.next_pruning_points(sink_ghostdag_data, current_pruning_point);
@@ -233,13 +233,14 @@ impl PruningProcessor {
             // Advance the pruning point utxoset to the state of the new pruning point using chain-block UTXO diffs
             if !self.advance_pruning_utxoset(current_pruning_point, new_pruning_point) {
                 info!("Interrupted while advancing the pruning point UTXO set: Process is exiting");
-                return;
+                return false;
             }
             info!("Updated the pruning point UTXO set");
 
             // Finally, prune data in the new pruning point past
-            self.prune(new_pruning_point, adjusted_retention_period_root);
+            return self.prune(new_pruning_point, adjusted_retention_period_root);
         }
+        true
     }
 
     fn advance_pruning_utxoset(&self, utxoset_position: Hash, new_pruning_point: Hash) -> bool {
@@ -303,15 +304,22 @@ impl PruningProcessor {
         info!("Pruning point UTXO commitment was verified correctly (sanity test)");
     }
 
-    fn prune(&self, new_pruning_point: Hash, retention_period_root: Hash) {
+    fn prune(&self, new_pruning_point: Hash, retention_period_root: Hash) -> bool {
         if self.config.is_archival {
             warn!("The node is configured as an archival node -- avoiding data pruning. Note this might lead to heavy disk usage.");
-            return;
+            return true;
         }
 
         info!("Header and Block pruning: preparing proof and anticone data...");
 
-        let proof = self.pruning_proof_manager.get_pruning_point_proof();
+        let proof = match self.pruning_proof_manager.get_pruning_point_proof() {
+            Ok(proof) => proof,
+            Err(err) => {
+                // Leave the retention checkpoint unchanged so recovery retries before the next pruning point advance.
+                warn!("Deferring data pruning: {err}");
+                return false;
+            }
+        };
         let data = self
             .pruning_proof_manager
             .get_pruning_point_anticone_and_trusted_data()
@@ -470,7 +478,7 @@ impl PruningProcessor {
                 if self.is_consensus_exiting.load(Ordering::Relaxed) {
                     drop(prune_guard);
                     info!("Header and Block pruning interrupted: Process is exiting");
-                    return;
+                    return false;
                 }
                 prune_guard.blocking_yield();
                 lock_acquire_time = Instant::now();
@@ -596,6 +604,7 @@ impl PruningProcessor {
             self.db.write(batch).unwrap();
             drop(pruning_point_write);
         }
+        true
     }
 
     /// Adjusts the retention period root to latest pruning point sample that covers the retention period.
@@ -671,7 +680,13 @@ impl PruningProcessor {
 
     fn assert_proof_rebuilding(&self, ref_proof: Arc<PruningPointProof>, new_pruning_point: Hash) {
         info!("Rebuilding the pruning proof after pruning data (sanity test)");
-        let built_proof = self.pruning_proof_manager.build_pruning_point_proof(new_pruning_point);
+        let built_proof = match self.pruning_proof_manager.build_pruning_point_proof(new_pruning_point) {
+            Ok(proof) => proof,
+            Err(err) => {
+                warn!("Skipping pruning proof rebuild sanity check: {err}");
+                return;
+            }
+        };
         if ref_proof.len() != built_proof.len() {
             panic!("Rebuilt proof does not match the original one ({} ref vs. {} rebuilt levels)", ref_proof.len(), built_proof.len());
         }

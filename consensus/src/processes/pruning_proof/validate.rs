@@ -95,6 +95,13 @@ impl ProofLevelContext<'_> {
 }
 
 impl ProofContext {
+    fn from_local_proof(ppm: &PruningProofManager, proof: &PruningPointProof) -> PruningImportResult<ControlFlow<(), Self>> {
+        match Self::from_proof(ppm, proof, false) {
+            Err(err @ PruningImportError::TemporaryProofDirectory(_)) => Err(err),
+            result => Ok(result.expect("local proof must be valid")),
+        }
+    }
+
     /// Build the full context from the proof
     fn from_proof(
         ppm: &PruningProofManager,
@@ -117,7 +124,7 @@ impl ProofContext {
         // Initialize stores
         //
 
-        let (db_lifetime, db) = kaspa_database::create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let (db_lifetime, db) = kaspa_database::try_create_temp_db!(ConnBuilder::default().with_files_limit(10))?;
         let cache_policy = CachePolicy::Count(2 * ppm.pruning_proof_m as usize);
         let headers_store =
             Arc::new(DbHeadersStore::new(db.clone(), CachePolicy::Count(headers_estimate), CachePolicy::Count(headers_estimate)));
@@ -328,9 +335,8 @@ impl PruningProofManager {
 
         // Get the proof for the current consensus (the defender) and recreate the stores for it
         // This is expected to be fast because if a proof exists, it will be cached.
-        let defender_proof = self.get_pruning_point_proof();
-        let defender = ProofContext::from_proof(self, &defender_proof, false)
-            .expect("local")
+        let defender_proof = self.get_pruning_point_proof()?;
+        let defender = ProofContext::from_local_proof(self, &defender_proof)?
             .continue_value()
             .ok_or(PruningImportError::PruningValidationInterrupted)?;
 
@@ -431,13 +437,19 @@ impl PruningProofManager {
         challenger: &PruningPointProof,
         defender_relay_blue_work: BlueWorkType,
         challenger_relay_blue_work: BlueWorkType,
-    ) -> ControlFlow<(), Result<(), ProofWeakness>> {
-        ControlFlow::Continue(self.compare_proofs_inner(
-            ProofContext::from_proof(self, defender, false).expect("local")?,
-            ProofContext::from_proof(self, challenger, false).expect("local")?,
+    ) -> PruningImportResult<ControlFlow<(), Result<(), ProofWeakness>>> {
+        let ControlFlow::Continue(defender) = ProofContext::from_local_proof(self, defender)? else {
+            return Ok(ControlFlow::Break(()));
+        };
+        let ControlFlow::Continue(challenger) = ProofContext::from_local_proof(self, challenger)? else {
+            return Ok(ControlFlow::Break(()));
+        };
+        Ok(ControlFlow::Continue(self.compare_proofs_inner(
+            defender,
+            challenger,
             defender_relay_blue_work,
             challenger_relay_blue_work,
-        ))
+        )))
     }
 }
 

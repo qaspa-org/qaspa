@@ -6,6 +6,9 @@ use thiserror::Error;
 
 #[derive(Error, Debug, Clone)]
 pub enum PruningImportError {
+    #[error("could not create a temporary pruning proof directory: {0}")]
+    TemporaryProofDirectory(std::io::ErrorKind),
+
     #[error("pruning proof doesn't have {0} levels")]
     ProofNotEnoughLevels(usize),
 
@@ -98,6 +101,12 @@ pub enum PruningImportError {
 
     #[error("got trusted block {0} in the future of the pruning point {1}")]
     TrustedBlockInPruningPointFuture(Hash, Hash),
+}
+
+impl From<std::io::Error> for PruningImportError {
+    fn from(error: std::io::Error) -> Self {
+        Self::TemporaryProofDirectory(error.kind())
+    }
 }
 
 #[derive(Error, Debug, Clone)]

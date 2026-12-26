@@ -1364,7 +1364,7 @@ mod pruning_utxo_multiset_tests {
             })
             .build();
         // Keep the database path across an actual RocksDB close/reopen below.
-        let db_tempdir = get_kaspa_tempdir();
+        let db_tempdir = get_kaspa_tempdir().expect("failed to create test directory");
         let db_path = db_tempdir.path().to_owned();
         let db = ConnBuilder::default().with_files_limit(10).with_db_path(db_path.clone()).build().unwrap();
         let db_lifetime = DbLifetime::without_destroy(Arc::downgrade(&db));
