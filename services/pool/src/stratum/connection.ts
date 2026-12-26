@@ -181,8 +181,14 @@ export class StratumConnection extends EventEmitter {
           case 'mining.extranonce.subscribe':
             this.sendResponse(message.id ?? 0, true);
             break;
-          default:
-            logger.warn(`Unknown Stratum method: ${message.method}`);
+          default: {
+            // Keep client text from adding log lines or changing terminal display.
+            const method = String(message.method).replace(
+              /[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
+              (char) => (char === '\\' ? '\\\\' : `\\u{${char.codePointAt(0)?.toString(16)}}`)
+            );
+            logger.warn(`Unknown Stratum method: ${method}`);
+          }
         }
       }
     } catch (error) {
