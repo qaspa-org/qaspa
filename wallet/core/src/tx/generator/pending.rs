@@ -245,7 +245,7 @@ impl PendingTransaction {
             let _lock = utxo_context.processor().notification_lock().await;
 
             // register pending UTXOs with UtxoProcessor
-            utxo_context.register_outgoing_transaction(self).await?;
+            let reserved = utxo_context.register_outgoing_transaction(self).await?;
 
             // try to submit transaction
             match rpc.submit_transaction(rpc_transaction, false).await {
@@ -255,8 +255,7 @@ impl PendingTransaction {
                     Ok(id)
                 }
                 Err(error) => {
-                    // in case of failure, remove transaction UTXOs from the consumed list
-                    utxo_context.cancel_outgoing_transaction(self).await?;
+                    utxo_context.cancel_outgoing_transaction(self, reserved).await?;
                     Err(error.into())
                 }
             }
