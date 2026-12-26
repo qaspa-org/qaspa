@@ -163,23 +163,25 @@ _USERINFO = re.compile(r"(://)[^/?#@\s\"']+(@)")
 def _mask_values(text):
     """Masks each `key = value` of a secret or path key: a libpq single-quoted value (with \\' and \\\\ escapes; an
     unterminated one to the end) or a plain value up to a space, `&`, `#` or a quote (URL query parameters too)."""
-    out, rest = [], text
-    while (match := _KEY_VALUE.search(rest)) is not None:
-        out.append(rest[:match.end()])
-        value = rest[match.end():]
-        if value.startswith("'"):
-            end, escaped = len(value), False
-            for i, c in enumerate(value[1:], 1):
+    out, pos, size = [], 0, len(text)
+    while (match := _KEY_VALUE.search(text, pos)) is not None:
+        start = end = match.end()
+        out.append(text[pos:start])
+        if text.startswith("'", start):
+            end, escaped = start + 1, False
+            while end < size:
+                c = text[end]
+                end += 1
                 if c == "'" and not escaped:
-                    end = i + 1
                     break
                 escaped = c == "\\" and not escaped
         else:
-            end = next((i for i, c in enumerate(value) if c.isspace() or c in "&#\"'"), len(value))
-        if end:
+            while end < size and not (text[end].isspace() or text[end] in "&#\"'"):
+                end += 1
+        if end > start:
             out.append(MASK)
-        rest = value[end:]
-    out.append(rest)
+        pos = end
+    out.append(text[pos:])
     return "".join(out)
 
 

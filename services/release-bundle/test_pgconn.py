@@ -41,6 +41,11 @@ class Redaction(unittest.TestCase):
         for text, expected in self.CASES:
             self.assertEqual(pgconn.redact(expected), expected)
 
+    def test_adjacent_assignments_keep_their_delimiters(self):
+        source = "password='a\\'b'passfile=/tmp/key&sslkey=\"quoted elsewhere\" # end\n"
+        masked = 'password=***passfile=***&sslkey="quoted elsewhere" # end\n'
+        self.assertEqual(pgconn.redact(source * 1024), masked * 1024)
+
     def test_the_shared_doctor_vectors(self):
         """docs/product/contracts/doctor.v1/redaction.json: the same rules as the helper's doctor."""
         vectors = json.loads((HERE.parents[1] / "docs/product/contracts/doctor.v1/redaction.json").read_text())
@@ -186,7 +191,7 @@ class NoUrlInArgv(unittest.TestCase):
         return found
 
     def test_documented_steps_and_scripts_pass_no_url_in_argv(self):
-        for name in ("RUNBOOK.md", "PILOT.md", "pilot.sh", "ops.sh"):
+        for name in ("RUNBOOK.md", "PILOT.md", "pilot.sh", "ops.sh", "rehearse.sh"):
             self.assertEqual(self.commands_given_a_url((HERE / name).read_text()), [], name)
 
     def test_the_check_finds_a_url_in_argv(self):
