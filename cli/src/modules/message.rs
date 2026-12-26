@@ -4,6 +4,7 @@ use kaspa_wallet_core::message::SignMessageOptions;
 use kaspa_wallet_core::{
     account::{BIP32_ACCOUNT_KIND, KEYPAIR_ACCOUNT_KIND},
     message::{PersonalMessage, sign_message, verify_message},
+    storage::PrvKeyData,
 };
 
 use crate::imports::*;
@@ -151,13 +152,53 @@ impl Message {
             KEYPAIR_ACCOUNT_KIND => {
                 let (wallet_secret, payment_secret) = ctx.ask_wallet_secret(Some(&account)).await?;
                 let keydata = account.prv_key_data(wallet_secret).await?;
-                let decrypted_privkey =
-                    keydata.payload.decrypt(payment_secret.as_ref()).map_err(|e| Error::custom(format!("Decryption failed: {e}")))?;
-                let secretkey =
-                    decrypted_privkey.as_secret_key()?.ok_or_else(|| Error::custom("Missing secret key for keypair account"))?;
-                Ok(secretkey.secret_bytes())
+                Self::keypair_signing_key(account, &keydata, &payment_secret, &kaspa_address)
             }
             _ => Err(Error::custom("Unsupported account kind")),
         }
+    }
+
+    fn keypair_signing_key(
+        account: Arc<dyn Account>,
+        keydata: &PrvKeyData,
+        payment_secret: &Option<Secret>,
+        address: &Address,
+    ) -> Result<[u8; 32]> {
+        account
+            .create_address_private_keys(keydata, payment_secret, &[address])?
+            .into_iter()
+            .next()
+            .map(|(_, key)| key.secret_bytes())
+            .ok_or_else(|| Error::custom("Requested address does not match the selected keypair account"))
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use kaspa_bip32::secp256k1::{PublicKey, SECP256K1, SecretKey};
+    use kaspa_wallet_core::account::variants::keypair::Keypair;
+
+    #[tokio::test]
+    async fn keypair_message_signing_requires_the_selected_address() -> Result<()> {
+        let network = NetworkId::new(NetworkType::Mainnet);
+        let wallet = Wallet::try_with_rpc(None, Wallet::resident_store()?, Some(network))?.to_arc();
+        let secret = SecretKey::from_slice(&[1; 32]).unwrap();
+        let public_key = PublicKey::from_secret_key(SECP256K1, &secret);
+        let keydata = PrvKeyData::try_from_secret_key(secret, None, EncryptionKind::XChaCha20Poly1305, None)?;
+        let account = Arc::new(Keypair::try_new(&wallet, None, public_key, keydata.id, false).await?);
+        let address = account.receive_address()?;
+        let other_key = SecretKey::from_slice(&[2; 32]).unwrap();
+        let (other_public_key, _) = PublicKey::from_secret_key(SECP256K1, &other_key).x_only_public_key();
+        let other_address = Address::try_new(address.prefix, Version::PubKey, &other_public_key.serialize())?;
+
+        let error = Message::keypair_signing_key(account.clone(), &keydata, &None, &other_address).unwrap_err();
+        assert!(matches!(error, Error::Custom(_)));
+
+        let key = Message::keypair_signing_key(account, &keydata, &None, &address)?;
+        let message = PersonalMessage("message signing regression");
+        let signature = sign_message(&message, &key, &SignMessageOptions { no_aux_rand: false }).unwrap();
+        verify_message(&message, &signature, &public_key.x_only_public_key().0).unwrap();
+        Ok(())
     }
 }
