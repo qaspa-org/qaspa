@@ -718,7 +718,9 @@ impl ConnectionInitializer for FlowContext {
         // Perform the handshake
         let peer_version_message = handshake.handshake(self_version_message.into()).await?;
         // Get time_offset as accurate as possible by computing right after the handshake
-        let time_offset = unix_now() as i64 - peer_version_message.timestamp;
+        let time_offset = (unix_now() as i64)
+            .checked_sub(peer_version_message.timestamp)
+            .ok_or(ProtocolError::Other("peer timestamp offset is out of range"))?;
 
         let peer_version: Version = peer_version_message.try_into()?;
         router.set_identity(peer_version.id);
