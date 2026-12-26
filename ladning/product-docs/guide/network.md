@@ -1,13 +1,38 @@
+---
+title: Testnet status and network settings
+description: Check pq-testnet-2 availability, find the release and peer list, and match your Qaspa node, wallet and mining address to the same network.
+---
+
 # Network and launch
 
-Qaspa's target is an independent network, with its own genesis and chain identity. A controlled DevNet is used to exercise integration before public deployment; its success is not proof that a public Testnet or Mainnet is ready.
+::: warning Waiting for public peers
+The [official joining instructions](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) still list placeholders. Until real peers are published, a node can start but cannot sync from those addresses. Mining and transfers need a synced node.
+:::
 
-The accepted delivery sequence starts with transparent post-quantum payments and solo mining. Optional receiving privacy is a later compatible stage. Physical ASIC compatibility, public bootstrap, independent operators, release configuration and recovery remain subject to the applicable qualification.
+## Check your network
 
-Read the [current status](/reference/generated/docs/product/status), [MVP scope](/reference/generated/docs/product/qaspa_mvp) and [launch readiness checklist](/reference/generated/docs/product/launch_readiness_checklist) for the current evidence and decisions. Do not use inherited network identifiers or bootstrap addresses as Qaspa launch configuration.
+Use the joining instructions for the latest release, peer addresses and genesis hash. These guides cover [release pq-testnet-2-0.1.0](https://github.com/qaspa-org/qaspa/releases/tag/pq-testnet-2-0.1.0).
+
+| Check | Expected for this release |
+| --- | --- |
+| Network | `pq-testnet-2` |
+| Node flag | `--pq-testnet` |
+| Wallet command | `network testnet-2` |
+| Receive and payout addresses | Start with `qaspa-test2` |
+| Peer connections | TCP `16411` |
+
+If a value differs, stop and [verify your node and image](/pq-testnet-2/run-a-node#_2-check-that-it-works). Keep wallet and miner connections private. Use only peers published for this network.
+
+## Which instructions apply?
+
+- **Testnet** is for testing software with coins that have no monetary value. Start with the [Docker node](/pq-testnet-2/run-a-node). A reset can erase blocks and balances.
+- **DevNet** is a controlled development environment. [Operator and service runbooks](/guide/development#controlled-environments) use separate configuration and data.
+- **Mainnet** is the planned monetary network. It will start independently. Test keys and balances do not carry over. Follow the [roadmap](/guide/roadmap) for the remaining work.
 
 ## Why pq-testnet-2?
 
-The number identifies the network configuration. The experimental `pq-testnet-1` used T32. For its first public testnet, Qaspa switched to MuHash and assigned a new genesis block and Chain ID to `pq-testnet-2`. The earlier experiment does not count as a public launch.
+The number identifies a configuration. An earlier experiment, `pq-testnet-1`, used T32 to summarize network state. The MuHash test profile has a different first block (**genesis**) and Chain ID. Its number does not imply a previous public launch.
 
-[Start the node](/pq-testnet-2/run-a-node) with `--pq-testnet`. In the [wallet](/pq-testnet-2/create-a-wallet), select `testnet-2` and check that addresses start with `qaspa-test2`.
+::: details What if the network resets?
+Check the joining instructions again for the new release and genesis. Keep old data separate, confirm the new profile and follow the updated node instructions before reconnecting a wallet or miner.
+:::
