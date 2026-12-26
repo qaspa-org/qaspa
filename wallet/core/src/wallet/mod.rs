@@ -650,6 +650,14 @@ impl Wallet {
             return Err(Error::Custom("delegation response missing records from request".to_string()));
         }
 
+        // The key store authenticates the wallet secret by decrypting its existing data.
+        // Commit alone cannot authenticate before mutations and is deferred in batch mode.
+        let master_key_id = *master.prv_key_data_id()?;
+        self.get_prv_key_data(wallet_secret, &master_key_id).await?.ok_or(Error::PrivateKeyNotFound(master_key_id))?;
+        if validated_records.is_empty() {
+            return Ok(MasterDelegationApplyResponse { applied, skipped, missing_accounts });
+        }
+
         for record in validated_records.iter() {
             if let Some((existing_id, existing)) =
                 store.find_entry_by_anchor_account_nonce(&response.master_anchor, &record.account_id, record.nonce)
@@ -719,8 +727,9 @@ impl Wallet {
             applied += 1;
         }
 
-        self.save_delegations(wallet_secret).await?;
         self.inner.store.commit(wallet_secret).await?;
+        // Do not replace the readable sidecar if the wallet store rejects the commit.
+        self.save_delegations(wallet_secret).await?;
         drop(guard);
 
         Ok(MasterDelegationApplyResponse { applied, skipped, missing_accounts })

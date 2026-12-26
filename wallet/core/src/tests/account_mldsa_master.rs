@@ -130,9 +130,14 @@ async fn anchor_corrected_even_if_payload_anchor_wrong() {
     assert_eq!(master.anchor().as_bytes(), &anchor_bytes);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn apply_delegation_relinks_account_when_record_already_present() {
-    let store = Wallet::resident_store().expect("resident store");
+    use crate::storage::{delegation_store::DelegationStore, interface::StorageDescriptor, local::interface::LocalStore};
+    use std::path::PathBuf;
+
+    let dir = tempfile::tempdir().expect("wallet folder");
+    let store = Arc::new(LocalStore::at_folder(dir.path().to_str().unwrap()));
     let network_id = NetworkId::with_suffix(NetworkType::Testnet, 17);
     let wallet = Arc::new(Wallet::try_with_rpc(None, store, Some(network_id)).expect("wallet"));
     let wallet_secret = Secret::new(b"test-wallet-secret".to_vec());
@@ -215,6 +220,37 @@ async fn apply_delegation_relinks_account_when_record_already_present() {
     let existing_id = wallet.delegation_store().upsert(record, Some(request_id)).expect("upsert record");
     assert_eq!(stealth.master_anchor(), None);
     assert_eq!(stealth.delegation_id(), None);
+
+    let location = wallet.store().location().expect("wallet location");
+    let folder = location.data_root().expect("auxiliary storage");
+    let StorageDescriptor::Internal(wallet_file) = location else { panic!("expected a file based wallet") };
+    let wallet_file = PathBuf::from(wallet_file);
+    let sidecar = PathBuf::from(&folder).join("delegations").join(network_id.to_string()).join("delegations.dlgt");
+    wallet.delegation_store().save_to_storage(&folder, network_id, &wallet_secret).await.expect("save sidecar");
+    let original = std::fs::read(&sidecar).expect("read sidecar");
+
+    wallet
+        .apply_master_delegation_response(&Secret::from("wrong password"), request.clone(), response.clone(), false)
+        .await
+        .expect_err("wrong password must fail");
+    assert_eq!(stealth.master_anchor(), None);
+    assert_eq!(stealth.delegation_id(), None);
+    assert_eq!(std::fs::read(&sidecar).unwrap(), original);
+
+    // Block replacement of only the main wallet file. The sidecar remains writable.
+    let backup = wallet_file.with_extension("saved");
+    std::fs::rename(&wallet_file, &backup).expect("move wallet file aside");
+    std::fs::create_dir(&wallet_file).expect("block wallet file replacement");
+    wallet
+        .apply_master_delegation_response(&wallet_secret, request.clone(), response.clone(), false)
+        .await
+        .expect_err("wallet commit must fail");
+    assert_eq!(std::fs::read(&sidecar).unwrap(), original);
+    let reopened = DelegationStore::new();
+    assert_eq!(reopened.load_from_storage(&folder, network_id, &wallet_secret).await.expect("reopen sidecar"), 1);
+    assert!(reopened.by_id(existing_id).is_some());
+    std::fs::remove_dir(&wallet_file).expect("unblock wallet file replacement");
+    std::fs::rename(&backup, &wallet_file).expect("restore wallet file");
 
     wallet.apply_master_delegation_response(&wallet_secret, request, response, false).await.expect("apply");
 

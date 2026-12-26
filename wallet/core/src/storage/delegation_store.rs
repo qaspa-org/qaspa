@@ -209,7 +209,30 @@ impl DelegationStore {
         let decrypted = Decrypted::new(envelope);
         let encrypted = decrypted.encrypt(wallet_secret, EncryptionKind::XChaCha20Poly1305)?;
         let bytes = borsh::to_vec(&encrypted)?;
-        fs::write(&path, bytes.as_slice()).await?;
+
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::storage::local::wallet::durable::replace(&path, |file| {
+            use std::io::Write;
+            Ok(file.write_all(&bytes)?)
+        })?;
+        #[cfg(target_arch = "wasm32")]
+        if workflow_core::runtime::is_node() || workflow_core::runtime::is_nw() {
+            // workflow-store writes directly to the file in Node. Stage beside the target
+            // so a failed write leaves the existing sidecar intact.
+            let temp = path.with_extension(format!("{:032x}.tmp", rand::random::<u128>()));
+            let result = async {
+                fs::write(&temp, &bytes).await?;
+                fs::rename(&temp, &path).await
+            }
+            .await;
+            if result.is_err() {
+                let _ = fs::remove(&temp).await;
+            }
+            result?;
+        } else {
+            // Browser storage replaces the value via one storage operation.
+            fs::write(&path, &bytes).await?;
+        }
         Ok(())
     }
 
