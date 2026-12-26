@@ -122,6 +122,13 @@ export class JobManager extends EventEmitter {
   }
 
   /**
+   * Apply a received stale notification without publishing it again.
+   */
+  markJobsStaleLocally(jobId: string | null): void {
+    this.shareValidator.markStaleLocally(jobId);
+  }
+
+  /**
    * Compute prePoWHash from block header.
    *
    * prePoWHash is the hash of the header without nonce and timestamp,
