@@ -35,9 +35,13 @@ impl RequestBlockLocatorFlow {
         loop {
             let (msg, request_id) = dequeue_with_request_id!(self.incoming_route, Payload::RequestBlockLocator)?;
             let (high, limit) = msg.try_into()?;
+            if limit == 0 {
+                return Err(ProtocolError::Other("Block locator limit must be positive"));
+            }
+            // This locator is used for orphan resolution. Use the same range we request from peers.
+            let limit = limit.min(self.ctx.orphan_resolution_range()) as usize;
 
-            let locator =
-                self.ctx.consensus().session().await.async_create_block_locator_from_pruning_point(high, limit as usize).await?;
+            let locator = self.ctx.consensus().session().await.async_create_block_locator_from_pruning_point(high, limit).await?;
 
             self.router
                 .enqueue(make_response!(
