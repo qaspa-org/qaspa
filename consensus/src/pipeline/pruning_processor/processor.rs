@@ -475,11 +475,11 @@ impl PruningProcessor {
         }
 
         prune_guard = self.pruning_lock.blocking_write();
-        if self.config.uses_quhash() {
-            if let Err(error) = self.prune_quhash_history(retention_period_root) {
-                warn!("Cannot prune QuHash history at {retention_period_root}: {error}");
-                return false;
-            }
+        if self.config.uses_quhash()
+            && let Err(error) = self.prune_quhash_history(retention_period_root)
+        {
+            warn!("Cannot prune QuHash history at {retention_period_root}: {error}");
+            return false;
         }
         let mut lock_acquire_time = Instant::now();
         let mut reachability_read = self.reachability_store.upgradable_read();

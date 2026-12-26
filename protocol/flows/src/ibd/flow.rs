@@ -499,17 +499,17 @@ impl IbdFlow {
         // A retained checkpoint already has a verified proof and trusted
         // bodies. Revalidate the peer proof/finality above and the selected
         // history/timestamps below, without overwriting the retained instance.
-        if self.pruning_sync == PruningSync::QuHash {
-            if let Some(point) = resumed_point(staging).await? {
-                if point != proof_pruning_point
-                    || staging.async_pruning_point().await != point
-                    || !staging.async_is_pruning_point_anticone_fully_synced().await
-                    || !staging.async_pruning_point_headers().await.iter().map(|h| h.hash).eq(pruning_points.iter().map(|h| h.hash))
-                {
-                    return Err(ProtocolError::Other("retained checkpoint disagrees with verified pruning history"));
-                }
-                return Ok(point);
+        if self.pruning_sync == PruningSync::QuHash
+            && let Some(point) = resumed_point(staging).await?
+        {
+            if point != proof_pruning_point
+                || staging.async_pruning_point().await != point
+                || !staging.async_is_pruning_point_anticone_fully_synced().await
+                || !staging.async_pruning_point_headers().await.iter().map(|h| h.hash).eq(pruning_points.iter().map(|h| h.hash))
+            {
+                return Err(ProtocolError::Other("retained checkpoint disagrees with verified pruning history"));
             }
+            return Ok(point);
         }
 
         if self.ctx.config.enable_sanity_checks {
