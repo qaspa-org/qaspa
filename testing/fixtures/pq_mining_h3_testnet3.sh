@@ -56,8 +56,8 @@ grep -F 'H3_SNAPSHOT_REOPEN PASS:' "$out/profile-binding.log"
 cd "$out/h3"
 find node-data -type f -print0 | sort -z | xargs -0 -r sha256sum > node-data.sha256
 sha256sum h3-receipt.json > receipt.sha256
-python3 -B pq_mining_h3_handoff.py h3-receipt.json --check
 cd "$out"
+python3 -B h3/pq_mining_h3_handoff.py h3/h3-receipt.json --check
 find built-cli corpus executables h3 -type f -print0 | sort -z | xargs -0 sha256sum > artifact-inputs.sha256
 sha256sum *.txt *.json *.log source-inputs.sha256 >> artifact-inputs.sha256
 sha256sum -c artifact-inputs.sha256 >/dev/null

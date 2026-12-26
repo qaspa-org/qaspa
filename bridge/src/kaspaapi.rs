@@ -737,6 +737,11 @@ impl KaspaApi {
                     address.prefix == profile.prefix() && address.version == kaspa_addresses::Version::PubKeyMLDSAHash,
                     "unsupported PQ payout"
                 );
+            } else {
+                anyhow::ensure!(
+                    address.prefix != kaspa_addresses::Prefix::PqTestnet3,
+                    "qualification payout requires a verified PQ endpoint"
+                );
             }
             // Request block template using RPC client wrapper
             let response = match node_operation(

@@ -1438,21 +1438,31 @@ mod tests {
         assert_eq!(inv.operation_chain("a").unwrap().anchor, Some([1; 32]), "the first submission's anchor is kept");
 
         // accepted on the selected chain, and its outputs spent since: the chain still proves it
-        inv.reconcile("a", &spent(Some(ChainAcceptance::AcceptedBy([2; 32])))).unwrap();
+        assert!(inv.reconcile_observed("a", &spent(Some(ChainAcceptance::AcceptedBy([2; 32])))).unwrap());
         assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
         assert_eq!(inv.operation_chain("a").unwrap().accepting_block, Some([2; 32]));
         assert_eq!(inv.accepted_intent_ids("qaspa-dev1x", Some(100), false), vec!["a".to_string()]);
         // no chain answer (unreadable, or below the node's retention root): unchanged, as before
-        inv.reconcile("a", &spent(None)).unwrap();
+        let before = borsh::to_vec(&inv).unwrap();
+        assert!(!inv.reconcile_observed("a", &spent(None)).unwrap());
         assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
+        assert!(before == borsh::to_vec(&inv).unwrap());
+        assert!(inv.reconcile_observed("a", &NodeEvidence { own_output_present: true, ..spent(None) }).unwrap());
+        assert!(inv.reconcile_observed("a", &NodeEvidence { spent_by_later_operation: true, ..spent(None) }).unwrap());
         // a reorg replaced its accepting block with a branch where a conflicting transaction spends the same input:
         // the input stays spent and no output of it remains, but the chain no longer accepts it
         // Even stale positive UTXO evidence cannot override the selected chain's explicit negative.
-        inv.reconcile(
-            "a",
-            &NodeEvidence { own_output_present: true, spent_by_later_operation: true, ..spent(Some(ChainAcceptance::NotAccepted)) },
-        )
-        .unwrap();
+        assert!(
+            !inv.reconcile_observed(
+                "a",
+                &NodeEvidence {
+                    own_output_present: true,
+                    spent_by_later_operation: true,
+                    ..spent(Some(ChainAcceptance::NotAccepted))
+                },
+            )
+            .unwrap()
+        );
         assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitted);
         assert_eq!(inv.operation_chain("a").unwrap().accepting_block, None);
         assert!(inv.reserved_outpoints(None).contains(&([1; 32], 0)), "the inputs stay reserved");
@@ -1868,7 +1878,7 @@ pub enum OperationState {
     Submitting,
     /// a node accepted the submission into its mempool
     Submitted,
-    /// the node reports an output of this transaction (accepted by its virtual chain); reconciled, still subject to reorg
+    /// Last known acceptance. Retained if later checks lack evidence, still subject to reorg.
     Accepted,
     /// cancelled before any submission; its inputs are released
     Cancelled,
@@ -2282,10 +2292,16 @@ impl PaymentKeyInventory {
     /// accepts it (its accepting block was reorganized away and no replacement block accepts it, as after a
     /// conflicting spend). Outputs spent later are not a reason. Inputs stay reserved throughout.
     pub fn reconcile(&mut self, id: &str, evidence: &NodeEvidence) -> Result<()> {
+        self.reconcile_observed(id, evidence).map(|_| ())
+    }
+
+    /// True only if this observation proves acceptance. An inconclusive observation can leave a prior
+    /// Accepted journal entry in place without confirming it again.
+    pub(crate) fn reconcile_observed(&mut self, id: &str, evidence: &NodeEvidence) -> Result<bool> {
         let needs_chain_proof = self.operation_chain(id).is_some_and(OperationChain::needs_chain_proof);
         let op = self.operation_mut(id)?;
         if !matches!(op.state, OperationState::Submitting | OperationState::Submitted | OperationState::Accepted) {
-            return Ok(());
+            return Ok(false);
         }
         let on_chain = match evidence.chain {
             Some(ChainAcceptance::AcceptedBy(block)) => Some(Some(block)),
@@ -2313,13 +2329,13 @@ impl PaymentKeyInventory {
                 op.state = OperationState::Submitted;
             }
         }
-        let accepted_now = op.state == OperationState::Accepted;
+        let retained_acceptance = op.state == OperationState::Accepted;
         if let Some(block) = on_chain {
-            self.chain_mut(id).accepting_block = if accepted_now { block } else { None };
-        } else if !accepted_now && let Some(chain) = self.chain.iter_mut().find(|c| c.id == id) {
+            self.chain_mut(id).accepting_block = if retained_acceptance { block } else { None };
+        } else if !retained_acceptance && let Some(chain) = self.chain.iter_mut().find(|c| c.id == id) {
             chain.accepting_block = None;
         }
-        Ok(())
+        Ok(accepted)
     }
 
     /// Cancels an operation that was never handed to a node. Its inputs are released. Its change key is released too

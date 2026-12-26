@@ -8,6 +8,7 @@ type Entry = {
     utxoEntry: { amount: number, isCoinbase: boolean, blockDaaScore: number },
 };
 const [port, operation, payout, chain, genesis] = process.argv.slice(2);
+if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) throw new Error("invalid loopback port");
 const hex = /^[a-f0-9]{64}$/;
 const timeout = setTimeout(() => process.exit(1), 5000);
 
@@ -61,7 +62,7 @@ async function snapshot() {
 }
 
 if (operation === "stats") {
-    const result = await fetch("http://127.0.0.1:9090/stats");
+    const result = await fetch("http://127.0.0.1:" + port + "/stats", { redirect: "error" });
     const { hashes_computed: hashes, blocks_found: blocks } = await result.json();
     if (!Number.isSafeInteger(hashes) || !Number.isSafeInteger(blocks)) throw new Error("invalid stats");
     console.log(hashes, blocks, Date.now());

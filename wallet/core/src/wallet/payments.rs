@@ -26,6 +26,14 @@ use kaspa_wrpc_client::KaspaRpcClient;
 /// The fee rate (sompi per gram of mass) the wallet pays; the confirmed `max_fee` bounds the result.
 pub const PQ_FEE_RATE: f64 = 1.0;
 
+/// A journal entry and a transient observation. The observation is never saved or restored.
+#[derive(Clone, Debug)]
+pub struct PqPaymentStatus {
+    pub operation: PaymentOperation,
+    /// True only if this call found current evidence of acceptance in the node's view.
+    pub accepted_now: bool,
+}
+
 /// One owned output as the connected node reports it.
 #[derive(Clone, Debug)]
 pub struct PqUtxo {
@@ -988,6 +996,19 @@ impl Wallet {
         separate: bool,
         from: Option<&[(TransactionId, u32)]>,
     ) -> Result<PaymentOperation> {
+        Ok(self.pq_send_with_status(secret, destination, amount, max_fee, separate, from).await?.operation)
+    }
+
+    /// As for [`Self::pq_send`], also reporting any acceptance confirmed while resolving a submission error.
+    pub async fn pq_send_with_status(
+        &self,
+        secret: &Secret,
+        destination: &Address,
+        amount: u64,
+        max_fee: u64,
+        separate: bool,
+        from: Option<&[(TransactionId, u32)]>,
+    ) -> Result<PqPaymentStatus> {
         check_pq_destination(destination, self.pq_profile()?)?;
         // before any balance answer, as in pq_send_all
         self.pq_inventory(secret).await?.check_recovery_acknowledged()?;
@@ -1058,6 +1079,17 @@ impl Wallet {
     /// pays the fee. Refused when that takes more inputs than this profile permits in one standard payment (no automatic
     /// splitting) or when an unresolved send-all to the same destination exists, unless `separate`.
     pub async fn pq_send_all(&self, secret: &Secret, destination: &Address, max_fee: u64, separate: bool) -> Result<PaymentOperation> {
+        Ok(self.pq_send_all_with_status(secret, destination, max_fee, separate).await?.operation)
+    }
+
+    /// As for [`Self::pq_send_all`], also reporting any acceptance confirmed while resolving a submission error.
+    pub async fn pq_send_all_with_status(
+        &self,
+        secret: &Secret,
+        destination: &Address,
+        max_fee: u64,
+        separate: bool,
+    ) -> Result<PqPaymentStatus> {
         check_pq_destination(destination, self.pq_profile()?)?;
         // before any balance or input-count answer: a recovered root pays only after the reuse acknowledgement (begin_sweep
         // checks it again when the operation is recorded)
@@ -1267,7 +1299,7 @@ impl Wallet {
     }
 
     /// Submits the operation's original signed bytes after durably marking it possibly submitted.
-    async fn pq_submit(&self, secret: &Secret, operation: &str, allow_restored: bool) -> Result<PaymentOperation> {
+    async fn pq_submit(&self, secret: &Secret, operation: &str, allow_restored: bool) -> Result<PqPaymentStatus> {
         self.pq_verify_node().await?;
         // the selected chain from here on is where an acceptance of this transaction can appear; committed with the
         // possibly-submitted marker, before the first submission (a resubmission keeps the first anchor)
@@ -1288,24 +1320,30 @@ impl Wallet {
             Err(err) => {
                 // A refusal from this node does not prove that an earlier attempt never propagated: the operation
                 // stays possibly submitted. Reconciliation may still find it accepted.
-                if let Ok(reconciled) = self.pq_reconcile(secret, operation).await
-                    && reconciled.state == OperationState::Accepted
+                if let Ok(reconciled) = self.pq_status(secret, operation).await
+                    && reconciled.accepted_now
                 {
                     return Ok(reconciled);
                 }
                 return Err(Error::custom(format!("payment {operation} was not confirmed by the node ({err}); it stays pending")));
             }
         }
-        self.pq_operation(secret, operation).await
+        Ok(PqPaymentStatus { operation: self.pq_operation(secret, operation).await?, accepted_now: false })
     }
 
     /// The only retry path: resubmits a signed or possibly submitted operation with its original bytes (never
     /// re-signs), or prepares an operation of this retry scope that was never signed. Unknown ids are refused. A
     /// restored operation that was only signed is resubmitted only with `allow_restored`.
     pub async fn pq_resume(&self, secret: &Secret, operation: &str, allow_restored: bool) -> Result<PaymentOperation> {
-        let op = self.pq_reconcile(secret, operation).await?;
+        Ok(self.pq_resume_with_status(secret, operation, allow_restored).await?.operation)
+    }
+
+    /// As for `pq_resume`, also reporting whether the node currently confirms acceptance.
+    pub async fn pq_resume_with_status(&self, secret: &Secret, operation: &str, allow_restored: bool) -> Result<PqPaymentStatus> {
+        let status = self.pq_status(secret, operation).await?;
+        let op = &status.operation;
         match op.state {
-            OperationState::Accepted | OperationState::Cancelled | OperationState::Abandoned => Ok(op),
+            OperationState::Accepted | OperationState::Cancelled | OperationState::Abandoned => Ok(status),
             OperationState::Preparing if op.sweep => {
                 let destination = Address::try_from(op.destination.as_str())?;
                 self.pq_prepare(secret, operation, &destination, op.amount, None).await?;
@@ -1347,17 +1385,22 @@ impl Wallet {
         Ok(self.pq_inventory(secret).await?.operation(operation)?.clone())
     }
 
+    /// Update the journal and return its last known state. Use `pq_status` for current confirmation.
+    pub async fn pq_reconcile(&self, secret: &Secret, operation: &str) -> Result<PaymentOperation> {
+        Ok(self.pq_status(secret, operation).await?.operation)
+    }
+
     /// Reads the node's current view of a submitted, possibly submitted or accepted operation. Require exact
     /// transaction evidence: an unspent output of this transaction or a descendant whose signed inputs link back
     /// to it. A conflicting spend or vanished outputs without a known descendant leave a not-yet-accepted outcome
     /// unknown; once accepted, an input back in the UTXO set or selected-chain evidence that it is no longer accepted reopens it. A mempool entry marks it
     /// submitted; absence from the mempool proves nothing.
-    pub async fn pq_reconcile(&self, secret: &Secret, operation: &str) -> Result<PaymentOperation> {
+    pub async fn pq_status(&self, secret: &Secret, operation: &str) -> Result<PqPaymentStatus> {
         let inventory = self.pq_inventory(secret).await?;
         let op = inventory.operation(operation)?.clone();
-        let Some(txid) = op.txid() else { return Ok(op) };
+        let Some(txid) = op.txid() else { return Ok(PqPaymentStatus { operation: op, accepted_now: false }) };
         if !matches!(op.state, OperationState::Submitting | OperationState::Submitted | OperationState::Accepted) {
-            return Ok(op);
+            return Ok(PqPaymentStatus { operation: op, accepted_now: false });
         }
         self.pq_verify_node().await?;
         let rpc = self.rpc_api();
@@ -1401,10 +1444,13 @@ impl Wallet {
         // An unreadable chain (an anchor below the node's retention root, a chain changing while paged) gives no
         // answer: the UTXO evidence above decides alone, as for an operation without an anchor.
         if let Some(chain) = inventory.operation_chain(operation) {
-            evidence.chain = self.pq_chain_acceptance_for(txid, chain).await.ok().flatten();
+            evidence.chain = self.pq_chain_acceptance_for(txid, chain).await.unwrap_or(None);
         }
-        self.pq_update(secret, |inv| inv.reconcile(operation, &evidence)).await?;
-        self.pq_operation(secret, operation).await
+        self.pq_update(secret, |inv| {
+            let accepted_now = inv.reconcile_observed(operation, &evidence)?;
+            Ok(PqPaymentStatus { operation: inv.operation(operation)?.clone(), accepted_now })
+        })
+        .await
     }
 
     /// The selected chain's answer for an operation's chain record: read from its accepting block or anchor or, for an
@@ -2292,9 +2338,9 @@ mod tests {
     async fn accepted_payment(wallet: &Wallet, secret: &Secret, id: &str, to: &str, amount: u64, sweep: bool, n: u8) -> TransactionId {
         let tx = signed_tx(n);
         let txid = tx.id();
-        let input = ReservedInput { transaction_id: [n; 32], index: 0, amount, commitment: [0; 32] };
         wallet
             .pq_update(secret, |inv| {
+                let input = ReservedInput { transaction_id: [n; 32], index: 0, amount, commitment: inv.keys()[0].commitment };
                 let chain = chain_id()?;
                 match sweep {
                     true => inv.begin_sweep(id, &chain, to, amount, 50)?,
@@ -2541,6 +2587,44 @@ mod tests {
             .filter(|(m, _)| m == "getVirtualChainFromBlock")
             .map(|(_, p)| p["startHash"].as_str().unwrap().to_string())
             .collect()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pq_status_and_resume_distinguish_cached_acceptance_from_live_proof() {
+        let h = |b: u8| kaspa_hashes::Hash::from_bytes([b; 32]);
+        for confirmed in [false, true] {
+            // No visible outputs. The accepting block either stays selected, or the chain changes while
+            // paging (a removal on page two), leaving no reliable answer even with a mempool entry.
+            let view = kaspa_rpc_core::GetVirtualChainFromBlockResponse {
+                removed_chain_block_hashes: if confirmed { vec![] } else { vec![h(101)] },
+                added_chain_block_hashes: vec![h(0x78)],
+                accepted_transaction_ids: vec![],
+            };
+            let entry = kaspa_rpc_core::RpcMempoolEntry::new(10, (&signed_tx(1)).into(), false);
+            let peer = peer::start(vec![node(vec![
+                ("getVirtualChainFromBlock", serde_json::to_value(view).unwrap()),
+                ("getMempoolEntry", serde_json::to_value(kaspa_rpc_core::GetMempoolEntryResponse::new(entry)).unwrap()),
+            ])]);
+            let dir = tempfile::tempdir().unwrap();
+            watch_runtime().block_on(async {
+                let (wallet, secret, client) = wallet_on_node(dir.path(), &peer.url).await;
+                let to = Address::new(params().prefix(), kaspa_addresses::Version::PubKeyMLDSAHash, &[0x11; 32]);
+                accepted_payment(&wallet, &secret, "send", &to.to_string(), 100, false, 1).await;
+                let before = borsh::to_vec(&wallet.pq_inventory(&secret).await.unwrap()).unwrap();
+                for status in [
+                    wallet.pq_status(&secret, "send").await.unwrap(),
+                    wallet.pq_resume_with_status(&secret, "send", false).await.unwrap(),
+                ] {
+                    assert_eq!(status.accepted_now, confirmed);
+                    assert_eq!(status.operation.state, OperationState::Accepted);
+                }
+                assert!(before == borsh::to_vec(&wallet.pq_inventory(&secret).await.unwrap()).unwrap());
+                assert_eq!(chain_reads(&peer).len(), if confirmed { 2 } else { 4 });
+                assert!(!peer.log.lock().unwrap().methods.iter().any(|m| m == "submitTransaction"));
+                client.disconnect().await.unwrap();
+            });
+        }
     }
 
     /// pq_send and pq_send_all themselves (no status or resume first) read the node's selected chain for the earlier

@@ -6,6 +6,7 @@
 use crate::imports::*;
 use kaspa_wallet_core::storage::local::WalletStorage;
 use kaspa_wallet_core::storage::payment_keys::{KeyState, OperationState, PaymentKeyInventory, PaymentOperation};
+use kaspa_wallet_core::wallet::payments::PqPaymentStatus;
 use std::path::PathBuf;
 
 #[derive(Default, Handler)]
@@ -385,15 +386,15 @@ impl Pq {
                     if separate { " (a separate payment)" } else { "" }
                 );
                 let secret = self.secret(&ctx).await?;
-                match wallet.pq_send(&secret, &address, amount, max_fee, separate, from.as_deref()).await {
-                    Ok(op) => self.print(&ctx, &op),
+                match wallet.pq_send_with_status(&secret, &address, amount, max_fee, separate, from.as_deref()).await {
+                    Ok(status) => self.print(&ctx, &status.operation, status.accepted_now),
                     Err(err) => {
                         tprintln!(ctx, "send: {err}");
                         // the operation may exist even though its handle was not returned
                         for op in wallet.pq_inventory(&secret).await?.operations().iter().filter(|o| {
                             o.destination == address.to_string() && o.amount == amount && o.state != OperationState::Accepted
                         }) {
-                            self.print(&ctx, op);
+                            self.print(&ctx, op, false);
                         }
                     }
                 }
@@ -406,34 +407,34 @@ impl Pq {
                 let separate = argv.len() == 3;
                 tprintln!(ctx, "send everything spendable to {address}, fee at most {max_fee} sompi");
                 let secret = self.secret(&ctx).await?;
-                match wallet.pq_send_all(&secret, &address, max_fee, separate).await {
-                    Ok(op) => self.print(&ctx, &op),
+                match wallet.pq_send_all_with_status(&secret, &address, max_fee, separate).await {
+                    Ok(status) => self.print(&ctx, &status.operation, status.accepted_now),
                     Err(err) => tprintln!(ctx, "send-all: {err}"),
                 }
             }
             "resume" => {
                 let secret = self.secret(&ctx).await?;
                 let restored = argv.get(1).map(|a| a == "restored").unwrap_or(false);
-                let result = wallet.pq_resume(&secret, &arg(0)?, restored).await;
+                let result = wallet.pq_resume_with_status(&secret, &arg(0)?, restored).await;
                 self.report(&ctx, &wallet, &secret, &arg(0)?, result).await?;
             }
             "cancel" => {
                 let secret = self.secret(&ctx).await?;
                 let op = wallet.pq_cancel(&secret, &arg(0)?).await?;
-                self.print(&ctx, &op);
+                self.print(&ctx, &op, false);
             }
             "status" => {
                 let secret = self.secret(&ctx).await?;
                 match argv.first() {
                     Some(id) => {
-                        let op = wallet.pq_reconcile(&secret, id).await?;
-                        self.print(&ctx, &op);
+                        let status = wallet.pq_status(&secret, id).await?;
+                        self.print(&ctx, &status.operation, status.accepted_now);
                     }
                     None => {
                         let inventory = wallet.pq_inventory(&secret).await?;
                         self.print_capacity(&ctx, &inventory);
                         for op in inventory.operations() {
-                            self.print(&ctx, op);
+                            self.print(&ctx, op, false);
                         }
                     }
                 }
@@ -476,15 +477,11 @@ impl Pq {
         }
     }
 
-    fn print(&self, ctx: &Arc<KaspaCli>, op: &PaymentOperation) {
+    fn print(&self, ctx: &Arc<KaspaCli>, op: &PaymentOperation, accepted_now: bool) {
         let txid = op.txid().map(|id| id.to_string()).unwrap_or_else(|| "-".into());
         let full_hash = op.full_hash().map(|h| h.to_string()).unwrap_or_else(|| "-".into());
         let witness = op.witness_sha256().map(|h| h.as_slice().to_hex()).unwrap_or_else(|| "-".into());
-        let state = match op.state {
-            OperationState::Submitting => "possibly submitted (unknown result; resume resends the same bytes)".to_string(),
-            OperationState::Accepted => "accepted (in the node's current view)".to_string(),
-            ref state => format!("{state:?}").to_lowercase(),
-        };
+        let state = operation_state_label(&op.state, accepted_now);
         let change = op.change.map(|(_, amount)| amount).unwrap_or(0);
         tprintln!(
             ctx,
@@ -507,17 +504,33 @@ impl Pq {
         wallet: &Arc<kaspa_wallet_core::wallet::Wallet>,
         secret: &Secret,
         operation: &str,
-        result: std::result::Result<PaymentOperation, kaspa_wallet_core::error::Error>,
+        result: std::result::Result<PqPaymentStatus, kaspa_wallet_core::error::Error>,
     ) -> Result<()> {
         match result {
-            Ok(op) => self.print(ctx, &op),
+            Ok(status) => self.print(ctx, &status.operation, status.accepted_now),
             Err(err) => {
                 tprintln!(ctx, "operation {operation}: {err}");
                 if let Ok(op) = wallet.pq_operation(secret, operation).await {
-                    self.print(ctx, &op);
+                    self.print(ctx, &op, false);
                 }
             }
         }
         Ok(())
     }
+}
+
+fn operation_state_label(state: &OperationState, accepted_now: bool) -> String {
+    match state {
+        OperationState::Submitting => "possibly submitted (unknown result; resume resends the same bytes)".to_string(),
+        OperationState::Accepted if accepted_now => "accepted (in the node's current view)".to_string(),
+        OperationState::Accepted => "unverified (last known accepted)".to_string(),
+        state => format!("{state:?}").to_lowercase(),
+    }
+}
+
+#[test]
+fn only_current_evidence_prints_the_live_acceptance_label() {
+    assert_eq!(operation_state_label(&OperationState::Accepted, false), "unverified (last known accepted)");
+    assert_eq!(operation_state_label(&OperationState::Accepted, true), "accepted (in the node's current view)");
+    assert_eq!(operation_state_label(&OperationState::Submitted, false), "submitted");
 }
