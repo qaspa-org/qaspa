@@ -44,6 +44,7 @@ pub struct RebalancingWeightedTransactionSelector {
 
     // Inner state of the selection process
     candidate_list: CandidateList,
+    zero_weight_cursor: usize,
     overall_rejections: usize,
     used_count: usize,
     used_p: f64,
@@ -66,6 +67,7 @@ impl RebalancingWeightedTransactionSelector {
             selected_txs: Default::default(),
             selected_txs_map: None,
             candidate_list: Default::default(),
+            zero_weight_cursor: 0,
             overall_rejections: 0,
             used_count: 0,
             used_p: 0.0,
@@ -111,7 +113,7 @@ impl RebalancingWeightedTransactionSelector {
 
         while self.candidate_list.candidates.len() - self.used_count > 0 {
             // Rebalance the candidates if it's required
-            if self.used_p >= REBALANCE_THRESHOLD * self.candidate_list.total_p {
+            if self.candidate_list.total_p > 0.0 && self.used_p >= REBALANCE_THRESHOLD * self.candidate_list.total_p {
                 self.candidate_list = self.candidate_list.rebalanced(&self.selectable_txs);
                 self.used_count = 0;
                 self.used_p = 0.0;
@@ -122,9 +124,17 @@ impl RebalancingWeightedTransactionSelector {
                 }
             }
 
-            // Select a candidate tx at random
-            let r = rng.r#gen::<f64>() * self.candidate_list.total_p;
-            let selected_candidate_idx = self.candidate_list.find(r);
+            let selected_candidate_idx = if self.candidate_list.total_p == 0.0 {
+                // Scan each zero-weight candidate once instead of rebuilding the list.
+                // Keep a candidate that does not fit available for a later refill.
+                while self.candidate_list.candidates[self.zero_weight_cursor].is_marked_for_deletion {
+                    self.zero_weight_cursor += 1;
+                }
+                self.zero_weight_cursor
+            } else {
+                let r = rng.r#gen::<f64>() * self.candidate_list.total_p;
+                self.candidate_list.find(r)
+            };
             let selected_candidate = self.candidate_list.candidates.get_mut(selected_candidate_idx).unwrap();
 
             // If is_marked_for_deletion is set, it means we got a collision.

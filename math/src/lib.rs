@@ -60,8 +60,16 @@ impl From<JsValue> for Error {
 }
 
 impl Uint256 {
+    /// Decodes a compact target, returning zero when its shift or magnitude is out of range.
     #[inline]
     pub fn from_compact_target_bits(bits: u32) -> Self {
+        Self::checked_from_compact_target_bits(bits).unwrap_or(Self::ZERO)
+    }
+
+    /// Decodes a compact target without wrapping the shift or truncating the mantissa.
+    /// As in the infallible decoder, a negative decoded mantissa maps to zero.
+    #[inline]
+    pub fn checked_from_compact_target_bits(bits: u32) -> Option<Self> {
         // This is a floating-point "compact" encoding originally used by
         // OpenSSL, which satoshi put into consensus code, so we're stuck
         // with it. The exponent needs to have 3 subtracted from it, hence
@@ -74,8 +82,17 @@ impl Uint256 {
                 (bits & 0xFFFFFF, 8 * ((bits >> 24) - 3))
             }
         };
-        // The mantissa is signed but may not be negative
-        if mant > 0x7FFFFF { Uint256::ZERO } else { Uint256::from_u64(u64::from(mant)) << expt }
+        if expt >= Self::BITS {
+            return None;
+        }
+        // Preserve the existing mapping for a negative decoded mantissa.
+        if mant > 0x7FFFFF {
+            return Some(Self::ZERO);
+        }
+        if u32::BITS - mant.leading_zeros() > Self::BITS - expt {
+            return None;
+        }
+        Some(Self::from_u64(u64::from(mant)) << expt)
     }
 
     #[inline]
@@ -139,6 +156,25 @@ impl TryFrom<Uint256> for Uint192 {
 #[cfg(test)]
 mod tests {
     use crate::{Uint256, Uint3072};
+
+    #[test]
+    fn checked_compact_target_boundaries() {
+        // Right shift for small exponents, and the largest fitting mantissa
+        // for each of the final three usable left shifts.
+        assert_eq!(Uint256::checked_from_compact_target_bits(0x02123456), Some(Uint256::from_u64(0x1234)));
+        for (bits, high_word) in
+            [(0x207fffff, 0x7fffff00_00000000), (0x2100ffff, 0xffff0000_00000000), (0x220000ff, 0xff000000_00000000)]
+        {
+            assert_eq!(Uint256::checked_from_compact_target_bits(bits), Some(Uint256([0, 0, 0, high_word])));
+        }
+
+        assert_eq!(Uint256::checked_from_compact_target_bits(0), Some(Uint256::ZERO));
+        assert_eq!(Uint256::checked_from_compact_target_bits(0x03800000), Some(Uint256::ZERO));
+        for bits in [0x21010000, 0x22000100, 0x23000000, 0x23000001, 0xff000001] {
+            assert_eq!(Uint256::checked_from_compact_target_bits(bits), None);
+            assert_eq!(Uint256::from_compact_target_bits(bits), Uint256::ZERO);
+        }
+    }
 
     #[test]
     fn test_overflow_bug() {

@@ -3,9 +3,8 @@
 from fastapi_utils.tasks import repeat_every
 
 from endpoints.get_circulating_supply import get_coinsupply
-from server import sio, app
-
-BLOCKS_CACHE = []
+from server import app
+from sockets.snapshots import publish_snapshot
 
 
 @app.on_event("startup")
@@ -16,4 +15,4 @@ async def periodic_coin_supply():
 
 async def emit_coin_supply():
     resp = await get_coinsupply()
-    await sio.emit("coinsupply", resp, room="coinsupply")
+    await publish_snapshot("coinsupply", resp)

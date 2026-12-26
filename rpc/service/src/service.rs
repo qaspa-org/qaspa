@@ -12,7 +12,7 @@ use kaspa_consensus_core::tx::{TransactionQueryResult, TransactionType};
 use kaspa_consensus_core::utxo::utxo_inquirer::UtxoInquirerError;
 use kaspa_consensus_core::{
     block::Block,
-    coinbase::MinerData,
+    coinbase::{MinerData, coinbase_payload_len},
     config::{Config, params::ForkActivation},
     network::NetworkType,
     tx::{COINBASE_TRANSACTION_INDEX, Transaction},
@@ -544,7 +544,12 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         } else {
             self.pay_to_address_script_checked(&request.pay_address)?
         };
-        let extra_data = version().as_bytes().iter().chain(once(&(b'/'))).chain(&request.extra_data).cloned().collect::<Vec<_>>();
+        let version_bytes = version().as_bytes();
+        let extra_data_len = request.extra_data.len().saturating_add(version_bytes.len()).saturating_add(1);
+        if coinbase_payload_len(script_public_key.script().len(), extra_data_len) > self.config.max_coinbase_payload_len {
+            return Err(RpcError::CoinbasePayloadLengthAboveMax(self.config.max_coinbase_payload_len));
+        }
+        let extra_data = version_bytes.iter().chain(once(&b'/')).chain(&request.extra_data).copied().collect::<Vec<_>>();
         let miner_data: MinerData = MinerData::new(script_public_key, extra_data);
         let block_template = self.mining_manager.clone().get_block_template(&session, miner_data).await?;
 

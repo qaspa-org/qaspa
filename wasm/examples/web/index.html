@@ -59,6 +59,7 @@
                 <p>If using Rust, install http server by running: <code>cargo install http-server</code>,<br>
                 then run <code>http-server</code> and navigate to <a href="http://localhost:7878/index.html">http://localhost:7878/</a></p>
                 <p>Make sure to run HTTP server from the root of the <code>kaspa-wasm32-sdk</code> folder.</p>
+                <p>Remove any legacy <code>examples/data/config.json</code> from the SDK folder before serving it. It may contain a wallet recovery phrase.</p>
             `;
         } else {
             if (!window.packageSizes) {

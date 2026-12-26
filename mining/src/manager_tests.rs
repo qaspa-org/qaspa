@@ -648,9 +648,9 @@ mod tests {
         }
     }
 
-    /// test_handle_new_block_transactions verifies that all the transactions in the block were successfully removed from the mempool.
+    /// Cleanup removes accepted transactions and leaves the other pending transactions alone.
     #[test]
-    fn test_handle_new_block_transactions() {
+    fn test_handle_accepted_transactions() {
         let consensus = Arc::new(ConsensusMock::new());
         let counters = Arc::new(MiningCounters::default());
         let mining_manager = new_manager(counters.clone());
@@ -671,10 +671,10 @@ mod tests {
         const PARTIAL_LEN: usize = 3;
         let (first_part, rest) = transactions_to_insert.split_at(PARTIAL_LEN);
 
-        let block_with_first_part = build_block_transactions(first_part.iter().map(|mtx| mtx.tx.as_ref()));
-        let block_with_rest = build_block_transactions(rest.iter().map(|mtx| mtx.tx.as_ref()));
+        let accepted_first: Vec<_> = first_part.iter().map(|mtx| mtx.tx.as_ref().clone()).collect();
+        let accepted_rest: Vec<_> = rest.iter().map(|mtx| mtx.tx.as_ref().clone()).collect();
 
-        let result = mining_manager.handle_new_block_transactions(consensus.as_ref(), 2, &block_with_first_part);
+        let result = mining_manager.handle_accepted_transactions(consensus.as_ref(), 2, &accepted_first);
         assert!(
             result.is_ok(),
             "the handling by the mempool of the transactions of a block accepted by the consensus should succeed but returned {result:?}"
@@ -694,8 +694,13 @@ mod tests {
             );
         }
 
+        assert_eq!(
+            mining_manager.unaccepted_transactions(transactions_to_insert.iter().map(|tx| tx.id()).collect()),
+            rest.iter().map(|tx| tx.id()).collect::<Vec<_>>()
+        );
+
         // Handle all the other transactions.
-        let result = mining_manager.handle_new_block_transactions(consensus.as_ref(), 3, &block_with_rest);
+        let result = mining_manager.handle_accepted_transactions(consensus.as_ref(), 3, &accepted_rest);
         assert!(
             result.is_ok(),
             "the handling by the mempool of the transactions of a block accepted by the consensus should succeed but returned {result:?}"
@@ -729,9 +734,9 @@ mod tests {
         let mut double_spend_transaction_in_the_block = create_transaction_with_utxo_entry(0, 0);
         Arc::make_mut(&mut double_spend_transaction_in_the_block.tx).inputs[0].previous_outpoint =
             transaction_in_the_mempool.tx.inputs[0].previous_outpoint;
-        let block_transactions = build_block_transactions(std::iter::once(double_spend_transaction_in_the_block.tx.as_ref()));
+        let accepted_transactions = std::slice::from_ref(double_spend_transaction_in_the_block.tx.as_ref());
 
-        let result = mining_manager.handle_new_block_transactions(consensus.as_ref(), 2, &block_transactions);
+        let result = mining_manager.handle_accepted_transactions(consensus.as_ref(), 2, accepted_transactions);
         assert!(result.is_ok());
 
         assert!(
@@ -797,8 +802,7 @@ mod tests {
         mining_manager.clear_block_template();
         let added_parent_txs = parent_txs.iter().skip(SKIPPED_TXS).cloned().collect::<Vec<_>>();
         added_parent_txs.iter().for_each(|x| consensus.add_transaction(x.clone(), 1));
-        let result =
-            mining_manager.handle_new_block_transactions(consensus.as_ref(), 2, &build_block_transactions(added_parent_txs.iter()));
+        let result = mining_manager.handle_accepted_transactions(consensus.as_ref(), 2, &added_parent_txs);
         assert!(result.is_ok(), "mining manager should handle new block transactions successfully but returns {result:?}");
         let unorphaned_txs = result.unwrap();
         let (populated_txs, orphans) = mining_manager.get_all_transactions(TransactionQuery::All);
@@ -888,8 +892,7 @@ mod tests {
         mining_manager.clear_block_template();
         let added_child_txs = child_txs.iter().skip(SKIPPED_TXS).cloned().collect::<Vec<_>>();
         added_child_txs.iter().for_each(|x| consensus.add_transaction(x.clone(), 2));
-        let result =
-            mining_manager.handle_new_block_transactions(consensus.as_ref(), 4, &build_block_transactions(added_child_txs.iter()));
+        let result = mining_manager.handle_accepted_transactions(consensus.as_ref(), 4, &added_child_txs);
         assert!(result.is_ok(), "mining manager should handle new block transactions successfully but returns {result:?}");
 
         let unorphaned_txs = result.unwrap();
@@ -1291,6 +1294,33 @@ mod tests {
         assert!(validate_and_insert_mutable_transaction(&mining_manager, consensus.as_ref(), too_big_tx.clone()).is_err());
     }
 
+    #[test]
+    fn test_evict_preserves_incoming_ancestors() {
+        let consensus = Arc::new(ConsensusMock::new());
+        let mut config = Config::build_default(TARGET_TIME_PER_BLOCK, false, MAX_BLOCK_MASS);
+        config.stealth_only_inputs = false;
+        config.stealth_only_outputs = false;
+        config.maximum_transaction_count = 3;
+        let mining_manager = MiningManager::with_config(config, None, Arc::new(MiningCounters::default()));
+        let funding = create_and_add_funding_transactions(&consensus, 2);
+        let fee = DEFAULT_MINIMUM_RELAY_TRANSACTION_FEE;
+        let grandparent = create_funded_transaction(once(&funding[0]), vec![0], None, fee);
+        let parent = create_funded_transaction(once(&grandparent), vec![0], None, fee);
+        let unrelated = create_funded_transaction(once(&funding[1]), vec![0], None, 2 * fee);
+        let incoming = create_funded_transaction(once(&parent), vec![0], None, 3 * fee);
+
+        // Both ready transactions are eligible by fee, but the cheaper one is an ancestor.
+        for tx in [&grandparent, &parent, &unrelated, &incoming] {
+            validate_and_insert_mutable_transaction(&mining_manager, consensus.as_ref(), MutableTransaction::from_tx(tx.clone()))
+                .unwrap();
+        }
+
+        for tx in [&grandparent, &parent, &incoming] {
+            assert!(mining_manager.has_transaction(&tx.id(), TransactionQuery::TransactionsOnly));
+        }
+        assert!(!mining_manager.has_transaction(&unrelated.id(), TransactionQuery::All));
+    }
+
     fn validate_and_insert_mutable_transaction(
         mining_manager: &MiningManager,
         consensus: &dyn ConsensusApi,
@@ -1584,16 +1614,6 @@ mod tests {
                 panic!("result is an unsupported error");
             }
         }
-    }
-
-    fn get_dummy_coinbase_tx() -> Transaction {
-        Transaction::new(TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_NATIVE, 0, vec![])
-    }
-
-    fn build_block_transactions<'a>(transactions: impl Iterator<Item = &'a Transaction>) -> Vec<Transaction> {
-        let mut block_transactions = vec![get_dummy_coinbase_tx()];
-        block_transactions.extend(transactions.cloned());
-        block_transactions
     }
 
     fn get_miner_data(prefix: Prefix) -> MinerData {

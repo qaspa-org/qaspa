@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
@@ -47,99 +48,137 @@ func TestSendRejectsAlreadyCancelledRequestContext(t *testing.T) {
 	}
 }
 
-type cancelOnClientRequestServer struct {
+type drainTestNode struct {
 	protowire.UnimplementedRPCServer
 	received chan struct{}
+	reply    chan *protowire.KaspadMessage
 	closed   chan struct{}
 }
 
-func (s *cancelOnClientRequestServer) MessageStream(stream protowire.RPC_MessageStreamServer) error {
-	if _, err := stream.Recv(); err != nil {
-		return err
+func (s *drainTestNode) MessageStream(stream protowire.RPC_MessageStreamServer) error {
+	for {
+		msg, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		switch msg.GetPayload().(type) {
+		case *protowire.KaspadMessage_GetMempoolEntriesRequest:
+			defer close(s.closed)
+			close(s.received)
+			select {
+			case reply := <-s.reply:
+				if err := stream.Send(reply); err != nil {
+					return err
+				}
+			case <-stream.Context().Done():
+				return stream.Context().Err()
+			}
+		case *protowire.KaspadMessage_GetBlockDagInfoRequest:
+			if err := stream.Send(&protowire.KaspadMessage{Payload: &protowire.KaspadMessage_GetBlockDagInfoResponse{
+				GetBlockDagInfoResponse: &protowire.GetBlockDagInfoResponseMessage{VirtualDaaScore: 123},
+			}}); err != nil {
+				return err
+			}
+		}
 	}
-	close(s.received)
-	<-stream.Context().Done()
-	close(s.closed)
-	return nil
 }
 
-func TestSendCancellationPoisonsActiveStream(t *testing.T) {
-	listener := bufconn.Listen(1024 * 1024)
-	server := grpc.NewServer()
-	rpcServer := &cancelOnClientRequestServer{received: make(chan struct{}), closed: make(chan struct{})}
-	protowire.RegisterRPCServer(server, rpcServer)
-	go func() {
-		_ = server.Serve(listener)
-	}()
-	t.Cleanup(func() {
-		server.Stop()
-		_ = listener.Close()
-	})
+func TestCancelledRPCKeepsStreamUntilExchangeCompletes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reply *protowire.KaspadMessage
+		reuse bool
+	}{
+		{"drains valid reply", &protowire.KaspadMessage{Payload: &protowire.KaspadMessage_GetMempoolEntriesResponse{
+			GetMempoolEntriesResponse: &protowire.GetMempoolEntriesResponseMessage{},
+		}}, true},
+		{"retires on wrong reply", &protowire.KaspadMessage{Payload: &protowire.KaspadMessage_GetBlockDagInfoResponse{
+			GetBlockDagInfoResponse: &protowire.GetBlockDagInfoResponseMessage{},
+		}}, false},
+		{"retires on service timeout", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener := bufconn.Listen(1024 * 1024)
+			server := grpc.NewServer()
+			node := &drainTestNode{
+				received: make(chan struct{}),
+				reply:    make(chan *protowire.KaspadMessage, 1),
+				closed:   make(chan struct{}),
+			}
+			protowire.RegisterRPCServer(server, node)
+			go func() { _ = server.Serve(listener) }()
+			t.Cleanup(server.Stop)
 
-	conn, err := grpc.NewClient(
-		"passthrough:///bufnet",
-		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) {
-			return listener.Dial()
-		}),
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	)
-	if err != nil {
-		t.Fatalf("create gRPC client: %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
+			conn, err := grpc.NewClient(
+				"passthrough:///bufnet",
+				grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }),
+				grpc.WithTransportCredentials(insecure.NewCredentials()),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			clientCtx, clientCancel := context.WithCancel(t.Context())
+			client := &Client{
+				conn: conn, ctx: clientCtx, cancel: clientCancel, logger: zap.NewNop(),
+				callSem: make(chan struct{}, 1), responseTimeout: 5 * time.Second,
+			}
+			if tc.reply == nil {
+				client.responseTimeout = time.Second
+			}
+			loopDone := make(chan struct{})
+			t.Cleanup(func() { _ = client.Close(); <-loopDone })
+			if err := client.connect(); err != nil {
+				close(loopDone)
+				t.Fatal(err)
+			}
+			go func() { defer close(loopDone); client.receiveLoop() }()
+			epoch := client.ConnectionEpoch()
 
-	clientCtx, clientCancel := context.WithCancel(context.Background())
-	t.Cleanup(clientCancel)
-	streamCtx, streamCancel := context.WithCancel(clientCtx)
-	stream, err := protowire.NewRPCClient(conn).MessageStream(streamCtx)
-	if err != nil {
-		t.Fatalf("create RPC stream: %v", err)
-	}
-	client := &Client{
-		conn:         conn,
-		stream:       stream,
-		streamCancel: streamCancel,
-		ctx:          clientCtx,
-		connected:    true,
-		callSem:      make(chan struct{}, 1),
-	}
+			requestCtx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			result := make(chan error, 1)
+			go func() {
+				_, err := client.GetMempoolEntries(requestCtx)
+				result <- err
+			}()
+			select {
+			case <-node.received:
+			case <-time.After(3 * time.Second):
+				t.Fatal("server did not receive the mempool request")
+			}
+			cancel()
+			select {
+			case err := <-result:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("GetMempoolEntries() error = %v, want context.Canceled", err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("caller did not return after cancellation")
+			}
+			if client.ConnectionEpoch() != epoch || len(client.callSem) == 0 {
+				t.Fatal("caller cancellation interrupted the exchange")
+			}
 
-	requestCtx, cancelRequest := context.WithCancel(context.Background())
-	result := make(chan error, 1)
-	go func() {
-		_, err := client.send(requestCtx, &protowire.KaspadMessage{})
-		result <- err
-	}()
-
-	select {
-	case <-rpcServer.received:
-	case <-time.After(2 * time.Second):
-		t.Fatal("server did not receive the RPC request")
-	}
-	cancelRequest()
-
-	select {
-	case err := <-result:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("send() error = %v, want context.Canceled", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("send() did not return after request cancellation")
-	}
-
-	if client.IsConnected() {
-		t.Fatal("client remained connected after request cancellation")
-	}
-	if client.respChan != nil {
-		t.Fatal("cancelled request response channel was not cleared")
-	}
-	if client.streamCancel != nil {
-		t.Fatal("cancelled request stream cancel function was not cleared")
-	}
-	select {
-	case <-rpcServer.closed:
-	case <-time.After(2 * time.Second):
-		t.Fatal("server stream was not cancelled after request cancellation")
+			if tc.reply != nil {
+				node.reply <- tc.reply
+			}
+			if tc.reuse {
+				ctx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+				defer stop()
+				if score, err := client.GetVirtualDAAScore(ctx); err != nil || score != 123 {
+					t.Fatalf("subsequent RPC returned score %d, error %v", score, err)
+				}
+				if client.ConnectionEpoch() != epoch {
+					t.Fatal("subsequent RPC did not use the original stream")
+				}
+				return
+			}
+			select {
+			case <-node.closed:
+			case <-time.After(3 * time.Second):
+				t.Fatal("failed exchange did not retire its stream")
+			}
+		})
 	}
 }
 

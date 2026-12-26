@@ -176,24 +176,67 @@ import tarfile
 
 archive, destination = sys.argv[1:]
 root = Path(destination).resolve()
-seen = set()
-with tarfile.open(archive, "r:*") as bundle:
-    for member in bundle.getmembers():
+# The release workflow emits plain GNU tar. Bound headers (including GNU
+# long-name records) before tarfile processes their payloads.
+MAX_HEADERS, MAX_PATHS = 16384, 16384
+MAX_BYTES, RESERVE = 2 << 30, 512 << 20
+
+class ReleaseHeader(tarfile.TarInfo):
+    count = 0
+
+    def _proc_member(self, bundle):
+        # tarfile calls this for each raw header, before resolving extensions.
+        ReleaseHeader.count += 1
+        if ReleaseHeader.count > MAX_HEADERS:
+            raise SystemExit("bundle exceeds the tar header limit")
+        if self.type == tarfile.GNUTYPE_LONGNAME and 0 < self.size <= 4096:
+            pass
+        elif self.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and self.size >= 0:
+            pass
+        elif not (self.isdir() and self.size == 0):
+            raise SystemExit(f"unsupported bundle entry: {self.name}")
+        return super()._proc_member(bundle)
+
+if not Path(archive).is_file():
+    raise SystemExit("bundle archive must be a regular file")
+fs = os.statvfs(root)
+block = fs.f_frsize
+seen, dirs = set(), set()
+plan = []
+declared = allocated = 0
+with tarfile.open(archive, "r:", tarinfo=ReleaseHeader) as bundle:
+    for member in bundle:
         name = PurePosixPath(member.name)
         if name.is_absolute() or ".." in name.parts:
             raise SystemExit(f"unsafe bundle path: {member.name}")
-        parts = tuple(part for part in name.parts if part not in ("", "."))
+        parts = name.parts
         if not parts:
             if member.isdir():
                 continue
             raise SystemExit(f"invalid bundle path: {member.name}")
-        if member.issym() or member.islnk() or not (member.isdir() or member.isfile()):
-            raise SystemExit(f"unsupported bundle entry: {member.name}")
-        relative = Path(*parts)
-        if relative in seen:
+        if parts in seen:
             raise SystemExit(f"duplicate bundle path: {member.name}")
-        seen.add(relative)
-        target = root / relative
+        seen.add(parts)
+        if len(parts) > 64:
+            raise SystemExit(f"bundle path exceeds the nesting limit: {member.name}")
+        depth = len(parts) - (not member.isdir())
+        for i in range(1, depth + 1):
+            dirs.add(parts[:i])
+        if len(dirs) + len(plan) + 1 > MAX_PATHS:
+            raise SystemExit("bundle exceeds the filesystem entry limit")
+        declared += member.size
+        if declared > MAX_BYTES:
+            raise SystemExit("bundle exceeds the expanded byte limit")
+        allocated += (member.size + block - 1) // block * block
+        plan.append((member, root.joinpath(*parts)))
+
+    entries = len(dirs) + len(plan)  # conservative: explicit directories count twice
+    if allocated + entries * block + RESERVE > fs.f_bavail * block:
+        raise SystemExit("not enough staging space for bundle and 512 MiB reserve")
+    if fs.f_files and entries > fs.f_favail:
+        raise SystemExit("not enough free inodes to stage bundle")
+
+    for member, target in plan:
         if member.isdir():
             target.mkdir(parents=True, exist_ok=True)
             continue

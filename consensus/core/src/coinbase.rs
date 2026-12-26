@@ -1,6 +1,13 @@
 use crate::tx::{ScriptPublicKey, Transaction};
 use serde::{Deserialize, Serialize};
 
+/// Serialized coinbase payload size, including the fixed fields and miner data.
+pub const fn coinbase_payload_len(script_len: usize, extra_data_len: usize) -> usize {
+    // Blue score (u64), subsidy (u64), script version (u16), script length (u8).
+    const FIXED_LEN: usize = size_of::<u64>() * 2 + size_of::<u16>() + size_of::<u8>();
+    FIXED_LEN.saturating_add(script_len).saturating_add(extra_data_len)
+}
+
 #[derive(PartialEq, Eq, Debug, Clone)]
 pub struct MinerData<T: AsRef<[u8]> = Vec<u8>> {
     pub script_public_key: ScriptPublicKey,

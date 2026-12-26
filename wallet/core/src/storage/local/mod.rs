@@ -14,6 +14,7 @@ pub mod cache;
 pub mod collection;
 pub mod interface;
 pub mod payload;
+mod sidecars;
 pub mod storage;
 pub mod streams;
 pub mod transaction;

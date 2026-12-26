@@ -4,6 +4,7 @@ const path = require('path');
 const { Mnemonic, XPrv, PublicKeyGenerator } = require('../nodejs/kaspa');
 const { parseArgs } = require('node:util');
 const { create } = require('domain');
+const configFileName = require('./nodejs/javascript/config-path');
 
 let args = process.argv.slice(2);
 const {
@@ -31,7 +32,9 @@ if (values.help) {
 
 const network = values.network ?? positionals.find((positional) => positional.match(/^(testnet|mainnet|simnet|devnet)-\d+$/)) ?? null;
 
-const configFileName = path.join(__dirname, "data", "config.json");
+if (fs.existsSync(path.join(__dirname, 'data', 'config.json'))) {
+    console.warn("Legacy examples/data/config.json may contain a recovery phrase. Remove it from the SDK tree before serving the web examples.");
+}
 const exists = fs.existsSync(configFileName);
 if (!exists || values.reset) {
     createConfigFile();
@@ -41,7 +44,7 @@ if (!exists || values.reset) {
 if (network) {
     let config = JSON.parse(fs.readFileSync(configFileName, "utf8"));
     config.networkId = network;
-    fs.writeFileSync(configFileName, JSON.stringify(config, null, 4));
+    fs.writeFileSync(configFileName, JSON.stringify(config, null, 4), { mode: 0o600 });
     console.log("");
     console.log(`Updating networkId to '${network}'`);
 }
@@ -76,9 +79,9 @@ function createConfigFile() {
         networkId,
         mnemonic: wallet.mnemonic.phrase,
     };
-    fs.writeFileSync(configFileName, JSON.stringify(config, null, 4));
+    fs.writeFileSync(configFileName, JSON.stringify(config, null, 4), { mode: 0o600 });
     console.log("");
-    console.log("Creating config data in './data/config.json'");
+    console.log(`Creating config data in '${configFileName}'`);
     console.log("");
     console.log("networkId:", networkId);
     console.log("mnemonic:", wallet.mnemonic.phrase);

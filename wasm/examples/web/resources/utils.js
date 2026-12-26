@@ -8,15 +8,10 @@ document.body.innerHTML =
 //</div>
 + document.body.innerHTML;
 
-// @ts-ignore
-String.prototype.color = function(color) {
-    console.log(this,color);
-    return `<span style="color: ${color}">${this}</span>`;
-}
+const networkText = Symbol('networkText');
 
-// @ts-ignore
-String.prototype.class = function(className) {
-    return `<span class="${className}">${this}</span>`;
+function networkLabel(text) {
+    return { [networkText]: String(text) };
 }
 
 function currentNetwork() {
@@ -88,9 +83,8 @@ function logToId(id, ...args) {
         document.body.appendChild(el);
     }
 
-    el.innerHTML = args.map((arg) => {
-        return typeof arg === 'object' ? stringify(arg) : arg;
-    }).join(' ') + "<br>";
+    el.replaceChildren();
+    appendLog(el, args);
 }
 
 // Clear the content of an element by its id
@@ -98,25 +92,48 @@ function clearId(id) {
     if (id) {
         let el = document.getElementById(id);
         if (el) {
-            el.innerHTML = '';
+            el.replaceChildren();
         }
     }
 }
 
 function log(...args) {
     let el = document.createElement('code');
-    el.innerHTML = args.map((arg) => {
-        return typeof arg === 'object' ? stringify(arg) : arg;
-    }).join(' ') + "<br>";
+    appendLog(el, args);
     document.body.appendChild(el);
 }
 
-function stringify(json) {
+function appendLog(el, args) {
+    args.forEach((arg, index) => {
+        if (index > 0) el.append(' ');
+        if (arg?.[networkText] !== undefined) {
+            el.append(textSpan('network', arg[networkText]));
+        } else if (typeof arg === 'object') {
+            el.append(formatJson(arg));
+        } else if (arg !== undefined) {
+            el.append(String(arg));
+        }
+    });
+    el.append(document.createElement('br'));
+}
+
+function textSpan(className, text) {
+    const span = document.createElement('span');
+    span.className = className;
+    span.textContent = text;
+    return span;
+}
+
+function formatJson(json) {
     if (typeof json != 'string') {
         json = JSON.stringify(json, (k, v) => { return typeof v === "bigint" ? v.toString() + 'n' : v; }, 2);
     }
-    json = json.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"(\d+)n"/g,"$1n");
-    return json.replace(/("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?n?)/g, function (match) {
+    json = json.replace(/"(\d+)n"/g,"$1n");
+    const fragment = document.createDocumentFragment();
+    let offset = 0;
+    for (const token of json.matchAll(/("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?n?)/g)) {
+        const match = token[0];
+        fragment.append(json.slice(offset, token.index));
         var cls = 'number';
         if (/^"/.test(match)) {
             if (/:$/.test(match)) {
@@ -129,8 +146,17 @@ function stringify(json) {
         } else if (/null/.test(match)) {
             cls = 'null';
         }
-        return '<span class="' + cls + '">' + match + '</span>';
-    });
+        fragment.append(textSpan(cls, match));
+        offset = token.index + match.length;
+    }
+    fragment.append(json.slice(offset));
+    return fragment;
 }
 
-export { log, logToId, clearId, randomId, stringify, currentNetwork, disconnectHandler };
+function stringify(json) {
+    const container = document.createElement('div');
+    container.append(formatJson(json));
+    return container.innerHTML;
+}
+
+export { log, logToId, clearId, randomId, stringify, networkLabel, currentNetwork, disconnectHandler };

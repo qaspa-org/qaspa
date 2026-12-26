@@ -236,7 +236,7 @@ pub async fn pskb_signer_for_address(
                         })
                         .collect()
                 })
-                .map_err(Error::from)
+                .map_err(|err| Error::from(err.to_string()))
         };
 
         let signed_pskt = sign(pskt)?;
@@ -605,7 +605,9 @@ mod tests {
             .outputs_modifiable()
             .constructor()
             .input(input)
+            .expect("input additions enabled")
             .output(output)
+            .expect("output additions enabled")
             .signer()
             .finalizer();
 
@@ -647,7 +649,9 @@ mod tests {
             .outputs_modifiable()
             .constructor()
             .input(input)
+            .expect("input additions enabled")
             .output(output)
+            .expect("output additions enabled")
             .signer()
             .finalizer();
         let finalized = finalize_pskt_no_sig_and_redeem_script(pskt_finalizer).expect("finalize");

@@ -7,6 +7,7 @@ pub mod close;
 pub mod connect;
 #[path = "create-unsigned-tx.rs"]
 pub mod create_unsigned_tx;
+mod daemon_log;
 pub mod details;
 pub mod disconnect;
 pub mod estimate;

@@ -247,7 +247,14 @@ pub fn unlock_utxo(
         .script_public_key(script_public_key.clone())
         .build()?;
 
-    let pskt: PSKT<Constructor> = PSKT::<Creator>::default().constructor().input(input).output(output);
+    let pskt = PSKT::<Creator>::default()
+        .inputs_modifiable()
+        .outputs_modifiable()
+        .constructor()
+        .input(input)?
+        .output(output)?
+        .no_more_inputs()
+        .no_more_outputs();
     Ok(pskt.into())
 }
 
@@ -285,9 +292,9 @@ pub fn unlock_utxo_outputs_as_batch_transaction_pskb(
         })
         .collect::<Result<Vec<_>, Error>>()?;
 
-    let pskt: PSKT<Constructor> =
-        outputs.into_iter().fold(PSKT::<Creator>::default().constructor().input(input), |pskt, output| pskt.output(output));
-    Ok(pskt.into())
+    let pskt = PSKT::<Creator>::default().inputs_modifiable().outputs_modifiable().constructor().input(input)?;
+    let pskt = outputs.into_iter().try_fold(pskt, PSKT::<Constructor>::output)?;
+    Ok(pskt.no_more_inputs().no_more_outputs().into())
 }
 
 #[cfg(test)]
@@ -392,8 +399,15 @@ mod tests {
         let output =
             OutputBuilder::default().amount(1).script_public_key(ScriptPublicKey::from_vec(0u16, vec![])).build().expect("output");
 
-        let pskt =
-            PSKT::<Creator>::default().inputs_modifiable().outputs_modifiable().constructor().input(input).output(output).signer();
+        let pskt = PSKT::<Creator>::default()
+            .inputs_modifiable()
+            .outputs_modifiable()
+            .constructor()
+            .input(input)
+            .expect("input additions enabled")
+            .output(output)
+            .expect("output additions enabled")
+            .signer();
         let bundle = Bundle::from(pskt);
 
         let text = bundle.display_format(network_id, |sompi, _| sompi.to_string());
@@ -420,7 +434,7 @@ mod tests {
             .build()
             .expect("Mock PSKT constructor");
 
-        pskt.constructor().input(input_0)
+        pskt.constructor().input(input_0).expect("input additions enabled")
     }
 
     #[test]

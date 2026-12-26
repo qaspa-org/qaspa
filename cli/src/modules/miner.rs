@@ -230,12 +230,7 @@ impl Miner {
                     lines.into_iter().for_each(|line| {
                         let line = line.trim();
                         if !line.is_empty() {
-                            if line.len() < 38 || &line[30..31] != "[" {
-                                term.writeln(line);
-                            } else {
-                                let time = &line[11..23];
-                                let kind = &line[31..36];
-                                let text = &line[38..];
+                            if let Some((time, kind, text)) = super::daemon_log::fields(line) {
                                 match kind {
                                     "WARN" => {
                                         term.writeln(format!("{time} | {}", style(text).yellow()));
@@ -247,6 +242,8 @@ impl Miner {
                                         term.writeln(format!("{time} | {text}"));
                                     }
                                 }
+                            } else {
+                                term.writeln(line);
                             }
                         }
                     });

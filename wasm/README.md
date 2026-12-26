@@ -48,7 +48,7 @@ The following is a brief overview of the SDK folder structure (as available in t
 - `nodejs/kaspa` - **full** Rusty Kaspa WASM32 SDK bindings for use with NodeJS.
 - `docs` - Rusty Kaspa WASM32 SDK documentation.
 - `examples` folders contain examples for NodeJS and web browsers.
-- `examples/data` - folder used by examples for configuration and wallet data storage.
+- `examples/data` - folder used by some examples for wallet data storage.
 - `examples/javascript` - JavaScript examples.
 - `examples/javascript/general` - General SDK examples (keys & derivation, addresses, encryption, etc.).
 - `examples/javascript/transactions` - Creating, sending and receiving transactions.
@@ -83,6 +83,10 @@ serve them from the root of the SDK folder (`kaspa-wasm32-sdk` if using a redist
 `rusty-kaspa/wasm` if building from source). This is because examples use relative paths.
 WASM32 currently can not be loaded using the `file://` protocol.
 
+Before serving, remove any legacy `examples/data/config.json` from the SDK tree.
+Older versions stored a recovery phrase there. If that file was served to others,
+treat the phrase as exposed and replace the wallet.
+
 You can use any web server of your choice. If you don't have one, you can run one as follows:
 ```bash
 cargo install http-server
@@ -101,7 +105,9 @@ This applies to running examples while building the project from source as some 
 NOTES:
 - `npm install` will install NodeJs types for TypeScript and W3C websocket modules
 - `npm install -g typedoc` is needed for the release build to generate documentation
-- `node init` creates a local `examples/data/config.json` that contains a private key (mnemonic) use across NodeJS examples. You can override address used in some examples by specifying the address as a command line argument.
+- `node init` stores the recovery phrase and network in `.qaspa-wasm-examples.json` in your home directory. Node.js examples run by the same user share this file across SDK copies.
+- If you have a legacy `examples/data/config.json` that was never served and want to keep that wallet, move it to the new location before running `node init`. Do not overwrite an existing home config, and restrict access to your account (`chmod 600 ~/.qaspa-wasm-examples.json` on Unix).
+- You can override the address used in some examples by specifying it as a command line argument.
 - Majority of examples will accept following arguments: `node <script> [address] [mainnet|testnet-10|testnet-11] [--address <address>] [--network <mainnet|testnet-10|testnet-11>] [--encoding <borsh|json>]`.
 
     By default all wRPC connections use Borsh binary encoding.

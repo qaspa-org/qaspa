@@ -33,9 +33,39 @@ use crate::utxo::{Maturity, OutgoingTransaction, PendingUtxoEntryReference, Sync
 use crate::wallet::WalletBusMessage;
 use kaspa_consensus_core::tx::TransactionOutpoint;
 use kaspa_rpc_core::{
-    Notification,
+    Notification, RpcUtxosByAddressesEntry,
     notify::connection::{ChannelConnection, ChannelType},
 };
+
+/// Separate outpoints present in both lists for a single address.
+fn take_common_added(
+    added: &mut Vec<RpcUtxosByAddressesEntry>,
+    removed: &mut Vec<RpcUtxosByAddressesEntry>,
+) -> Vec<UtxoEntryReference> {
+    let mut outpoints = HashMap::with_capacity(added.len());
+    for (index, entry) in added.iter().enumerate() {
+        // Preserve the first added entry when an outpoint occurs more than once.
+        outpoints.entry(entry.outpoint).or_insert((index, None));
+    }
+
+    let mut common_added = Vec::new();
+    removed.retain(|entry| {
+        if let Some((index, matched)) = outpoints.get_mut(&entry.outpoint) {
+            // Keep updates in removal order, including repeated removals.
+            let entry: &mut UtxoEntryReference = matched.get_or_insert_with(|| (&added[*index]).into());
+            common_added.push(entry.clone());
+            false
+        } else {
+            true
+        }
+    });
+
+    if !common_added.is_empty() {
+        added.retain(|entry| outpoints[&entry.outpoint].1.is_none());
+    }
+
+    common_added
+}
 
 /// Stealth handler storage - separate struct to avoid lifetime issues with DashMap in async contexts
 pub struct StealthHandlerStore {
@@ -663,35 +693,13 @@ impl UtxoProcessor {
         let removed = removed_with_address.into_iter().filter_map(|entry| entry.address.clone().map(|address| (address, entry)));
         let mut removed = HashMap::group_from(removed);
 
-        // Create separate lists for entries that appear in both added and removed
+        // Separate entries that appear in both lists for the same address.
         let mut common_added = HashMap::new();
-        //let mut common_removed = HashMap::new();
-
-        // Find common entries and separate them
-        for (address, removed_entries) in removed.clone().into_iter() {
-            if let Some(added_entries) = added.get(&address) {
-                //let mut common_entries_removed = Vec::new();
-                let mut common_entries_added = Vec::new();
-
-                for removed_entry in removed_entries.iter() {
-                    if let Some(added_entry) = added_entries.iter().find(|added_entry| added_entry.outpoint == removed_entry.outpoint)
-                    {
-                        //common_entries_removed.push(removed_entry.clone());
-                        common_entries_added.push(added_entry.clone());
-                    }
-                }
-
-                if !common_entries_added.is_empty() {
-                    //common_removed.insert(address.clone(), common_entries_removed.clone());
-                    common_added.insert(address.clone(), common_entries_added.clone());
-
-                    // Remove common entries from original lists
-                    if let Some(entries) = removed.get_mut(&address) {
-                        entries.retain(|entry| !common_entries_added.iter().any(|common| common.outpoint == entry.outpoint));
-                    }
-                    if let Some(entries) = added.get_mut(&address) {
-                        entries.retain(|entry| !common_entries_added.iter().any(|common| common.outpoint == entry.outpoint));
-                    }
+        for (address, removed_entries) in removed.iter_mut() {
+            if let Some(added_entries) = added.get_mut(address) {
+                let entries = take_common_added(added_entries, removed_entries);
+                if !entries.is_empty() {
+                    common_added.insert(address.clone(), entries);
                 }
             }
         }
@@ -726,15 +734,11 @@ impl UtxoProcessor {
             }
         }
 
-        for (address, entries_added) in common_added.into_iter() {
+        for (address, entries) in common_added.into_iter() {
             if let Some(utxo_context) = self.address_to_utxo_context(&address) {
                 updated_contexts.insert(utxo_context.clone());
-                //let entries_removed = common_removed.get(&address).unwrap();
 
-                let added_utxos = entries_added.iter().map(|entry| entry.into()).collect::<Vec<_>>();
-                //let removed_utxos = entries_removed.iter().map(|entry| entry.into()).collect::<Vec<_>>();
-
-                utxo_context.update_utxos(added_utxos, current_daa_score).await?;
+                utxo_context.update_utxos(entries, current_daa_score).await?;
             } else {
                 log_error!("receiving UTXO Changed 'added' notification for an unknown address: {}", address);
             }
@@ -1227,5 +1231,31 @@ pub(crate) mod mock {
         // pub fn mock_set_daa_score(&self, connected : bool) {
         //     self.inner.is_connected.store(connected, Ordering::SeqCst);
         // }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_rpc_core::{RpcTransactionOutpoint, RpcUtxoEntry};
+
+    #[test]
+    fn overlapping_outpoints_keep_first_added_entry_and_removal_order() {
+        let entry = |tx, index, daa_score| RpcUtxosByAddressesEntry {
+            address: Some(Address::new(Prefix::Testnet, kaspa_addresses::Version::PubKey, &[1; 32])),
+            outpoint: RpcTransactionOutpoint { transaction_id: TransactionId::from_bytes([tx; 32]), index },
+            utxo_entry: RpcUtxoEntry::new(100, ScriptPublicKey::from_vec(0, vec![]), daa_score, false),
+        };
+
+        let mut added = vec![entry(1, 0, 10), entry(2, 0, 20), entry(1, 1, 30), entry(1, 0, 40), entry(3, 0, 50)];
+        let mut removed = vec![entry(2, 0, 1), entry(4, 0, 2), entry(1, 0, 3), entry(2, 0, 4), entry(2, 1, 5)];
+
+        let common = take_common_added(&mut added, &mut removed);
+        let scores = |entries: Vec<RpcUtxosByAddressesEntry>| {
+            entries.into_iter().map(|entry| entry.utxo_entry.block_daa_score).collect::<Vec<_>>()
+        };
+        assert_eq!(common.iter().map(UtxoEntryReference::block_daa_score).collect::<Vec<_>>(), [20, 10, 20]);
+        assert_eq!(scores(added), [30, 50]);
+        assert_eq!(scores(removed), [2, 5]);
     }
 }

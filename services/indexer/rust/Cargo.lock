@@ -3778,6 +3778,7 @@ dependencies = [
  "kaspa-hashes",
  "kaspa-rpc-core",
  "log",
+ "serde",
  "serde_json",
  "simply-kaspa-cli",
  "simply-kaspa-database",
