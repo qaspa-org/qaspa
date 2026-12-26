@@ -732,6 +732,7 @@ impl KaspaApi {
             let address =
                 Address::try_from(wallet_addr).map_err(|e| anyhow::anyhow!("Could not decode address {}: {}", wallet_addr, e))?;
 
+            anyhow::ensure!(address.prefix != kaspa_addresses::Prefix::PqTestnet3, "qualification payout is offline only");
             // Request block template using RPC client wrapper
             let response = match node_operation(
                 &self.shutdown_rx,

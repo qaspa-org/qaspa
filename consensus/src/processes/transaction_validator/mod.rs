@@ -11,7 +11,7 @@ use kaspa_txscript::{
     caches::{Cache, TxScriptCacheCounters},
 };
 
-use kaspa_consensus_core::{KType, mass::MassCalculator};
+use kaspa_consensus_core::{KType, mass::MassCalculator, pq_payment::PqPaymentContext};
 
 #[derive(Clone)]
 pub struct TransactionValidator {
@@ -23,19 +23,24 @@ pub struct TransactionValidator {
     coinbase_maturity: u64,
     ghostdag_k: KType,
     sig_cache: Cache<SigCacheKey, bool>,
-    pq_chain_id: Option<[u8; 32]>,
+    pq_payment_context: Option<PqPaymentContext>,
 
     pub(crate) mass_calculator: MassCalculator,
 }
 
 impl TransactionValidator {
     pub(crate) fn requires_committed_pq_mass(&self) -> bool {
-        self.pq_chain_id.is_some()
+        self.pq_payment_context.is_some()
     }
 
-    /// Enable the immutable strict PQ rules for the explicitly selected profile.
-    pub fn with_pq_chain_id(mut self, chain_id: Option<[u8; 32]>) -> Self {
-        self.pq_chain_id = chain_id;
+    /// Chain-only compatibility adapter for ML-DSA-44.
+    pub fn with_pq_chain_id(self, chain_id: Option<[u8; 32]>) -> Self {
+        self.with_pq_payment_context(chain_id.map(PqPaymentContext::legacy_44))
+    }
+
+    /// Enable strict PQ rules for the selected profile.
+    pub fn with_pq_payment_context(mut self, context: Option<PqPaymentContext>) -> Self {
+        self.pq_payment_context = context;
         self
     }
 
@@ -59,7 +64,7 @@ impl TransactionValidator {
             coinbase_maturity,
             ghostdag_k,
             sig_cache: Cache::with_counters(10_000, counters),
-            pq_chain_id: None,
+            pq_payment_context: None,
             mass_calculator,
         }
     }
@@ -83,7 +88,7 @@ impl TransactionValidator {
             coinbase_maturity,
             ghostdag_k,
             sig_cache: Cache::with_counters(10_000, counters),
-            pq_chain_id: None,
+            pq_payment_context: None,
             mass_calculator: MassCalculator::new(0, 0, 0, 0),
         }
     }

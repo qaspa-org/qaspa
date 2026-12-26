@@ -17,6 +17,8 @@ pub fn get_consensus_params_by_address(address: &Address) -> Params {
     match address.prefix {
         Prefix::Mainnet => MAINNET_PARAMS,
         Prefix::Testnet => TESTNET_PARAMS,
+        // Offline estimates must not substitute Devnet parameters for the reserved prefix.
+        Prefix::PqTestnet3 => kaspa_consensus_core::config::params::PqProfile::Testnet3.params(),
         Prefix::Simnet => SIMNET_PARAMS,
         _ => DEVNET_PARAMS,
     }

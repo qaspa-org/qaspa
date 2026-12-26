@@ -96,6 +96,7 @@ pub fn validate_args(args: &Args) -> ConfigResult<()> {
                 || args.override_params_file.is_some()
                 || args.testnet_suffix != Args::default().testnet_suffix))
         || (args.testnet && args.testnet_suffix == 1)
+        || args.testnet_suffix == 3
     {
         return Err(ConfigError::InvalidPqProfile);
     }

@@ -1,5 +1,10 @@
 # Qaspa compact PQ payment v1
 
+**Profile scope.** The ML-DSA-44 values below apply to `pq-devnet-1` and
+`pq-testnet-2`. For the isolated `pq-testnet-3` qualification instance, apply
+the [ML-DSA-87 amendment](PQ_PAYMENT_87.md) to this contract. The signing
+format remains v1 on all three profiles.
+
 **State:** compact payment V1 contract, originally implemented for disposable
 `pq-devnet-1` in core PR #33. The 20 December prelaunch candidate adds the explicit
 known-profile bindings below and updates the pinned ML-DSA backend; native Linux

@@ -40,12 +40,13 @@ pub const SEQUENCE_LOCK_TIME_DISABLED: u64 = 1 << 63;
 /// UNACCEPTED_DAA_SCORE is used to for UtxoEntries that were created by
 /// transactions in the mempool, or otherwise not-yet-accepted transactions.
 pub const UNACCEPTED_DAA_SCORE: u64 = u64::MAX;
-/// Admission revision bound to PQ peers, RPC and node-directory markers. Revision
-/// 2 permits signed native payloads; signing, witness and output remain version 1.
+/// Historical admission revision for Devnet1 and Testnet2 (signed payloads).
+/// Use PqProfile::admission_version for profile-selected peers, RPC and storage.
 pub const PQ_PAYMENT_CONTRACT_VERSION: u16 = 2;
-/// Fixed compact-payment representation; candidate admission shapes for pq-devnet-1.
+/// Both PQ suites use the same compact payment, change and reward script.
 pub const PQ_PAYMENT_SCRIPT_VERSION: u16 = 1;
 pub const PQ_PAYMENT_COMMITMENT_SIZE: usize = 32;
-pub const PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE: usize = 3739;
+/// Historical ML-DSA-44 witness size. Selected paths use PaymentSuite::witness_len.
+pub const PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE: usize = kaspa_addresses::PaymentSuite::Mldsa44.witness_len();
 pub const PQ_PAYMENT_MAX_INPUTS: usize = 6;
 pub const PQ_PAYMENT_MAX_OUTPUTS: usize = 2;

@@ -61,6 +61,7 @@ jobs:
           mkdir -p evidence
           python3 -m pip install --disable-pip-version-check 'jsonschema==4.26.0'
           python3 -B testing/fixtures/pq_payment_v1.py | tee evidence/reference.log
+          python3 -B testing/fixtures/pq_testnet3_reference.py --check | tee evidence/testnet3-reference.log
           python3 -B testing/fixtures/pq_payment_87.py | tee evidence/payment-87-reference.log
           python3 -B testing/fixtures/pq_genesis_reference.py | tee evidence/genesis.log
           python3 - <<'PY' | tee evidence/schema.log
@@ -98,6 +99,7 @@ jobs:
           assert all(int(f) == 0 and int(i) == 0 for _, f, i in results), 'failed or ignored qualification'
           PY
           }
+          check payment-87 -p kaspa-txscript --test pq_payment_87
           check crypto -p kaspa-mldsa --lib
           check crypto-corpus -p kaspa-mldsa --test pq_payment_corpus
           check metadata -p kaspa-addresses --no-default-features --lib payment_contract
