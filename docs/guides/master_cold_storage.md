@@ -5,7 +5,7 @@
 - **Master** хранится оффлайн и подписывает делегации. Якoрь (`master_anchor`) = BLAKE2b-256(pubkey) с доменом `mldsa-anchor`.
 - **Delegation** = подпись мастером на заголовок стелс-ветки (`DelegationRecordHeaderV1`): anchor, account_id, spend/scan pubkey, окно DAA, nonce, status.
 - **Request/Response**: `delegation_request.json` (запрос без подписи) → оффлайн подпись → `delegation_response.json` (то же, но с подписями).
-- **Checksum**: `request_id = BLAKE2b-256("mldsa-delegation-request" || borsh(body без request_id))`. Оффлайн сторона обязана пересчитать и сравнить.
+- **Checksum**: `request_id` — BLAKE2b-256 с ключом `mldsa-delegation-request` от Borsh-кодировки запроса, где поле `request_id` заполнено нулями. Оффлайн сторона обязана пересчитать и сравнить.
 
 ## 2. Поток «первое делегирование» (online → offline → online)
 
@@ -52,10 +52,11 @@
    Пример ответа:
    ```json
    {
-     "version": 1,
+     "version": 3,
      "masterAnchor": "a1b2c3d4...",
      "masterLevel": 2,
      "requestId": "cafebabe...",
+     "authorizationSignature": "base64_mldsa_authorization_sig",
      "delegations": [
        {
          "version": 1,
@@ -76,7 +77,8 @@
 3) **Online (применение)**
    - CLI: `wallet master apply-delegation --request deleg.json --response deleg_signed.json`
    - API: `wallet.applyMasterDelegationResponse(...)`
-   - Проверки: совпадение `request_id`, `master_anchor/level`, валидность подписи, окно DAA, monotonic nonce. При успехе делегации пишутся в `DelegationStore`, stealth получает `delegation_id`.
+   - Перед записью кошелёк проверяет подпись мастера над BLAKE2b-256 от `request_id` с ключом `mldsa-delegation-authorization-v3`. Идентификатор запроса связывает точную сеть (включая суффикс), идентификатор мастера, время и все заголовки делегаций. Подписи отдельных записей и проверки nonce сохраняются.
+   - После обновления обеих сторон подпишите старые запросы заново: ответы версий 1 и 2 нельзя импортировать. Уже сохранённые записи не требуют миграции. Флаг `--force-network-mismatch` не отключает проверку подписи запроса.
 
 ## 3. Ротация и отзыв
 

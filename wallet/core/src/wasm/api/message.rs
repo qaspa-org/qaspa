@@ -8,7 +8,10 @@ use crate::api::message::{
     MasterDelegationSignRequest, MasterDelegationSignResponse, MasterDelegationTarget,
 };
 use crate::imports::*;
-use crate::message::{DelegationRecordHeaderV1, MasterDelegationRequestBodyV1, MasterDelegationResponseBodyV1};
+use crate::message::{
+    DELEGATION_AUTHORIZED_RESPONSE_VERSION, DelegationRecordHeaderV1, MasterDelegationRequestBodyV1, MasterDelegationResponseBodyV1,
+    serde_base64_bytes,
+};
 use crate::tx::{Fees, PaymentDestination, PaymentOutputs, RandomFeeSettings};
 use crate::wasm::api::keydata::PrvKeyDataVariantKind;
 use crate::wasm::tx::GeneratorSummary;
@@ -1209,6 +1212,7 @@ declare! {
         masterLevel: number;
         requestId: HexString;
         delegations: any[];
+        authorizationSignature: string;
     }
     "#,
 }
@@ -1224,6 +1228,12 @@ try_from! ( args: IMasterDelegationResponse, MasterDelegationResponseBodyV1, {
         .ok_or_else(|| Error::InvalidArgument("version is required".to_string()))?;
     let master_level = js_value_to_optional_u8(args.get_value("masterLevel")?, "masterLevel")?
         .ok_or_else(|| Error::InvalidArgument("masterLevel is required".to_string()))?;
+    let authorization_signature = if version == DELEGATION_AUTHORIZED_RESPONSE_VERSION {
+        serde_base64_bytes::deserialize(serde_wasm_bindgen::Deserializer::from(args.get_value("authorizationSignature")?))
+            .map_err(|e| Error::custom(format!("authorizationSignature: {e}")))?
+    } else {
+        Vec::new()
+    };
 
     Ok(MasterDelegationResponseBodyV1 {
         version,
@@ -1231,6 +1241,7 @@ try_from! ( args: IMasterDelegationResponse, MasterDelegationResponseBodyV1, {
         master_level,
         request_id,
         delegations: serde_wasm_bindgen::from_value(args.get_value("delegations")?).map_err(|e|Error::custom(format!("delegations: {e}")))?,
+        authorization_signature,
     })
 });
 
@@ -1241,6 +1252,10 @@ try_from! ( args: MasterDelegationResponseBodyV1, IMasterDelegationResponse, {
     obj.set("masterLevel", &JsValue::from_f64(args.master_level as f64))?;
     obj.set("requestId", &JsValue::from_str(&hex_string(&args.request_id)))?;
     obj.set("delegations", &serde_wasm_bindgen::to_value(&args.delegations)?)?;
+    obj.set(
+        "authorizationSignature",
+        &serde_base64_bytes::serialize(&args.authorization_signature, &serde_wasm_bindgen::Serializer::new())?,
+    )?;
     Ok(obj)
 });
 
