@@ -10,6 +10,13 @@
 //! - a submission counts only when the Bridge's response to its request ID accepts it. A locally found nonce
 //!   is a candidate, never an accepted share.
 //!
+//! Stratum is plaintext, so this client only connects to loopback. For a remote Bridge, bind its Stratum
+//! listener to loopback on the Bridge host and use a trusted local SSH forward. After installing the
+//! independently verified host key in known_hosts, run this on the miner host, with the SSH server on the
+//! same host as the Bridge:
+//! `ssh -N -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -L 127.0.0.1:5555:127.0.0.1:5555 user@bridge-host`
+//! Then use `--stratum-url 127.0.0.1:5555` on the miner. Both loopback endpoints must be in trusted environments.
+//!
 //! Evidence lines (`{"bridge_event": ...}`) go to stdout as JSON, one per line.
 
 use crate::config::Config;
@@ -553,9 +560,9 @@ impl BridgeMiner {
     }
 
     async fn session(&self, id: u64, mut oracle: Option<&mut NodeOracle>) -> anyhow::Result<()> {
-        let stream = TcpStream::connect(&self.config.stratum_url)
-            .await
-            .with_context(|| format!("connecting to {}", self.config.stratum_url))?;
+        let endpoints = self.config.bridge_endpoints()?;
+        let stream =
+            TcpStream::connect(endpoints.as_slice()).await.with_context(|| format!("connecting to {}", self.config.stratum_url))?;
         let (reader, mut writer) = stream.into_split();
         let (tx, mut rx) = mpsc::unbounded_channel();
         let _reader = AbortOnDrop(tokio::spawn(read_frames(reader, tx)));
@@ -984,7 +991,7 @@ mod tests {
             "--mining-mode",
             "bridge",
             "--stratum-url",
-            &listener.local_addr().unwrap().to_string(),
+            &format!("localhost:{}", listener.local_addr().unwrap().port()),
             "--payout-address",
             &payout,
             "--stratum-worker",
