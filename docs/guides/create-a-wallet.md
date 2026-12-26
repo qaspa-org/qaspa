@@ -1,13 +1,17 @@
 # Create a wallet
 
-The wallet holds the keys that own your coins. You need it before mining, because the miner sends rewards to an address of your wallet.
+The wallet holds the keys that control your test coins. Use it to receive and send payments, or to create a payout address for mining. A wallet is optional if you only want to run a node.
 
-> **Test coins have no value**, and the test network can be reset. Do not reuse a password that protects anything real.
+> **The network has not started yet.** Check [JOIN.md](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) for real peer addresses and launch instructions. You can prepare your keys and backup now; balances and payments need a connected, synced node.
+
+> **Test coins have no value.** The network can reset, and nothing carries over to Mainnet. Use a new password for this wallet.
 
 ## What you need
 
 - **Linux x86_64** with glibc 2.39 or newer, for example Ubuntu 24.04. The wallet does not create keys on macOS or Windows; use a Linux server or virtual machine.
-- A running node on the same computer: [Run a node](run-a-node.md).
+- Your own node on the same computer for balances and payments: [Run a node](run-a-node.md). Mining is optional.
+
+This guide uses the random-key wallet in release `pq-testnet-2-0.1.0`. Its encrypted backup files protect the keys; recovery words are not part of this flow.
 
 ## 1. Download
 
@@ -15,14 +19,14 @@ The wallet holds the keys that own your coins. You need it before mining, becaus
 URL=https://github.com/qaspa-org/qaspa/releases/download/pq-testnet-2-0.1.0
 FILE=qaspa-pq-testnet-2-programs-linux-x86_64.tar.gz
 mkdir -p ~/qaspa ~/qaspa-backups && cd ~/qaspa &&
-  curl -fLO $URL/$FILE && curl -fLO $URL/SHA256SUMS &&
+  curl -fLO "$URL/$FILE" && curl -fLO "$URL/SHA256SUMS" &&
   grep " $FILE\$" SHA256SUMS | sha256sum -c - &&
-  tar -xzf $FILE && ./kaspa-cli
+  tar -xzf "$FILE" && ./kaspa-cli
 ```
 
 You must see `qaspa-pq-testnet-2-programs-linux-x86_64.tar.gz: OK`. If a download or the check fails, the commands stop there and the wallet does not start. Do not go on; run the block again.
 
-The last command opens the wallet's own command line. The commands below are typed there, not in the normal shell. To leave it, type `exit`.
+The last command opens the wallet's own command line. Type the `network`, `connect` and `pq` commands there, not in the Linux shell. To leave it, type `exit`.
 
 ## 2. Connect to your node
 
@@ -31,16 +35,18 @@ network testnet-2
 connect ws://127.0.0.1:17210
 ```
 
+`testnet-2` selects Qaspa's `pq-testnet-2` profile in this release. If your node is not available yet, prepare steps 3–5 and return here once it is running.
+
 ## 3. Create the wallet and its keys
 
-`me` is the name of the wallet; choose any. You are asked for a new password twice, and nobody can recover it for you. After that, every `pq` command asks for it again. The wallet file is kept in `~/.kaspa`.
+`me` is a wallet name; choose your own if you prefer. Enter a new password twice and keep it safe: nobody can recover it for you. Later `pq` commands ask for it again. The wallet file is kept in `~/.kaspa`.
 
 ```text
 pq create me
 pq keys generate 2 2 1
 ```
 
-This makes five keys: two to receive payments, two for change and one for mining rewards.
+This makes five keys: two for receiving payments, two for change and one for mining rewards. They are saved but cannot be used until you finish the backup step.
 
 ## 4. Back up the keys
 
@@ -68,7 +74,9 @@ On a Mac, use `shasum -a 256 me-0.wallet`. The value must be the same as the one
 pq backup custody 0 SHA256 my laptop, Documents folder
 ```
 
-`0` is the number of this group of keys. If you run `pq keys generate` again, the new group gets the next number and needs its own export, copy and confirmation.
+**Checkpoint:** the wallet must report `batch 0 covered`.
+
+`0` is this key batch's number. After another `pq keys generate`, use the new batch number and a new backup filename for the same export, verify, copy and custody steps. An older backup cannot recover keys generated later. Keep the existing backups too.
 
 ## 5. Get your addresses
 
@@ -77,14 +85,22 @@ pq payout
 pq receive first-payment
 ```
 
-- `pq payout` prints the address for mining rewards. You need it to [start mining](mine.md).
+- `pq payout` prints your reusable mining reward address. Use it only if you choose to [start mining](mine.md).
 - `pq receive` prints an address to give to somebody who pays you. `first-payment` is a label of your choice; use a new one for every payment you expect.
 
-Both addresses start with `qaspa-test2`.
+Both addresses must start with `qaspa-test2`. A new wallet has no coins. Receive a payment from another tester, or mine and wait for the rewards to mature.
+
+Use `pq keys list` to check remaining keys and capacity. If fresh keys run out, generate and back up another batch before requesting more addresses or sending a payment that needs change.
 
 ## Next time
 
-The wallet remembers the network, but not the node:
+Start the wallet again from the Linux shell:
+
+```sh
+cd ~/qaspa && ./kaspa-cli
+```
+
+It remembers the network, but not the node. Inside the wallet, reconnect and open it (`me` is the name from step 3):
 
 ```text
 connect ws://127.0.0.1:17210
@@ -94,28 +110,34 @@ pq balance
 
 ## Send a payment
 
-Amounts are in sompi: 1 coin is 100,000,000 sompi. This sends one coin and pays a fee of at most 0.01 coin:
+Amounts are in sompi: **1 coin = 100,000,000 sompi**. You need a synced node and enough `spendable` balance for the payment and fee. Replace `ADDRESS` with the recipient's full Qaspa Testnet receive address. This sends one coin with a fee cap of 0.01 coin:
 
 ```text
 pq send ADDRESS 100000000 1000000
 ```
 
-It prints an operation id. Check the payment with it:
+Check the printed destination, amount and fee cap before entering your password. The wallet then prints an operation id; save it and check the payment with:
 
 ```text
 pq status OPERATION_ID
 ```
 
-`accepted` means the payment is in the blockchain. A reward from mining can be spent only after it matures; see [Mine](mine.md#3-see-your-coins). If the wallet or the connection stops in the middle, do not send again: use `pq status`, then `pq resume OPERATION_ID`. It resubmits the same payment and cannot pay twice.
+`accepted` means accepted in your node's current view; it can change after a reorganization. Mining rewards must [mature before spending](mine.md#3-see-your-coins).
+
+If the wallet or connection stops during a send, keep the wallet file and use `pq status OPERATION_ID`. If no id was printed, `pq status` lists saved operations. If a retry is needed, use `pq resume OPERATION_ID`: it resubmits the saved transaction bytes. Do not run a new `pq send` to retry an uncertain payment.
 
 ## Restore from a backup
 
-On a new computer, download the wallet, connect as in step 2 and run:
+On a new Linux x86_64 computer, download the same wallet release, copy over your backup, connect as in step 2 and run:
 
 ```text
 pq restore /home/YOU/qaspa-backups/me-0.wallet
 pq balance
 ```
+
+Enter the password used when that backup was exported. Restoring keeps the saved keys for discovering funds, but retires unused keys from new issuance because their later use is unknown. To issue new addresses or get fresh change keys, run `pq keys generate 2 2 1`, then repeat step 4 with the new batch number and filename.
+
+A backup contains the keys and operations saved when it was made. It cannot recover later keys or missing payment records. Keep the original wallet file if you still have it; do not recreate uncertain sends after restoring an older copy.
 
 ## If something goes wrong
 
@@ -124,4 +146,6 @@ pq balance
 | `GLIBC_2.39 not found` | Your Linux is too old. Use Ubuntu 24.04 or newer |
 | Cannot connect | Check that the node runs: `docker ps`. Use the full address `ws://127.0.0.1:17210` |
 | `Insufficient funds` after mining | A reward can be spent only after 1,000 DAA, about 100 seconds at full speed. Wait and try again |
-| `pq payout` refuses | The backup is not confirmed yet. Finish step 4 |
+| No covered key available | Finish step 4 for the new batch; after a restore, generate and back up a fresh batch |
+
+Report other problems in [Qaspa issues](https://github.com/qaspa-org/qaspa/issues). Never post wallet files, backup files or passwords.
