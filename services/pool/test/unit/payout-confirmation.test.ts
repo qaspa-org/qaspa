@@ -61,7 +61,7 @@ describe('pool payout confirmation', () => {
       expect(reserve).toHaveBeenCalledWith(txId, sink);
       throw new Error('connection dropped before reply');
     });
-    next.mockReset().mockResolvedValueOnce({ id: txId, type: 'final', sign: vi.fn(), submit });
+    next.mockReset().mockResolvedValueOnce({ id: txId, type: 'final', sign: vi.fn(), getUtxoEntries: () => [], submit });
 
     const service = new WalletService(wallet, config);
     await expect(service.sendPayoutWithRetry([output, output], 2, reserve)).resolves.toMatchObject({
@@ -73,7 +73,7 @@ describe('pool payout confirmation', () => {
 
     // A failed reservation must never reach the network.
     reserve.mockRejectedValueOnce(new Error('reservation write failed'));
-    next.mockResolvedValueOnce({ id: txId, type: 'final', sign: vi.fn(), submit });
+    next.mockResolvedValueOnce({ id: txId, type: 'final', sign: vi.fn(), getUtxoEntries: () => [], submit });
     await expect(service.sendPayoutWithRetry([output], 2, reserve)).resolves.toMatchObject({
       success: false, error: 'reservation write failed',
     });

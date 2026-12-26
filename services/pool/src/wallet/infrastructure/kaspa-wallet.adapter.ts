@@ -54,6 +54,8 @@ const CONFIRMATION_CHECK_INTERVAL_MS = 2000;
 // Bound each scan so an unavailable or pruned anchor never blocks settlement of other payouts.
 const MAX_CHAIN_PAGES = 64;
 const TRANSIENT_TRACKING_MS = 600000;
+// Settling debits the miner for good, so wait until a reorg cannot undo the acceptance.
+const PAYOUT_CONFIRMATIONS = 100;
 const MAX_CONFIRMATION_SCANS = 1024;
 const CONFIRMATION_SCAN_IDLE_MS = 3600000;
 
@@ -69,6 +71,11 @@ export class KaspaWalletAdapter implements Wallet {
 
   // Convenience tracking for non-payout callers. Payouts supply their persisted anchor.
   private readonly transactionAnchors = new Map<string, { hash: string; expiresAt: number }>();
+
+  // Inputs of recently sent transactions, by outpoint. The node's UTXO set lists them until
+  // acceptance. A payout that spends them again is rejected after its balances are reserved,
+  // and those reservations then stay until an operator resolves them.
+  private readonly spentInputs = new Map<string, number>();
 
   // Cache only continuation positions. The persisted anchor remains the restart authority.
   private readonly confirmationScans = new Map<string, { cursor: string; expiresAt: number }>();
@@ -135,7 +142,7 @@ export class KaspaWalletAdapter implements Wallet {
 
     // Filter immature coinbase and dust
     const mature = filterMatureCoinbase(utxos, currentDaaScore);
-    const spendable = filterDust(mature);
+    const spendable = filterDust(mature).filter((utxo) => !this.isSpent(utxo));
 
     // Update metrics
     poolMetrics.walletSpendableUtxos.set(spendable.length);
@@ -212,7 +219,12 @@ export class KaspaWalletAdapter implements Wallet {
 
       // 3. Get UTXOs for generator
       const utxoResponse = await this.rpc.getUtxosByAddresses([this.address]);
-      const entries = utxoResponse.entries;
+      // The generator checks neither maturity nor what this wallet has already spent.
+      const { sink, virtualDaaScore } = await this.rpc.getBlockDagInfo();
+      const entries = utxoResponse.entries.filter((entry) => {
+        const utxo = this.mapUtxoEntry(entry);
+        return filterMatureCoinbase([utxo], virtualDaaScore).length > 0 && !this.isSpent(utxo);
+      });
 
       if (entries.length === 0) {
         return {
@@ -257,9 +269,11 @@ export class KaspaWalletAdapter implements Wallet {
 
       // Note: generator.next() returns Promise<any> in SDK types, but actually returns
       // PendingTransaction | undefined. We cast to unknown first for safety.
-      const { sink } = await this.rpc.getBlockDagInfo();
       for (const [id, anchor] of this.transactionAnchors) {
         if (anchor.expiresAt <= Date.now()) this.transactionAnchors.delete(id);
+      }
+      for (const [outpoint, expiresAt] of this.spentInputs) {
+        if (expiresAt <= Date.now()) this.spentInputs.delete(outpoint);
       }
 
       let payoutSubmitted = false;
@@ -282,6 +296,9 @@ export class KaspaWalletAdapter implements Wallet {
           }
         }
         submissionStarted = true;
+        for (const entry of pending.getUtxoEntries() as unknown[]) {
+          this.spentInputs.set(this.outpointKey(this.mapUtxoEntry(entry)), Date.now() + TRANSIENT_TRACKING_MS);
+        }
         const txId = await pending.submit(this.rpc);
         if (kind === 'final') payoutSubmitted = true;
         txIds.push(txId);
@@ -380,6 +397,7 @@ export class KaspaWalletAdapter implements Wallet {
         const view: IGetVirtualChainFromBlockResponse = await this.rpc.getVirtualChainFromBlock({
           startHash,
           includeAcceptedTransactionIds: true,
+          minConfirmationCount: confirmationAnchor ? PAYOUT_CONFIRMATIONS : undefined,
         });
         // The RPC proves that a continuation is still on the selected chain.
         // If it was removed, restart from the durable anchor on the next poll
@@ -464,6 +482,14 @@ export class KaspaWalletAdapter implements Wallet {
   // ===========================================================================
   // HELPERS
   // ===========================================================================
+
+  private outpointKey(utxo: Utxo): string {
+    return `${utxo.txId}:${String(utxo.outputIndex)}`;
+  }
+
+  private isSpent(utxo: Utxo): boolean {
+    return (this.spentInputs.get(this.outpointKey(utxo)) ?? 0) > Date.now();
+  }
 
   /**
    * Map kaspa-wasm UTXO entry to our Utxo type

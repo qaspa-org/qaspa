@@ -60,7 +60,7 @@ describe('stealth payout wallet', () => {
     const adapter = new KaspaWalletAdapter(rpc as unknown as RpcClient, 'devnet', 'fixture-key', config);
     await expect(adapter.getTransactionInfo(transactionId, anchor))
       .resolves.toMatchObject({ blockHash: acceptingBlockHash, blockDaaScore: 27n });
-    expect(rpc.getVirtualChainFromBlock).toHaveBeenNthCalledWith(1, { startHash: anchor, includeAcceptedTransactionIds: true });
-    expect(rpc.getVirtualChainFromBlock).toHaveBeenNthCalledWith(2, { startHash: cursor, includeAcceptedTransactionIds: true });
+    expect(rpc.getVirtualChainFromBlock).toHaveBeenNthCalledWith(1, { startHash: anchor, includeAcceptedTransactionIds: true, minConfirmationCount: 100 });
+    expect(rpc.getVirtualChainFromBlock).toHaveBeenNthCalledWith(2, { startHash: cursor, includeAcceptedTransactionIds: true, minConfirmationCount: 100 });
   });
 });
