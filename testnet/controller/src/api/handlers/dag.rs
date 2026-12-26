@@ -4,6 +4,7 @@ use kaspa_grpc_client::GrpcClient;
 use kaspa_rpc_core::api::rpc::RpcApi;
 use serde::Deserialize;
 use std::future::Future;
+use std::ops::Deref;
 use std::time::Duration;
 use tokio::time::{Instant, timeout_at};
 use tracing::debug;
@@ -32,8 +33,30 @@ const MAX_SCORE_PROBES: usize = 16;
 /// Time budget for DAG block retrieval, or per RPC on the other DAG endpoints
 const GRPC_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Owns a client for the lifetime of one HTTP request.
+struct DagClient(Option<GrpcClient>);
+
+impl Deref for DagClient {
+    type Target = GrpcClient;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("client is present until drop")
+    }
+}
+
+impl Drop for DagClient {
+    fn drop(&mut self) {
+        if let Some(client) = self.0.take() {
+            // Shutdown must continue even if the HTTP request future is dropped.
+            tokio::spawn(async move {
+                let _ = client.disconnect().await;
+            });
+        }
+    }
+}
+
 /// Get gRPC client for a node
-async fn get_node_client(state: &AppState, node_id: &str, deadline: Instant) -> Result<GrpcClient> {
+async fn get_node_client(state: &AppState, node_id: &str, deadline: Instant) -> Result<DagClient> {
     let (container_name, grpc_port) = {
         let cluster_state = state.cluster_state.read();
         cluster_state
@@ -53,7 +76,7 @@ async fn get_node_client(state: &AppState, node_id: &str, deadline: Instant) -> 
         .map_err(|_| ControllerError::Grpc(format!("Connection timeout to {}", grpc_url)))?
         .map_err(|e| ControllerError::Grpc(e.to_string()))?;
 
-    Ok(client)
+    Ok(DagClient(Some(client)))
 }
 
 /// GET /api/v1/nodes/:id/dag
@@ -68,9 +91,6 @@ pub async fn get_dag_info(State(state): State<AppState>, Path(node_id): Path<Str
 
     let tip_hashes: Vec<String> = dag_info.tip_hashes.iter().map(|h| h.to_string()).collect();
     let sink_hash = dag_info.sink.to_string();
-
-    // Disconnect client
-    let _ = client.disconnect().await;
 
     Ok(Json(DagInfoResponse {
         tip_hashes,
@@ -102,8 +122,6 @@ pub async fn get_blocks(
     let deadline = Instant::now() + GRPC_TIMEOUT;
     let client = get_node_client(&state, &node_id, deadline).await?;
     let result = timeout_at(deadline, fetch_blocks(&client, limit, query.from_daa_score)).await;
-    // The client runs background tasks. Disconnect on errors and timeout as well.
-    let _ = client.disconnect().await;
     result.map_err(|_| ControllerError::Grpc("Timeout getting DAG blocks".to_string()))?.map(Json)
 }
 
@@ -244,11 +262,11 @@ pub async fn get_block(
     State(state): State<AppState>,
     Path((node_id, hash)): Path<(String, String)>,
 ) -> Result<Json<DagBlockResponse>> {
-    let client = get_node_client(&state, &node_id, Instant::now() + GRPC_TIMEOUT).await?;
-
-    // Parse hash
+    // Parse hash before opening a connection
     let block_hash: kaspa_hashes::Hash =
         hash.parse().map_err(|_| ControllerError::InvalidConfig(format!("Invalid block hash: {}", hash)))?;
+
+    let client = get_node_client(&state, &node_id, Instant::now() + GRPC_TIMEOUT).await?;
 
     // Get DAG info for context
     let dag_info = tokio::time::timeout(GRPC_TIMEOUT, client.get_block_dag_info())
@@ -292,9 +310,6 @@ pub async fn get_block(
 
     // blue_score from verbose_data
     let blue_score = verbose_data.map(|v| v.blue_score).unwrap_or(header.blue_score);
-
-    // Disconnect client
-    let _ = client.disconnect().await;
 
     Ok(Json(DagBlockResponse {
         hash: block_hash.to_string(),
