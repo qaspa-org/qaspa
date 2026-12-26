@@ -18,6 +18,14 @@ use super::peer::PeerKey;
 #[tonic::async_trait]
 pub trait ConnectionInitializer: Sync + Send {
     async fn initialize_connection(&self, new_router: Arc<Router>) -> Result<(), ProtocolError>;
+
+    /// Perform the final admission check and register the peer while holding any policy guard.
+    /// Implementations must invoke `register` exactly once on success and never on rejection.
+    /// The callback is synchronous and must not be retained or called after this method returns.
+    fn finalize_connection(&self, _router: &Router, register: &mut dyn FnMut()) -> Result<(), ProtocolError> {
+        register();
+        Ok(())
+    }
 }
 
 /// The main object to create for managing a fully-fledged Kaspa P2P peer

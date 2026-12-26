@@ -699,6 +699,18 @@ impl FlowContext {
 
 #[async_trait]
 impl ConnectionInitializer for FlowContext {
+    fn finalize_connection(&self, router: &Router, register: &mut dyn FnMut()) -> Result<(), ProtocolError> {
+        // Ban publication takes the same lock before scanning active peers. Registering under
+        // it makes a peer either visible to that scan or subject to the newly published ban.
+        // The callback only inserts into the hub and never waits for disconnect notifications.
+        let mut address_manager = self.address_manager.lock();
+        if !router.is_permanent() && address_manager.is_banned(router.net_address().ip().into()) {
+            return Err(ProtocolError::Other("Peer IP is banned"));
+        }
+        register();
+        Ok(())
+    }
+
     async fn initialize_connection(&self, router: Arc<Router>) -> Result<(), ProtocolError> {
         let remote_ip = router.net_address().ip().into();
         if !router.is_permanent() && self.address_manager.lock().is_banned(remote_ip) {

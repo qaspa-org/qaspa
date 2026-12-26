@@ -530,6 +530,31 @@ fn match_for_io_error(err_status: &tonic::Status) -> Option<&std::io::Error> {
 }
 
 #[cfg(test)]
+impl Router {
+    pub(crate) fn for_admission_test(
+        net_address: SocketAddr,
+        is_outbound: bool,
+        is_permanent: bool,
+    ) -> (Arc<Self>, tokio::sync::oneshot::Receiver<()>) {
+        let (shutdown_signal, shutdown_receiver) = tokio::sync::oneshot::channel();
+        let router = Arc::new(Self {
+            identity: Default::default(),
+            net_address,
+            is_outbound,
+            is_permanent,
+            connection_started: Instant::now(),
+            routing_map_by_type: Default::default(),
+            routing_map_by_id: Default::default(),
+            queued_transaction_bytes: Arc::new(Semaphore::new(MAX_QUEUED_RELAY_TRANSACTION_BYTES)),
+            outgoing_route: OutgoingRoute::channel(1).0,
+            hub_sender: mpsc_channel(1).0,
+            mutable_state: Mutex::new(RouterMutableState::new(None, Some(shutdown_signal))),
+        });
+        (router, shutdown_receiver)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::pb::{TransactionInput, TransactionMessage, TransactionNotFoundMessage};
@@ -553,18 +578,7 @@ mod tests {
 
     #[tokio::test]
     async fn queued_relay_bodies_release_budget_on_receive_and_drop() {
-        let router = Router {
-            identity: Default::default(),
-            net_address: "127.0.0.1:0".parse().unwrap(),
-            is_outbound: false,
-            connection_started: Instant::now(),
-            routing_map_by_type: Default::default(),
-            routing_map_by_id: Default::default(),
-            queued_transaction_bytes: Arc::new(Semaphore::new(MAX_QUEUED_RELAY_TRANSACTION_BYTES)),
-            outgoing_route: mpsc_channel(1).0,
-            hub_sender: mpsc_channel(1).0,
-            mutable_state: Default::default(),
-        };
+        let (router, _shutdown) = Router::for_admission_test("127.0.0.1:0".parse().unwrap(), false, false);
         let mut route = router.subscribe(vec![KaspadMessagePayloadType::Transaction]);
         let mut tx = TransactionMessage::default();
         tx.payload = vec![0; MAX_RELAY_TRANSACTION_BYTES - tx.relay_memory_size()];
