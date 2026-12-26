@@ -109,68 +109,7 @@ impl<'de> Deserialize<'de> for ScriptPublicKey {
             type Value = ScriptPublicKey;
 
             fn expecting(&self, formatter: &mut Formatter) -> core::fmt::Result {
-                #[cfg(target_arch = "wasm32")]
-                {
-                    write!(formatter, "string-type: string, str; bytes-type: slice of bytes, vec of bytes; map; number-type - pointer")
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    write!(formatter, "string-type: string, str; bytes-type: slice of bytes, vec of bytes; map")
-                }
-            }
-
-            // TODO - review integer conversions (SPK & Address)
-            // This is currently used to allow for deserialization
-            // of JsValues created via wasm-bindgen bindings in the
-            // WASM context. This is not used in the native context
-            // as serialization will never produce objects.
-            // - review multiple integer mappings (are they all needed?)
-            // - consider manual marshaling of RPC data structures
-            // (which is now possible due to the introduction of the kaspa-consensus-wasm crate)
-            #[cfg(target_arch = "wasm32")]
-            fn visit_i32<E>(self, v: i32) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                self.visit_u32(v as u32)
-            }
-            #[cfg(target_arch = "wasm32")]
-            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                self.visit_u32(v as u32)
-            }
-
-            #[cfg(target_arch = "wasm32")]
-            fn visit_f32<E>(self, v: f32) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                self.visit_u32(v as u32)
-            }
-            #[cfg(target_arch = "wasm32")]
-            fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                self.visit_u32(v as u32)
-            }
-            #[cfg(target_arch = "wasm32")]
-            fn visit_u32<E>(self, v: u32) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                use wasm_bindgen::convert::RefFromWasmAbi;
-                let instance_ref = unsafe { Self::Value::ref_from_abi(v) }; // todo add checks for safecast
-                Ok(instance_ref.clone())
-            }
-            #[cfg(target_arch = "wasm32")]
-            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                self.visit_u32(v as u32)
+                write!(formatter, "a hex string, hex bytes, or a script public key map")
             }
 
             #[inline]
@@ -434,8 +373,6 @@ mod tests {
     }
 
     #[cfg(target_arch = "wasm32")]
-    use wasm_bindgen::convert::IntoWasmAbi;
-    #[cfg(target_arch = "wasm32")]
     use wasm_bindgen_test::wasm_bindgen_test;
     #[cfg(target_arch = "wasm32")]
     use workflow_wasm::serde::{from_value, to_value};
@@ -480,18 +417,12 @@ mod tests {
 
     #[cfg(target_arch = "wasm32")]
     #[wasm_bindgen_test]
-    pub fn test_wasm_serde_spk_object() {
-        let version = 0xc0de;
-        let vec: Vec<u8> = (0..SCRIPT_VECTOR_SIZE as u8).collect();
-        let spk = ScriptPublicKey::from_vec(version, vec.clone());
+    pub fn test_wasm_serde_rejects_numeric_spk() {
+        for number in ["1", "-1", "1.5"] {
+            let error = serde_json::from_str::<ScriptPublicKey>(number).unwrap_err();
+            assert!(error.is_data());
+        }
 
-        let script_hex = spk.script_as_hex();
-        let script_hex_js: JsValue = JsValue::from_str(&script_hex);
-
-        let expected = ScriptPublicKey::constructor(version, script_hex_js).map_err(|_| ()).unwrap();
-        let wasm_js_value: JsValue = expected.clone().into_abi().into();
-
-        let actual = from_value(wasm_js_value).unwrap();
-        assert_eq!(expected, actual);
+        assert!(from_value::<ScriptPublicKey>(JsValue::from_f64(1.0)).is_err());
     }
 }
