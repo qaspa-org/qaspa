@@ -205,7 +205,7 @@ The owner selected this working baseline for review before freeze. It authorizes
 
 **Slow start and clock selected, 22 December 2026.** Both owners agreed the working configuration:
 
-- Six-month slow start, linear from 20% to 100% of the adjusted rate, compensated through year 23 (variant В of the [plan](execution/MAINNET_SLOW_START_PLAN.md)).
+- Six-month slow start, linear from 20% to 100% of the adjusted rate, compensated through year 23 (variant V of the [plan](execution/MAINNET_SLOW_START_PLAN.md)).
 - 10 BPS from genesis, conditional on Testnet confirmation.
 - One nominal month is 2,629,800 seconds, the inherited convention: 26,298,000 slots at 10 BPS.
 - Genesis earns nothing. The first rewarded slot is 0.

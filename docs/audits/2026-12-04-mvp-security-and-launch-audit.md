@@ -1,25 +1,25 @@
-# Qaspa MVP: технический аудит и план запуска (2026-12-04)
+# Qaspa MVP: technical audit and launch plan (2026-12-04)
 
 > **Historical audit — reconciled 9 December 2026.** This records the 4–5 December baseline, not the current launch status or a completed security review. Master has since integrated Sync #29, Core #33, Mining #34, Services #35 and Wallet #37. Current product status and accepted Stage B scope are in [STATUS](../product/STATUS.md), [MVP](../product/QASPA_MVP.md), and [remaining acceptance ledger](../product/REMAINING_WORK_LEDGER.md). Old branch code and test claims are not current-head qualification. This integration retains only source-reviewed compatible fixes; the remainder of the original paused implementation is tracked separately. The original source remains pinned at `9d8c141f53bb12b5a1e49841254f737c6f66386c`.
 
-> Статус документа: рабочий аудит исходников, не security certification и не заявление о готовности mainnet.
-> Первоначальная база аудита: `master` / `e671e73775ea1a82fd066b29a162589edf77770a` (до восстановления сервисов). Актуальная повторная проверка: `master` / `d32b0316c63b20b87f9bd3341f498c777317cc72` и сервисные workflow runs `47381314529`, `47381314582`, `47381314658`, `47381314879` (2026-12-04). Изменения/новые проверки PR #20 отмечены отдельно и не считаются прошедшими до завершения CI.
-> Цель: минимальный самостоятельный PoW mainnet с обязательной постквантовой защитой всех spendable funds, CLI-кошельком, без премайна и без многомесячного публичного тестнета. Нельзя сокращать проверки критичного денежного пути.
+> Document status: a working source audit, not a security certification and not a statement of mainnet readiness.
+> Initial audit base: `master` / `e671e73775ea1a82fd066b29a162589edf77770a` (before the services were restored). Latest re-check: `master` / `d32b0316c63b20b87f9bd3341f498c777317cc72` and the service workflow runs `47381314529`, `47381314582`, `47381314658`, `47381314879` (2026-12-04). Changes/new checks of PR #20 are marked separately and do not count as passed until CI finishes.
+> Goal: a minimal independent PoW mainnet with mandatory post-quantum protection of all spendable funds, a CLI wallet, no premine and no public testnet lasting many months. Checks of the critical money path must not be cut.
 
 ## 1. Executive summary
 
-**Рекомендация: не запускать mainnet на текущем HEAD.** Основа значительная и не требует переписывания с нуля, но сейчас репозиторий — развитый форк Kaspa с PQ/stealth-экспериментами и devnet tooling, а не проверенный автономный mainnet.
+**Recommendation: do not launch mainnet on the current HEAD.** The base is substantial and needs no rewrite from scratch, but the repository is currently an advanced Kaspa fork with PQ/stealth experiments and devnet tooling, not a verified independent mainnet.
 
-Оценка состояния на момент аудита:
-- Архитектурная база Rust/Kaspa: сильная; повторно использовать.
-- PQ primitive: выбран правильный современный стандартизованный класс (ML-DSA / FIPS 204), но его интеграция в coinbase + весь кошелёк + консенсусный денежный путь не доказана.
-- Приватность: есть stealth primitives и wallet integration, но stealth spend использует secp256k1/Schnorr. Поэтому приватность и PQ-spend сейчас не образуют единую PQ-safe схему.
-- Майнинг: Stratum Bridge и тестовый miner agent присутствуют; совместимость реальных Kaspa ASIC с Qaspa mainnet пока не подтверждена.
-- Explorer: исходная проверка нашла только спецификацию; после восстановления сервисов в `master` теперь есть React Router frontend, Qaspa API client, Docker build и отдельный frontend CI. Это development snapshot, а не подтверждённый deployment или end-to-end chain explorer; текущие ограничения перечислены в Section 23.
-- Testnet: имеются Docker Compose стенд и E2E-заготовки. Однако один скрипт `tests/network_e2e.sh` прямо сообщает, что ML-DSA transaction testing не реализовано и фактически проверяет RPC/процессы, а не добычу и перевод.
-- Публичный релиз: Releases API вернул пустой список. Это не проблема само по себе, но нет опубликованного воспроизводимого mainnet release.
+Assessment at the time of the audit:
+- Rust/Kaspa architecture base: strong; reuse it.
+- PQ primitive: the right modern standardised class is chosen (ML-DSA / FIPS 204), but its integration into the coinbase + the whole wallet + the consensus money path is not proven.
+- Privacy: stealth primitives and wallet integration exist, but a stealth spend uses secp256k1/Schnorr. So privacy and PQ spending do not currently form one PQ-safe scheme.
+- Mining: the Stratum Bridge and a test miner agent are present; compatibility of real Kaspa ASICs with a Qaspa mainnet is not confirmed yet.
+- Explorer: the initial check found only a specification; after the services were restored, `master` has a React Router frontend, a Qaspa API client, a Docker build and a separate frontend CI. This is a development snapshot, not a confirmed deployment or an end-to-end chain explorer; the current limits are listed in Section 23.
+- Testnet: there is a Docker Compose stand and E2E drafts. However, one script, `tests/network_e2e.sh`, states directly that ML-DSA transaction testing is not implemented, and in fact checks RPC/processes, not mining and a transfer.
+- Public release: the Releases API returned an empty list. This is not a problem in itself, but there is no published reproducible mainnet release.
 
-**MVP principle:** один надёжный способ получать, хранить и тратить монеты с ML-DSA; одна проверенная сеть; один поддерживаемый способ майнинга; минимальный explorer; fair launch. Отложить stealth/privacy, delegations, master-account governance UI, Flutter, pool payout accounting, rich analytics и прочее до тех пор, пока они не нужны для базового безопасного запуска.
+**MVP principle:** one reliable way to receive, store and spend coins with ML-DSA; one verified network; one supported way of mining; a minimal explorer; a fair launch. Postpone stealth/privacy, delegations, master-account governance UI, Flutter, pool payout accounting, rich analytics and the rest until they are needed for a basic safe launch.
 
 ## 2. Repository discovery: wallet, explorer, miner, pool
 

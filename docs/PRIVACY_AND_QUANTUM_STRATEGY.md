@@ -9,7 +9,7 @@ For the current implementation sequence, use the [execution map and phase plans]
 Our goal is to build a high-performance DAG (based on Kaspa) that offers **Quantum Resistance** and **Privacy by Default**, without sacrificing the high TPS and low latency characteristics of the protocol.
 
 ### MLDSA master plan reference
-- Detailed plan for Phase 2 (master key, anchor, delegation): `docs/plans/phase2/Phase2_MLDSA_master_key.md`.
+- Detailed plan for Phase 2 (master key, anchor, delegation): `docs/api/MLDSA_MASTER.md`.
 - Wallet flag `enable_mldsa_master` (see `wallet/core/src/settings.rs`) controls auto-derivation/storage of the MLDSA master; default is `true`, can be disabled in test/dev.
 - **Iteration 8 status:** the consensus flag `mldsa_master_activation` controls activation of the master root (enabled on dev/sim/test/mainnet); RPC `GetServerInfo` reports `mldsa_master_enabled` and `mldsa_master_activation_daa` (`0` for `always`), and the wallet shows the network status and warns about mismatches.
 

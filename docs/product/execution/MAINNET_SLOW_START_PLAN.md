@@ -1,10 +1,10 @@
 # Mainnet emission and six-month slow start
 
-**21 December 2026 · Engineering proposal for [D07](../DECISION_REGISTER.md#d07--monetary-parameters-and-all-reward-paths) and D17.** No activation is approved. Leave the pilot, Public Testnet and all historical profiles unchanged. The owner chose a fixed ceiling and prefers six months of lower early issuance. The 69 billion / 69 years / 23 months reference still needs review before freeze. On 22 December the owners selected the 20% start, variant В, the 2,629,800-second month and the inherited reward mechanism in D07. [Section 6](#6-dag-measurement-22-december-2026) reports the DAG fixture from section 2, step 4.
+**21 December 2026 · Engineering proposal for [D07](../DECISION_REGISTER.md#d07--monetary-parameters-and-all-reward-paths) and D17.** No activation is approved. Leave the pilot, Public Testnet and all historical profiles unchanged. The owner chose a fixed ceiling and prefers six months of lower early issuance. The 69 billion / 69 years / 23 months reference still needs review before freeze. On 22 December the owners selected the 20% start, variant V, the 2,629,800-second month and the inherited reward mechanism in D07. [Section 6](#6-dag-measurement-22-december-2026) reports the DAG fixture from section 2, step 4.
 
 ## 1. What to test first
 
-Compare regular issuance against **variant В** (the calculator's `V`, compensation through year 23) from the [launch study](../research/MAINNET_ISSUANCE_AND_SLOW_START_2026-12-20.md). Holding shares of rewarded work constant, the ramp reduces absolute early earnings. A miner with 60% of rewarded work still receives 60% of the subsidy in this model. Lower rewards can delay other miners' entry. Measure participation separately.
+Compare regular issuance against **variant V** (the calculator's `V`, compensation through year 23) from the [launch study](../research/MAINNET_ISSUANCE_AND_SLOW_START_2026-12-20.md). Holding shares of rewarded work constant, the ramp reduces absolute early earnings. A miner with 60% of rewarded work still receives 60% of the subsidy in this model. Lower rewards can delay other miners' entry. Measure participation separately.
 
 Use one cumulative function in the reference calculation. Derive both the slow start and ordinary reductions from it. There is no deferred balance to store, payout at the end of month six, timer service, pool requirement or miner identity check.
 
