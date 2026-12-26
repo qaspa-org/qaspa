@@ -117,6 +117,53 @@ class Rules(unittest.TestCase):
                 (Path(home) / "upgrades" / op / "state.json").write_text(body)
             self.assertEqual(upgrade.operation_states(Path(home)), {"a": "DONE", "b": "unreadable"})
 
+    def test_hostaddr_decides_where_libpq_connects(self):
+        base = {"dbname": field("dbname", "qaspa")}
+        for host in ({}, {"host": field("host", "localhost")}):
+            remote = upgrade.url_check({**base, **host, "hostaddr": field("hostaddr", "192.0.2.10")})
+            self.assertEqual(remote["status"], "fail")
+            self.assertIn("192.0.2.10", remote["message"])
+            self.assertEqual(upgrade.url_check({**base, **host, "hostaddr": field("hostaddr", "127.0.0.1")})["status"], "ok")
+
+    def test_pilot_env_is_read_as_bash_reads_it(self):
+        with tempfile.TemporaryDirectory() as home:
+            self.assertEqual(upgrade.read_pilot_env(home), {})
+            path = Path(home) / "pilot.env"
+            path.write_text("UPGRADE_PG_DATA_FS=$QASPA_HOME/pg   # the data volume\nUPGRADE_PG_WAL_FS='/srv/wal dir'\n"
+                            "echo noise\n#PILOT_CATCHUP_SECONDS=1\n")
+            self.assertEqual(upgrade.read_pilot_env(home), {"UPGRADE_PG_DATA_FS": f"{home}/pg", "UPGRADE_PG_WAL_FS": "/srv/wal dir"})
+            path.write_text("UPGRADE_PG_DATA_FS='open\n")
+            with self.assertRaisesRegex(OSError, "cannot be read as shell code"):
+                upgrade.read_pilot_env(home)
+
+    def test_only_loopback_connections_to_the_server_are_own(self):
+        line = "ESTAB 0 0 {} {} users:((\"api\",pid={},fd=7))".format
+        out = "\n".join((line("127.0.0.1:40001", "127.0.0.1:5432", 10), line("[::1]:40002", "[::1]:5432", 10),
+                         line("[::ffff:127.0.0.1]:40003", "[::ffff:127.0.0.1]:5432", 10),
+                         line("127.0.0.1:40004", "127.0.0.1:16110", 10),      # own process, another server
+                         line("10.0.0.5:40005", "192.0.2.7:5432", 10),        # own process, a remote PostgreSQL
+                         line("127.0.0.1:40006", "127.0.0.1:5432", 11), "ESTAB 0 0 127.0.0.1:40007 127.0.0.1:5432"))
+        self.assertEqual(upgrade.loopback_ports(out, {10}, "5432"), {40001, 40002, 40003})
+
+    @unittest.skipUnless(sys.platform == "linux", "/proc is Linux")
+    def test_a_pid_file_counts_only_with_the_identity_of_the_live_process(self):
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        start = Path("/proc/self/stat").read_text().rsplit(") ", 1)[1].split()[19]
+        with tempfile.TemporaryDirectory() as run:
+            pidfile, record = Path(run) / "api.pid", Path(run) / "api.id"
+            pidfile.write_text(f"{os.getpid()}\n")
+            self.assertIsNone(upgrade.own_pid(pidfile))   # no record
+            for text, expected in ((f"api {os.getpid()} {boot} {start}\n", os.getpid()), (f"api {os.getpid()} {boot} 1\n", None),
+                                   (f"api {os.getpid()} other-boot {start}\n", None), (f"socket {os.getpid()} {boot} {start}\n", None)):
+                record.write_text(text)
+                self.assertEqual(upgrade.own_pid(pidfile), expected, text)
+
+    @unittest.skipUnless(sys.platform == "linux", "renameat2 is Linux")
+    def test_rename_exchange_without_a_writable_home_is_a_failed_check(self):
+        result = upgrade.rename_exchange_check(Path("/nonexistent-qaspa-home"))
+        self.assertEqual(result["status"], "fail")
+        self.assertIn("cannot create a probe directory", result["message"])
+
     @unittest.skipUnless(sys.platform == "linux", "renameat2 is Linux")
     def test_rename_exchange_probe_leaves_nothing(self):
         with tempfile.TemporaryDirectory() as home:
@@ -182,12 +229,24 @@ class DatabaseFacts(unittest.TestCase):
     def test_space_needs_the_data_and_wal_paths(self):
         self.assertIn("UPGRADE_PG_DATA_FS and UPGRADE_PG_WAL_FS", self.results(env={})["space"]["message"])
 
+    def test_an_unreadable_path_is_a_failed_space_check(self):
+        r = self.results({**self.env, "UPGRADE_PG_WAL_FS": "/nonexistent-wal"})
+        self.assertEqual(r["space"]["status"], "fail")
+        self.assertIn("/nonexistent-wal: No such file", r["space"]["message"])
+        self.assertIn("sessions", r)   # the later checks still run
+
+    def test_a_similar_database_name_is_not_a_previous_copy(self):
+        similar = f"{self.DB.replace('_', 'x', 1)}__prev_1"   # LIKE's _ would match any character
+        self.admin.query(f'CREATE DATABASE "{similar}"')
+        self.addCleanup(self.admin.query, f'DROP DATABASE IF EXISTS "{similar}"')
+        self.assertEqual(self.results()["names"]["status"], "ok")
+
     def test_missing_rights_name_the_command(self):
         self.admin.query(f"ALTER ROLE {self.ROLE} NOCREATEDB")
         self.addCleanup(self.admin.query, f"ALTER ROLE {self.ROLE} CREATEDB")
         role = self.results()["role"]
         self.assertEqual(role["status"], "fail")
-        self.assertIn(f"ALTER ROLE {self.ROLE} CREATEDB", role["message"])
+        self.assertIn(f'ALTER ROLE "{self.ROLE}" CREATEDB', role["message"])
         self.assertNotIn("OWNER TO", role["message"])
 
     def test_properties_the_owner_cannot_restore_refuse(self):
