@@ -454,6 +454,50 @@ impl UtxosChangedSubscription {
     pub fn to_all(&self) -> bool {
         matches!(self.data().state, UtxosChangedState::All)
     }
+
+    /// Apply a batch from a local child notifier. Wildcard changes only affect delivery;
+    /// selected addresses remain registered while the wildcard is active.
+    pub(crate) fn apply_local_utxos(
+        &self,
+        current: &DynSubscription,
+        mutations: Vec<Mutation>,
+        context: &SubscriptionContext,
+    ) -> Result<MutationOutcome> {
+        let mut data = self.data_mut();
+        let old_state = data.state;
+        let mut all = data.to_all();
+        let mut changed = Vec::with_capacity(mutations.len());
+        for mutation in mutations {
+            let Scope::UtxosChanged(scope) = mutation.scope else { unreachable!("local UTXO mutation") };
+            let addresses = if scope.addresses.is_empty() {
+                let start = mutation.command == Command::Start;
+                if all != start {
+                    all = start;
+                    changed.push(Mutation::new(mutation.command, UtxosChangedScope::default().into()));
+                }
+                continue;
+            } else if mutation.command == Command::Start {
+                data.register(scope.addresses, context)?
+            } else {
+                data.unregister(scope.addresses, context)
+            };
+            if !addresses.is_empty() {
+                changed.push(Mutation::new(mutation.command, UtxosChangedScope::new(addresses).into()));
+            }
+        }
+        data.state = if all {
+            UtxosChangedState::All
+        } else if data.indexes.is_empty() {
+            UtxosChangedState::None
+        } else {
+            UtxosChangedState::Selected
+        };
+        Ok(if data.state != old_state {
+            MutationOutcome::with_mutated(current.clone(), changed)
+        } else {
+            MutationOutcome::with_mutations(changed)
+        })
+    }
 }
 
 impl Clone for UtxosChangedSubscription {
@@ -616,7 +660,13 @@ impl Single for UtxosChangedSubscription {
                 (UtxosChangedState::All, UtxosChangedMutation::None) => {
                     // State All + Mutation None => Mutated new state None
                     data.update_state(UtxosChangedState::None);
-                    let mutations = vec![Mutation::new(Command::Stop, UtxosChangedScope::default().into())];
+                    let mut mutations = Vec::new();
+                    // An internal link can have selected addresses under its wildcard.
+                    if !data.indexes.is_empty() {
+                        let removed = data.unregister_indexes(context);
+                        mutations.push(Mutation::new(Command::Stop, UtxosChangedScope::new(removed).into()));
+                    }
+                    mutations.push(Mutation::new(Command::Stop, UtxosChangedScope::default().into()));
                     MutationOutcome::with_mutated(current.clone(), mutations)
                 }
                 (UtxosChangedState::All, UtxosChangedMutation::Remove) => {

@@ -12,7 +12,7 @@ use super::{
     error::Result,
     listener::ListenerId,
     scope::Scope,
-    subscription::{Command, Mutation},
+    subscription::{Command, Mutation, context::SubscriptionContext},
 };
 use workflow_core::channel::Channel;
 
@@ -32,6 +32,11 @@ pub trait SubscriptionManager: Send + Sync + Debug {
 
 pub type DynSubscriptionManager = Arc<dyn SubscriptionManager>;
 
+pub(crate) trait LocalUtxoManager: SubscriptionManager {
+    fn local_utxo_context(&self) -> &SubscriptionContext;
+    fn apply_local_utxos(&self, id: ListenerId, mutations: Vec<Mutation>) -> Result<()>;
+}
+
 /// A subscriber handling subscription messages as [`Mutation`] and executing them into a [SubscriptionManager]
 ///
 /// A subscriber has a set of enabled event type (see [`EventType`]). It only handles subscriptions
@@ -48,6 +53,7 @@ pub struct Subscriber {
 
     /// Subscription manager
     subscription_manager: DynSubscriptionManager,
+    local_utxo_manager: Option<Arc<dyn LocalUtxoManager>>,
 
     /// Listener ID
     listener_id: ListenerId,
@@ -70,11 +76,46 @@ impl Subscriber {
             name,
             enabled_events,
             subscription_manager,
+            local_utxo_manager: None,
             listener_id,
             started: Arc::new(AtomicBool::default()),
             incoming: Channel::unbounded(),
             shutdown: Channel::oneshot(),
         }
+    }
+
+    /// Connects to an upstream in-process notifier sharing the same address tracker.
+    /// UTXO changes are applied inline along the notifier chain so no address vectors are queued.
+    pub fn new_with_local_utxos<N, C>(
+        name: &'static str,
+        enabled_events: EventSwitches,
+        notifier: Arc<crate::notifier::Notifier<N, C>>,
+        listener_id: ListenerId,
+    ) -> Self
+    where
+        N: crate::notification::Notification,
+        C: crate::connection::Connection<Notification = N>,
+    {
+        let mut subscriber = Self::new(name, enabled_events, notifier.clone(), listener_id);
+        subscriber.local_utxo_manager = Some(notifier);
+        subscriber
+    }
+
+    pub(crate) fn has_local_utxos(&self) -> bool {
+        self.local_utxo_manager.is_some()
+    }
+
+    pub(crate) fn assert_shared_utxo_context(&self, context: &SubscriptionContext) {
+        if let Some(manager) = &self.local_utxo_manager {
+            assert!(std::ptr::eq(&**context, &**manager.local_utxo_context()), "local UTXO links must share a tracker");
+        }
+    }
+
+    pub(crate) fn apply_local_utxos(&self, mutations: Vec<Mutation>) -> Result<()> {
+        if !mutations.is_empty() {
+            self.local_utxo_manager.as_ref().expect("local UTXO manager").apply_local_utxos(self.listener_id, mutations)?;
+        }
+        Ok(())
     }
 
     pub fn handles_event_type(&self, event_type: EventType) -> bool {

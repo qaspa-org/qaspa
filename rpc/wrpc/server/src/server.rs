@@ -76,7 +76,7 @@ impl Server {
             let enabled_events = EVENT_TYPE_ARRAY[..].into();
             let converter = Arc::new(WrpcServiceConverter::new());
             let collector = Arc::new(WrpcServiceCollector::new(WRPC_SERVER, notification_channel.receiver(), converter));
-            let subscriber = Arc::new(Subscriber::new(WRPC_SERVER, enabled_events, service.notifier(), listener_id));
+            let subscriber = Arc::new(Subscriber::new_with_local_utxos(WRPC_SERVER, enabled_events, service.notifier(), listener_id));
             let wrpc_notifier = Arc::new(Notifier::new(
                 WRPC_SERVER,
                 enabled_events,

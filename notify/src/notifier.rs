@@ -1,7 +1,9 @@
 use crate::{
     events::EVENT_TYPE_ARRAY,
     listener::ListenerLifespan,
-    subscription::{MutationPolicies, UtxosChangedMutationPolicy, context::SubscriptionContext},
+    subscription::{
+        MutationOutcome, MutationPolicies, UtxosChangedMutationPolicy, context::SubscriptionContext, single::UtxosChangedSubscription,
+    },
 };
 
 use super::{
@@ -13,7 +15,7 @@ use super::{
     listener::{Listener, ListenerId},
     notification::Notification,
     scope::Scope,
-    subscriber::{Subscriber, SubscriptionManager},
+    subscriber::{LocalUtxoManager, Subscriber, SubscriptionManager},
     subscription::{Command, CompoundedSubscription, Mutation, array::ArrayBuilder},
 };
 use async_channel::Sender;
@@ -228,6 +230,31 @@ where
     }
 }
 
+impl<N, C> LocalUtxoManager for Notifier<N, C>
+where
+    N: Notification,
+    C: Connection<Notification = N>,
+{
+    fn local_utxo_context(&self) -> &SubscriptionContext {
+        self.subscription_context()
+    }
+
+    fn apply_local_utxos(&self, id: ListenerId, mutations: Vec<Mutation>) -> Result<()> {
+        let event = EventType::UtxosChanged;
+        if !self.inner.enabled_events[event] {
+            return Err(Error::EventTypeDisabled);
+        }
+        let mut listeners = self.inner.listeners.lock();
+        if let Some(listener) = listeners.get_mut(&id) {
+            let subscription = &listener.subscriptions[event];
+            let utxos = subscription.as_ref().as_any().downcast_ref::<UtxosChangedSubscription>().expect("UTXO subscription");
+            let outcome = utxos.apply_local_utxos(subscription, mutations, &self.inner.subscription_context)?;
+            self.inner.apply_outcome(id, listener, event, outcome)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 struct Inner<N, C>
 where
@@ -309,6 +336,9 @@ where
             assert!(iter.next().is_none(), "A notifier is not allowed to have more than one subscriber per event type");
             subscriber
         });
+        if let Some(subscriber) = &enabled_subscriber[EventType::UtxosChanged] {
+            subscriber.assert_shared_utxo_context(&subscription_context);
+        }
         let utxos_changed_capacity = match policies.utxo_changed {
             UtxosChangedMutationPolicy::AddressSet => subscription_context.address_tracker.addresses_preallocation(),
             UtxosChangedMutationPolicy::Wildcard => None,
@@ -408,17 +438,16 @@ where
         scope: Scope,
         command: Command,
     ) -> Result<()> {
-        let mut sync_feedback: bool = false;
         let event = scope.event_type();
-        let scope_trace = format!("{scope}");
-        debug!("[Notifier {}] {command} notifying about {scope_trace} to listener {id} - {}", self.name, listener.connection());
+        debug!("[Notifier {}] {command} notifying about {scope} to listener {id} - {}", self.name, listener.connection());
         let outcome = listener.mutate(Mutation::new(command, scope), self.policies, &self.subscription_context)?;
+        self.apply_outcome(id, listener, event, outcome)
+    }
+
+    fn apply_outcome(&self, id: ListenerId, listener: &Listener<C>, event: EventType, outcome: MutationOutcome) -> Result<()> {
+        let mut sync_feedback = false;
         if outcome.has_changes() {
-            trace!(
-                "[Notifier {}] {command} notifying listener {id} about {scope_trace} involves {} mutations",
-                self.name,
-                outcome.mutations.len(),
-            );
+            trace!("[Notifier {}] notifying listener {id} about {event:?} involves {} mutations", self.name, outcome.mutations.len(),);
             // Update broadcasters
             match (listener.subscriptions[event].active(), outcome.mutated) {
                 (true, Some(subscription)) => {
@@ -435,7 +464,6 @@ where
             }
             self.apply_mutations(event, outcome.mutations, &self.subscription_context)?;
         } else {
-            trace!("[Notifier {}] {command} notifying listener {id} about {scope_trace} is ignored (no mutation)", self.name);
             sync_feedback = true;
         }
         if sync_feedback {
@@ -449,6 +477,21 @@ where
     }
 
     fn apply_mutations(&self, event: EventType, mutations: Vec<Mutation>, context: &SubscriptionContext) -> Result<()> {
+        if event == EventType::UtxosChanged {
+            let Some(subscriber) = &self.enabled_subscriber[event] else {
+                // At the end of the chain, only the per-listener filters are used.
+                return Ok(());
+            };
+            if subscriber.has_local_utxos() {
+                let mut subscriptions = self.subscriptions.lock();
+                let deltas = mutations
+                    .into_iter()
+                    .filter_map(|mutation| subscriptions[event].compound_local_utxos(mutation, context))
+                    .collect();
+                // Mutations follow the same lock order as the notifier chain (child to parent).
+                return subscriber.apply_local_utxos(deltas);
+            }
+        }
         let mut subscriptions = self.subscriptions.lock();
         // Compound mutations
         let mut compound_result = None;
@@ -481,11 +524,17 @@ where
 
     fn renew_subscriptions(&self) -> Result<()> {
         let subscriptions = self.subscriptions.lock();
-        EVENT_TYPE_ARRAY.iter().copied().filter(|x| self.enabled_events[*x] && subscriptions[*x].active()).try_for_each(|x| {
-            let mutation = Mutation::new(Command::Start, subscriptions[x].scope(&self.subscription_context));
-            self.subscribers.iter().try_for_each(|subscriber| subscriber.mutate(mutation.clone()))?;
-            Ok(())
-        })
+        for event in EVENT_TYPE_ARRAY {
+            if self.enabled_events[event] && subscriptions[event].active() {
+                if event == EventType::UtxosChanged && self.enabled_subscriber[event].as_ref().is_some_and(|s| s.has_local_utxos()) {
+                    // Local links are applied inline and do not reconnect.
+                    continue;
+                }
+                let mutation = Mutation::new(Command::Start, subscriptions[event].scope(&self.subscription_context));
+                self.subscribers.iter().try_for_each(|subscriber| subscriber.mutate(mutation.clone()))?;
+            }
+        }
+        Ok(())
     }
 
     async fn join(self: Arc<Self>) -> Result<()> {
@@ -837,6 +886,72 @@ mod tests {
     use tokio::time::timeout;
 
     const SUBSCRIPTION_MANAGER_ID: u64 = 0;
+
+    #[test]
+    fn local_utxo_links_keep_selected_filters_current_under_wildcard() {
+        use crate::{address::test_helpers::get_3_addresses, scope::UtxosChangedScope, subscription::single::UtxosChangedState};
+
+        let context = SubscriptionContext::new();
+        let events: EventSwitches = [EventType::UtxosChanged].as_slice().into();
+        let notifier =
+            |name, subscribers| Arc::new(TestNotifier::new(name, events, vec![], subscribers, context.clone(), 1, Default::default()));
+        let register = |notifier: &TestNotifier, lifespan| {
+            notifier.register_new_listener(TestConnection::new("local-test", unbounded().0, ChannelType::Closable), lifespan)
+        };
+        let index = notifier("index", vec![]);
+        let index_id = register(&index, ListenerLifespan::Static(Default::default()));
+        let core = notifier("core", vec![Arc::new(Subscriber::new_with_local_utxos("core", events, index.clone(), index_id))]);
+        let core_id = register(&core, ListenerLifespan::Static(Default::default()));
+        let server = notifier("server", vec![Arc::new(Subscriber::new_with_local_utxos("server", events, core.clone(), core_id))]);
+        let selected = register(&server, ListenerLifespan::Dynamic);
+        let wildcard = register(&server, ListenerLifespan::Dynamic);
+        let addresses = get_3_addresses(false);
+        let scope = |indexes: &[usize]| UtxosChangedScope::new(indexes.iter().map(|&i| addresses[i].clone()).collect()).into();
+        let notification =
+            TestNotification::UtxosChanged(UtxosChangedNotification { addresses: Arc::new(addresses.clone()), data: 0 });
+        let assert_index = |state, selected: &[usize]| {
+            let listeners = index.inner.listeners.lock();
+            let filter = listeners[&index_id].subscriptions[EventType::UtxosChanged]
+                .as_ref()
+                .as_any()
+                .downcast_ref::<UtxosChangedSubscription>()
+                .unwrap();
+            assert_eq!(filter.state(), state);
+            let data = filter.data();
+            assert_eq!(data.len(), selected.len());
+            for &i in selected {
+                assert!(data.contains_address(&addresses[i], &context));
+            }
+            drop(data);
+            let received = notification.apply_utxos_changed_subscription(filter, &context);
+            let expected = match state {
+                UtxosChangedState::None => None,
+                UtxosChangedState::All => Some(notification.clone()),
+                UtxosChangedState::Selected => Some(TestNotification::UtxosChanged(UtxosChangedNotification {
+                    addresses: Arc::new(selected.iter().map(|&i| addresses[i].clone()).collect()),
+                    data: 0,
+                })),
+            };
+            assert_eq!(received, expected);
+        };
+
+        // No subscriber workers are running: each change must reach the index inline.
+        server.try_start_notify(selected, scope(&[0])).unwrap();
+        assert_index(UtxosChangedState::Selected, &[0]);
+        server.try_start_notify(wildcard, scope(&[])).unwrap();
+        assert_index(UtxosChangedState::All, &[0]);
+        server.try_start_notify(selected, scope(&[1])).unwrap();
+        server.try_stop_notify(selected, scope(&[0])).unwrap();
+        assert_index(UtxosChangedState::All, &[1]);
+        server.try_start_notify(wildcard, scope(&[2])).unwrap();
+        assert_index(UtxosChangedState::Selected, &[1, 2]);
+        server.try_start_notify(wildcard, scope(&[])).unwrap();
+        assert_index(UtxosChangedState::All, &[1]);
+        server.unregister_listener(wildcard).unwrap();
+        assert_index(UtxosChangedState::Selected, &[1]);
+        server.unregister_listener(selected).unwrap();
+        assert_index(UtxosChangedState::None, &[]);
+    }
 
     struct Test {
         name: &'static str,
