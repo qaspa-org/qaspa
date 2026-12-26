@@ -10,7 +10,7 @@
 
 | When | What to check | When to hold |
 |---|---|---|
-| Before installing | A–C, G and J. Confirm the candidate, provider terms, archive mounts, host roles and access recovery. Verify local PostgreSQL storage and free space. Exclude Hetzner Storage Box from live capacity. | Wrong identity, unavailable mount, missing mining permission or unprotected payout keys |
+| Before installing | A–C, G and J. Confirm the candidate, provider terms, archive mounts, host roles and access recovery. Check the [Contabo role proposal](INDEXER_STORAGE_RESEARCH.md#contabo-host-roles). Verify usable space per host and archive region separation. | Wrong identity, unavailable mount, missing mining permission or unprotected payout keys |
 | Before first mining | K01–K05. Start **both** archives first. Verify their peer connection, then enable only B's miner. | Either archive is missing, identity differs or the payout address is wrong |
 | With final candidate images | E, F, H and K06–K08. Reuse the CLI and disposable keys for the final money-path test. Run fault injections on an isolated copy. | No evidence of a mature reward spend, recovery or agreement at a common checkpoint |
 | Before switching the existing Explorer | D and L. Validate API, Socket and the index against the same Testnet checkpoint through a restricted client. Retain the old targets and database. | Missing history, inconsistent balances, unrecoverable data or no tested route back |
@@ -99,7 +99,7 @@ Before hosts arrive
 
 - [ ] **D01 · Artem** Map existing deployment settings to a separate Testnet configuration against the running node. Exclude a second --pq-devnet daemon, fixture miner and pilot volume writes. Keep pilot startup functional.
 - [ ] **D02 · Artem** Trace gRPC from each process. Verify a shared loopback namespace or protected transport for Socket. A separate container's 127.0.0.1 points to itself.
-- [ ] **D03 · Artem** Use a dedicated Testnet database on [local SSD or NVMe](INDEXER_STORAGE_RESEARCH.md#local-storage-setup) with dedicated credentials. Keep Storage Box outside all live database paths. Check the mount before initialization and verify table, index and WAL placement after migrations. Record a [size baseline](INDEXER_STORAGE_RESEARCH.md#read-only-baseline) before and after backfill. Verify SQL_URI and DATABASE_URL point to the intended database and cannot inherit an unrelated URL.
+- [ ] **D03 · Artem** Use a dedicated Testnet database on [local SSD or NVMe](INDEXER_STORAGE_RESEARCH.md#local-storage-setup) with dedicated credentials. Test PostgreSQL and the indexer together on Storage VPS 30. Keep live files on the database host. Check the mount before initialization and verify table, index and WAL placement after migrations. Record a [size baseline](INDEXER_STORAGE_RESEARCH.md#read-only-baseline) before and after backfill. Verify SQL_URI and DATABASE_URL point to the intended database and cannot inherit an unrelated URL.
 - [ ] **D04 · Artem** Exercise API migrations on empty storage, repeat startup and reject unsupported schemas. Start indexing after migrations. Prevent two concurrent writers.
 - [ ] **D05 · Artem** Set indexer ADDRESS_PROFILE=pq-testnet-2, EXPECTED_GENESIS_HASH and KASPAD_HOST_1. Verify live Chain ID and admission. Enable ENABLE_UTXO_TABLE and ENABLE_ADDRESS_TX, disable ENABLE_STEALTH_INDEXING.
 - [ ] **D06 · Artem** Set the same explicit API profile and genesis, KASPAD_ENABLED=true and KASPAD_RPC_ADDRESS. Prevent a missing ADDRESS_PROFILE from silently selecting generic behavior during deployment.
@@ -168,9 +168,9 @@ Prepare the isolated environment now. Run the full sequence when candidate image
 
 On assigned hosts
 
-- [ ] **J01 · Owner** Record role, operator, provider, region, ASN, storage, recovery access and plan-specific mining permission. Exclude mining where forbidden.
+- [ ] **J01 · Owner** Record role, operator, provider, region, ASN, storage, recovery access and plan-specific mining permission. Exclude mining on Storage VPS. Confirm VDS permission before J05.
 - [ ] **J02 · Owner** Verify independent storage failure domains for archives A and B. Record shared dependencies, backup location, who can restore each and the effect of losing one account.
-- [ ] **J03 · Core/Network** Compare OS, architecture, CPU, virtualization limits, memory, SSD and link with test targets. Check Docker Compose, Python 3.11+, image, backup and growth space, clock sync and reboot behavior.
+- [ ] **J03 · Core/Network** Compare OS, architecture, CPU, virtualization limits, memory, SSD and link with test targets. Compare usable storage on B with the 200 GB archive allowance. Standard VDS S has 180 GB before OS overhead. Record the capacity plan. Check Docker Compose, Python 3.11+, image, backup and growth space, clock sync and reboot behavior.
 - [ ] **J04 · Owner** Verify keyed administration, recovery console, secret and log permissions, OS maintenance, log rotation and inbound rules. Retain a tested access recovery method.
 - [ ] **J05 · Core/Network** Before startup run bench-miner.sh on each permitted mining host against its disposable node without a competing miner. Save CSV, threads, node load and aggregate sustained hash rate.
 - [ ] **J06 · Owner** Compare measurements with the provisional 6 MH/s assumption and genesis parameters. If difficulty must change, hold for owner review and refresh identity, vectors, consumers and B evidence.
@@ -196,7 +196,7 @@ On assigned hosts
 
 On assigned hosts
 
-- [ ] **L01 · Artem** Verify the same local Testnet cluster reopens after a pre-launch reboot without depending on Storage Box. Stage the verified D configuration against that database. Before routing traffic save previous application and route settings, an existing-data dump where applicable and a tested rollback path.
+- [ ] **L01 · Artem** Verify the same local Testnet cluster reopens after a pre-launch reboot. Review [combined load results](INDEXER_STORAGE_RESEARCH.md#combined-load-test) if Services share an archive host. Stage the verified D configuration against that database. Before routing traffic save previous application and route settings, an existing-data dump where applicable and a tested rollback path.
 - [ ] **L02 · Artem** Wait for genesis backfill, verify continuous coverage and live handover. Repeat F reconciliation at a shared checkpoint. Retain txids and redacted responses.
 - [ ] **L03 · Artem** Recheck existing DNS, certificates, HTTPS, proxied Socket.IO, CORS origins, rate limits and trusted proxies. Confirm an external browser never calls localhost or pilot APIs.
 - [ ] **L04 · Artem** Test target routes with a restricted client first. After switching check /ready, a new transfer and Explorer updates externally. On failure withdraw the Testnet route. Restore the previous route only with its correct network label, or show maintenance. Never present Devnet data as Testnet.

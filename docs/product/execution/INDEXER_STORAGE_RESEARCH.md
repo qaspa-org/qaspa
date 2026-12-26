@@ -1,12 +1,36 @@
-# Testnet indexer storage with Hetzner Storage Box
+# Testnet indexer storage on Contabo
 
 **Research task for Artem · 26 December 2026** · [Local tasks](TESTNET_SERVICES_TASKS.md) · [Deployment checklist](PQ_TESTNET_2_CUTOVER.md)
 
-**Storage decision to verify before backfill.** The proposed extra storage is a Hetzner Storage Box. [Hetzner's storage comparison](https://docs.hetzner.com/storage/general/which-storage-is-right-for-me/) lists shared HDDs and file access over the network, including SMB, SFTP and rsync. It recommends local server storage for running databases because of latency and filesystem and caching guarantees. A successful mount or a fast file copy cannot establish suitability for PostgreSQL.
-
-**Proposed layout.** Run the fresh Testnet PostgreSQL cluster on local SSD or NVMe. Storage Box is optional for completed backup files. Keep it outside startup, indexing, recovery from an ordinary service restart and all Explorer requests. Storage Box contributes **zero bytes** to live database capacity. No scheduled movement of database files, provider automation or new backup scheduler is proposed.
+**First experiment.** Run a fresh Testnet PostgreSQL instance and the Rust indexer together on Storage VPS 30, using the SSD presented to that VM. Test the API and Socket alongside them. Keep the current deployment serving Devnet while evaluating the Testnet path. Storage VPS is a full virtual machine. Do not mount its filesystem on VDS S for PostgreSQL, copy live data files across the network or add the two disk sizes together.
 
 **Scope for Artem.** Prepare the [local storage checks](#local-storage-setup), [space study](#reducing-local-space-use) and [Explorer delay tests](#explorer-during-a-delay) on fixtures. Allow 4–8 hours for inventory and layout, then 8–16 hours for local rehearsal and recovery. Record hardware performance and reboot evidence when hosts arrive. Preserve Devnet. This brief grants no live access, external transfers, purchases or schema changes and adds no release gate.
+
+## Contabo host roles
+
+These are catalogue baselines for a candidate layout. Verify the order, optional storage, region and actual usable filesystem on each instance. Keep identifiers, IPs and account details in the private deployment record.
+
+| Plan | Published resources | Candidate role if these are the two launch hosts |
+|---|---|---|
+| [Storage VPS 30](https://docs.contabo.com/docs/servers-hosting/vps/) | 6 shared vCPUs, 18 GB RAM, 1 TB SSD, 600 Mbit/s port | Archive A as the primary source, PostgreSQL, indexer and API/Socket under combined load. No mining. |
+| [Virtual Dedicated Server S](https://docs.contabo.com/docs/servers-hosting/max-performance-vps/) | 6 dedicated vCores, 24 GB RAM, 180 GB NVMe, 250 Mbit/s port | Archive B with its local solo miner only after confirming storage headroom and permission for this plan. |
+
+**Before assigning roles**
+
+- [ ] The [deployment guide](../../../testnet/deploy/pq-testnet-2/README.md#what-runs-where) calls for two archives from block one in different regions or with different providers. Verify region separation if both use Contabo. Document shared provider and account risk. If the pair is for Services only, identify both archive hosts separately.
+- [ ] The guide budgets 200 GB per archive. Standard VDS S is 20 GB short even before OS and logs. This is a planning allowance, not a startup requirement. Verify added capacity or obtain a larger configuration before relying on B for sustained archival operation. [VDS upgrades](https://help.contabo.com/en/support/solutions/articles/103000404620) require a support inquiry. Do not assume an online extension. On A, reserving 200 GB for the archive leaves at most 800 GB nominal before OS, logs, maintenance and database overhead. Measure actual free bytes.
+- [ ] [Contabo's VPS policy](https://help.contabo.com/en/support/solutions/articles/103000271608-can-i-setup-mining-on-my-server-) excludes mining on Storage VPS. Its [VDS guidance](https://contabo.com/blog/can-i-use-contabo-servers-for-crypto/) distinguishes dedicated resources. Recheck current plan terms for B before even a mining benchmark. Hold mining if permission is unclear.
+- [ ] Prefer a local node connection on A. Verify loopback or protected transport from each process, including separate containers. Only expose the intended application routes and peer connectivity. Keep PostgreSQL and raw RPC private. If another Services host is required, [Contabo private networking](https://docs.contabo.com/docs/network-services/private-networking/) is regional and VDS provisioning goes through support. Do not assume a cross-region private LAN. Qualify protected connections and recovery separately. The [single-host recovery guide](../../../services/release-bundle/RUNBOOK.md#L550-L555) excludes multi-host layouts.
+
+## Combined load test
+
+Contabo describes Storage VPS as optimized for capacity. SSD capacity and port speed do not establish sustained write latency. Use the same software revision, test chain, checkpoint interval and Explorer query mix for each run. Rehearse locally first. Repeat on isolated target instances before routing users.
+
+1. Record archive-only performance on A while following B. Measure node tip lag, CPU steal, available RAM, swap, disk latency and free bytes. Keep mining off A.
+2. Add PostgreSQL and the writer. Compare indexing from genesis with steady ingestion. Include a payment workload and compaction. Add concurrent current balances, old transactions and address pagination. Record WAL flush latency, longest commit gap, API p95 and errors, and both node and index progress.
+3. Pause the fixture writer while blocks continue. Resume from the stored cursor. Record backlog at resume and time to drain under ongoing traffic. Validate balances and early and recent transactions at a common checkpoint. Repeat under different load windows to expose variability on shared CPUs.
+4. Check peak combined usage during backup and upgrade rehearsal. Count the shared filesystem once. Verify that the archive, PostgreSQL, WAL, working copies, staged dump and OS reserve fit together. Retain a separate recovery copy.
+5. Recommend co-location only if the node stays current, backlog drains, query latency meets the agreed target and free space remains above reserve. If contention persists, compare an isolated Services host and a larger local SSD/NVMe configuration. Keep both archives and avoid shifting database files to a remote mount. Report the limiting resource before recommending a purchase.
 
 ## Local storage setup
 
@@ -14,9 +38,9 @@
 |---|---|---|
 | Local SSD or NVMe on the database host | Testnet cluster including all active tables, old partitions, indexes, WAL and temporary work | Identify the backing device and check sustained writes and catch-up under Explorer load. |
 | System filesystem | OS, applications, bounded logs and any local backup staging | If shared with PostgreSQL, count free space once and reserve for all simultaneous consumers. |
-| Optional Storage Box | Completed, encrypted recovery artifacts | Retrieve an isolated test copy, verify integrity and restore locally. Simulate an unavailable destination without disturbing indexing. |
+| Independent backup destination | Completed, encrypted recovery artifacts | Retrieve an isolated test copy, verify integrity and restore locally. Simulate an unavailable destination without disturbing indexing. |
 
-1. **Identify the target before writing.** Record the database host, approved local device, filesystem, mount, usable bytes and inodes. Resolve container mounts to their host source. Exclude Storage Box, network shares and paths of unknown origin from all live database paths, including tablespaces. Do not rely on the mount directory name or a speed test.
+1. **Identify the target before writing.** Record the database host, approved local device, filesystem, mount, usable bytes and inodes. Resolve container mounts to their host source. Exclude network shares and paths of unknown origin from all live database paths, including tablespaces. Do not rely on the mount directory name or a speed test.
 2. **Protect startup.** If a separate local drive is available, require its persistent mount by stable identity before creating directories or starting PostgreSQL. Use a PostgreSQL-owned subdirectory per [PostgreSQL's secondary filesystem guidance](https://www.postgresql.org/docs/15/creating-cluster.html). Reject missing, unexpected or read-only storage. Allow initialization only during explicit first provisioning. If the approved local SSD also hosts the OS, verify the intended path and shared reserve. An unexpectedly empty directory after reboot must stop startup and alert the operator.
 3. **Match the actual installation.** The [release runbook](../../../services/release-bundle/RUNBOOK.md#L32-L40) takes a connection URL to an existing database. Provision the service database and role on the verified local storage of the database server. A disk attached to the indexer process on another host cannot change PostgreSQL placement. If PostgreSQL runs in a container, map the verified host directory to its actual data directory. [Local Compose](../../../services/docker-compose.yml#L7-L19) uses a named volume at `/var/lib/postgresql/data` for PostgreSQL 15. Its name alone proves nothing about the underlying device. Verify restart policies cannot bypass the mount check.
 4. **Prove placement.** As the database operator, run the read-only query below after migrations. Resolve paths relative to the reported data directory, including symlinks and container-to-host mappings. Check the resulting mount identities for the table, index, `pg_wal` and temporary files. See [PostgreSQL file layout](https://www.postgresql.org/docs/15/storage-file-layout.html). Retain default placement unless a separate design is reviewed. Do not elevate the application role for this check.
@@ -90,8 +114,8 @@ A second run held the transaction open after `ALTER TABLE address_tx SET TABLESP
 
 1. Rank actual bytes by table, index and retained WAL with the [baseline queries](#read-only-baseline). Separate live growth from dump accumulation, dead tuples and temporary peaks. Moving completed dumps off-host only helps if those dumps were consuming local space. It cannot shrink live PostgreSQL data.
 2. On a disposable clone, examine [input indexes](../../../services/api/db/migrations/001_init_schema.sql#L99-L117), [output indexes](../../../services/api/db/migrations/001_init_schema.sql#L133-L163) and [UTXO address indexes](../../../services/api/db/migrations/001_init_schema.sql#L212-L239). The single-column transaction ID indexes overlap the leading column of composite unique keys. Test their benefit with representative plans, write throughput, lookup latency and size. Preserve uniqueness and query behavior. Overlap alone does not justify dropping anything.
-3. If measured local capacity or sustained I/O falls short, compare a larger local SSD configuration, an extra physical SSD where supported, and a separate PostgreSQL host with sufficient local NVMe. Verify actual server model and usable capacity before relying on upgrades. [Hetzner's hardware guide](https://docs.hetzner.com/robot/dedicated-server/dedicated-server-hardware/dedicated-server-hardware-overview/) lists model restrictions, including fixed Server Auction configurations. For a separate database host, qualify network latency, connection security and deployment support before selecting it.
-4. Treat on-demand archival history as a separate future design. A [tablespace](https://www.postgresql.org/docs/15/manage-ag-tablespaces.html) or attached partition remains part of the live cluster. Never place one on Storage Box. Moving a [table](https://www.postgresql.org/docs/15/sql-altertable.html) can [block reads and writes](https://www.postgresql.org/docs/15/explicit-locking.html#LOCKING-TABLES). Even current [UTXO queries](../../../services/api/db/sqlc/queries/addresses.sql#L24-L40) read old outputs. Any future split must prove complete history, late spend handling, reorg correctness, local lookup coverage and recovery before considering removal of any local rows.
+3. If capacity or sustained I/O falls short, use the [combined load test](#combined-load-test) to distinguish CPU contention, storage latency and space pressure. [Contabo's plan table](https://docs.contabo.com/docs/servers-hosting/vps/) lists no storage extension add-on for Storage VPS. Verify migration requirements before depending on a plan change.
+4. Treat on-demand archival history as a separate future design. A [tablespace](https://www.postgresql.org/docs/15/manage-ag-tablespaces.html) or attached partition remains part of the live cluster. Keep those files on the database host. Moving a [table](https://www.postgresql.org/docs/15/sql-altertable.html) can [block reads and writes](https://www.postgresql.org/docs/15/explicit-locking.html#LOCKING-TABLES). Even current [UTXO queries](../../../services/api/db/sqlc/queries/addresses.sql#L24-L40) read old outputs. Any future split must prove complete history, late spend handling, reorg correctness, local lookup coverage and recovery before considering removal of any local rows.
 
 ## Optional backup destination
 
@@ -130,6 +154,7 @@ Return the proposed local layout, startup checks, redacted query output, space s
 
 | Evidence | Before backfill | Under writes | After reboot |
 |---|---|---|---|
+| Archive lag, CPU steal, RAM, swap and disk latency | Pending | Pending | Pending |
 | Disk identity, cluster path, table, index and WAL placement | Pending | Pending | Pending |
 | Free bytes and inodes per distinct local filesystem | Pending | Pending | Pending |
 | Writer and PostgreSQL start times, longest commit gap, lag and catch-up | Pending | Pending | Pending |
