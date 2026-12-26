@@ -42,13 +42,7 @@ import {
   OnBlockRejectedHandler,
   PrismaBlockRepository,
 } from './features/blocks';
-import {
-  PayoutRetryService,
-  PayoutRetryJob,
-  PrismaStealthPayoutRepository,
-  OnPayoutRetriedHandler,
-  OnPayoutConfirmedHandler,
-} from './features/payouts';
+import { OnPayoutConfirmedHandler } from './features/payouts';
 import {
   HashrateAggregationJob,
   WorkerStatsRecordingJob,
@@ -132,7 +126,7 @@ async function main(): Promise<void> {
   const blockSubmitter = new BlockSubmitter(network);
 
   // ==========================================================================
-  // DDD FEATURES: Block Confirmation & Payout Retry
+  // DDD FEATURES: Block Confirmation
   // ==========================================================================
 
   // Domain Event Emitter
@@ -140,7 +134,6 @@ async function main(): Promise<void> {
 
   // Prisma Repositories
   const blockRepository = new PrismaBlockRepository();
-  const payoutRepository = new PrismaStealthPayoutRepository();
   const shareRepository = new PrismaShareRepository();
   const rewardRepository = new PrismaRewardRepository();
 
@@ -215,12 +208,6 @@ async function main(): Promise<void> {
     { confirmationsRequired: 100, batchSize: 50 }
   );
 
-  const payoutRetryService = new PayoutRetryService(
-    payoutRepository,
-    eventEmitter,
-    { maxRetries: 5, baseDelayMs: 60_000, maxDelayMs: 3_600_000, batchSize: 50 }
-  );
-
   // Event Handlers
   // Reward distribution handler (PPLNS/PPS/Solo)
   const onBlockConfirmedRewardHandler = new OnBlockConfirmedRewardHandler(rewardService);
@@ -232,9 +219,6 @@ async function main(): Promise<void> {
   const onBlockRejectedHandler = new OnBlockRejectedHandler();
   eventEmitter.on('block.rejected', onBlockRejectedHandler);
 
-  const onPayoutRetriedHandler = new OnPayoutRetriedHandler();
-  eventEmitter.on('payout.retried', onPayoutRetriedHandler);
-
   const onPayoutConfirmedHandler = new OnPayoutConfirmedHandler();
   eventEmitter.on('payout.confirmed', onPayoutConfirmedHandler);
 
@@ -242,11 +226,6 @@ async function main(): Promise<void> {
   const blockConfirmationJob = new BlockConfirmationJob(
     blockConfirmationService,
     { intervalMs: 30_000 } // 30 seconds
-  );
-
-  const payoutRetryJob = new PayoutRetryJob(
-    payoutRetryService,
-    { intervalMs: 300_000 } // 5 minutes
   );
 
   const hashrateAggregationJob = new HashrateAggregationJob({
@@ -257,11 +236,10 @@ async function main(): Promise<void> {
 
   // Start DDD jobs
   blockConfirmationJob.start();
-  payoutRetryJob.start();
   hashrateAggregationJob.start();
   const acceptedShareCleanupJob = new AcceptedShareCleanupJob();
   acceptedShareCleanupJob.start();
-  logger.info('Block confirmation, payout retry, and hashrate aggregation jobs started');
+  logger.info('Block confirmation and hashrate aggregation jobs started');
 
   // Initialize Redis job cache Pub/Sub for multi-instance (will be connected after stratum init)
   let jobCacheCleanup: (() => Promise<void>) | null = null;
@@ -337,7 +315,6 @@ async function main(): Promise<void> {
   // Stop DDD jobs
   shutdownManager.register(() => {
     blockConfirmationJob.stop();
-    payoutRetryJob.stop();
     hashrateAggregationJob.stop();
     acceptedShareCleanupJob.stop();
     logger.info('DDD jobs stopped');
