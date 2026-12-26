@@ -174,7 +174,7 @@ impl Server {
 
     pub async fn start_notify(&self, connection: &Connection, scope: Scope) -> RpcResult<()> {
         if let Some(rpc_core) = &self.inner.rpc_core {
-            rpc_core.service.validate_subscription_start(&scope)?;
+            rpc_core.service.validate_subscription(&scope)?;
         }
         let listener_id = if let Some(listener_id) = connection.listener_id() {
             listener_id

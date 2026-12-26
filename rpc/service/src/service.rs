@@ -1711,6 +1711,10 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         Ok(())
     }
 
+    fn validate_subscription(&self, scope: &Scope) -> RpcResult<()> {
+        validate_subscription_start(scope, self.config.unsafe_rpc)
+    }
+
     /// Start sending notifications of some type to a listener.
     async fn start_notify(&self, id: ListenerId, scope: Scope) -> RpcResult<()> {
         self.validate_subscription_start(&scope)?;
@@ -1824,6 +1828,27 @@ impl AsyncService for RpcCoreService {
 mod tests {
     use super::*;
     use kaspa_consensus_core::config::params::{DEVNET_PARAMS, ForkActivation};
+
+    #[test]
+    fn subscription_policy_preserves_address_filters_and_safe_mode_restrictions() {
+        use kaspa_addresses::{Address, Prefix, Version};
+        use kaspa_notify::scope::{BlockAddedScope, StealthUtxosChangedScope, UtxosChangedScope};
+
+        let selected = UtxosChangedScope::new(vec![Address::new(Prefix::Mainnet, Version::PubKey, &[0; 32])]).into();
+        let blanket = UtxosChangedScope::default().into();
+        let stealth = StealthUtxosChangedScope::default().into();
+        let invalid = UtxosChangedScope::new(vec![Address::new(Prefix::StealthMainnet, Version::Stealth, &[0; 64])]).into();
+
+        for unsafe_rpc in [false, true] {
+            assert!(validate_subscription_start(&selected, unsafe_rpc).is_ok());
+            assert!(validate_subscription_start(&BlockAddedScope::default().into(), unsafe_rpc).is_ok());
+            assert!(matches!(validate_subscription_start(&invalid, unsafe_rpc), Err(RpcError::General(_))));
+        }
+        for scope in [blanket, stealth] {
+            assert!(matches!(validate_subscription_start(&scope, false), Err(RpcError::UnavailableInSafeMode)));
+            assert!(validate_subscription_start(&scope, true).is_ok());
+        }
+    }
 
     #[test]
     fn index_query_failure_is_not_a_successful_empty_view() {
