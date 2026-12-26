@@ -406,9 +406,7 @@ async function main(): Promise<void> {
   // Initialize Redis job cache Pub/Sub for multi-instance stale notifications
   if (config.multiInstance.enabled && config.multiInstance.pubSubEnabled) {
     try {
-      await redisJobCache.initSubscriber((jobId: string | null) => {
-        jobManager.markJobsStaleLocally(jobId);
-      });
+      await redisJobCache.initSubscriber();
       jobCacheCleanup = async () => {
         await redisJobCache.shutdown();
       };
