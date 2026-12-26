@@ -24,8 +24,10 @@ const OVERFLOW_GAP: &str = "address_mapping_unresolved_overflow";
 
 #[derive(serde::Deserialize, serde::Serialize)]
 struct RescanProgress {
-    /// `mapper_state` of the pass that wrote this record.
-    state: u64,
+    /// `mapper_state` of the pass that wrote this record. Absent in records of the first release with sweeps, which
+    /// therefore never match and restart the sweep.
+    #[serde(default)]
+    state: Option<u64>,
     after: i64,
     through: i64,
     next_from: Option<i64>,
@@ -204,10 +206,14 @@ async fn unresolved_gap(
         .map(serde_json::from_str::<RescanProgress>)
         .transpose()
         .map_err(|e| Failure::invariant(format!("invalid {RESCAN_PROGRESS_KEY}: {e}")))?
-        .filter(|p| p.state == mapper_state(stored_from.as_deref(), old_in, stored_ids.as_deref()));
+        .filter(|p| p.state == Some(mapper_state(stored_from.as_deref(), old_in, stored_ids.as_deref())));
+    if saved.is_some() && resumed.is_none() {
+        // An interrupted count-only rebuild has no boundary, so without its cursor only a full sweep is safe.
+        from = from.or(Some(0));
+    }
     let sweep = from.is_some() || resumed.is_some();
     let mut progress = resumed.unwrap_or(RescanProgress {
-        state: 0, // set when the record is written
+        state: None, // set when the record is written
         after: from.unwrap_or(old_in),
         through: old_in,
         next_from: None,
@@ -264,7 +270,7 @@ async fn unresolved_gap(
     }
     progress.accepted_overflow |= dropped.iter().any(|(_, accepted)| *accepted);
     let overflow = if more {
-        progress.state = mapper_state(stored_from.as_deref(), max_in, Some(&json));
+        progress.state = Some(mapper_state(stored_from.as_deref(), max_in, Some(&json)));
         let json = serde_json::to_string(&progress).map_err(|e| Failure::invariant(e.to_string()))?;
         set(c, RESCAN_PROGRESS_KEY, &json).await?;
         // Do not clear a known accepted overflow while its page may still be ahead of the cursor.

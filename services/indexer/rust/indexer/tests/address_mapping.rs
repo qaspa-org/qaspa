@@ -599,7 +599,7 @@ async fn a_sweep_restarts_when_an_older_release_changed_the_state_in_between() {
     // input 3 as the last page in every case
     for (key, value, ids, sweeping) in [
         (RESCAN, "1", vec![1, 2], true),
-        (RESCAN, "", vec![1, 2], false), // the older release retained the complete set
+        (RESCAN, "", vec![1, 2], true), // no boundary: a full sweep
         ("address_mapping_unresolved_input_ids", "[]", vec![1], true),
         ("last_id_counter_inputs", "2", vec![1, 2, 3], true),
     ] {
@@ -618,6 +618,35 @@ async fn a_sweep_restarts_when_an_older_release_changed_the_state_in_between() {
         assert_eq!((unresolved(&db).await, next.sweeping), (ids, sweeping), "{key} {value:?}");
         db.drop().await;
     }
+}
+
+/// The first release with sweeps saved its progress without `state`. An upgrade in the middle of such a sweep cannot tell
+/// whether the cursor still holds, so it starts the sweep again instead of refusing the record.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn a_sweep_saved_without_a_state_restarts_and_completes() {
+    const PROGRESS: &str = "address_mapping_unresolved_rescan_progress";
+    let (db, w) = bound().await;
+    ingest(&w, &[B4B, B7, B5]).await; // unresolved inputs 1, 2 and 3
+    pass(&db, &w, MapperLimits { unresolved: 0, ..limits() }).await;
+    let old = r#"{"after":2,"through":3,"next_from":null,"accepted_overflow":false}"#;
+    common::set_vars(&db.pool, &[(PROGRESS, old)]).await;
+
+    let single = MapperLimits { batch: 1, ..limits() };
+    // with the overflow boundary, then without one (an interrupted count-only rebuild)
+    for boundary in ["0", ""] {
+        for (key, value) in
+            [(PROGRESS, old), ("address_mapping_unresolved_rescan_from", boundary), ("address_mapping_unresolved_input_ids", "[]")]
+        {
+            sqlx::query("UPDATE vars SET value = $2 WHERE key = $1").bind(key).bind(value).execute(&db.pool).await.unwrap();
+        }
+        for (ids, sweeping) in [(vec![1], true), (vec![1, 2], true), (vec![1, 2, 3], false)] {
+            let next = map_once(&w, single).await.unwrap();
+            assert_eq!((unresolved(&db).await, next.sweeping), (ids, sweeping), "boundary {boundary:?}");
+        }
+        assert_eq!(var(&db, PROGRESS).await.unwrap(), "");
+    }
+    db.drop().await;
 }
 
 /// The idle pause is not spent between the pages of a sweep (Mutation: pausing `idle` after each page times out).
