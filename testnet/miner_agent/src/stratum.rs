@@ -26,13 +26,13 @@ use crate::miner::MiningStats;
 
 /// Stratum job received from pool
 #[derive(Debug, Clone)]
-pub struct StratumJob {
-    pub job_id: String,
-    pub pre_pow_hash: String,
-    pub timestamp: u64,
+struct StratumJob {
+    job_id: String,
+    pre_pow_hash: Hash,
+    timestamp: u64,
     #[allow(dead_code)]
-    pub target: String,
-    pub clean_jobs: bool,
+    target: String,
+    clean_jobs: bool,
 }
 
 /// Stratum mining client
@@ -292,18 +292,7 @@ impl StratumMiner {
         difficulty: u64,
         job_rx: &mut mpsc::Receiver<StratumJob>,
     ) -> Option<(String, String)> {
-        // Parse pre_pow_hash
-        let pre_pow_hash = match hex::decode(&job.pre_pow_hash) {
-            Ok(bytes) if bytes.len() == 32 => {
-                let mut arr = [0u8; 32];
-                arr.copy_from_slice(&bytes);
-                Hash::from_bytes(arr)
-            }
-            _ => {
-                error!("Invalid pre_pow_hash: {}", job.pre_pow_hash);
-                return None;
-            }
-        };
+        let pre_pow_hash = job.pre_pow_hash;
 
         // Calculate target from difficulty
         // Target = MaxTarget / Difficulty, where MaxTarget = 0xffff << 208
@@ -398,9 +387,12 @@ fn parse_notify_params(params: &[Value]) -> Option<StratumJob> {
         return None;
     }
 
+    let mut pre_pow_hash = [0u8; 32];
+    hex::decode_to_slice(params[1].as_str()?, &mut pre_pow_hash).ok()?;
+
     Some(StratumJob {
         job_id: params[0].as_str()?.to_string(),
-        pre_pow_hash: params[1].as_str()?.to_string(),
+        pre_pow_hash: Hash::from_bytes(pre_pow_hash),
         timestamp: params[2].as_str()?.parse().ok()?,
         target: params[3].as_str()?.to_string(),
         clean_jobs: params[4].as_bool().unwrap_or(false),
@@ -416,4 +408,23 @@ fn difficulty_to_target(difficulty: u64) -> Uint256 {
     // This matches the modified pool validation
     let max_target = Uint256::MAX;
     max_target / Uint256::from_u64(difficulty.max(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notify_requires_a_32_byte_hex_hash() {
+        let mut params = [json!("job"), json!(""), json!("123"), json!("target"), json!(true)];
+        for invalid in ["ab".repeat(31), "ab".repeat(33), "ab".repeat(32) + "a", "ag".repeat(32)] {
+            params[1] = json!(invalid);
+            assert!(parse_notify_params(&params).is_none());
+        }
+
+        params[1] = json!("aB".repeat(32));
+        let job = parse_notify_params(&params).expect("valid pool notification");
+        assert_eq!(job.pre_pow_hash.as_bytes(), [0xab; 32]);
+        assert!(job.clean_jobs);
+    }
 }
