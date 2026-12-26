@@ -656,6 +656,49 @@ impl LocalStoreInner {
     //     self.cache.write().unwrap()
     // }
 
+    pub(crate) async fn commit_delegations(&self, wallet_secret: &Secret, network: NetworkId, bytes: Vec<u8>) -> Result<()> {
+        let _writer = self.writer().await?;
+        self.authenticate_sidecar_secret(wallet_secret)?;
+        let storage = self.storage();
+        let Store::Storage(storage) = &*storage else {
+            return Ok(());
+        };
+        let (wallet, revision) = {
+            let cache = self.cache.read().unwrap();
+            (cache.to_wallet(None, wallet_secret)?, self.revision.load(Ordering::SeqCst))
+        };
+        let mut update = Rotation::delegation_update(storage, network, bytes).await?;
+        if let Err(err) = update.stage(storage, &wallet).await {
+            if matches!(err, Error::WalletStorageUncertain(_)) {
+                self.uncertain.store(true, Ordering::SeqCst);
+            }
+            return Err(err);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let written = super::sidecars::replace(storage.filename(), &borsh::to_vec(&wallet)?).await.map(|()| {
+            self.committed.fetch_max(revision, Ordering::SeqCst);
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        let written = self.write(storage, wallet, revision).await;
+        if let Err(err) = written {
+            if matches!(err, Error::WalletStorageUncertain(_)) {
+                self.uncertain.store(true, Ordering::SeqCst);
+            }
+            if !matches!(err, Error::WalletStorageUncertain(_))
+                && let Err(discard) = Rotation::discard(storage).await
+            {
+                self.uncertain.store(true, Ordering::SeqCst);
+                return Err(Error::WalletStorageUncertain(discard.to_string()));
+            }
+            return Err(err);
+        }
+        if let Err(err) = update.finish(storage).await {
+            self.uncertain.store(true, Ordering::SeqCst);
+            return Err(Error::WalletStorageUncertain(err.to_string()));
+        }
+        Ok(())
+    }
+
     pub async fn store(&self, wallet_secret: &Secret) -> Result<()> {
         match &*self.storage() {
             Store::Resident => Ok(()),

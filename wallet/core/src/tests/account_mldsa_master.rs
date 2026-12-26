@@ -328,7 +328,7 @@ async fn link_delegation_requires_current_daa_when_valid_for_is_set() {
     wallet.clone().wallet_create(wallet_secret.clone(), args).await.expect("wallet create");
 
     // Create MLDSA master account (and activate it so it's discoverable by anchor)
-    let (seed_bytes, master_key, anchor_bytes) = make_seed_and_anchor(MlDsaLevel::Level2);
+    let (seed_bytes, _, anchor_bytes) = make_seed_and_anchor(MlDsaLevel::Level2);
     let seed_cipher = encrypt_xchacha20poly1305(&seed_bytes, &wallet_secret).expect("encrypt seed");
     let payload =
         MlDsaMasterPayload::new(MlDsaLevel::Level2, kaspa_wallet_keys::keypair_mldsa::MasterAnchor::new(anchor_bytes), seed_cipher);
@@ -385,7 +385,7 @@ async fn link_delegation_requires_current_daa_when_window_is_set() {
     wallet.clone().wallet_create(wallet_secret.clone(), args).await.expect("wallet create");
 
     // Create MLDSA master account (and activate it so it's discoverable by anchor)
-    let (seed_bytes, master_key, anchor_bytes) = make_seed_and_anchor(MlDsaLevel::Level2);
+    let (seed_bytes, _, anchor_bytes) = make_seed_and_anchor(MlDsaLevel::Level2);
     let seed_cipher = encrypt_xchacha20poly1305(&seed_bytes, &wallet_secret).expect("encrypt seed");
     let payload =
         MlDsaMasterPayload::new(MlDsaLevel::Level2, kaspa_wallet_keys::keypair_mldsa::MasterAnchor::new(anchor_bytes), seed_cipher);

@@ -200,12 +200,7 @@ impl DelegationStore {
         self.by_id.iter().any(|entry| entry.record.account_id == *account_id)
     }
 
-    pub async fn save_to_storage(&self, wallet_folder: &str, network_id: NetworkId, wallet_secret: &Secret) -> Result<()> {
-        let path = Self::storage_path(wallet_folder, network_id);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).await?;
-        }
-
+    pub(crate) fn encrypted_snapshot(&self, wallet_secret: &Secret) -> Result<Vec<u8>> {
         let entries: Vec<StoredDelegation> = self
             .by_id
             .iter()
@@ -215,7 +210,16 @@ impl DelegationStore {
         let envelope = FileEnvelope::new(entries);
         let decrypted = Decrypted::new(envelope);
         let encrypted = decrypted.encrypt(wallet_secret, EncryptionKind::XChaCha20Poly1305)?;
-        let bytes = borsh::to_vec(&encrypted)?;
+        borsh::to_vec(&encrypted).map_err(Into::into)
+    }
+
+    pub async fn save_to_storage(&self, wallet_folder: &str, network_id: NetworkId, wallet_secret: &Secret) -> Result<()> {
+        let path = Self::storage_path(wallet_folder, network_id);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).await?;
+        }
+
+        let bytes = self.encrypted_snapshot(wallet_secret)?;
 
         #[cfg(not(target_arch = "wasm32"))]
         crate::storage::local::wallet::durable::replace(&path, |file| {

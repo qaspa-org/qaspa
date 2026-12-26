@@ -630,6 +630,7 @@ impl Wallet {
 
         let account_store = self.inner.store.clone().as_account_store()?;
 
+        let mut prior_links = Vec::new();
         let mut applied = 0usize;
         let mut skipped = 0usize;
         let mut missing_accounts = Vec::new();
@@ -708,6 +709,11 @@ impl Wallet {
                         if stealth_account.master_anchor() != Some(record.anchor)
                             || stealth_account.delegation_id() != Some(existing_id)
                         {
+                            prior_links.push((
+                                stealth_account.clone(),
+                                stealth_account.master_anchor(),
+                                stealth_account.delegation_id(),
+                            ));
                             stealth_account.set_delegation(record.anchor, Some(existing_id));
                             account_store.store_single(&stealth_account.to_storage()?, None).await?;
                         }
@@ -749,19 +755,36 @@ impl Wallet {
                 }
                 Err(err) => return Err(err),
             };
+            prior_links.push((stealth_account.clone(), stealth_account.master_anchor(), stealth_account.delegation_id()));
             stealth_account.set_delegation(record.anchor, Some(delegation_id));
             account_store.store_single(&stealth_account.to_storage()?, None).await?;
 
             applied += 1;
         }
 
-        self.commit_delegations(wallet_secret).await?;
+        if let Err(err) = self.commit_delegations(wallet_secret).await {
+            if !matches!(err, Error::WalletStorageUncertain(_)) {
+                for (account, anchor, delegation_id) in prior_links.into_iter().rev() {
+                    if let Some(anchor) = anchor {
+                        account.set_delegation(anchor, delegation_id);
+                    } else {
+                        account.detach_master();
+                    }
+                    account_store.store_single(&account.to_storage()?, None).await?;
+                }
+            }
+            return Err(err);
+        }
         drop(guard);
 
         Ok(MasterDelegationApplyResponse { applied, skipped, missing_accounts })
     }
 
     async fn commit_delegations(&self, wallet_secret: &Secret) -> Result<()> {
+        if let Some(session) = self.local_store_session()? {
+            let bytes = self.delegation_store().encrypted_snapshot(wallet_secret)?;
+            return session.commit_delegations(wallet_secret, self.network_id()?, bytes).await;
+        }
         self.inner.store.commit(wallet_secret).await?;
         self.save_delegations(wallet_secret).await
     }

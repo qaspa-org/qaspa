@@ -1,4 +1,4 @@
-//! Password rotation of auxiliary files under the profile writer.
+//! Recoverable auxiliary-file updates under the profile writer.
 
 use super::{Storage, WalletStorage};
 use crate::encryption::{Encrypted, sha256_hash};
@@ -54,6 +54,10 @@ fn check_path(path: &Path, _file: bool) -> Result<bool> {
 }
 
 pub(super) async fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+    if browser_storage() {
+        fs::write(path, bytes).await?;
+        return Ok(());
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         use std::io::Write;
@@ -89,6 +93,21 @@ fn browser_storage() -> bool {
 }
 
 impl Rotation {
+    pub(super) async fn delegation_update(storage: &Storage, network: NetworkId, bytes: Vec<u8>) -> Result<Self> {
+        let (root, _) = paths(storage);
+        let parent = root.join("delegations").join(network.to_string());
+        if browser_storage() {
+            fs::create_dir_all(&parent).await?;
+        } else {
+            for dir in [&root, &root.join("delegations"), &parent] {
+                if !check_path(dir, false)? {
+                    fs::create_dir_all(dir).await?;
+                }
+            }
+        }
+        Ok(Self { wallet_id: Vec::new(), files: vec![(format!("delegations/{network}/delegations.dlgt"), bytes)] })
+    }
+
     pub(super) async fn prepare(storage: &Storage, old: &Secret, new: &Secret) -> Result<Option<Self>> {
         let (root, _) = paths(storage);
         if browser_storage() {
@@ -165,12 +184,14 @@ impl Rotation {
                 return Err(Error::custom("invalid sidecar rotation path"));
             }
             let path = root.join(relative);
-            for parent in path.ancestors().skip(1).take(3) {
-                if !check_path(parent, false)? {
-                    return Err(Error::custom("sidecar rotation directory is missing"));
+            if !browser_storage() {
+                for parent in path.ancestors().skip(1).take(3) {
+                    if !check_path(parent, false)? {
+                        return Err(Error::custom("sidecar rotation directory is missing"));
+                    }
                 }
+                check_path(&path, true)?;
             }
-            check_path(&path, true)?;
             replace(&path, bytes).await?;
         }
         Self::discard(storage).await
@@ -184,9 +205,6 @@ impl Rotation {
     }
 
     pub(super) async fn recover(storage: &Storage, wallet: &WalletStorage) -> Result<()> {
-        if browser_storage() {
-            return Ok(());
-        }
         // Make any prior wallet rename or journal removal durable before replay or fresh writes.
         sync_wallet_dir(storage)?;
         let (_, journal) = paths(storage);

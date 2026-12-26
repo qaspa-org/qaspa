@@ -195,6 +195,23 @@ pub struct UtxoProcessor {
     inner: Arc<Inner>,
 }
 
+// Removed on subscription failure or cancellation while the registration lock is held.
+struct AddressReservation<'a> {
+    processor: &'a UtxoProcessor,
+    addresses: Vec<Arc<Address>>,
+    committed: bool,
+}
+
+impl Drop for AddressReservation<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            for address in &self.addresses {
+                self.processor.inner.address_to_utxo_context_map.remove(address);
+            }
+        }
+    }
+}
+
 impl UtxoProcessor {
     pub fn new(
         rpc: Option<Rpc>,
@@ -317,14 +334,16 @@ impl UtxoProcessor {
             }
         }
 
-        if self.is_connected() && !new_addresses.is_empty() {
-            let scope = UtxosChangedScope::new(new_addresses.iter().map(|address| (**address).clone()).collect());
+        let mut reservation = AddressReservation { processor: self, addresses: new_addresses, committed: false };
+        // Notifications may arrive before start_notify returns. Publish their destination first.
+        for address in &reservation.addresses {
+            self.inner.address_to_utxo_context_map.insert(address.clone(), utxo_context.clone());
+        }
+        if self.is_connected() && !reservation.addresses.is_empty() {
+            let scope = UtxosChangedScope::new(reservation.addresses.iter().map(|address| (**address).clone()).collect());
             self.rpc_api().start_notify(self.listener_id()?, scope.into()).await?;
         }
-
-        for address in new_addresses {
-            self.inner.address_to_utxo_context_map.insert(address, utxo_context.clone());
-        }
+        reservation.committed = true;
         Ok(())
     }
 
@@ -1262,6 +1281,74 @@ mod tests {
     use kaspa_addresses::Version;
     use kaspa_notify::notifier::Notify;
     use kaspa_rpc_core::{RpcTransactionOutpoint, RpcUtxoEntry, RpcUtxosByAddressesEntry};
+
+    #[tokio::test]
+    async fn address_registration_routes_notification_before_subscription_returns() -> Result<()> {
+        let rpc = Arc::new(RpcCoreMock::new());
+        rpc.start();
+        let network = NetworkId::new(NetworkType::Devnet);
+        let processor = UtxoProcessor::new(Some(rpc.clone().into()), Some(network), None, None);
+        processor.register_notification_listener().await?;
+        processor.mock_set_connected(true);
+        let owner = UtxoContext::new(&processor, UtxoContextBinding::default());
+        let address = Address::new(Prefix::Devnet, Version::PubKey, &[7; 32]);
+        let entry = RpcUtxosByAddressesEntry {
+            address: Some(address.clone()),
+            outpoint: RpcTransactionOutpoint { transaction_id: TransactionId::from_bytes([8; 32]), index: 0 },
+            utxo_entry: RpcUtxoEntry::new(100, kaspa_txscript::pay_to_address_script(&address).unwrap(), 0, false),
+        };
+        let outpoint = TransactionOutpoint::new(entry.outpoint.transaction_id, entry.outpoint.index);
+        rpc.mock_set_start_notify_hook({
+            let processor = processor.clone();
+            move || {
+                let processor = processor.clone();
+                let entry = entry.clone();
+                async move {
+                    processor
+                        .handle_utxo_changed(UtxosChangedNotification { added: Arc::new(vec![entry]), removed: Arc::default() })
+                        .await
+                        .map_err(|error| kaspa_rpc_core::RpcError::General(error.to_string()))
+                }
+            }
+        });
+        let registered = owner.register_addresses(std::slice::from_ref(&address)).await;
+        rpc.mock_clear_start_notify_hook();
+        registered?;
+        assert!(owner.contains_outpoint(&outpoint), "the first notification must reach its owner before subscribe returns");
+        owner.clear().await?;
+        processor.unregister_notification_listener().await?;
+        rpc.join().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn address_registration_rolls_back_only_new_ownership_on_subscribe_failure() -> Result<()> {
+        let rpc = Arc::new(RpcCoreMock::new());
+        rpc.start();
+        let processor = UtxoProcessor::new(Some(rpc.clone().into()), None, None, None);
+        processor.register_notification_listener().await?;
+        processor.mock_set_connected(true);
+        let owner = UtxoContext::new(&processor, UtxoContextBinding::default());
+        let other = UtxoContext::new(&processor, UtxoContextBinding::default());
+        let existing = Address::new(Prefix::Testnet, Version::PubKey, &[9; 32]);
+        let fresh = Address::new(Prefix::Testnet, Version::PubKey, &[10; 32]);
+        owner.register_addresses(std::slice::from_ref(&existing)).await?;
+        rpc.mock_set_start_notify_hook(|| async { Err(kaspa_rpc_core::RpcError::General("subscription rejected".into())) });
+        let registered = owner.register_addresses(&[existing.clone(), fresh.clone()]).await;
+        rpc.mock_clear_start_notify_hook();
+        assert!(registered.is_err());
+        assert!(processor.address_to_utxo_context(&existing).unwrap().same_instance(&owner));
+        assert!(processor.address_to_utxo_context(&fresh).is_none());
+        assert_eq!(owner.addresses().len(), 1);
+        assert!(owner.addresses().contains(&existing));
+        other.register_addresses(std::slice::from_ref(&fresh)).await?;
+        assert!(processor.address_to_utxo_context(&fresh).unwrap().same_instance(&other));
+        owner.clear().await?;
+        other.clear().await?;
+        processor.unregister_notification_listener().await?;
+        rpc.join().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn address_registration_preserves_the_owner_and_its_subscription() -> Result<()> {
