@@ -18,10 +18,13 @@ It must also have at least one peer and a recent block: a node without peers nev
 
 ```sh
 cp .env.example .env && chmod 600 .env   # fill in QASPA_SERVICES_SHA, QASPA_PG_DIR and PG_PASSWORD
+docker compose config --format json | python3 check.py
 docker compose build
 docker compose up -d
 docker compose ps -a                     # migrate: Exited (0); the others: Up
 ```
+
+`check.py` reads only the rendered configuration: it starts nothing, contacts no node or database and never prints the password. It refuses mixed networks, a database of another project, a node address Socket.IO cannot reach without TLS, ports open to other hosts and Explorer addresses the browser would block. Run it again after every change of `.env` or an override file.
 
 `migrate` applies the database schema once, then the indexer and the API start. The indexer compares the genesis of the node with the profile and stops on any other network.
 
