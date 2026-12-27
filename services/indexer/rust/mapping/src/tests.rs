@@ -97,11 +97,10 @@ fn test_block_fields_match_the_python_row() {
 }
 
 #[test]
-fn test_parents_of_every_level_keep_their_first_level() {
+fn test_only_direct_parents_are_stored() {
     let parents = mapper().map_block_parents(&block(h(1), vec![vec![h(2), h(3)], vec![h(3), h(4)]], vec![])).unwrap();
     let got: Vec<_> = parents.iter().map(|p| (p.parent_hash.clone(), p.parent_level)).collect();
-    // upstream stored level 0 only and had no level column
-    assert_eq!(got, vec![("02".repeat(32), 0), ("03".repeat(32), 0), ("04".repeat(32), 1)]);
+    assert_eq!(got, vec![("02".repeat(32), 0), ("03".repeat(32), 0)]);
 }
 
 #[test]

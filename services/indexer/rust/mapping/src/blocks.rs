@@ -28,19 +28,15 @@ pub fn map_block(block: &RpcBlock) -> Result<SqlBlock, MappingError> {
     })
 }
 
-/// Qaspa: parents of every level with `parent_level` (upstream kept level 0 only, F20). The key is
-/// (block, parent): a parent repeated on a higher level keeps its first (lowest) level, as Python stores it.
+/// The direct parents, level 0 of the header, as upstream stores them (F20). Higher levels belong to the pruning proof:
+/// nothing reads them from the index, and they were 90 % of the table.
 pub fn map_block_parents(block: &RpcBlock) -> Result<Vec<SqlBlockParent>, MappingError> {
-    let mut seen = std::collections::HashSet::new();
-    let mut parents = vec![];
-    for (level, hashes) in block.header.parents_by_level.iter().enumerate() {
-        for parent in hashes.iter().filter(|p| seen.insert(**p)) {
-            parents.push(SqlBlockParent {
-                block_hash: block.header.hash.to_string(),
-                parent_hash: parent.to_string(),
-                parent_level: checked(level, "parent_level")?,
-            });
-        }
-    }
-    Ok(parents)
+    Ok(block
+        .header
+        .parents_by_level
+        .first()
+        .into_iter()
+        .flatten()
+        .map(|parent| SqlBlockParent { block_hash: block.header.hash.to_string(), parent_hash: parent.to_string(), parent_level: 0 })
+        .collect())
 }

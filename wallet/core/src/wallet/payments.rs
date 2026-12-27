@@ -69,6 +69,20 @@ impl PqBalance {
     pub fn spendable(&self) -> u64 {
         self.utxos.iter().filter(|u| u.mature && !u.reserved).map(|u| u.amount).sum()
     }
+
+    /// Says why a payment of `amount` cannot be covered: `total` alone would look like enough.
+    fn insufficient(&self, amount: u64, spendable: u64) -> Error {
+        let immature: u64 = self.utxos.iter().filter(|u| !u.mature).map(|u| u.amount).sum();
+        let reserved: u64 = self.utxos.iter().filter(|u| u.mature && u.reserved).map(|u| u.amount).sum();
+        let mut reason = format!("{amount} sompi needed, {spendable} spendable");
+        if immature > 0 {
+            reason += &format!(", {immature} in mining rewards that are not mature yet");
+        }
+        if reserved > 0 {
+            reason += &format!(", {reserved} held by unfinished payments (see pq status)");
+        }
+        Error::PqInsufficientFunds(reason)
+    }
 }
 
 /// The longest any single network step of `pq_watch` may take: a call that does not return (a connection half way
@@ -1033,13 +1047,14 @@ impl Wallet {
         if let Some(only) = &only {
             // every requested output must be ours, mature and unreserved: nothing is silently dropped
             for outpoint in only {
-                let ok = balance.utxos.iter().any(|u| (u.transaction_id, u.index) == *outpoint && u.mature && !u.reserved);
-                if !ok {
-                    return Err(Error::InsufficientFunds {
-                        additional_needed: amount,
-                        origin: "pq-send: a selected output is not spendable",
-                    });
-                }
+                let output = balance.utxos.iter().find(|u| (u.transaction_id, u.index) == *outpoint);
+                let reason = match output {
+                    None => "is not an unspent output of this wallet",
+                    Some(u) if !u.mature => "is a mining reward that is not mature yet",
+                    Some(u) if u.reserved => "is held by an unfinished payment (see pq status)",
+                    Some(_) => continue,
+                };
+                return Err(Error::PqInsufficientFunds(format!("the selected output {}:{} {reason}", outpoint.0, outpoint.1)));
             }
         }
         let spendable: u64 = balance
@@ -1049,7 +1064,10 @@ impl Wallet {
             .map(|u| u.amount)
             .sum();
         if spendable < amount {
-            return Err(Error::InsufficientFunds { additional_needed: amount - spendable, origin: "pq-send" });
+            return Err(match only {
+                Some(_) => Error::PqInsufficientFunds(format!("{amount} sompi needed, {spendable} in the selected outputs")),
+                None => balance.insufficient(amount, spendable),
+            });
         }
         let chain = self.pq_chain_id()?;
         let (operation, change_address) = self
@@ -1099,7 +1117,8 @@ impl Wallet {
         let balance = self.pq_balance(secret).await?;
         let spendable: Vec<&PqUtxo> = balance.utxos.iter().filter(|u| u.mature && !u.reserved).collect();
         if spendable.is_empty() {
-            return Err(Error::InsufficientFunds { additional_needed: max_fee.saturating_add(1), origin: "pq-send-all" });
+            let needed = max_fee.checked_add(1).ok_or_else(|| Error::custom("the fee limit is too large"))?;
+            return Err(balance.insufficient(needed, 0));
         }
         let limit = pq_standard_max_inputs(self.pq_profile()?.payment_suite());
         if spendable.len() > limit {
@@ -1552,6 +1571,29 @@ mod tests {
             genesis_hash: Some(params.genesis.hash),
             pq_payment_version: Some(kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION),
         }
+    }
+
+    #[test]
+    fn a_payment_that_cannot_be_covered_says_why() {
+        let utxo = |amount, mature, reserved| PqUtxo {
+            transaction_id: TransactionId::from_bytes([1; 32]),
+            index: 0,
+            amount,
+            address: Address::new(kaspa_addresses::Prefix::Testnet, kaspa_addresses::Version::PubKey, &[0; 32]),
+            commitment: [0; 32],
+            block_daa_score: 0,
+            is_coinbase: true,
+            mature,
+            reserved,
+        };
+        let balance = |utxos| PqBalance { virtual_daa_score: 1, destinations: 1, utxos };
+        let text = |b: PqBalance| b.insufficient(50, b.spendable()).to_string();
+        assert_eq!(text(balance(vec![])), "Insufficient funds: 50 sompi needed, 0 spendable");
+        assert_eq!(
+            text(balance(vec![utxo(7, true, false), utxo(100, false, false), utxo(20, true, true)])),
+            "Insufficient funds: 50 sompi needed, 7 spendable, 100 in mining rewards that are not mature yet, \
+             20 held by unfinished payments (see pq status)"
+        );
     }
 
     // ~~~ wrong-network refusal (Testnet consumer contract): every binding comes from the one profile lookup

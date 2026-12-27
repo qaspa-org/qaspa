@@ -74,7 +74,7 @@ async fn numeric_and_optional_fields_roundtrip_exactly() {
             .fetch_all(&db.pool)
             .await
             .unwrap();
-    assert_eq!(parents, vec![(hex_of(4), 1), (hex_of(5), 0), (hex_of(6), 0)]);
+    assert_eq!(parents, vec![(hex_of(5), 0), (hex_of(6), 0)]);
 
     type TxRow = (String, String, i16, i64, String, i64, Option<Vec<u8>>, i64, i64, bool);
     let rows: Vec<TxRow> = sqlx::query_as(

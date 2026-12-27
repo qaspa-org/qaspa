@@ -263,8 +263,8 @@ func TestHandler_BlockWithMultipleParents_E2E(t *testing.T) {
 
 		db.InsertBlockWithDetails(t, hash, 1000, 500, time.Now().UnixMilli(), true)
 		db.InsertBlockParent(t, hash, parent1, 0)
-		db.InsertBlockParent(t, hash, parent2, 1)
-		db.InsertBlockParent(t, hash, parent3, 2)
+		db.InsertBlockParent(t, hash, parent2, 0)
+		db.InsertBlockParent(t, hash, parent3, 0)
 
 		req := httptest.NewRequest(http.MethodGet, "/blocks/"+hash, nil)
 		rec := httptest.NewRecorder()

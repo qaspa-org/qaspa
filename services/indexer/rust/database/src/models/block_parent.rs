@@ -1,4 +1,4 @@
-/// Qaspa: a `block_parents` row (F20). Every level is stored; a parent repeated on a higher level keeps its first.
+/// Qaspa: a `block_parents` row (F20). Only direct parents are written; the level column of the Goose schema stays 0.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BlockParent {
     pub block_hash: String,
