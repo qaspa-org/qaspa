@@ -27,7 +27,7 @@ use kaspa_consensusmanager::ConsensusManager;
 use kaspa_grpc_client::GrpcClient;
 use kaspa_hashes::Hash;
 use kaspa_mldsa::{PaymentKey, payment_commitment_for_suite};
-use kaspa_rpc_core::{RpcUtxosByAddressesEntry, api::rpc::RpcApi};
+use kaspa_rpc_core::{RpcTransaction, RpcUtxosByAddressesEntry, api::rpc::RpcApi};
 use kaspa_txscript::pay_to_address_script;
 use kaspa_wallet_core::tx::{PqPaymentSigner, SignerT};
 use kaspad_lib::args::Args;
@@ -226,7 +226,11 @@ fn manager(node: &Daemon) -> Arc<ConsensusManager> {
     Arc::downcast::<ConsensusManager>(node.core.find(ConsensusManager::IDENT).unwrap().into_any_arc()).unwrap()
 }
 
-pub(crate) fn address(profile: PqProfile, key: &PaymentKey) -> Address {
+pub(crate) fn transaction_hashes(transactions: Vec<RpcTransaction>) -> Vec<Hash> {
+    transactions.into_iter().map(|tx| kaspa_consensus_core::hashing::tx::hash(&Transaction::try_from(tx).unwrap())).collect()
+}
+
+fn address(profile: PqProfile, key: &PaymentKey) -> Address {
     assert_eq!(key.suite(), profile.payment_suite());
     Address::try_new(
         profile.prefix(),
@@ -706,7 +710,7 @@ async fn pq_quhash_native_backup_restore_smoke() {
     identity(&rpc, &params).await;
     assert!(rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
     assert_eq!(rpc.get_block_dag_info().await.unwrap().sink, second);
-    assert_eq!(rpc.get_block(first, true).await.unwrap().transactions, block.transactions);
+    assert_eq!(transaction_hashes(rpc.get_block(first, true).await.unwrap().transactions), transaction_hashes(block.transactions));
     let restored = rpc.get_block_template(payout, vec![]).await.unwrap().block;
     assert_eq!(restored.header.utxo_commitment, template.header.utxo_commitment);
     assert_eq!(restored.header.accepted_id_merkle_root, template.header.accepted_id_merkle_root);
@@ -1409,7 +1413,7 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
             let change_receipt = &receipt["accepted_change_spend"];
             let change_sink: Hash = change_receipt["selected_sink"].as_str().unwrap().parse().unwrap();
             let change_block: Hash = change_receipt["containing_block"].as_str().unwrap().parse().unwrap();
-            let expected_block = source_rpc.get_block(change_block, true).await.unwrap();
+            let expected_transactions = transaction_hashes(source_rpc.get_block(change_block, true).await.unwrap().transactions);
             let mut checks = Vec::new();
             for rpc in [archive_b_rpc.as_ref().unwrap(), &archive_rpc] {
                 rpc.add_peer(format!("127.0.0.1:{}", source.p2p_port).try_into().unwrap(), false).await.unwrap();
@@ -1419,7 +1423,7 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
                     "retained archive did not sync the accepted change spend",
                 )
                 .await;
-                assert_eq!(rpc.get_block(change_block, true).await.unwrap().transactions, expected_block.transactions);
+                assert_eq!(transaction_hashes(rpc.get_block(change_block, true).await.unwrap().transactions), expected_transactions);
                 assert_archived_payment(rpc, &result).await;
                 checks.push(quhash::compare_next(&source_rpc, rpc, &filler).await);
             }
