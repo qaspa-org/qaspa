@@ -33,7 +33,7 @@ use crate::{
             tips::{DbTipsStore, TipsStoreReader},
             utxo_diffs::{DbUtxoDiffsStore, UtxoDiffsStoreReader},
             utxo_multisets::{DbUtxoMultisetsStore, UtxoMultisetsStoreReader},
-            virtual_state::{LkgVirtualState, VirtualState, VirtualStateStoreReader, VirtualStores},
+            virtual_state::{LkgVirtualState, UtxoCommitment, VirtualState, VirtualStateStoreReader, VirtualStores},
         },
     },
     params::Params,
@@ -593,7 +593,7 @@ impl VirtualStateProcessor {
             virtual_daa_window.daa_score,
             virtual_bits,
             virtual_past_median_time,
-            ctx.multiset_hash,
+            UtxoCommitment::MuHash(ctx.multiset_hash),
             ctx.mergeset_diff,
             ctx.accepted_tx_ids,
             ctx.mergeset_rewards,
@@ -1097,7 +1097,7 @@ impl VirtualStateProcessor {
 
         let accepted_id_merkle_root = self
             .calc_accepted_id_merkle_root(virtual_state.accepted_tx_ids.iter().copied(), virtual_state.ghostdag_data.selected_parent);
-        let utxo_commitment = virtual_state.multiset.clone().finalize();
+        let utxo_commitment = virtual_state.utxo_commitment.hash();
         // Past median time is the exclusive lower bound for valid block time, so we increase by 1 to get the valid min
         let min_block_time = virtual_state.past_median_time + 1;
         let header = Header::new_finalized(
@@ -1162,7 +1162,7 @@ impl VirtualStateProcessor {
         // Init virtual state
         self.commit_virtual_state(
             self.virtual_stores.upgradable_read(),
-            Arc::new(VirtualState::from_genesis(&self.genesis, self.ghostdag_manager.ghostdag(&[self.genesis.hash]))),
+            Arc::new(VirtualState::from_genesis(&self.genesis, self.ghostdag_manager.ghostdag(&[self.genesis.hash]), false)),
             &Default::default(),
             &Default::default(),
         );
@@ -1384,7 +1384,7 @@ mod pruning_utxo_multiset_tests {
         let state_before = {
             let virtual_stores = processor.virtual_stores.read();
             let state = virtual_stores.state.get().unwrap();
-            (state.ghostdag_data.selected_parent, state.daa_score, state.multiset.clone().finalize())
+            (state.ghostdag_data.selected_parent, state.daa_score, state.utxo_commitment.hash())
         };
 
         let failed = processor.import_pruning_point_utxo_set(config.genesis.hash, MuHash::new());
@@ -1399,7 +1399,7 @@ mod pruning_utxo_multiset_tests {
         let state_after_failure = {
             let virtual_stores = processor.virtual_stores.read();
             let state = virtual_stores.state.get().unwrap();
-            (state.ghostdag_data.selected_parent, state.daa_score, state.multiset.clone().finalize())
+            (state.ghostdag_data.selected_parent, state.daa_score, state.utxo_commitment.hash())
         };
         assert_eq!(state_after_failure, state_before);
         assert!(processor.virtual_stores.read().utxo_set.get(&unexpected).is_some());
@@ -1426,7 +1426,7 @@ mod pruning_utxo_multiset_tests {
         let reopened_state = {
             let virtual_stores = processor.virtual_stores.read();
             let state = virtual_stores.state.get().unwrap();
-            (state.ghostdag_data.selected_parent, state.daa_score, state.multiset.clone().finalize())
+            (state.ghostdag_data.selected_parent, state.daa_score, state.utxo_commitment.hash())
         };
         assert_eq!(reopened_state, state_before);
         assert!(!processor.resolve_virtual());

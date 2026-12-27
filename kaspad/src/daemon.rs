@@ -12,7 +12,7 @@ use kaspa_consensus_notify::{root::ConsensusNotificationRoot, service::NotifySer
 use kaspa_core::{core::Core, debug, info, warn};
 use kaspa_core::{kaspad_env::version, task::tick::TickService};
 use kaspa_database::{
-    prelude::{CachePolicy, DbWriter, DirectDbWriter, RocksDbPreset},
+    prelude::{CachePolicy, DbOpenError, DbWriter, DirectDbWriter, RocksDbPreset},
     registry::DatabaseStorePrefixes,
 };
 use kaspa_grpc_server::service::GrpcService;
@@ -366,7 +366,10 @@ pub fn create_core_with_runtime(runtime: &Runtime, args: &Args, fd_total_budget:
         // Every database handle opened by the constructor (meta DB, consensus DB, the stores holding clones of them)
         // was a local of `try_create_core_with_runtime` and is closed by now, so the exit no longer races their
         // destructors (#111).
-        Err(StartupRefused(_)) => exit(1),
+        Err(StartupRefused(reason)) => {
+            eprintln!("Node startup refused: {reason}");
+            exit(1)
+        }
     }
 }
 
@@ -378,7 +381,7 @@ pub fn try_create_core_with_runtime(
     args: &Args,
     fd_total_budget: i32,
 ) -> Result<(Arc<Core>, Arc<RpcCoreService>), StartupRefused> {
-    validate_startup_or_exit(args);
+    validate_startup(args).map_err(|error| StartupRefused(error.to_string()))?;
     let normalized_args = args.with_profile_defaults();
     let args = &normalized_args;
     let network = args.network();
@@ -423,6 +426,7 @@ pub fn try_create_core_with_runtime(
 
     let app_dir = get_app_dir_from_args(args);
     let db_dir = data_dir(args);
+    config.params.validate_muhash_profile().map_err(|error| StartupRefused(error.to_string()))?;
     let profile_identity = profile::identity(&config.params);
 
     // Print package name and version
@@ -455,15 +459,15 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
         fs::remove_dir_all(&db_dir).unwrap();
     }
 
-    if let Err(error) = profile::initialize(&db_dir, profile_identity.as_deref()) {
-        eprintln!("Node directory initialization refused: {error}");
-        exit(1);
-    }
-    fs::create_dir_all(consensus_db_dir.as_path()).unwrap();
-    fs::create_dir_all(meta_db_dir.as_path()).unwrap();
+    profile::initialize(&db_dir, profile_identity.as_deref()).map_err(|error| StartupRefused(error.to_string()))?;
+    let create_db_directory = |path: &std::path::Path| {
+        fs::create_dir_all(path).map_err(|error| StartupRefused(format!("cannot create {}: {error}", path.display())))
+    };
+    create_db_directory(&consensus_db_dir)?;
+    create_db_directory(&meta_db_dir)?;
     if args.utxoindex {
         info!("Utxoindex Data directory {}", utxoindex_db_dir.display());
-        fs::create_dir_all(utxoindex_db_dir.as_path()).unwrap();
+        create_db_directory(&utxoindex_db_dir)?;
     }
 
     if !args.archival
@@ -497,15 +501,17 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
         .with_preset(rocksdb_preset)
         .with_wal_dir(wal_dir.clone())
         .with_cache_budget(cache_budget)
-        .build()
-        .unwrap();
+        .try_build()
+        .map_err(|error| StartupRefused(format!("meta DB open failed: {error}")))?;
 
     // Reset Condition: Need to reset DB if we can't find genesis in current DB
-    if !is_db_reset_needed && (args.testnet || args.devnet || args.simnet) {
+    if !config.uses_quhash() && !is_db_reset_needed && (args.testnet || args.devnet || args.simnet) {
         // Non-mainnet can be restarted, and when it does we need to reset the DB.
         // This will check if the current Genesis can be found the active consensus
         // DB (if one exists), and if not then ask to reset the DB.
-        let active_consensus_dir_name = MultiConsensusManagementStore::new(meta_db.clone()).active_consensus_dir_name().unwrap();
+        let active_consensus_dir_name = MultiConsensusManagementStore::try_new(meta_db.clone())
+            .and_then(|store| store.active_consensus_dir_name())
+            .map_err(|error| StartupRefused(format!("active consensus metadata: {error}")))?;
 
         match active_consensus_dir_name {
             Some(dir_name) => {
@@ -515,12 +521,12 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
                     .with_preset(rocksdb_preset)
                     .with_wal_dir(wal_dir.clone())
                     .with_cache_budget(cache_budget)
-                    .build()
-                    .unwrap();
+                    .build_readonly()
+                    .map_err(|error| StartupRefused(format!("active consensus genesis probe: {error}")))?;
 
                 let headers_store = DbHeadersStore::new(consensus_db, CachePolicy::Empty, CachePolicy::Empty);
 
-                if headers_store.has(config.genesis.hash).unwrap() {
+                if headers_store.has(config.genesis.hash).map_err(|error| StartupRefused(format!("genesis header lookup: {error}")))? {
                     debug!("Genesis is found in active consensus DB. No action needed.");
                 } else {
                     let msg = "Genesis not found in active consensus DB. This happens when Testnets are restarted and your database needs to be fully deleted. Do you confirm the delete? (y/n)";
@@ -537,7 +543,8 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
 
     // Reset Condition: Need to reset if we're upgrading from kaspad DB version
     // TEMP: upgrade from Alpha version or any version before this one
-    'db_upgrade: while !is_db_reset_needed
+    'db_upgrade: while !config.uses_quhash()
+        && !is_db_reset_needed
         && (meta_db.get_pinned(b"multi-consensus-metadata-key").is_ok_and(|r| r.is_some())
             || MultiConsensusManagementStore::new(meta_db.clone()).should_upgrade().unwrap())
     {
@@ -575,7 +582,7 @@ Do you confirm? (y/n)";
                         .with_preset(rocksdb_preset)
                         .with_wal_dir(wal_dir.clone())
                         .with_cache_budget(cache_budget)
-                        .build()
+                        .try_build()
                         .unwrap();
 
                     // If startup stops after the range deletes but before the version update,
@@ -607,15 +614,12 @@ Do you confirm? (y/n)";
         fs::remove_dir_all(db_dir.clone()).unwrap();
 
         // Recreate the empty folders
-        if let Err(error) = profile::initialize(&db_dir, profile_identity.as_deref()) {
-            eprintln!("Node directory initialization refused: {error}");
-            exit(1);
-        }
-        fs::create_dir_all(consensus_db_dir.as_path()).unwrap();
-        fs::create_dir_all(meta_db_dir.as_path()).unwrap();
+        profile::initialize(&db_dir, profile_identity.as_deref()).map_err(|error| StartupRefused(error.to_string()))?;
+        create_db_directory(&consensus_db_dir)?;
+        create_db_directory(&meta_db_dir)?;
 
         if args.utxoindex {
-            fs::create_dir_all(utxoindex_db_dir.as_path()).unwrap();
+            create_db_directory(&utxoindex_db_dir)?;
         }
 
         // Reopen the DB
@@ -625,11 +629,15 @@ Do you confirm? (y/n)";
             .with_preset(rocksdb_preset)
             .with_wal_dir(wal_dir.clone())
             .with_cache_budget(cache_budget)
-            .build()
-            .unwrap();
+            .try_build()
+            .map_err(|error| StartupRefused(format!("meta DB reopen failed: {error}")))?;
     }
 
-    if !args.archival && MultiConsensusManagementStore::new(meta_db.clone()).is_archival_node().unwrap() {
+    if !args.archival
+        && MultiConsensusManagementStore::try_new(meta_db.clone())
+            .and_then(|store| store.is_archival_node())
+            .map_err(|error| StartupRefused(format!("archival metadata: {error}")))?
+    {
         get_user_approval(
             "--archival is set to false although the node was previously archival. Proceeding may delete archived data. Do you confirm? (y/n)",
             args.yes,
@@ -666,7 +674,7 @@ Do you confirm? (y/n)";
     // Use `num_cpus` background threads for the consensus database as recommended by rocksdb
     let mining_rules = Arc::new(MiningRules::default());
     let consensus_db_parallelism = num_cpus::get();
-    let consensus_factory = Arc::new(ConsensusFactory::new(
+    let consensus_factory = ConsensusFactory::try_new(
         meta_db.clone(),
         &config,
         consensus_db_dir,
@@ -679,8 +687,9 @@ Do you confirm? (y/n)";
         rocksdb_preset,
         wal_dir.clone(),
         cache_budget,
-    ));
-    let consensus_manager = Arc::new(ConsensusManager::new(consensus_factory));
+    )
+    .map_err(StartupRefused)?;
+    let consensus_manager = Arc::new(ConsensusManager::try_new(Arc::new(consensus_factory)).map_err(StartupRefused)?);
     let consensus_monitor = Arc::new(ConsensusMonitor::new(processing_counters.clone(), tick_service.clone()));
 
     let perf_monitor_builder = PerfMonitorBuilder::new()
@@ -711,24 +720,20 @@ Do you confirm? (y/n)";
                 .with_preset(rocksdb_preset)
                 .with_wal_dir(wal_dir.clone())
                 .with_cache_budget(cache_budget)
-                .build()
+                .try_build()
         };
         let utxoindex_db = match build_db(desired_files_limit) {
             Ok(db) => db,
-            Err(kaspa_database::prelude::DbOpenError::FdBudget(err)) => {
+            Err(DbOpenError::FdBudget(err)) => {
                 let remainder = (err.limit - err.acquired).max(1);
                 let fallback_files_limit = desired_files_limit.min((remainder / 2).max(1));
                 warn!(
                     "Failed to acquire FD budget for utxoindex DB (desired_files_limit={}, acquired={}, limit={}), retrying with files_limit={}",
                     desired_files_limit, err.acquired, err.limit, fallback_files_limit
                 );
-                build_db(fallback_files_limit).unwrap_or_else(|err2| {
-                    panic!(
-                        "Failed to open utxoindex DB after retry (desired_files_limit={desired_files_limit}, retry_files_limit={fallback_files_limit}): {err2}"
-                    )
-                })
+                build_db(fallback_files_limit).map_err(|error| StartupRefused(format!("utxoindex DB retry failed: {error}")))?
             }
-            Err(err) => panic!("Failed to open utxoindex DB: {err}"),
+            Err(error) => return Err(StartupRefused(format!("utxoindex DB open failed: {error}"))),
         };
         let utxoindex = UtxoIndexProxy::new(UtxoIndex::new(consensus_manager.clone(), utxoindex_db).unwrap());
         let index_service = Arc::new(IndexService::new(&notify_service.notifier(), subscription_context.clone(), Some(utxoindex)));

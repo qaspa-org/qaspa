@@ -14,6 +14,7 @@ use crate::{
         pruning::DbPruningStore,
         pruning_meta::PruningMetaStores,
         pruning_samples::DbPruningSamplesStore,
+        quhash::{ActiveFrameStore, BlockQueueStore, FrameDataStore},
         reachability::{DbReachabilityStore, ReachabilityData},
         relations::DbRelationsStore,
         selected_chain::DbSelectedChainStore,
@@ -28,8 +29,9 @@ use crate::{
 
 use super::cache_policy_builder::CachePolicyBuilder as PolicyBuilder;
 use kaspa_consensus_core::{BlockHashSet, blockstatus::BlockStatus};
-use kaspa_database::registry::DatabaseStorePrefixes;
+use kaspa_database::{prelude::CachePolicy, registry::DatabaseStorePrefixes};
 use kaspa_hashes::Hash;
+use kaspa_quhash::Event;
 use parking_lot::RwLock;
 use std::{ops::DerefMut, sync::Arc};
 
@@ -48,6 +50,10 @@ pub struct ConsensusStorage {
     pub pruning_meta_stores: Arc<RwLock<PruningMetaStores>>,
     pub virtual_stores: Arc<RwLock<VirtualStores>>,
     pub selected_chain_store: Arc<RwLock<DbSelectedChainStore>>,
+
+    pub active_frame_store: Arc<RwLock<ActiveFrameStore>>,
+    pub block_queue_store: Arc<BlockQueueStore>,
+    pub frame_data_store: Arc<FrameDataStore>,
 
     // Append-only stores
     pub ghostdag_store: Arc<DbGhostdagStore>,
@@ -76,6 +82,11 @@ pub struct ConsensusStorage {
 impl ConsensusStorage {
     pub fn new(db: Arc<DB>, config: Arc<Config>) -> Arc<Self> {
         config.params.validate_muhash_profile().expect("incompatible consensus state profile");
+        Self::open_stores(db, config)
+    }
+
+    fn open_stores(db: Arc<DB>, config: Arc<Config>) -> Arc<Self> {
+        let quhash = config.params.uses_quhash();
         let scale_factor = config.ram_scale;
         let scaled = |s| (s as f64 * scale_factor) as usize;
 
@@ -220,10 +231,16 @@ impl ConsensusStorage {
         let block_window_cache_for_difficulty = Arc::new(BlockWindowCacheStore::new(difficulty_window_builder.build()));
         let block_window_cache_for_past_median_time = Arc::new(BlockWindowCacheStore::new(median_window_builder.build()));
 
+        let frame_data_builder = PolicyBuilder::new().bytes_budget(scaled(40_000_000)).unit_bytes(size_of::<Event>()).tracked_units();
+        let queue_cache = |builder: &PolicyBuilder| if quhash { builder.build() } else { CachePolicy::Empty };
+        let block_queue_store = Arc::new(BlockQueueStore::new(db.clone(), queue_cache(&block_data_builder)));
+        let frame_data_store = Arc::new(FrameDataStore::new(db.clone(), queue_cache(&frame_data_builder)));
+        let active_frame_store = Arc::new(RwLock::new(ActiveFrameStore::new(db.clone(), queue_cache(&header_data_builder))));
+
         // Virtual stores
         let lkg_virtual_state = LkgVirtualState::default();
         let virtual_stores =
-            Arc::new(RwLock::new(VirtualStores::new(db.clone(), lkg_virtual_state.clone(), utxo_set_builder.build())));
+            Arc::new(RwLock::new(VirtualStores::for_profile(db.clone(), lkg_virtual_state.clone(), utxo_set_builder.build(), quhash)));
 
         // Ensure that reachability stores are initialized
         reachability::init(reachability_store.write().deref_mut()).unwrap();
@@ -231,6 +248,9 @@ impl ConsensusStorage {
 
         Arc::new(Self {
             _db: db,
+            active_frame_store,
+            block_queue_store,
+            frame_data_store,
             statuses_store,
             relations_store,
             reachability_relations_store,
@@ -255,5 +275,61 @@ impl ConsensusStorage {
             block_window_cache_for_past_median_time,
             lkg_virtual_state,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        consensus::factory::configure_consensus_db,
+        model::stores::virtual_state::{UtxoCommitment, VirtualState, VirtualStateStoreReader},
+    };
+    use kaspa_consensus_core::config::params::PqProfile;
+    use kaspa_database::{prelude::ConnBuilder, utils::get_kaspa_tempdir};
+    use kaspa_quhash::Cursor;
+    use kaspa_quhash_store::BlockQueueStore as _;
+    use rocksdb::WriteBatch;
+
+    #[test]
+    fn candidate_stores_reopen_without_starting_consensus() {
+        let dir = get_kaspa_tempdir().expect("failed to create test directory");
+        let config = Arc::new(Config::new(PqProfile::Testnet3.params()));
+        let open = |fresh| {
+            let builder = ConnBuilder::default().with_db_path(dir.path().to_owned()).with_files_limit(10);
+            configure_consensus_db(builder, &config.params, fresh).try_build().unwrap()
+        };
+        let genesis = config.genesis.hash;
+        let cursor = Cursor::initial();
+        assert_eq!(cursor.commitment(), config.genesis.utxo_commitment);
+        {
+            let db = open(true);
+            // The public entry point must refuse even when the family already exists.
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { ConsensusStorage::new(db.clone(), config.clone()) }))
+                    .is_err()
+            );
+            assert!(db.iterator(rocksdb::IteratorMode::Start).next().is_none());
+            let stores = ConsensusStorage::open_stores(db, config.clone());
+            let mut virtual_stores = stores.virtual_stores.write();
+            assert!(virtual_stores.state.is_quhash());
+            assert!(!virtual_stores.state.is_initialized().unwrap());
+            let mut batch = WriteBatch::default();
+            stores.block_queue_store.insert_batch(&mut batch, genesis, cursor).unwrap();
+            let state = VirtualState {
+                parents: vec![genesis],
+                utxo_commitment: UtxoCommitment::QuHash(cursor.commitment()),
+                ..Default::default()
+            };
+            virtual_stores.state.commit_batch(batch, Arc::new(state)).unwrap();
+        }
+        let db = open(false);
+        assert!(db.get(DatabaseStorePrefixes::VirtualState.as_ref()).unwrap().is_none());
+        let stores = ConsensusStorage::open_stores(db, config);
+        assert_eq!(stores.block_queue_store.block_cursor(genesis).unwrap(), cursor);
+        let state = stores.virtual_stores.read().state.get().unwrap();
+        assert_eq!(state.parents, vec![genesis]);
+        assert_eq!(state.utxo_commitment.hash(), cursor.commitment());
+        assert_eq!(stores.lkg_virtual_state.load().utxo_commitment.hash(), cursor.commitment());
     }
 }

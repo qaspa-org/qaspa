@@ -30,6 +30,8 @@ kaspa-merkle.workspace = true
 kaspa-muhash.workspace = true
 kaspa-notify.workspace = true
 kaspa-pow.workspace = true
+kaspa-quhash = { workspace = true, features = ["parallel", "serde"] }
+kaspa-quhash-store.workspace = true
 kaspa-txscript.workspace = true
 kaspa-txscript-errors.workspace = true
 kaspa-utils.workspace = true

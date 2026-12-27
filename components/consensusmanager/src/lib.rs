@@ -35,6 +35,14 @@ pub trait ConsensusFactory: Sync + Send {
     /// Create a new empty staging consensus
     fn new_staging_consensus(&self) -> (ConsensusInstance, DynConsensusCtl);
 
+    fn try_new_active_consensus(&self) -> Result<(ConsensusInstance, DynConsensusCtl), String> {
+        Ok(self.new_active_consensus())
+    }
+
+    fn try_new_staging_consensus(&self) -> Result<(ConsensusInstance, DynConsensusCtl), String> {
+        Ok(self.new_staging_consensus())
+    }
+
     /// Close the factory and cleanup any shared resources used by it
     fn close(&self);
 
@@ -120,8 +128,12 @@ impl ConsensusManager {
     pub const IDENT: &'static str = "consensus manager";
 
     pub fn new(factory: Arc<dyn ConsensusFactory>) -> Self {
-        let (consensus, ctl) = factory.new_active_consensus();
-        Self { factory, inner: RwLock::new(ManagerInner::new(consensus, ctl)) }
+        Self::try_new(factory).expect("cannot load active consensus")
+    }
+
+    pub fn try_new(factory: Arc<dyn ConsensusFactory>) -> Result<Self, String> {
+        let (consensus, ctl) = factory.try_new_active_consensus()?;
+        Ok(Self { factory, inner: RwLock::new(ManagerInner::new(consensus, ctl)) })
     }
 
     /// Creates a consensus manager with a fixed consensus. Will panic if staging API is used. To be
@@ -139,8 +151,12 @@ impl ConsensusManager {
     }
 
     pub fn new_staging_consensus(self: &Arc<Self>) -> StagingConsensus {
-        let (consensus, ctl) = self.factory.new_staging_consensus();
-        StagingConsensus::new(self.clone(), ConsensusInner::new(consensus, ctl))
+        self.try_new_staging_consensus().expect("cannot load staging consensus")
+    }
+
+    pub fn try_new_staging_consensus(self: &Arc<Self>) -> Result<StagingConsensus, String> {
+        let (consensus, ctl) = self.factory.try_new_staging_consensus()?;
+        Ok(StagingConsensus::new(self.clone(), ConsensusInner::new(consensus, ctl)))
     }
 
     pub fn register_consensus_reset_handler(&self, handler: Arc<dyn ConsensusResetHandler>) {

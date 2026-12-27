@@ -47,6 +47,42 @@ impl DbSelectedChainStore {
         }
     }
 
+    pub fn stage_apply_changes(&self, batch: &mut WriteBatch, changes: &ChainPath) -> StoreResult<()> {
+        let split = self
+            .access_highest_index
+            .read()?
+            .checked_sub(changes.removed.len() as u64)
+            .ok_or_else(|| StoreError::DataInconsistency("selected chain underflow".into()))?;
+        let tip = split
+            .checked_add(changes.added.len() as u64)
+            .ok_or_else(|| StoreError::DataInconsistency("selected chain overflow".into()))?;
+        for &hash in &changes.removed {
+            let index = self.access_index_by_hash.read(hash)?;
+            self.access_index_by_hash.stage_delete(batch, hash)?;
+            self.access_hash_by_index.stage_delete(batch, index.into())?;
+        }
+        for (i, &hash) in changes.added.iter().enumerate() {
+            let index = split + i as u64 + 1;
+            self.access_index_by_hash.stage_write(batch, hash, index)?;
+            self.access_hash_by_index.stage_write(batch, index.into(), hash)?;
+        }
+        self.access_highest_index.write_without_cache(BatchDbWriter::new(batch), &tip)
+    }
+
+    pub fn stage_init_with_pruning_point(&self, batch: &mut WriteBatch, block: Hash) -> StoreResult<()> {
+        self.access_index_by_hash.stage_delete_all(batch)?;
+        self.access_hash_by_index.stage_delete_all(batch)?;
+        self.access_index_by_hash.stage_write(batch, block, 0)?;
+        self.access_hash_by_index.stage_write(batch, 0.into(), block)?;
+        self.access_highest_index.write_without_cache(BatchDbWriter::new(batch), &0)
+    }
+
+    pub fn invalidate_cache(&self) {
+        self.access_index_by_hash.invalidate_cache();
+        self.access_hash_by_index.invalidate_cache();
+        self.access_highest_index.invalidate_cache();
+    }
+
     pub fn clone_with_new_cache(&self, cache_policy: CachePolicy) -> Self {
         Self::new(Arc::clone(&self.db), cache_policy)
     }
