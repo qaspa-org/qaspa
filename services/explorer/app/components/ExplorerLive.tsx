@@ -34,7 +34,8 @@ const subscribe:SubscribeDagHints = wake=>{
   return()=>{socket.off("new-block",added);socket.off("connect",reset);socket.off("disconnect",reset);socket.off("dag-reset",reset);release();};
 };
 
-export function useExplorerDag(genesis: string | undefined): DagState {
+/** `pending`: the network is not known yet, so the graph is loading and not unavailable. */
+export function useExplorerDag(genesis: string | undefined, pending = false): DagState {
   const source = useMemo(() => {
     const load = createDagSource(config.api.baseUrl.replace(/\/+$/, "") + "/api/landing-dag");
     return async (signal: AbortSignal) => {
@@ -45,7 +46,7 @@ export function useExplorerDag(genesis: string | undefined): DagState {
     };
   }, [genesis]);
   const state = useDag(source,genesis?subscribe:undefined);
-  if (!genesis) return { snapshot: null, status: "unavailable" };
+  if (!genesis) return { snapshot: null, status: pending ? "loading" : "unavailable" };
   if (state.snapshot && state.snapshot.genesis !== genesis) return { snapshot: null, status: "loading" };
   return state;
 }
@@ -94,8 +95,8 @@ export function ExplorerLatestTransactions({state,identity}:{state:DagState;iden
 }
 
 export function ExplorerFullDag() {
-  const { ready } = useIndexState();
+  const { ready, state: index } = useIndexState();
   const genesis = ready?.checks.chain === "ok" && knownProfile(ready.coverage) ? ready.coverage.history_start_hash : undefined;
-  const state = useExplorerDag(genesis);
+  const state = useExplorerDag(genesis, index === "loading");
   return <div className="qaspa-explorer-live w-full"><LiveDagFull state={state} Graph={Graph} themeControl={<ThemeToggle/>}/></div>;
 }
