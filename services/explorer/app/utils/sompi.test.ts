@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { formatSompi, parseSompi, sompiToApproxKas } from "./sompi";
+import { formatOutputTotal, formatSompi, parseSompi, sompiToApproxKas } from "./sompi";
 
 const MAX_SOMPI = 29_000_000_000n * 100_000_000n;
 
@@ -80,5 +80,16 @@ describe("sompiToApproxKas", () => {
   test("approximates whole and fractional KAS", () => {
     expect(sompiToApproxKas(150_000_000n)).toBe(1.5);
     expect(sompiToApproxKas(MAX_SOMPI)).toBe(29_000_000_000);
+  });
+});
+
+describe("formatOutputTotal", () => {
+  test("shows the event's own total exactly, also above 2^53 sompi", () => {
+    expect(formatOutputTotal("2100000000")).toBe("21");
+    expect(formatOutputTotal("9007199254741000000")).toBe("90,071,992,547.41");
+  });
+
+  test.each([null, undefined, "", "-1", "1.5", "18446744073709551616"])("%j is unknown, not an amount", (total) => {
+    expect(formatOutputTotal(total)).toBeNull();
   });
 });

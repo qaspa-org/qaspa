@@ -61,9 +61,10 @@ def read_env(path):
             key, sep, value = line.partition("=")
             if not sep:
                 raise Failed(f"malformed line in {path}")
-            if key.strip() == "RATE_LIMIT_ENABLED":
-                # services.env is also sourced by Bash. Only accept a literal assignment for this control.
-                match = re.fullmatch(r"""[ \t]*RATE_LIMIT_ENABLED=([\w.+-]*|'[^']*'|"[^"$`\\]*")[ \t]*""", line)
+            if "RATE_LIMIT_ENABLED" in line:
+                # services.env is also sourced by Bash. Only accept a literal assignment for this control, alone on its
+                # line: `export` or another command before it would otherwise pass unread.
+                match = re.fullmatch(r"""[ \t]*(?:export[ \t]+)?RATE_LIMIT_ENABLED=([\w.+-]*|'[^']*'|"[^"$`\\]*")[ \t]*""", line)
                 if not match:
                     raise Failed("9: RATE_LIMIT_ENABLED in the env file must be a literal shell assignment")
                 literal = match[1]
@@ -324,6 +325,10 @@ DB_READ_TIMEOUT_MS = 10000
 
 def database_state(url):
     """4. read-only, time-bounded session: schema version, stored index identity and whether index rows exist."""
+    try:
+        pgconn.validate_destination_environment(pgconn.fields(url))
+    except pgconn.Refused as exc:
+        raise Failed(f"4: PostgreSQL {redact(url)} destination refused: {exc}") from None
     import psycopg2
     try:
         conn = psycopg2.connect(url, connect_timeout=5,

@@ -4031,6 +4031,7 @@ dependencies = [
  "kaspa-testing-integration",
  "kaspa-utils",
  "kaspad",
+ "lru",
  "mimalloc",
  "num-bigint",
  "num-traits",
@@ -4132,6 +4133,7 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tokio-stream",
+ "tonic",
  "workflow-core",
  "workflow-perf-monitor",
 ]
@@ -5723,6 +5725,32 @@ name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
+
+[[package]]
+name = "payment-load"
+version = "1.1.0"
+dependencies = [
+ "anyhow",
+ "clap 4.5.57",
+ "hex",
+ "kaspa-addresses",
+ "kaspa-alloc",
+ "kaspa-consensus-core",
+ "kaspa-grpc-client",
+ "kaspa-hashes",
+ "kaspa-mldsa",
+ "kaspa-pow",
+ "kaspa-rpc-core",
+ "kaspa-testing-integration",
+ "kaspa-txscript",
+ "kaspa-wallet-core",
+ "kaspad",
+ "parking_lot",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "zeroize",
+]
 
 [[package]]
 name = "pbkdf2"

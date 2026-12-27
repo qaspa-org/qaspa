@@ -14,6 +14,7 @@ import { parsePQAddress, isPQAddressCandidate } from "../crypto/pqAddress";
 import { useAddressBalance } from "../hooks/useAddressBalance";
 import { useAddressNames } from "../hooks/useAddressNames";
 import { useAddressTxCount } from "../hooks/useAddressTxCount";
+import { pageState } from "../hooks/useAddressPage";
 import { useAddressUtxos } from "../hooks/useAddressUtxos";
 import { useIndexState } from "../hooks/useIndexState";
 import { useTransactions } from "../hooks/useTransactions";
@@ -21,6 +22,7 @@ import FooterHelper from "../layout/FooterHelper";
 import { isStealthAddress } from "../utils/address";
 import { balanceLabel } from "../utils/indexState";
 import { isValidKaspaAddressSyntax } from "../utils/kaspa";
+import { movePage, pageCount, type ListState } from "../utils/paging";
 import { knownProfile, paymentSuiteLabel, maturity, STAGE_A_PRIVACY } from "../utils/qaspa";
 import { formatSompi, parseSompi } from "../utils/sompi";
 import type { Route } from "./+types/addressdetails";
@@ -72,49 +74,19 @@ function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
     isError: balanceFailed,
     error: balanceError,
   } = useAddressBalance(address);
-  const { state: indexStatus, ready, current } = useIndexState();
-  const { data: utxoData, isLoading: isLoadingUtxoData } = useAddressUtxos(address);
-  const { data: txCount, isLoading: isLoadingTxCount } = useAddressTxCount(address);
+  const index = useIndexState();
+  const { state: indexStatus, ready, current } = index;
+  const { data: txCount, isError: txCountFailed } = useAddressTxCount(address);
   const { data: addressNames } = useAddressNames();
-  const [beforeAfter, setBeforeAfter] = useState<number[]>([0, 0]);
-  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [txPage, setTxPage] = useAddressPageNumber(address);
+  const [utxoPage, setUtxoPage] = useAddressPageNumber(address);
 
-  useEffect(() => {
-    setBeforeAfter([0, 0]); // Reset beforeAfter state
-    setCurrentPage(1); // Reset currentPage state
-  }, [address]);
-
-  // fetch transactions with resolve_previous_outpoints set to "light"
-  const { data: txData } = useTransactions(
-    loaderData.address,
-    10,
-    currentPage === 1 ? 0 : beforeAfter[0],
-    currentPage === 1 ? 0 : beforeAfter[1],
-    "",
-    "light",
-  );
-
-  const pageChange = (page: number) => {
-    // FIRST = 0,
-    // LAST = 3,
-    // PREVIOUS = 2,
-    // NEXT = 1,
-    if (page === 0) {
-      setBeforeAfter([0, 0]);
-      setCurrentPage(1);
-    } else if (page === 1) {
-      setBeforeAfter([txData?.nextBefore ?? 0, 0]);
-      setCurrentPage((currentPage) => currentPage + 1);
-    } else if (page === 2) {
-      setBeforeAfter([0, txData?.nextAfter ?? 0]);
-      setCurrentPage((currentPage) => currentPage - 1);
-    } else if (page === 3) {
-      setBeforeAfter([0, 1]);
-      setCurrentPage(Math.ceil((txCount?.total ?? 0) / 10));
-    }
-  };
-
-  const transactions = txData?.transactions || [];
+  const txQuery = useTransactions(address, txPage, TX_PAGE_SIZE);
+  const utxoQuery = useAddressUtxos(address, utxoPage, UTXO_PAGE_SIZE);
+  const txState = pageState(txQuery, ["transaction", { address, page: txPage, size: TX_PAGE_SIZE }], index, "address_history");
+  const utxoState = pageState(utxoQuery, ["utxos", { address, page: utxoPage, size: UTXO_PAGE_SIZE }], index, "current_funds");
+  const transactions = txQuery.data?.rows ?? [];
+  const utxos = utxoQuery.data?.rows ?? [];
 
   if (!loaderData.address) return <LoadingMessage>Loading address...</LoadingMessage>;
 
@@ -193,10 +165,18 @@ function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
             </>
           )}
           <FieldName name="Transactions" infoText="Total number of transactions involving this address." />
-          <FieldValue value={!isLoadingTxCount && txCount ? numeral(txCount.total).format("0,") : <LoadingSpinner />} />
+          <FieldValue value={txCount ? numeral(txCount.total).format("0,") : txCountFailed ? "Unavailable" : <LoadingSpinner />} />
           <FieldName name="UTXOs" infoText="Unspent, available outputs available at this address." />
           <FieldValue
-            value={!isLoadingUtxoData && utxoData ? numeral(utxoData.length).format("0,") : <LoadingSpinner />}
+            value={
+              utxoQuery.data ? (
+                numeral(utxoQuery.data.total).format("0,")
+              ) : utxoState.kind === "failed" ? (
+                "Unavailable"
+              ) : (
+                <LoadingSpinner />
+              )
+            }
           />
         </div>
       </div>
@@ -225,14 +205,21 @@ function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
 
         {isTabActive("transactions") && (
           <div className="w-full">
-            {transactions && transactions.length > 0 ? (
-              <>
+            <AddressList
+              state={txState}
+              noun="transactions"
+              page={txPage}
+              size={TX_PAGE_SIZE}
+              total={txQuery.data?.total}
+              onPage={setTxPage}
+              onRetry={() => void txQuery.refetch()}
+            >
                 <PageTable
                   alignTop
                   headers={["Timestamp", "ID", "Received", "Spent", "Amount", "Status"]}
                   className="w-full md:text-sm lg:text-base"
                   additionalClassNames={{ 2: "hidden md:table-cell", 3: "hidden md:table-cell" }}
-                  rows={(transactions || []).map((transaction) => [
+                  rows={transactions.map((transaction) => [
                     <Tooltip
                       message={dayjs(transaction.blockTime).format("MMM D, YYYY h:mm A")}
                       display={TooltipDisplayMode.Hover}
@@ -255,33 +242,23 @@ function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
                     <AcceptanceTag accepted />,
                   ])}
                 />
-                <div className="ms-auto me-5 flex flex-row justify-center items-center">
-                  {!isLoadingTxCount && (
-                    <PageSelector
-                      currentPage={currentPage}
-                      totalPages={Math.ceil((txCount?.total ?? 0) / 10)}
-                      onPageChange={pageChange}
-                    />
-                  )}
-                </div>
-              </>
-            ) : (
-              <IconMessageBox
-                icon="data"
-                title="No Transactions"
-                description="This address doesn't have any transactions at the moment."
-              />
-            )}
+            </AddressList>
           </div>
         )}
 
         {isTabActive("utxos") && (
-          <>
-            {(utxoData?.length ?? 0) > 0 ? (
-              <>
+          <AddressList
+            state={utxoState}
+            noun="UTXOs"
+            page={utxoPage}
+            size={UTXO_PAGE_SIZE}
+            total={utxoQuery.data?.total}
+            onPage={setUtxoPage}
+            onRetry={() => void utxoQuery.refetch()}
+          >
                 <PageTable
                   alignTop
-                  rows={(utxoData?.slice(0, 50) || []).map((utxo) => [
+                  rows={utxos.map((utxo) => [
                     utxo.utxoEntry.blockDaaScore,
                     <span className="whitespace-nowrap">
                       <KasLink linkType="transaction" to={utxo.outpoint.transactionId} link shorten mono />
@@ -310,20 +287,7 @@ function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
                   ])}
                   headers={["Block DAA score", "Output", "Type and state", "Amount"]}
                 />
-                {utxoData?.slice(0, 50).length === 50 && (
-                  <div className="me-auto ms-auto">
-                    There are more than 50 UTXOs for this address, which are not displayed.
-                  </div>
-                )}
-              </>
-            ) : (
-              <IconMessageBox
-                icon="data"
-                title="No UTXOs"
-                description="This address doesn't have any UTXOs at the moment."
-              />
-            )}
-          </>
+          </AddressList>
         )}
       </div>
       <FooterHelper icon={AccountBalanceWallet}>
@@ -333,6 +297,91 @@ function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
         </span>
       </FooterHelper>
     </>
+  );
+}
+
+const TX_PAGE_SIZE = 10;
+const UTXO_PAGE_SIZE = 50;
+
+/** The page shown for this address: another address starts at page 1 in the same render, before any request. */
+function useAddressPageNumber(address: string): [number, (page: number) => void] {
+  const [shown, setShown] = useState({ address, page: 1 });
+  return [shown.address === address ? shown.page : 1, (page) => setShown({ address, page })];
+}
+
+/** The rows of one page, or why there are none: a failed request or an incomplete index is never shown as "none". */
+function AddressList({
+  state,
+  noun,
+  page,
+  size,
+  total,
+  onPage,
+  onRetry,
+  children,
+}: {
+  state: ListState;
+  noun: "transactions" | "UTXOs";
+  page: number;
+  size: number;
+  total: number | undefined;
+  onPage: (page: number) => void;
+  onRetry: () => void;
+  children: React.ReactNode;
+}) {
+  const pages = total === undefined ? undefined : pageCount(total, size);
+  // The list became shorter than the page shown (a reorg, or outputs were spent): go back to its last page.
+  useEffect(() => {
+    if (pages !== undefined && page > pages) onPage(pages);
+  });
+  const retry = (
+    <button type="button" className="cursor-pointer underline" onClick={onRetry}>
+      Try again
+    </button>
+  );
+  const showRows = state.kind === "rows" || (state.kind === "failed" && state.rows);
+
+  return (
+    <div className="flex w-full flex-col" data-testid={`${noun.toLowerCase()}-list`} data-state={state.kind}>
+      {showRows && children}
+      {state.kind === "failed" && state.rows && (
+        <div className="text-amber-700 dark:text-amber-300">Could not refresh; showing an earlier answer. {retry}</div>
+      )}
+      {state.kind === "loading" && <LoadingMessage>{`Loading ${noun}...`}</LoadingMessage>}
+      {state.kind === "failed" && !state.rows && (
+        <IconMessageBox
+          icon="error"
+          title={state.invalid ? "Invalid address" : `Could not load ${noun}`}
+          description={
+            state.invalid ? (
+              "Unsupported or malformed address for this network."
+            ) : (
+              <>The request failed, so it is not known whether this address has any. {retry}</>
+            )
+          }
+        />
+      )}
+      {state.kind === "unverified_empty" && (
+        <IconMessageBox icon="data" title={`No ${noun} found so far`} description={`Not verified: ${state.text}`} />
+      )}
+      {state.kind === "verified_empty" && (
+        <IconMessageBox icon="data" title={`No ${noun}`} description={`This address has no ${noun}.`} />
+      )}
+      {pages !== undefined && pages > 1 && (
+        <div className="ms-auto me-5 flex flex-row items-center justify-center">
+          <PageSelector
+            currentPage={Math.min(page, pages)}
+            totalPages={pages}
+            onPageChange={(button) => onPage(movePage(page, button, pages))}
+          />
+        </div>
+      )}
+      {pages !== undefined && total !== undefined && total > pages * size && (
+        <div className="me-auto ms-auto">
+          {`Only the first ${numeral(pages * size).format("0,")} of ${numeral(total).format("0,")} can be opened here.`}
+        </div>
+      )}
+    </div>
   );
 }
 

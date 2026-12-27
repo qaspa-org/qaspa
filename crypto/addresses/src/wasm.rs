@@ -176,7 +176,14 @@ mod tests {
 
     #[wasm_bindgen_test]
     fn test_wasm_serde_rejects_numeric_addresses() {
-        for value in [JsValue::from(42), JsValue::from(-42), JsValue::from(1.5), JsValue::from(u64::MAX)] {
+        for value in [
+            JsValue::from(1.0),
+            JsValue::from(-1.0),
+            JsValue::from(42),
+            JsValue::from(-42),
+            JsValue::from(1.5),
+            JsValue::from(u64::MAX),
+        ] {
             assert!(from_value::<Address>(value).is_err());
         }
     }

@@ -14,6 +14,7 @@ import type { StratumJob } from './jobs';
 import { poolMetrics } from '../monitoring/metrics';
 import type { NetworkAdapter } from '../network/types';
 import { generateConnectionId } from '../instance-identity';
+import type { ShareRecordPhase } from './redis-rate-limiter';
 
 export interface StratumStats {
   totalConnections: number;
@@ -102,6 +103,11 @@ export class StratumServer extends EventEmitter {
 
     // For multi-instance: blocking Redis ban check (fail-closed on error)
     if (this.config.multiInstance.enabled) {
+      // The connection adds its own listeners later. Until then a reset would be an uncaught error.
+      const onEarlyError = (error: Error): void => {
+        logger.debug(`Socket error before admission (${connectionId}): ${error.message}`);
+      };
+      socket.on('error', onEarlyError);
       try {
         const banned = await this.protection.isBannedAsync(remoteAddress);
         if (banned) {
@@ -115,6 +121,9 @@ export class StratumServer extends EventEmitter {
         socket.destroy();
         return;
       }
+      // A socket that closed meanwhile emits no further 'close', so its slot would never be released.
+      if (socket.destroyed) return;
+      socket.off('error', onEarlyError);
     }
 
     // Check max connections
@@ -173,15 +182,15 @@ export class StratumServer extends EventEmitter {
   /**
    * Record share for rate limiting (sync - single instance)
    */
-  recordShare(connectionId: string, ip: string, isValid: boolean): string | null {
-    return this.protection.recordShare(connectionId, ip, isValid);
+  recordShare(connectionId: string, ip: string, isValid: boolean, phase: ShareRecordPhase = 'all'): string | null {
+    return this.protection.recordShare(connectionId, ip, isValid, phase);
   }
 
   /**
    * Record share for rate limiting (async - multi-instance with Redis)
    */
-  async recordShareAsync(connectionId: string, ip: string, isValid: boolean): Promise<string | null> {
-    return this.protection.recordShareMultiInstance(connectionId, ip, isValid);
+  async recordShareAsync(connectionId: string, ip: string, isValid: boolean, phase: ShareRecordPhase = 'all'): Promise<string | null> {
+    return this.protection.recordShareMultiInstance(connectionId, ip, isValid, phase);
   }
 
   /**

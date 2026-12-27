@@ -1,4 +1,4 @@
-use crate::{flow_context::FlowContext, flow_trait::Flow};
+use crate::{block_requests::parse_block_request, flow_context::FlowContext, flow_trait::Flow};
 use kaspa_core::debug;
 use kaspa_p2p_lib::{
     IncomingRoute, Router,
@@ -40,13 +40,17 @@ impl HandleRelayBlockRequests {
 
         loop {
             let (msg, request_id) = dequeue_with_request_id!(self.incoming_route, Payload::RequestRelayBlocks)?;
-            let hashes: Vec<_> = msg.try_into()?;
+            let hashes = parse_block_request(msg.hashes)?;
 
             let session = self.ctx.consensus().unguarded_session();
 
             for hash in hashes {
-                let block = session.async_get_block(hash).await?;
-                self.router.enqueue(make_response!(Payload::Block, (self.header_format, &block).into(), request_id)).await?;
+                self.router
+                    .enqueue_block_response(|| async {
+                        let block = session.async_get_block(hash).await?;
+                        Ok(make_response!(Payload::Block, (self.header_format, &block).into(), request_id))
+                    })
+                    .await?;
                 debug!("relayed block with hash {} to peer {}", hash, self.router);
             }
         }

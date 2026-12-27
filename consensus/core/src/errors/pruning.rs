@@ -11,6 +11,8 @@ pub enum PruningImportError {
 
     #[error("expected pruning point {expected}, got {actual}")]
     UnexpectedPruningPoint { expected: Hash, actual: Hash },
+    #[error("could not set up temporary pruning proof storage: {0}")]
+    TemporaryProofStorage(String),
 
     #[error("pruning proof doesn't have {0} levels")]
     ProofNotEnoughLevels(usize),
@@ -113,6 +115,15 @@ pub enum PruningImportError {
 
     #[error("got trusted block {0} in the future of the pruning point {1}")]
     TrustedBlockInPruningPointFuture(Hash, Hash),
+
+    #[error("trusted block {0} has invalid selected parent {1}")]
+    InvalidTrustedSelectedParent(Hash, Hash),
+}
+
+impl From<std::io::Error> for PruningImportError {
+    fn from(error: std::io::Error) -> Self {
+        Self::TemporaryProofStorage(error.to_string())
+    }
 }
 
 #[derive(Error, Debug, Clone)]

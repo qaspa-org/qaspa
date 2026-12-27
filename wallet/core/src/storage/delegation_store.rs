@@ -85,6 +85,13 @@ impl DelegationStore {
         Self { by_id: DashMap::new(), by_anchor_account: DashMap::new(), request_index: DashMap::new(), next_id: AtomicU64::new(0) }
     }
 
+    pub(crate) fn clear(&self) {
+        self.by_id.clear();
+        self.by_anchor_account.clear();
+        self.request_index.clear();
+        self.next_id.store(0, Ordering::SeqCst);
+    }
+
     pub fn upsert(&self, record: DelegationRecordV1, request_id: Option<[u8; 32]>) -> Result<DelegationId> {
         let key = (record.anchor, record.account_id);
         let mut list = self.by_anchor_account.entry(key).or_default();
@@ -109,6 +116,19 @@ impl DelegationStore {
         }
 
         Ok(id)
+    }
+
+    /// Withdraws a record whose durable update failed.
+    pub(crate) fn remove(&self, id: DelegationId) {
+        let Some((_, entry)) = self.by_id.remove(&id) else { return };
+        if let Some(mut ids) = self.by_anchor_account.get_mut(&(entry.record.anchor, entry.record.account_id)) {
+            ids.retain(|other| *other != id);
+        }
+        if let Some(request_id) = entry.request_id
+            && let Some(mut ids) = self.request_index.get_mut(&request_id)
+        {
+            ids.retain(|other| *other != id);
+        }
     }
 
     pub fn by_id(&self, id: DelegationId) -> Option<DelegationRecordV1> {
@@ -193,12 +213,31 @@ impl DelegationStore {
         self.by_id.iter().any(|entry| entry.record.account_id == *account_id)
     }
 
-    pub async fn save_to_storage(&self, wallet_folder: &str, network_id: NetworkId, wallet_secret: &Secret) -> Result<()> {
+    /// Fails unless every record stored on disk is also in memory. Opening a wallet ignores an inventory it cannot
+    /// read, and the network can change while a wallet is open: saving then would lose the history and its nonces.
+    pub(crate) async fn ensure_loaded(&self, wallet_folder: &str, network_id: NetworkId, wallet_secret: &Secret) -> Result<()> {
         let path = Self::storage_path(wallet_folder, network_id);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).await?;
+        // A directory has no records to lose; the write itself reports it.
+        #[cfg(not(target_arch = "wasm32"))]
+        if path.is_dir() {
+            return Ok(());
         }
+        let stored = Self::new();
+        stored.load_from_storage(wallet_folder, network_id, wallet_secret).await.map_err(|err| {
+            Error::Custom(format!("the delegation inventory {} cannot be read and is not replaced: {err}", path.display()))
+        })?;
+        let loaded = stored.by_id.iter().all(|entry| {
+            let record = &entry.record;
+            self.find_by_anchor_account_nonce(&record.anchor, &record.account_id, record.nonce)
+                .is_some_and(|known| known.signature == record.signature)
+        });
+        if !loaded {
+            return Err(Error::Custom(format!("the delegation inventory {} is not loaded; reopen the wallet", path.display())));
+        }
+        Ok(())
+    }
 
+    pub(crate) fn encrypted_snapshot(&self, wallet_secret: &Secret) -> Result<Vec<u8>> {
         let entries: Vec<StoredDelegation> = self
             .by_id
             .iter()
@@ -208,22 +247,48 @@ impl DelegationStore {
         let envelope = FileEnvelope::new(entries);
         let decrypted = Decrypted::new(envelope);
         let encrypted = decrypted.encrypt(wallet_secret, EncryptionKind::XChaCha20Poly1305)?;
-        let bytes = borsh::to_vec(&encrypted)?;
-        fs::write(&path, bytes.as_slice()).await?;
+        borsh::to_vec(&encrypted).map_err(Into::into)
+    }
+
+    pub async fn save_to_storage(&self, wallet_folder: &str, network_id: NetworkId, wallet_secret: &Secret) -> Result<()> {
+        let path = Self::storage_path(wallet_folder, network_id);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).await?;
+        }
+
+        let bytes = self.encrypted_snapshot(wallet_secret)?;
+
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::storage::local::wallet::durable::replace(&path, |file| {
+            use std::io::Write;
+            Ok(file.write_all(&bytes)?)
+        })?;
+        #[cfg(target_arch = "wasm32")]
+        if workflow_core::runtime::is_node() || workflow_core::runtime::is_nw() {
+            // workflow-store writes directly to the file in Node. Stage beside the target
+            // so a failed write leaves the existing sidecar intact.
+            let temp = path.with_extension(format!("{:032x}.tmp", rand::random::<u128>()));
+            let result = async {
+                fs::write(&temp, &bytes).await?;
+                fs::rename(&temp, &path).await
+            }
+            .await;
+            if result.is_err() {
+                let _ = fs::remove(&temp).await;
+            }
+            result?;
+        } else {
+            // Browser storage replaces the value via one storage operation.
+            fs::write(&path, &bytes).await?;
+        }
         Ok(())
     }
 
     pub async fn load_from_storage(&self, wallet_folder: &str, network_id: NetworkId, wallet_secret: &Secret) -> Result<usize> {
         let path = Self::storage_path(wallet_folder, network_id);
 
-        // `load_from_storage` must reflect the current state on disk.
-        // So always reset the in-memory indexes before loading; otherwise repeated
-        // opens/reloads of a wallet can produce duplicates in `by_anchor_account`
-        // and mix the data of different wallets.
-        self.by_id.clear();
-        self.by_anchor_account.clear();
-        self.request_index.clear();
-        self.next_id.store(0, Ordering::SeqCst);
+        // Replace cached records even if there is no file to load.
+        self.clear();
 
         if !fs::exists(&path).await? {
             return Ok(0);

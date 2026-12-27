@@ -2,7 +2,7 @@ use super::rocksdb_preset::RocksDbPreset;
 use crate::db::DB;
 use kaspa_utils::fd_budget::FDGuard;
 use rocksdb::{BlockBasedOptions, DBWithThreadMode, DEFAULT_COLUMN_FAMILY_NAME, MultiThreaded, Options};
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, io, path::PathBuf, sync::Arc};
 
 type RocksDb = DBWithThreadMode<MultiThreaded>;
 type ConfigureFamily = fn(&mut Options, &mut BlockBasedOptions);
@@ -11,10 +11,20 @@ type ConfigureFamily = fn(&mut Options, &mut BlockBasedOptions);
 pub enum DbOpenError {
     #[error(transparent)]
     FdBudget(#[from] kaspa_utils::fd_budget::Error),
-    #[error(transparent)]
+    #[error("database directory setup failed: {0}")]
+    Directory(#[from] io::Error),
+    #[error("database open failed: {0}")]
     Open(#[from] rocksdb::Error),
-    #[error("database directory {}: {source}", path.display())]
-    Directory { path: PathBuf, source: std::io::Error },
+}
+
+impl From<DbOpenError> for io::Error {
+    fn from(error: DbOpenError) -> Self {
+        match error {
+            DbOpenError::Directory(err) => err,
+            DbOpenError::FdBudget(err) => io::Error::other(err),
+            DbOpenError::Open(err) => io::Error::other(err),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -187,7 +197,7 @@ impl<const STATS_ENABLED: bool, StatsPeriod> ConnBuilder<PathBuf, STATS_ENABLED,
         opts.create_if_missing(create);
         if !create {
             // The binding may mkdir even for a read-only open. Do not change the filesystem on a probe.
-            std::fs::metadata(&self.db_path).map_err(|source| DbOpenError::Directory { path: self.db_path.clone(), source })?;
+            std::fs::metadata(&self.db_path)?;
         }
         if STATS_ENABLED {
             opts.enable_statistics();
@@ -208,7 +218,7 @@ impl<const STATS_ENABLED: bool, StatsPeriod> ConnBuilder<PathBuf, STATS_ENABLED,
             let wal_subdir = wal_base.join(format!("{}-{:016x}", db_name, hasher.finish()));
 
             if !readonly {
-                std::fs::create_dir_all(&wal_subdir).map_err(|source| DbOpenError::Directory { path: wal_subdir.clone(), source })?;
+                std::fs::create_dir_all(&wal_subdir)?;
             }
             opts.set_wal_dir(&wal_subdir);
         }
@@ -255,22 +265,9 @@ impl<const STATS_ENABLED: bool, StatsPeriod> ConnBuilder<PathBuf, STATS_ENABLED,
     }
 }
 
-// Existing callers retry every error returned by build() using the descriptor
-// budget fields. Keep its original contract until those callers opt into
-// try_build(), which can also report directory and RocksDB errors.
-fn legacy_result(result: Result<Arc<DB>, DbOpenError>) -> Result<Arc<DB>, kaspa_utils::fd_budget::Error> {
-    match result {
-        Ok(db) => Ok(db),
-        Err(DbOpenError::FdBudget(error)) => Err(error),
-        Err(error) => panic!("failed to open database: {error}"),
-    }
-}
-
 impl<const STATS_ENABLED: bool> ConnBuilder<PathBuf, STATS_ENABLED, Unspecified, i32> {
-    /// Returns descriptor-budget errors. For other failures this preserves the
-    /// original panic behavior. Use `try_build` to handle every open failure.
-    pub fn build(self) -> Result<Arc<DB>, kaspa_utils::fd_budget::Error> {
-        legacy_result(self.try_build())
+    pub fn build(self) -> Result<Arc<DB>, DbOpenError> {
+        self.try_build()
     }
 
     pub fn try_build(self) -> Result<Arc<DB>, DbOpenError> {
@@ -285,10 +282,8 @@ impl ConnBuilder<PathBuf, false, Unspecified, i32> {
 }
 
 impl ConnBuilder<PathBuf, true, u32, i32> {
-    /// Returns descriptor-budget errors. For other failures this preserves the
-    /// original panic behavior. Use `try_build` to handle every open failure.
-    pub fn build(self) -> Result<Arc<DB>, kaspa_utils::fd_budget::Error> {
-        legacy_result(self.try_build())
+    pub fn build(self) -> Result<Arc<DB>, DbOpenError> {
+        self.try_build()
     }
 
     pub fn try_build(self) -> Result<Arc<DB>, DbOpenError> {
@@ -307,21 +302,60 @@ mod tests {
     }
 
     #[test]
-    fn legacy_build_preserves_descriptor_only_errors_for_all_stats_modes() {
-        let dir = get_kaspa_tempdir();
-        let builder = || ConnBuilder::default().with_db_path(dir.path().to_owned()).with_files_limit(10);
-        let check = |result: Result<Arc<DB>, kaspa_utils::fd_budget::Error>| drop(result.unwrap());
-        check(builder().build());
-        check(builder().enable_stats().build());
-        check(builder().enable_stats().with_stats_period(60u32).build());
-        check(builder().enable_stats().disable_stats().build());
-        let budget = kaspa_utils::fd_budget::Error { acquired: 7, limit: 10 };
-        assert_eq!(legacy_result(Err(DbOpenError::FdBudget(budget))).err(), Some(budget));
+    fn all_statistics_modes_return_database_open_errors() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("missing");
+        macro_rules! check_open_error {
+            ($builder:expr) => {
+                let error = $builder
+                    .with_db_path(missing.clone())
+                    .with_files_limit(10)
+                    .with_create_if_missing(false)
+                    .build()
+                    .err()
+                    .expect("a missing database must fail to open");
+                assert!(matches!(error, DbOpenError::Directory(ref e) if e.kind() == io::ErrorKind::NotFound));
+                assert!(!missing.exists());
+                let error = $builder
+                    .with_db_path(root.path().to_owned())
+                    .with_files_limit(10)
+                    .with_create_if_missing(false)
+                    .build()
+                    .err()
+                    .expect("an empty directory has no database");
+                assert!(matches!(error, DbOpenError::Open(_)));
+            };
+        }
+        check_open_error!(ConnBuilder::default());
+        check_open_error!(ConnBuilder::default().enable_stats());
+        check_open_error!(ConnBuilder::default().enable_stats().with_stats_period(60u32));
+
+        // Retrying the same path with creation enabled succeeds after each failed open released its guard.
+        let db = ConnBuilder::default().with_db_path(missing).with_files_limit(10).build().unwrap();
+        db.put(b"retry", b"ok").unwrap();
+    }
+
+    #[test]
+    fn wal_directory_failure_is_returned_before_database_open() {
+        let root = tempfile::tempdir().unwrap();
+        let wal_file = root.path().join("wal-file");
+        std::fs::write(&wal_file, b"occupied").unwrap();
+        let path = root.path().join("database");
+        let error = ConnBuilder::default()
+            .with_db_path(path.clone())
+            .with_files_limit(10)
+            .with_wal_dir(Some(wal_file.clone()))
+            .build()
+            .err()
+            .expect("a file cannot be used as the WAL directory");
+        assert!(matches!(error, DbOpenError::Directory(_)));
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(wal_file).unwrap(), b"occupied");
     }
 
     #[test]
     fn reopen_column_families() {
-        let dir = get_kaspa_tempdir();
+        let dir = get_kaspa_tempdir().unwrap();
         let builder = || ConnBuilder::default().with_db_path(dir.path().to_owned()).with_files_limit(10);
         let registered = || builder().with_column_family("markers", configure_markers);
         let discover = || builder().with_column_family_discovery();
@@ -353,7 +387,7 @@ mod tests {
 
     #[test]
     fn discovery_requires_an_existing_database() {
-        let dir = get_kaspa_tempdir();
+        let dir = get_kaspa_tempdir().unwrap();
         let builder = || ConnBuilder::default().with_db_path(dir.path().to_owned()).with_files_limit(10);
         assert!(matches!(builder().with_column_family_discovery().try_build(), Err(DbOpenError::Open(_))));
         assert!(builder().with_create_if_missing(false).try_build().is_err());
@@ -368,7 +402,7 @@ mod tests {
         // With one column family, RocksDB chooses the default cache size. Sharing one cache
         // across families requires an explicit size. Compare it with the linked RocksDB's
         // default so a dependency upgrade can't silently change the memory budget.
-        let dir = get_kaspa_tempdir();
+        let dir = get_kaspa_tempdir().unwrap();
         let db = RocksDb::open_default(dir.path()).unwrap();
         let implicit = db.property_int_value(rocksdb::properties::BLOCK_CACHE_CAPACITY).unwrap().unwrap();
         drop(db);
@@ -396,7 +430,7 @@ mod tests {
     fn both_families_use_the_configured_cache_budget() {
         const BUDGET: usize = 8 * 1024 * 1024;
         for preset in [RocksDbPreset::Default, RocksDbPreset::Hdd] {
-            let dir = get_kaspa_tempdir();
+            let dir = get_kaspa_tempdir().unwrap();
             let db = ConnBuilder::default()
                 .with_db_path(dir.path().to_owned())
                 .with_files_limit(10)
@@ -416,7 +450,7 @@ mod tests {
 
     #[test]
     fn adding_a_family_requires_an_explicit_upgrade() {
-        let dir = get_kaspa_tempdir();
+        let dir = get_kaspa_tempdir().unwrap();
         let builder = || ConnBuilder::default().with_db_path(dir.path().to_owned()).with_files_limit(10);
         builder().try_build().unwrap().put(b"k", b"legacy").unwrap();
 
@@ -433,7 +467,7 @@ mod tests {
 
     #[test]
     fn probes_never_create_database_family_or_wal() {
-        let dir = get_kaspa_tempdir();
+        let dir = get_kaspa_tempdir().unwrap();
         let path = dir.path().join("db");
         let wal = dir.path().join("wal");
         let builder = || ConnBuilder::default().with_db_path(path.clone()).with_files_limit(10);
@@ -444,12 +478,12 @@ mod tests {
         assert!(matches!(probe.build_readonly(), Err(DbOpenError::Open(_))));
         assert_eq!(builder().try_build().unwrap().get(b"a").unwrap().unwrap(), b"b");
         std::fs::write(&wal, b"not a directory").unwrap();
-        assert!(matches!(builder().with_wal_dir(Some(wal.clone())).try_build(), Err(DbOpenError::Directory { .. })));
+        assert!(matches!(builder().with_wal_dir(Some(wal.clone())).try_build(), Err(DbOpenError::Directory(_))));
     }
 
     #[test]
     fn wal_names_include_the_database_path() {
-        let dir = get_kaspa_tempdir();
+        let dir = get_kaspa_tempdir().unwrap();
         let wal = dir.path().join("wal");
         for path in ["a/db", "b/db"] {
             ConnBuilder::default()

@@ -7,7 +7,7 @@ use crate::{
 use parking_lot::Mutex;
 use prost::Message;
 use std::sync::{Arc, Weak};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 
 pub const QUEUE_WINDOW: usize = 10;
 pub const ROW_WINDOW: usize = 99;
@@ -111,13 +111,13 @@ impl Outgoing {
         }
     }
 
-    pub(super) async fn transfer(route: &mpsc::Sender<Self>, message: KaspadMessage, peer: String) -> Result<(), ProtocolError> {
+    pub(super) async fn transfer(
+        message: KaspadMessage,
+        enqueue: impl FnOnce(Self) -> Result<(), ProtocolError>,
+    ) -> Result<(), ProtocolError> {
         let pending = Arc::new(Mutex::new(Some(message)));
         let (ack, wait) = oneshot::channel();
-        route.try_send(Self::Transfer(Arc::downgrade(&pending), ack)).map_err(|err| match err {
-            mpsc::error::TrySendError::Full(_) => ProtocolError::OutgoingRouteCapacityReached(peer),
-            mpsc::error::TrySendError::Closed(_) => ProtocolError::ConnectionClosed,
-        })?;
+        enqueue(Self::Transfer(Arc::downgrade(&pending), ack))?;
         tokio::time::timeout(DEFAULT_TIMEOUT, wait)
             .await
             .map_err(|_| ProtocolError::Timeout(DEFAULT_TIMEOUT))?
@@ -129,19 +129,20 @@ impl Outgoing {
 mod tests {
     use super::*;
     use crate::{make_message, pb::*};
+    use tokio::sync::mpsc;
 
     #[tokio::test]
     async fn stalled_transport_cancels_without_stale_reply() {
         let (tx, mut rx) = mpsc::channel(3);
         let chunk = || make_message!(Payload::QuHashChunk, QuHashChunkMessage { data: vec![7; 1 << 20] });
         {
-            let mut stalled = Box::pin(Outgoing::transfer(&tx, chunk(), String::new()));
+            let mut stalled = Box::pin(Outgoing::transfer(chunk(), |m| tx.try_send(m).map_err(|_| ProtocolError::ConnectionClosed)));
             assert!(futures::poll!(stalled.as_mut()).is_pending());
             tx.try_send(Outgoing::Ordinary(KaspadMessage::default())).unwrap();
         }
         assert!(rx.recv().await.unwrap().dequeue().is_none());
         assert_eq!(rx.recv().await.unwrap().dequeue(), Some(KaspadMessage::default()));
-        let valid = Outgoing::transfer(&tx, chunk(), String::new());
+        let valid = Outgoing::transfer(chunk(), |m| tx.try_send(m).map_err(|_| ProtocolError::ConnectionClosed));
         let (sent, received) = tokio::join!(valid, async { rx.recv().await.unwrap().dequeue() });
         sent.unwrap();
         assert_eq!(received, Some(chunk()));

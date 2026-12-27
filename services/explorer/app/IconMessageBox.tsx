@@ -19,12 +19,12 @@ export default function IconMessageBox(props: DataMessageProps) {
       {props.icon == "data" && <Data className={iconClassName} />}
       {props.icon == "error" && <ErrorIcon className={iconClassName} />}
 
-      <p className="overflow- mt-4 mb-6">
+      <div className="mt-4 mb-6">
         <div className="flex flex-col items-center justify-center">
           <div className="text-xl font-medium dark:text-gray-100">{props.title}</div>
           <div className="text-center dark:text-gray-300">{props.description}</div>
         </div>
-      </p>
+      </div>
       {props.goBack && <Button className="h-10" value="Go back" primary onClick={() => navigate(-1)} />}
     </div>
   );

@@ -335,22 +335,22 @@ impl PruningProofManager {
         }
     }
 
-    pub fn get_pruning_point_proof(&self) -> Arc<PruningPointProof> {
+    pub fn get_pruning_point_proof(&self) -> PruningImportResult<Arc<PruningPointProof>> {
         let pp = self.pruning_point_store.read().pruning_point().unwrap();
         let mut cache_lock = self.cached_proof.lock();
         if let Some(cache) = cache_lock.clone()
             && cache.pruning_point == pp
         {
-            return cache.data;
+            return Ok(cache.data);
         }
-        let proof = Arc::new(self.build_pruning_point_proof(pp));
+        let proof = Arc::new(self.build_pruning_point_proof(pp)?);
         info!(
             "Built headers proof with overall {} headers ({} unique)",
             proof.iter().map(|l| l.len()).sum::<usize>(),
             proof.iter().flatten().unique_by(|h| h.hash).count()
         );
         cache_lock.replace(CachedPruningPointData { pruning_point: pp, data: proof.clone() });
-        proof
+        Ok(proof)
     }
 
     pub fn get_pruning_point_anticone_and_trusted_data(&self) -> ConsensusResult<Arc<PruningPointTrustedData>> {
@@ -414,6 +414,37 @@ mod tests {
     use crate::{config::ConfigBuilder, consensus::test_consensus::TestConsensus, model::stores::pruning::PruningStore};
     use kaspa_consensus_core::{api::ConsensusApi, config::params::MAINNET_PARAMS, errors::consensus::ConsensusError};
     use kaspa_hashes::Hash;
+
+    #[test]
+    fn proof_storage_fd_failure_can_retry_without_caching_failure() {
+        const CHILD: &str = "QASPA_PROOF_STORAGE_FD_RETRY_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            // Keep the process-wide logical FD reservation isolated from parallel consensus tests.
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["processes::pruning_proof::tests::proof_storage_fd_failure_can_retry_without_caching_failure", "--exact"])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        let config = ConfigBuilder::new(MAINNET_PARAMS).skip_proof_of_work().build();
+        let consensus = TestConsensus::new(&config);
+        let limit = kaspa_utils::fd_budget::limit();
+        let unavailable = limit.checked_add(1).expect("test requires a finite FD limit");
+        let acquired = kaspa_utils::fd_budget::acquire_guard(unavailable).err().unwrap().acquired;
+        let reservation = kaspa_utils::fd_budget::acquire_guard(limit - acquired).unwrap();
+        assert!(matches!(
+            consensus.get_pruning_point_proof(),
+            Err(kaspa_consensus_core::errors::pruning::PruningImportError::TemporaryProofStorage(message))
+                if message.contains("Exceeded upper bound")
+        ));
+        drop(reservation);
+
+        let proof = consensus.get_pruning_point_proof().unwrap();
+        assert_eq!(proof[0].last().unwrap().hash, config.genesis.hash);
+    }
 
     /// A node whose pruning point is still genesis has no pruning point anticone or trusted data to
     /// serve; the request must fail explicitly instead of reaching depth arithmetic (upstream d2901794).

@@ -9,6 +9,7 @@ export enum PayoutStatus {
   BROADCASTING = 'BROADCASTING',
   CONFIRMED = 'CONFIRMED',
   FAILED = 'FAILED',
+  CANCELLED = 'CANCELLED',
 }
 
 export class PayoutStatusVO {
@@ -40,6 +41,8 @@ export class PayoutStatusVO {
         return PayoutStatusVO.confirmed();
       case PayoutStatus.FAILED:
         return PayoutStatusVO.failed();
+      case PayoutStatus.CANCELLED:
+        return new PayoutStatusVO(PayoutStatus.CANCELLED);
       default:
         throw new Error(`Unknown payout status: ${status}`);
     }
@@ -67,7 +70,8 @@ export class PayoutStatusVO {
 
   isFinal(): boolean {
     return this.value === PayoutStatus.CONFIRMED ||
-           this.value === PayoutStatus.FAILED;
+           this.value === PayoutStatus.FAILED ||
+           this.value === PayoutStatus.CANCELLED;
   }
 
   toString(): string {

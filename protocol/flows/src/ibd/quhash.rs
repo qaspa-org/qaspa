@@ -216,7 +216,7 @@ async fn run_import<T: Send + 'static>(
 }
 
 async fn pruning_state_reply(route: &mut IncomingRoute, deadline: Instant) -> Result<Option<Payload>, ProtocolError> {
-    let message = receive_before(route, deadline).await?.ok_or(ProtocolError::ConnectionClosed)?;
+    let message = receive_before(route.recv(), deadline).await?.ok_or(ProtocolError::ConnectionClosed)?;
     if matches!(message.payload, Some(Payload::UnexpectedPruningPoint(_))) {
         return Err(ConsensusError::UnexpectedPruningPoint.into());
     }

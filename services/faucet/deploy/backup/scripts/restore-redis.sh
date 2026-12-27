@@ -70,9 +70,9 @@ else
 fi
 
 # Build redis-cli command
-REDIS_CLI="redis-cli -h ${REDIS_HOST} -p ${REDIS_PORT}"
+REDIS_CLI=(redis-cli -e -h "${REDIS_HOST}" -p "${REDIS_PORT}" -n "${REDIS_DB}")
 if [[ -n "${REDIS_PASSWORD}" ]]; then
-    REDIS_CLI="${REDIS_CLI} -a ${REDIS_PASSWORD}"
+    REDIS_CLI+=(-a "${REDIS_PASSWORD}")
 fi
 
 # Download from S3 if requested
@@ -112,119 +112,118 @@ if [[ "${DRY_RUN}" == "true" ]]; then
     exit 0
 fi
 
-# Validate all TTLs before writing anything. Stage the checked records so the
-# restore reads exactly what was validated, and pipefail catches gzip errors.
+# Validate and decode the entire snapshot before issuing any Redis writes.
+# Restore consumes only these staged records, including their decoded entries.
 RECORDS_FILE=$(mktemp)
 trap 'rm -f "${RECORDS_FILE}"' EXIT
 if ! gunzip -c -- "${BACKUP_FILE}" | jq -cs '
-    # Accept Redis TTL sentinels and decimal integers within the exact integer range of jq.
-    # The upper bound also leaves room for Redis to convert to milliseconds
-    # and add the current timestamp without overflowing a signed 64-bit value.
+    def text: type == "string" and (test("\\x00") | not);
     def valid_ttl:
         type == "number"
         and (tostring | test("^(0|-[12]|[1-9][0-9]*)\\z"))
         and . <= 9007199254740991;
-
-    if length != 1 or (.[0] | type) != "array" then
-        error("expected one JSON array")
-    elif any(.[0][]; type != "object" or (.ttl | valid_ttl | not)) then
-        error("invalid Redis TTL")
-    else
-        .[0][]
-    end
+    def quoted_key:
+        test("^\"([^\"\\\\]|\\\\([\\\\\"abfnrtv]|x[0-9a-fA-F]{2}))*\"\\z");
+    def decode:
+        if (test("^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?\\z") | not)
+        then error("invalid base64") else . end
+        | . as $encoded | @base64d
+        | if (text | not) or (@base64 != $encoded) then error("invalid decoded text") else . end;
+    def score:
+        if test("^[+-]?inf\\z"; "i") then true
+        elif test("^[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?\\z") then
+            try (tonumber | isinfinite | not) catch false
+        else false end;
+    def record:
+        if type != "object" then error("expected record") else . end
+        | if (.key | text | not) or (.value | text | not) or (.ttl | valid_ttl | not)
+          then error("invalid key, value or TTL") else . end
+        | if (has("key_encoding") and (.key_encoding | type != "string"))
+             or (has("encoding") and (.encoding | type != "string"))
+          then error("invalid encoding type") else . end
+        | (.key_encoding // "plain") as $key_encoding
+        | if ($key_encoding != "plain" and $key_encoding != "redis-quoted")
+             or ($key_encoding == "redis-quoted" and (.key | quoted_key | not))
+          then error("invalid key encoding") else . end
+        | if .type == "string" then
+            if (.encoding // "plain") != "plain" then error("invalid string encoding") else . end
+          else . end
+        | if .type == "string" then .
+          elif .type == "hash" or .type == "set" or .type == "list" or .type == "zset" then
+            if .encoding != "base64" then error("invalid collection encoding") else . end
+            | .entries = (.value | decode | split("\n"))
+            | if (.type == "hash" or .type == "zset") and (.entries | length % 2 != 0)
+              then error("incomplete collection pair") else . end
+            | if .type == "zset" and ([range(1; .entries | length; 2) as $i | .entries[$i] | score] | all | not)
+              then error("invalid zset score") else . end
+          else error("unsupported Redis type") end;
+    if length != 1 or (.[0] | type) != "array" then error("expected one JSON array")
+    # TTL -2: the key was gone when it was backed up. TTL 0: it had under half a second left. Restoring either would
+    # make a rate limit counter permanent.
+    else .[0] | map(record) | .[] | select(.ttl != -2 and .ttl != 0) end
 ' > "${RECORDS_FILE}"; then
     error "Invalid Redis backup: ${BACKUP_FILE}"
     exit 1
 fi
 
 log "Restoring Redis keys..."
+redis_write() {
+    local command="$1" arg
+    shift
+    if [[ "${KEY_ENCODING}" == "redis-quoted" ]]; then
+        local quoted_args=()
+        for arg in "$@"; do
+            arg=${arg//\\/\\\\}
+            arg=${arg//\"/\\\"}
+            quoted_args+=("\"${arg}\"")
+        done
+        "${REDIS_CLI[@]}" --quoted-input "${command}" "${KEY}" "${quoted_args[@]}"
+    else
+        "${REDIS_CLI[@]}" "${command}" "${KEY}" "$@"
+    fi
+}
+
 RESTORED=0
 while IFS= read -r item; do
-    KEY=$(echo "${item}" | jq -r '.key')
-    TYPE=$(echo "${item}" | jq -r '.type')
-    TTL=$(echo "${item}" | jq -r '.ttl')
-    ENCODING=$(echo "${item}" | jq -r '.encoding // "plain"')
-    VALUE=$(echo "${item}" | jq -r '.value // empty')
+    # A sentinel preserves trailing newlines through shell command substitution.
+    KEY=$(jq -j '.key' <<< "${item}"; printf '.')
+    KEY=${KEY%.}
+    KEY_ENCODING=$(jq -r '.key_encoding // "plain"' <<< "${item}")
+    TYPE=$(jq -r '.type' <<< "${item}")
+    TTL=$(jq -r '.ttl' <<< "${item}")
 
-    if [[ -z "${VALUE}" ]]; then
-        continue
+    if [[ "${TYPE}" == "string" ]]; then
+        VALUE=$(jq -j '.value' <<< "${item}"; printf '.')
+        VALUE=${VALUE%.}
+        redis_write SET "${VALUE}" 2>/dev/null
+    else
+        redis_write DEL 2>/dev/null
+        COUNT=$(jq '.entries | length' <<< "${item}")
+        for ((INDEX=0; INDEX<COUNT; INDEX++)); do
+            ENTRY=$(jq -j --argjson index "${INDEX}" '.entries[$index]' <<< "${item}"; printf '.')
+            ENTRY=${ENTRY%.}
+            case ${TYPE} in
+                set) redis_write SADD "${ENTRY}" 2>/dev/null ;;
+                list) redis_write RPUSH "${ENTRY}" 2>/dev/null ;;
+                hash|zset)
+                    INDEX=$((INDEX + 1))
+                    NEXT=$(jq -j --argjson index "${INDEX}" '.entries[$index]' <<< "${item}"; printf '.')
+                    NEXT=${NEXT%.}
+                    if [[ "${TYPE}" == "hash" ]]; then
+                        redis_write HSET "${ENTRY}" "${NEXT}" 2>/dev/null
+                    else
+                        redis_write ZADD "${NEXT}" "${ENTRY}" 2>/dev/null
+                    fi
+                    ;;
+            esac
+        done
     fi
-
-    case ${TYPE} in
-        string)
-            # String values are stored as plain text (escaped JSON)
-            ${REDIS_CLI} -n ${REDIS_DB} SET "${KEY}" "${VALUE}" 2>/dev/null
-            ;;
-        hash)
-            # Hash values are base64 encoded newline-separated field/value pairs
-            ${REDIS_CLI} -n ${REDIS_DB} DEL "${KEY}" 2>/dev/null || true
-            if [[ "${ENCODING}" == "base64" ]]; then
-                DECODED=$(echo "${VALUE}" | base64 -d)
-                # Read pairs: field\nvalue\nfield\nvalue...
-                FIELD=""
-                while IFS= read -r line || [[ -n "$line" ]]; do
-                    if [[ -z "${FIELD}" ]]; then
-                        FIELD="${line}"
-                    else
-                        ${REDIS_CLI} -n ${REDIS_DB} HSET "${KEY}" "${FIELD}" "${line}" 2>/dev/null
-                        FIELD=""
-                    fi
-                done <<< "${DECODED}"
-            fi
-            ;;
-        set)
-            # Set values are base64 encoded newline-separated members
-            ${REDIS_CLI} -n ${REDIS_DB} DEL "${KEY}" 2>/dev/null || true
-            if [[ "${ENCODING}" == "base64" ]]; then
-                DECODED=$(echo "${VALUE}" | base64 -d)
-                while IFS= read -r member || [[ -n "$member" ]]; do
-                    if [[ -n "${member}" ]]; then
-                        ${REDIS_CLI} -n ${REDIS_DB} SADD "${KEY}" "${member}" 2>/dev/null
-                    fi
-                done <<< "${DECODED}"
-            fi
-            ;;
-        list)
-            # List values are base64 encoded newline-separated elements
-            ${REDIS_CLI} -n ${REDIS_DB} DEL "${KEY}" 2>/dev/null || true
-            if [[ "${ENCODING}" == "base64" ]]; then
-                DECODED=$(echo "${VALUE}" | base64 -d)
-                while IFS= read -r elem || [[ -n "$elem" ]]; do
-                    if [[ -n "${elem}" ]]; then
-                        ${REDIS_CLI} -n ${REDIS_DB} RPUSH "${KEY}" "${elem}" 2>/dev/null
-                    fi
-                done <<< "${DECODED}"
-            fi
-            ;;
-        zset)
-            # Zset values are base64 encoded: member\nscore\nmember\nscore...
-            ${REDIS_CLI} -n ${REDIS_DB} DEL "${KEY}" 2>/dev/null || true
-            if [[ "${ENCODING}" == "base64" ]]; then
-                DECODED=$(echo "${VALUE}" | base64 -d)
-                MEMBER=""
-                while IFS= read -r line || [[ -n "$line" ]]; do
-                    if [[ -z "${MEMBER}" ]]; then
-                        MEMBER="${line}"
-                    else
-                        SCORE="${line}"
-                        ${REDIS_CLI} -n ${REDIS_DB} ZADD "${KEY}" "${SCORE}" "${MEMBER}" 2>/dev/null
-                        MEMBER=""
-                    fi
-                done <<< "${DECODED}"
-            fi
-            ;;
-        *)
-            log "Skipping unknown type ${TYPE} for key: ${KEY}"
-            continue
-            ;;
-    esac
 
     # Restore TTL if set
-    if [[ "${TTL}" != -* && "${TTL}" != 0 ]]; then
-        ${REDIS_CLI} -n ${REDIS_DB} EXPIRE "${KEY}" "${TTL}" 2>/dev/null
+    if [[ "${TTL}" != -* ]]; then
+        redis_write EXPIRE "${TTL}" 2>/dev/null
     fi
 
-    # Increment counter
     RESTORED=$((RESTORED + 1))
 done < "${RECORDS_FILE}"
 

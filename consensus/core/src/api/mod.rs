@@ -200,7 +200,9 @@ pub trait ConsensusApi: Send + Sync {
 
     /// Returns the sink, virtual DAA score and accepted non-coinbase transactions from
     /// one published virtual state. Includes acceptance by newly added chain blocks
-    /// since the first retained candidate sink, and by virtual itself.
+    /// since the first retained candidate sink, and by virtual itself. Only the last
+    /// `mergeset_size_limit` chain blocks which have acceptance data are read, so
+    /// transactions accepted earlier in a longer gap are not reported.
     fn get_virtual_accepted_transactions(&self, candidate_sinks: [Option<Hash>; 2]) -> ConsensusResult<(Hash, u64, Vec<Transaction>)> {
         unimplemented!()
     }
@@ -374,7 +376,7 @@ pub trait ConsensusApi: Send + Sync {
         unimplemented!()
     }
 
-    fn get_pruning_point_proof(&self) -> Arc<PruningPointProof> {
+    fn get_pruning_point_proof(&self) -> PruningImportResult<Arc<PruningPointProof>> {
         unimplemented!()
     }
 

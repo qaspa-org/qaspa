@@ -3,6 +3,7 @@ import { socket } from "../api/socket";
 import {
   atCheckpoint,
   CHECKPOINT_KEY,
+  createChainGuard,
   createIndexRefresher,
   indexState,
   onIndexedAnswer,
@@ -42,12 +43,17 @@ export const useIndexState = () => {
 /**
  * Refetches indexed views after socket block events, after a reconnect (events missed while disconnected), when
  * the index is ready again after an outage (`state`, from useIndexState) and when /ready reports a new cursor.
+ * When the index belongs to another chain than before, the page is loaded again: that drops every cached answer and
+ * request of the old chain, and fetches the build made for the new one, whose address prefix differs.
  */
 export const useIndexRefresh = (state: IndexState, ready: ReadyResponse | undefined) => {
   const queryClient = useQueryClient();
   const refresher = useMemo(() => createIndexRefresher(queryClient), [queryClient]);
   const cursor = ready?.coverage?.cursor;
 
+  const guard = useMemo(() => createChainGuard(() => window.location.reload()), []);
+
+  useEffect(() => guard(ready), [guard, ready]);
   useEffect(() => refresher.onIndexState(state), [refresher, state]);
   useEffect(() => refresher.onCursor(cursor), [refresher, cursor]);
 
