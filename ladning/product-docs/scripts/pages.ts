@@ -57,6 +57,8 @@ export const references = [...operators, ...development, ...planning];
 const start = [
   { text: "What is Qaspa?", link: "/guide/overview" },
   { text: "Network and launch", link: "/guide/network" },
+  { text: "Post-quantum payments", link: "/guide/post-quantum-payments" },
+  { text: "Proof of work and blockDAG", link: "/guide/proof-of-work-blockdag" },
   { text: "Glossary", link: "/guide/glossary" }
 ];
 
@@ -96,7 +98,7 @@ export const sidebar = [
 ];
 
 export const nav = [
-  { text: "Start here", link: start[0].link, activeMatch: "^/guide/(overview|network|glossary)$" },
+  { text: "Start here", link: start[0].link, activeMatch: "^/guide/(overview|network|glossary|post-quantum-payments|proof-of-work-blockdag)$" },
   { text: "Nodes", link: nodeGuide.link, activeMatch: "/(run-a-node|node-operations)$" },
   { text: "Wallet", link: walletGuide.link },
   { text: "Mining", link: miningGuide.link, activeMatch: "/(mine|mining-rewards)$" },
