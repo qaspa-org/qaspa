@@ -1355,16 +1355,10 @@ mod tests {
             let proto: protowire::GetServerInfoResponseMessage = RpcResult::Ok(&response).into();
             let bytes = proto.encode_to_vec();
             let decoded = protowire::GetServerInfoResponseMessage::decode(bytes.as_slice()).unwrap();
-            if profile == PqProfile::Testnet3 {
-                assert_eq!(decoded.network_id, "testnet-3");
-                assert_eq!(decoded.pq_payment_version, Some(3));
-                assert!(GetServerInfoResponse::try_from(&decoded).is_err());
-                continue;
-            }
             let restored = GetServerInfoResponse::try_from(&decoded).unwrap();
             restored.verify_pq_identity(chain, genesis).unwrap();
             let mut invalid = proto.clone();
-            invalid.pq_payment_version = Some(3);
+            invalid.pq_payment_version = Some(if profile == PqProfile::Testnet3 { 2 } else { 3 });
             assert!(GetServerInfoResponse::try_from(&invalid).unwrap().verify_pq_identity(chain, genesis).is_err());
             invalid.pq_payment_version = Some(65_537);
             assert!(GetServerInfoResponse::try_from(&invalid).is_err());

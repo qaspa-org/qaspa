@@ -329,8 +329,7 @@ impl FromStr for NetworkId {
         let mut parts = network_name.split('-').fuse();
         let network_type = NetworkType::from_str(parts.next().unwrap_or_default())?;
         let suffix = parts.next().map(|x| u32::from_str(x).map_err(|_| NetworkIdError::InvalidSuffix(x.to_string()))).transpose()?;
-        // Reserved for internal payment fixtures until QuHash and node selection are available.
-        if network_type == NetworkType::Testnet && suffix == Some(3) {
+        if network_type == NetworkType::Testnet && suffix == Some(3) && network_name != "testnet-3" {
             return Err(NetworkIdError::InvalidNetworkId(network_name.to_owned()));
         }
         // Disallow testnet network without suffix.

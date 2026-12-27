@@ -1268,26 +1268,17 @@ mod mockery {
             let bytes = response.try_to_vec().unwrap();
             assert_eq!(&bytes[..2], &5u16.to_le_bytes());
             let decoded = GetServerInfoResponse::deserialize(&mut bytes.as_slice()).unwrap();
-            decoded.verify_pq_tuple(profile, genesis).unwrap();
-            let json = serde_json::to_vec(&response).unwrap();
-            if profile == PqProfile::Testnet3 {
-                assert_eq!(decoded.pq_payment_version, Some(3));
-                assert!(decoded.verify_pq_identity(chain, genesis).is_err());
-                assert!(serde_json::from_slice::<GetServerInfoResponse>(&json).is_err());
-                let mut wrong_admission = decoded;
-                wrong_admission.pq_payment_version = Some(2);
-                assert!(wrong_admission.verify_pq_tuple(profile, genesis).is_err());
-                continue;
-            }
             decoded.verify_pq_identity(chain, genesis).unwrap();
+            let json = serde_json::to_vec(&response).unwrap();
             let decoded: GetServerInfoResponse = serde_json::from_slice(&json).unwrap();
             decoded.verify_pq_identity(chain, genesis).unwrap();
             assert!(decoded.verify_pq_identity(Hash::from_bytes([0; 32]), genesis).is_err());
             assert!(decoded.verify_pq_identity(chain, Hash::from_bytes([0; 32])).is_err());
             // An otherwise valid identity cannot be paired with the other payment contract.
             let mut wrong_admission = decoded.clone();
-            assert_eq!(decoded.pq_payment_version, Some(2));
-            wrong_admission.pq_payment_version = Some(3);
+            let testnet3 = profile == PqProfile::Testnet3;
+            assert_eq!(decoded.pq_payment_version, Some(if testnet3 { 3 } else { 2 }));
+            wrong_admission.pq_payment_version = Some(if testnet3 { 2 } else { 3 });
             assert!(wrong_admission.verify_pq_identity(chain, genesis).is_err());
             let mut wrong_network = decoded.clone();
             wrong_network.network_id =

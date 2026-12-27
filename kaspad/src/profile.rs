@@ -1,6 +1,8 @@
 //! Immutable binding of each explicitly selected PQ profile, with its admission contract, to its node directory.
 
-use kaspa_consensus_core::{config::params::Params, constants::PQ_PAYMENT_CONTRACT_VERSION};
+use kaspa_consensus_core::config::params::Params;
+#[cfg(test)]
+use kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION;
 use kaspa_hashes::Hash;
 use std::{
     fs::{self, OpenOptions},
@@ -11,13 +13,21 @@ use std::{
 const MARKER: &str = "pq-profile";
 
 pub(crate) fn identity(params: &Params) -> Option<String> {
-    params.pq_chain_id.map(|chain| {
-        format!(
-            "chain-id={}\ngenesis-hash={}\npayment-version={PQ_PAYMENT_CONTRACT_VERSION}\n",
-            Hash::from_bytes(chain),
-            params.genesis.hash
-        )
-    })
+    let profile = params.validate_pq_profile().expect("validated node profile")?;
+    let mut marker = format!(
+        "chain-id={}\ngenesis-hash={}\npayment-version={}\n",
+        Hash::from_bytes(profile.chain_id()),
+        params.genesis.hash,
+        profile.admission_version(),
+    );
+    if profile.uses_quhash() {
+        marker.push_str("state-commitment=quhash-v1\ndb-version=6\n");
+    }
+    #[cfg(feature = "quhash-test-fixture")]
+    if params.is_short_quhash_fixture() {
+        marker.push_str("fixture=short-depth\n");
+    }
+    Some(marker)
 }
 
 /// Read-only, including on mismatch. Run before logging, reset or writable DB opens.
@@ -90,6 +100,61 @@ pub(crate) fn initialize(directory: &Path, expected: Option<&str>) -> io::Result
 mod tests {
     use super::*;
     use kaspa_consensus_core::config::params::{PqProfile, pq_devnet_params, pq_testnet_params};
+
+    #[test]
+    fn pq_testnet3_marker_binds_state_and_rejects_partial_or_foreign_data() {
+        let candidate = identity(&PqProfile::Testnet3.params()).unwrap();
+        assert!(candidate.ends_with("payment-version=3\nstate-commitment=quhash-v1\ndb-version=6\n"));
+        for invalid in [
+            identity(&pq_testnet_params()).unwrap(),
+            candidate.replace("payment-version=3", "payment-version=2"),
+            candidate.replace("quhash-v1", "quhash-v2"),
+            candidate.replace("db-version=6", "db-version=8"),
+            candidate.trim_end().to_string(),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            fs::write(temp.path().join(MARKER), &invalid).unwrap();
+            assert!(initialize(temp.path(), Some(&candidate)).is_err());
+            assert_eq!(fs::read(temp.path().join(MARKER)).unwrap(), invalid.as_bytes());
+        }
+        let temp = tempfile::tempdir().unwrap();
+        initialize(temp.path(), Some(&candidate)).unwrap();
+        initialize(temp.path(), Some(&candidate)).unwrap();
+        assert!(check(temp.path(), None).is_err());
+        assert!(check(temp.path(), identity(&pq_testnet_params()).as_deref()).is_err());
+        #[cfg(unix)]
+        {
+            let link = temp.path().join(MARKER);
+            let target = temp.path().join("other");
+            fs::rename(&link, &target).unwrap();
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(initialize(temp.path(), Some(&candidate)).is_err());
+            assert!(link.is_symlink());
+        }
+    }
+
+    #[test]
+    fn pq_concurrent_creators_never_adopt_different_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("datadir");
+        let barrier = std::sync::Barrier::new(2);
+        let expected = [identity(&pq_testnet_params()).unwrap(), identity(&PqProfile::Testnet3.params()).unwrap()];
+        let results = std::thread::scope(|scope| {
+            let (dir, ready) = (&directory, &barrier);
+            let handles = expected.each_ref().map(|marker| {
+                scope.spawn(move || {
+                    ready.wait();
+                    initialize(dir, Some(marker))
+                })
+            });
+            handles.map(|handle| handle.join().unwrap())
+        });
+        assert_ne!(results[0].is_ok(), results[1].is_ok());
+        let winner = usize::from(results[1].is_ok());
+        assert_eq!(fs::read(directory.join(MARKER)).unwrap(), expected[winner].as_bytes());
+        assert!(check(&directory, Some(&expected[winner])).unwrap());
+        assert!(check(&directory, Some(&expected[1 - winner])).is_err());
+    }
 
     #[test]
     fn testnet_marker_preserves_the_existing_pilot() {
@@ -178,13 +243,9 @@ mod tests {
     fn mismatched_chain_genesis_contract_and_malformed_marker_preserve_files() {
         let params = pq_devnet_params();
         let expected = identity(&params).unwrap();
-        let mut other_chain = params.clone();
-        other_chain.pq_chain_id = Some([7; 32]);
-        let mut other_genesis = params;
-        other_genesis.genesis.hash = Hash::from_bytes([8; 32]);
         for invalid in [
-            identity(&other_chain).unwrap(),
-            identity(&other_genesis).unwrap(),
+            expected.replace(&Hash::from_bytes(params.pq_chain_id.unwrap()).to_string(), &"07".repeat(32)),
+            expected.replace(&params.genesis.hash.to_string(), &"08".repeat(32)),
             expected.replace(&format!("payment-version={PQ_PAYMENT_CONTRACT_VERSION}"), "payment-version=0"),
             String::new(),
             "malformed".into(),

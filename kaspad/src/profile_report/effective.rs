@@ -59,7 +59,7 @@ pub fn effective_profile(params: &Params) -> Value {
         mldsa_master_activation,
     } = params;
     let chain = pq_chain_id.expect("PQ qualification must use an explicit profile");
-    let profile = PqProfile::ALL.into_iter().find(|p| p.chain_id() == chain).expect("PQ qualification must use a known profile");
+    let profile = PqProfile::from_chain_id(&chain).expect("PQ qualification must use a known profile");
     let suite = profile.payment_suite();
     let history = params.bps_history();
     let identity = json!({

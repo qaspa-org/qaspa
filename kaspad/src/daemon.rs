@@ -87,23 +87,11 @@ pub fn get_app_dir() -> PathBuf {
 }
 
 pub fn validate_args(args: &Args) -> ConfigResult<()> {
-    let selected_profiles = [args.pq_devnet, args.pq_testnet].into_iter().filter(|selected| *selected).count();
-    if selected_profiles > 1
-        || (selected_profiles == 1
-            && (args.devnet
-                || args.testnet
-                || args.simnet
-                || args.override_params_file.is_some()
-                || args.testnet_suffix != Args::default().testnet_suffix))
-        || (args.testnet && args.testnet_suffix == 1)
-        || args.testnet_suffix == 3
-    {
-        return Err(ConfigError::InvalidPqProfile);
-    }
-    #[cfg(feature = "devnet-prealloc")]
-    if args.pq_profile().is_some() && (args.num_prealloc_utxos.is_some() || args.prealloc_address.is_some()) {
-        return Err(ConfigError::InvalidPqProfile);
-    }
+    args.validate_pq_network().map_err(|_| ConfigError::InvalidPqProfile)?;
+    validate_runtime_args(args)
+}
+
+fn validate_runtime_args(args: &Args) -> ConfigResult<()> {
     #[cfg(feature = "devnet-prealloc")]
     {
         if args.num_prealloc_utxos.is_some() && !(args.devnet || args.simnet) {
@@ -137,9 +125,24 @@ pub fn validate_args(args: &Args) -> ConfigResult<()> {
 /// In particular, --yes and --reset-db cannot approve a different PQ identity.
 pub fn validate_startup(args: &Args) -> io::Result<()> {
     args.validate_pq_network()?;
-    validate_args(args).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    let expected = args.pq_profile().map(|selected| profile::identity(&selected.params()).unwrap());
-    profile::check(&data_dir(args), expected.as_deref()).map(|_| ())
+    validate_runtime_args(args).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    let directory = data_dir(args);
+    let Some(params) = args.pq_params() else {
+        return profile::check(&directory, None).map(|_| ());
+    };
+    params.pq_payment_context().map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    let expected = profile::identity(&params);
+    let existing = profile::check(&directory, expected.as_deref())?;
+    if params.uses_quhash() && existing {
+        kaspa_consensus::consensus::factory::check_quhash_storage(
+            &directory.join(META_DB),
+            &directory.join(CONSENSUS_DB),
+            &params,
+            args.rocksdb_wal_dir.as_deref().map(std::path::Path::new),
+        )
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    }
+    Ok(())
 }
 
 fn validate_startup_or_exit(args: &Args) {
@@ -398,7 +401,7 @@ pub fn try_create_core_with_runtime(
     let (rocksdb_preset, cache_budget, wal_dir) = configure_rocksdb(args);
 
     let params = {
-        let params: Params = args.pq_profile().map(|selected| selected.params()).unwrap_or_else(|| network.into());
+        let params: Params = args.pq_params().unwrap_or_else(|| network.into());
         match &args.override_params_file {
             Some(path) => {
                 if network.is_mainnet() {
@@ -426,7 +429,7 @@ pub fn try_create_core_with_runtime(
 
     let app_dir = get_app_dir_from_args(args);
     let db_dir = data_dir(args);
-    config.params.validate_muhash_profile().map_err(|error| StartupRefused(error.to_string()))?;
+    let payment_context = config.pq_payment_context().map_err(|error| StartupRefused(error.to_string()))?;
     let profile_identity = profile::identity(&config.params);
 
     // Print package name and version
@@ -744,12 +747,12 @@ Do you confirm? (y/n)";
 
     let (address_manager, port_mapping_extender_svc) = AddressManager::new(config.clone(), meta_db, tick_service.clone());
 
-    let mining_manager = MiningManagerProxy::new(Arc::new(MiningManager::new_with_extended_config_and_stealth_policy(
+    let mining_manager = MiningManagerProxy::new(Arc::new(MiningManager::new_with_payment_context_and_stealth_policy(
         config.target_time_per_block(),
         false,
         config.max_block_mass,
         config.ram_scale,
-        config.pq_chain_id.is_some(),
+        payment_context,
         args.disable_stealth_policy_for_tests,
         config.block_template_cache_lifetime,
         mining_counters.clone(),
@@ -958,6 +961,29 @@ mod db_version_tests {
 #[cfg(test)]
 mod pq_startup_tests {
     use super::*;
+
+    #[test]
+    fn pq_testnet3_damaged_storage_refuses_programmatic_open_before_logging() {
+        let temp = tempfile::tempdir().unwrap();
+        let args = Args { pq_testnet_3: true, appdir: Some(temp.path().to_str().unwrap().into()), yes: true, ..Default::default() };
+        let directory = data_dir(&args);
+        let expected = profile::identity(&args.pq_params().unwrap()).unwrap();
+        profile::initialize(&directory, Some(&expected)).unwrap();
+        fs::write(directory.join("keep"), b"previous interrupted start").unwrap();
+        for reset_db in [false, true] {
+            let attempt = Args { reset_db, ..args.clone() };
+            let failure = match try_create_core_with_runtime(&Runtime::default(), &attempt, 128) {
+                Ok(_) => panic!("unrecoverable storage was opened"),
+                Err(error) => error,
+            };
+            let reason = if reset_db { "database reset" } else { "QuHash metadata" };
+            assert!(failure.0.contains(reason), "{failure}");
+            assert_eq!(fs::read(directory.join("pq-profile")).unwrap(), expected.as_bytes());
+            assert_eq!(fs::read(directory.join("keep")).unwrap(), b"previous interrupted start");
+            assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+            assert!(!directory.parent().unwrap().join(DEFAULT_LOG_DIR).exists());
+        }
+    }
 
     #[test]
     fn yes_and_reset_never_bypass_wrong_profile_preflight() {

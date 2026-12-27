@@ -357,7 +357,7 @@ fn profile_chain_id(profile: PqProfile) -> Result<[u8; 32]> {
 /// The checked context of root derivation version 1 for a known profile (docs/product/execution/PQ_ROOT_WALLET_PLAN.md
 /// A1.3): the profile's own Chain ID and the payment suite. Qualification wallets with suite 87 require covered random batches.
 pub fn pq_root_context_for_chain(chain: &[u8; 32]) -> Result<PqRootContext> {
-    let profile = PqProfile::compiled_from_chain_id(chain).ok_or_else(|| Error::custom("unsupported PQ chain for a payment root"))?;
+    let profile = PqProfile::from_chain_id(chain).ok_or_else(|| Error::custom("unsupported PQ chain for a payment root"))?;
     pq_root_context(profile)
 }
 
@@ -372,7 +372,7 @@ pub fn pq_root_context(profile: PqProfile) -> Result<PqRootContext> {
 /// Only exact supported network IDs select a PQ profile; no NetworkType-only fallback is valid here.
 fn profile_for_network(network_id: NetworkId) -> Result<PqProfile> {
     PqProfile::from_network_id(network_id)
-        .ok_or_else(|| Error::custom(format!("PQ payments need network devnet or testnet-2, not {network_id}")))
+        .ok_or_else(|| Error::custom(format!("PQ payments need network devnet, testnet-2 or testnet-3, not {network_id}")))
 }
 
 /// A payment destination must be a compact PQ address of the profile's network (its prefix and the ML-DSA version).
@@ -1618,7 +1618,11 @@ mod tests {
 
     #[test]
     fn explicit_profiles_require_matching_network_identity_and_destinations() {
-        for (profile, other) in [(PqProfile::Testnet2, PqProfile::Devnet1), (PqProfile::Devnet1, PqProfile::Testnet2)] {
+        for (profile, other) in [
+            (PqProfile::Testnet2, PqProfile::Devnet1),
+            (PqProfile::Devnet1, PqProfile::Testnet2),
+            (PqProfile::Testnet3, PqProfile::Testnet2),
+        ] {
             let params = profile.params();
             assert_eq!(profile_for_network(params.net).unwrap(), profile);
             let mut info = valid_pq_server_info();
@@ -1628,21 +1632,12 @@ mod tests {
             info.pq_chain_id = Some(kaspa_hashes::Hash::from_bytes(profile_chain_id(profile).unwrap()));
             verify_pq_server_info(&info, profile).unwrap();
             assert!(verify_pq_server_info(&info, other).is_err());
-            info.pq_payment_version = Some(PqProfile::Testnet3.admission_version());
+            info.pq_payment_version = Some(if profile == PqProfile::Testnet3 { 2 } else { 3 });
             assert!(verify_pq_server_info(&info, profile).is_err());
             let destination = Address::new(profile.prefix(), kaspa_addresses::Version::PubKeyMLDSAHash, &[0x33; 32]);
             check_pq_destination(&destination, profile).unwrap();
             assert!(check_pq_destination(&destination, other).is_err());
         }
-        // Even a matching response must not make an offline-only contract usable over RPC.
-        let offline = PqProfile::Testnet3;
-        let mut info = valid_pq_server_info();
-        info.network_id = offline.network_id();
-        info.pq_payment_version = Some(offline.admission_version());
-        info.genesis_hash = Some(offline.params().genesis.hash);
-        info.pq_chain_id = Some(kaspa_hashes::Hash::from_bytes(offline.chain_id()));
-        assert!(profile_for_network(info.network_id).is_err());
-        assert!(verify_pq_server_info(&info, offline).is_err());
         assert!(profile_for_network(NetworkId::with_suffix(NetworkType::Devnet, 31)).is_err());
         assert!(profile_for_network(NetworkId::with_suffix(NetworkType::Testnet, 1)).is_err());
         assert!(profile_for_network(NetworkId::with_suffix(NetworkType::Devnet, 32)).is_err());
@@ -2159,23 +2154,15 @@ mod tests {
             let wallet = Wallet::try_with_rpc(None, Arc::new(store), Some(PqProfile::Testnet3.network_id())).unwrap();
             let path = dir.path().join("gate.wallet");
             let original = std::fs::read(&path).unwrap();
-            assert!(
-                pq_root_context_for_chain(&PqProfile::Testnet3.chain_id())
-                    .unwrap_err()
-                    .to_string()
-                    .contains("root is unsupported on pq-testnet-3")
-            );
-            assert!(wallet.pq_generate_keys(&secret, 1, 1, 1).await.is_err());
             for err in [
                 wallet.pq_create_root(&secret).await.err().unwrap(),
                 wallet.pq_pending_root_words(&secret).await.err().unwrap(),
                 wallet.pq_restore_root(&secret, "").await.unwrap_err(),
                 wallet.pq_confirm_root(&secret, "", "test").await.unwrap_err(),
             ] {
-                assert!(err.to_string().contains("PQ payments need network"), "{err}");
+                assert!(err.to_string().contains("root is unsupported on pq-testnet-3"), "{err}");
             }
-            assert!(wallet.pq_inventory(&secret).await.is_err());
-            assert!(wallet.store().payment_keys(&secret).await.unwrap().is_empty());
+            assert!(wallet.pq_inventory(&secret).await.unwrap().is_empty());
             assert_eq!(std::fs::read(&path).unwrap(), original);
         });
     }

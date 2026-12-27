@@ -464,7 +464,7 @@ impl Params {
             }
             return Ok(None);
         };
-        let profile = PqProfile::compiled_from_chain_id(&chain).ok_or("unknown PQ Chain ID")?;
+        let profile = PqProfile::from_chain_id(&chain).ok_or("unknown PQ Chain ID")?;
         if self.net != profile.network_id() || self.genesis != profile.params().genesis {
             return Err("PQ Chain ID, network and genesis must match one compiled profile");
         }
@@ -475,18 +475,17 @@ impl Params {
         self.validate_pq_profile().map(|profile| profile.map(crate::pq_payment::PqPaymentContext::from_profile))
     }
 
-    /// Keep the payment qualification profile out of the legacy state backend.
-    /// The node has no QuHash store or virtual-state implementation yet.
+    /// Unmanaged storage opens lack a bound QuHash slot. Only the factory may open one.
     pub fn validate_muhash_profile(&self) -> Result<(), &'static str> {
         if self.validate_pq_profile()?.is_some_and(PqProfile::uses_quhash) {
-            return Err("private Testnet3 requires QuHash state support");
+            return Err("private Testnet3 requires a bound QuHash slot");
         }
         Ok(())
     }
 
     /// Fast state dispatch after tuple validation. Block data cannot select the rule.
     pub fn uses_quhash(&self) -> bool {
-        self.pq_chain_id.is_some_and(|chain| PqProfile::compiled_from_chain_id(&chain).expect("unvalidated PQ chain").uses_quhash())
+        self.pq_chain_id.is_some_and(|chain| PqProfile::from_chain_id(&chain).expect("unvalidated PQ chain").uses_quhash())
     }
 
     #[cfg(feature = "quhash-test-fixture")]
@@ -497,7 +496,7 @@ impl Params {
     pub fn network_name(&self) -> String {
         match self.pq_chain_id {
             Some(id) => {
-                let Some(profile) = PqProfile::compiled_from_chain_id(&id) else {
+                let Some(profile) = PqProfile::from_chain_id(&id) else {
                     return format!("unsupported-pq-{}-{}", kaspa_hashes::Hash::from_bytes(id), self.genesis.hash);
                 };
                 let name =
@@ -514,9 +513,7 @@ impl Params {
 
     pub fn prefix(&self) -> Prefix {
         match self.pq_chain_id {
-            Some(chain) => {
-                PqProfile::compiled_from_chain_id(&chain).expect("unknown PQ profile has no supported address prefix").prefix()
-            }
+            Some(chain) => PqProfile::from_chain_id(&chain).expect("unknown PQ profile has no supported address prefix").prefix(),
             None => self.net.into(),
         }
     }
@@ -881,7 +878,6 @@ pub enum PqProfile {
 }
 
 impl PqProfile {
-    /// Includes offline qualification profiles. Runtime selection must use the guarded lookups.
     pub const ALL: [Self; 3] = [Self::Devnet1, Self::Testnet2, Self::Testnet3];
 
     pub const fn chain_id(self) -> [u8; 32] {
@@ -935,11 +931,11 @@ impl PqProfile {
         }
     }
 
-    /// Runtime lookups stay limited to the two active ML-DSA-44 profiles.
     pub const fn from_prefix(prefix: Prefix) -> Option<Self> {
         match prefix {
             Prefix::PqDevnet => Some(Self::Devnet1),
             Prefix::PqTestnet => Some(Self::Testnet2),
+            Prefix::PqTestnet3 => Some(Self::Testnet3),
             _ => None,
         }
     }
@@ -957,16 +953,13 @@ impl PqProfile {
         match network {
             NetworkId { network_type: NetworkType::Devnet, suffix: None } => Some(Self::Devnet1),
             NetworkId { network_type: NetworkType::Testnet, suffix: Some(2) } => Some(Self::Testnet2),
+            NetworkId { network_type: NetworkType::Testnet, suffix: Some(3) } => Some(Self::Testnet3),
             _ => None,
         }
     }
 
     /// Unknown domains cannot be adopted as a known signing/storage profile.
     pub fn from_chain_id(chain: &[u8; 32]) -> Option<Self> {
-        Self::compiled_from_chain_id(chain).filter(|profile| !profile.uses_quhash())
-    }
-
-    fn compiled_from_chain_id(chain: &[u8; 32]) -> Option<Self> {
         Self::ALL.into_iter().find(|profile| &profile.chain_id() == chain)
     }
 
@@ -1070,9 +1063,9 @@ mod tests {
 
     #[test]
     fn known_pq_profiles_resolve_exactly_without_legacy_category_fallback() {
-        for profile in [PqProfile::Devnet1, PqProfile::Testnet2] {
+        for profile in PqProfile::ALL {
             let params = profile.params();
-            params.validate_muhash_profile().unwrap();
+            assert_eq!(params.validate_muhash_profile().is_ok(), !profile.uses_quhash());
             assert_eq!(PqProfile::from_chain_id(&params.pq_chain_id.unwrap()), Some(profile));
             assert_eq!(PqProfile::from_network_id(params.net), Some(profile));
             assert_eq!(PqProfile::from_prefix(params.prefix()), Some(profile));
@@ -1139,10 +1132,8 @@ mod tests {
         assert_eq!(Prefix::from(params.net), Prefix::PqTestnet3);
         assert_eq!(params.net.to_string(), "testnet-3");
         assert!(params.validate_muhash_profile().is_err());
-        assert!(PqProfile::from_prefix(params.prefix()).is_none());
-        assert!(PqProfile::from_network_id(params.net).is_none());
-        assert!(PqProfile::from_chain_id(&params.pq_chain_id.unwrap()).is_none());
-        for alias in ["testnet-3", "testnet-03", "testnet-+3", "Testnet-3", "testnet-3-extra"] {
+        assert_eq!("testnet-3".parse::<NetworkId>().unwrap(), params.net);
+        for alias in ["testnet-03", "testnet-+3", "Testnet-3", "testnet-3-extra"] {
             assert!(alias.parse::<NetworkId>().is_err());
         }
         assert!(PqProfile::from_network_id(NetworkId::with_suffix(NetworkType::Testnet, 4)).is_none());

@@ -1101,7 +1101,7 @@ mod identity_tests {
             info.pq_payment_version = Some(profile.admission_version());
             info.pq_chain_id = Some(identity.chain_id);
             info.genesis_hash = Some(identity.genesis_hash);
-            assert_eq!(verify_node_identity(&info, Some(identity)).is_ok(), profile != PqProfile::Testnet3);
+            assert!(verify_node_identity(&info, Some(identity)).is_ok());
             for other in profiles.into_iter().filter(|other| *other != profile) {
                 let params = other.params();
                 let other_identity = ExpectedPqIdentity {

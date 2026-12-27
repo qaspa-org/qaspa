@@ -9,22 +9,38 @@ use serde_json::{Value, json};
 /// never reinterpret an unmarked directory, start a network service, or open a DB to answer this query.
 pub fn executable_profile(args: &crate::args::Args) -> std::io::Result<Value> {
     args.validate_pq_network()?;
-    let profile = args.pq_profile().ok_or_else(|| {
+    if args.reset_db {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "profile report refuses database reset"));
+    }
+    let params = args.pq_params().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "--print-pq-profile requires a known explicit PQ profile")
     })?;
-    let mut report = effective_profile(&profile.params());
+    params.pq_payment_context().map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+    let mut report = effective_profile(&params);
     report["unsafe_rpc"] = json!(args.unsafe_rpc);
     report["node_storage"] = json!({
         "write_version": kaspa_consensus::consensus::factory::LATEST_DB_VERSION,
         "data_directory_name": args.data_network_name(),
         "policy": "existing startup migration/refusal; equal node version alone is not wallet or SQL compatibility"
     });
+    if params.uses_quhash() {
+        report["node_storage"]["format"] = json!("quhash-v1");
+        report["node_storage"]["policy"] = json!("fresh private instance only, no migration or reset");
+        report["identity"]["default_borsh_rpc_port"] = json!(params.net.default_borsh_rpc_port());
+        report["identity"]["default_json_rpc_port"] = json!(params.net.default_json_rpc_port());
+    }
     report["build_features"] = json!({
         "devnet_prealloc": cfg!(feature = "devnet-prealloc"),
         "heap": cfg!(feature = "heap"),
         "semaphore_trace": cfg!(feature = "semaphore-trace"),
         "debug_assertions": cfg!(debug_assertions)
     });
+    // A short-depth harness binary must never be mistaken for a release build,
+    // even when the invocation itself uses the ordinary profile.
+    #[cfg(feature = "quhash-test-fixture")]
+    {
+        report["build_features"]["quhash_test_fixture"] = json!(true);
+    }
     Ok(report)
 }
 
@@ -38,10 +54,12 @@ mod tests {
     use kaspa_hashes::Hash;
 
     #[test]
-    fn offline_testnet3_profile_matches_independent_anchor() {
+    fn pq_testnet3_executable_profile_matches_independent_anchor_without_opening_data() {
         let vector: Value = serde_json::from_str(include_str!("../../testing/fixtures/pq_testnet3.json")).unwrap();
-        let params = kaspa_consensus_core::config::params::pq_testnet3_params();
-        let report = effective_profile(&params);
+        let dir = tempfile::tempdir().unwrap();
+        let appdir = format!("--appdir={}", dir.path().display());
+        let args = crate::args::Args::parse(["kaspad", &appdir, "--pq-testnet-3", "--print-pq-profile"]).unwrap();
+        let report = executable_profile(&args).unwrap();
         let identity = &report["identity"];
         assert_eq!(identity["profile_name"], vector["profile"]);
         assert_eq!(identity["release_class"], "local-qualification");
@@ -59,7 +77,10 @@ mod tests {
         assert_eq!(report["timing_and_consensus"]["skip_proof_of_work"], false);
         assert_eq!(report["state_commitment"]["scheme"], "quhash-v1");
         assert_eq!(report["state_commitment"]["digest_bytes"], 48);
-        assert!(report.get("node_storage").is_none());
+        assert_eq!(report["node_storage"]["data_directory_name"], vector["directory"]);
+        assert_eq!(report["node_storage"]["write_version"], 6);
+        assert!(executable_profile(&crate::args::Args { pq_testnet: true, ..args }).is_err());
+        assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
     }
 
     #[test]

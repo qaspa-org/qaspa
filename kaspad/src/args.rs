@@ -71,6 +71,12 @@ pub struct Args {
     pub pq_devnet: bool,
     /// Explicit independent MuHash qualification Testnet; never an alias of legacy --testnet.
     pub pq_testnet: bool,
+    /// Loopback-only ML-DSA-87 and QuHash qualification instance.
+    pub pq_testnet_3: bool,
+    #[cfg(feature = "quhash-test-fixture")]
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub quhash_test_fixture: bool,
     /// Print compiled PQ profile facts and exit before opening any database. CLI only.
     #[serde(skip)]
     pub print_pq_profile: bool,
@@ -132,6 +138,9 @@ impl Default for Args {
             devnet: false,
             pq_devnet: false,
             pq_testnet: false,
+            pq_testnet_3: false,
+            #[cfg(feature = "quhash-test-fixture")]
+            quhash_test_fixture: false,
             print_pq_profile: false,
             simnet: false,
             archival: false,
@@ -174,14 +183,28 @@ impl Default for Args {
 impl Args {
     /// Resolve the explicitly selected fixed PQ profile. Validation rejects conflicting flags.
     pub fn pq_profile(&self) -> Option<PqProfile> {
-        match (self.pq_devnet, self.pq_testnet) {
-            (true, false) => Some(PqProfile::Devnet1),
-            (false, true) => Some(PqProfile::Testnet2),
+        match (self.pq_devnet, self.pq_testnet, self.pq_testnet_3) {
+            (true, false, false) => Some(PqProfile::Devnet1),
+            (false, true, false) => Some(PqProfile::Testnet2),
+            (false, false, true) => Some(PqProfile::Testnet3),
             _ => None,
         }
     }
 
+    pub(crate) fn pq_params(&self) -> Option<kaspa_consensus_core::config::params::Params> {
+        let selected = self.pq_profile()?;
+        #[cfg(feature = "quhash-test-fixture")]
+        if self.quhash_test_fixture && selected == PqProfile::Testnet3 {
+            return Some(kaspa_consensus_core::config::params::pq_short_quhash_fixture_params());
+        }
+        Some(selected.params())
+    }
+
     pub(crate) fn data_network_name(&self) -> String {
+        #[cfg(feature = "quhash-test-fixture")]
+        if self.quhash_test_fixture {
+            return format!("qaspa-{}-short-depth", PqProfile::Testnet3.name());
+        }
         self.pq_profile().map(|profile| format!("qaspa-{}", profile.name())).unwrap_or_else(|| self.network().to_prefixed())
     }
 
@@ -195,6 +218,23 @@ impl Args {
             args.rpclisten.get_or_insert_with(ContextualNetAddress::loopback);
             args.disable_upnp = true;
             args.disable_dns_seeding = true;
+            if profile == PqProfile::Testnet3 {
+                let net = profile.network_id();
+                for (listener, port) in [
+                    (&mut args.rpclisten_borsh, net.default_borsh_rpc_port()),
+                    (&mut args.rpclisten_json, net.default_json_rpc_port()),
+                ] {
+                    if let Some(address) = listener {
+                        match address {
+                            WrpcNetAddress::Default => {
+                                *address = WrpcNetAddress::Custom(ContextualNetAddress::loopback().with_port(port))
+                            }
+                            WrpcNetAddress::Custom(addr) if addr.port_not_specified() => *addr = addr.with_port(port),
+                            _ => {}
+                        }
+                    }
+                }
+            }
             if !profile.is_public() {
                 args.outbound_target = 0;
             }
@@ -203,17 +243,20 @@ impl Args {
     }
 
     pub(crate) fn validate_pq_network(&self) -> std::io::Result<()> {
-        if self.testnet_suffix == 3 {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "testnet-3 is reserved for offline qualification"));
+        #[cfg(feature = "quhash-test-fixture")]
+        if self.quhash_test_fixture
+            && (self.pq_profile() != Some(PqProfile::Testnet3) || self.appdir.as_deref().is_none_or(str::is_empty))
+        {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "short depth requires an isolated Testnet3 fixture"));
         }
-        if [self.pq_devnet, self.pq_testnet].into_iter().filter(|selected| *selected).count() > 1 {
+        if [self.pq_devnet, self.pq_testnet, self.pq_testnet_3].into_iter().filter(|selected| *selected).count() > 1 {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "select only one PQ profile"));
         }
         let Some(profile) = self.pq_profile() else {
-            if self.testnet && matches!(self.testnet_suffix, 1 | 2) {
+            if self.testnet_suffix == 3 || (self.testnet && matches!(self.testnet_suffix, 1 | 2)) {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
-                    "testnet-1 is retired; independent testnet-2 requires explicit --pq-testnet without legacy --testnet",
+                    "testnet-1 is retired. Independent instances require explicit --pq-testnet or --pq-testnet-3 without legacy --testnet",
                 ));
             }
             return Ok(());
@@ -237,6 +280,12 @@ impl Args {
         if self.num_prealloc_utxos.is_some() || self.prealloc_address.is_some() {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "PQ profiles do not permit preallocated UTXOs"));
         }
+        if profile == PqProfile::Testnet3 && (self.reset_db || self.disable_stealth_policy_for_tests) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "private Testnet3 refuses database reset and policy overrides",
+            ));
+        }
         if profile.is_public() {
             // Explicit public P2P/RPC configuration uses the ordinary daemon path.
             // with_profile_defaults still keeps automatic RPC exposure, DNS and UPnP off.
@@ -254,7 +303,7 @@ impl Args {
         {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "PQ devnet requires loopback listeners, explicit peers and external addresses",
+                "Local PQ qualification requires loopback listeners, explicit peers and external addresses",
             ));
         }
         Ok(())
@@ -310,7 +359,7 @@ impl Args {
     }
 
     pub fn network(&self) -> NetworkId {
-        if self.pq_devnet || self.pq_testnet {
+        if self.pq_devnet || self.pq_testnet || self.pq_testnet_3 {
             return self.pq_profile().expect("only a single PQ profile should be activated").network_id();
         }
         match (self.testnet, self.devnet, self.simnet) {
@@ -478,6 +527,8 @@ Setting to 0 prevents the preallocation and sets the maximum to {}, leading to 0
         .arg(arg!(--devnet "Use the development test network").env("KASPAD_DEVNET"))
         .arg(arg!(--"pq-devnet" "Use the isolated compact-PQ qualification network").conflicts_with_all(["pq-testnet", "devnet", "testnet", "simnet", "netsuffix"]))
         .arg(arg!(--"pq-testnet" "Use the independent pq-testnet-2 MuHash qualification Testnet").conflicts_with_all(["pq-devnet", "devnet", "testnet", "simnet", "netsuffix"]))
+        .arg(arg!(--"pq-testnet-3" "Use the private loopback-only ML-DSA-87 and QuHash qualification Testnet")
+            .conflicts_with_all(["pq-devnet", "pq-testnet", "devnet", "testnet", "simnet", "netsuffix"]))
         .arg(arg!(--"print-pq-profile" "Print the selected compiled PQ profile as JSON and exit without opening data").conflicts_with("reset-db"))
         .arg(arg!(--simnet "Use the simulation test network").env("KASPAD_SIMNET"))
         .arg(arg!(--archival "Run as an archival node: avoids deleting old block data when moving the pruning point (Warning: heavy disk usage)").env("KASPAD_ARCHIVAL"))
@@ -639,6 +690,9 @@ impl Args {
             devnet: arg_match_unwrap_or::<bool>(&m, "devnet", defaults.devnet),
             pq_devnet: arg_match_unwrap_or::<bool>(&m, "pq-devnet", defaults.pq_devnet),
             pq_testnet: arg_match_unwrap_or::<bool>(&m, "pq-testnet", defaults.pq_testnet),
+            pq_testnet_3: arg_match_unwrap_or::<bool>(&m, "pq-testnet-3", defaults.pq_testnet_3),
+            #[cfg(feature = "quhash-test-fixture")]
+            quhash_test_fixture: false,
             print_pq_profile: m.get_flag("print-pq-profile"),
             simnet: arg_match_unwrap_or::<bool>(&m, "simnet", defaults.simnet),
             archival: arg_match_unwrap_or::<bool>(&m, "archival", defaults.archival),
@@ -669,6 +723,16 @@ impl Args {
             rocksdb_cache_size: m.get_one::<usize>("rocksdb-cache-size").cloned().or(defaults.rocksdb_cache_size),
         };
 
+        if args.pq_profile().is_some() {
+            // Config entries must be checked even where the corresponding option is CLI-only.
+            if defaults.override_params_file.is_some() || m.value_source("netsuffix").is_some() {
+                return Err(clap::Error::raw(clap::error::ErrorKind::ArgumentConflict, "fixed PQ profile override"));
+            }
+            #[cfg(feature = "devnet-prealloc")]
+            if defaults.num_prealloc_utxos.is_some() || defaults.prealloc_address.is_some() {
+                return Err(clap::Error::raw(clap::error::ErrorKind::ArgumentConflict, "PQ preallocation is unsupported"));
+            }
+        }
         if args.print_pq_profile && args.reset_db {
             return Err(clap::Error::raw(
                 clap::error::ErrorKind::ArgumentConflict,
@@ -677,7 +741,7 @@ impl Args {
         }
 
         if arg_match_unwrap_or::<bool>(&m, "enable-mainnet-mining", false) {
-            println!("\nNOTE: The flag --enable-mainnet-mining is deprecated and defaults to true also w/o explicit setting\n")
+            eprintln!("\nNOTE: The flag --enable-mainnet-mining is deprecated and defaults to true also w/o explicit setting\n")
         }
 
         Ok(args)
@@ -723,6 +787,62 @@ mod pq_network_tests {
     }
 
     #[test]
+    fn pq_testnet3_requires_one_explicit_loopback_profile_in_all_entry_points() {
+        let args = Args::parse(["kaspad", "--pq-testnet-3", "--rpclisten-borsh", "--rpclisten-json=127.0.0.1"]).unwrap();
+        args.validate_pq_network().unwrap();
+        assert_eq!(args.pq_profile(), Some(PqProfile::Testnet3));
+        assert_eq!(args.network(), PqProfile::Testnet3.network_id());
+        assert_eq!(args.data_network_name(), "qaspa-pq-testnet-3");
+        let defaults = args.with_profile_defaults();
+        assert_eq!(defaults.outbound_target, 0);
+        assert!(defaults.disable_upnp && defaults.disable_dns_seeding);
+        assert!(matches!(defaults.rpclisten_borsh, Some(WrpcNetAddress::Custom(addr)) if addr.normalize(0).port == 27213));
+        assert!(matches!(defaults.rpclisten_json, Some(WrpcNetAddress::Custom(addr)) if addr.normalize(0).port == 28213));
+        for other in ["--pq-devnet", "--pq-testnet", "--devnet", "--simnet", "--testnet", "--netsuffix=3"] {
+            assert!(Args::parse(["kaspad", "--pq-testnet-3", other]).is_err());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.toml");
+        let config = format!("--configfile={}", path.display());
+        for (file, cli) in [("pq-testnet-3", "--pq-testnet"), ("pq-testnet", "--pq-testnet-3")] {
+            fs::write(&path, format!("{file} = true\n")).unwrap();
+            let mixed = Args::parse(["kaspad", &config, cli]).unwrap();
+            assert!(mixed.validate_pq_network().is_err());
+            assert!(crate::daemon::validate_args(&mixed).is_err());
+        }
+        for invalid in [
+            Args { testnet: true, testnet_suffix: 3, ..Default::default() },
+            Args { testnet_suffix: 3, ..Default::default() },
+            Args { pq_devnet: true, ..args.clone() },
+            Args { reset_db: true, yes: true, ..args.clone() },
+            Args { add_peers: vec!["192.0.2.5:26413".parse().unwrap()], ..args.clone() },
+            Args { rpclisten_json: Some(WrpcNetAddress::Public), ..args.clone() },
+            Args { override_params_file: Some("ignored".into()), ..args.clone() },
+        ] {
+            assert!(crate::daemon::validate_args(&invalid).is_err());
+        }
+    }
+
+    #[cfg(feature = "quhash-test-fixture")]
+    #[test]
+    fn pq_short_fixture_is_not_a_cli_profile_and_cannot_join_or_open_the_full_instance() {
+        assert!(Args::parse(["kaspad", "--pq-testnet-3", "--quhash-test-fixture"]).is_err());
+        assert!(from_str::<Args>("pq-testnet-3 = true\nquhash-test-fixture = true").is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let full = Args { pq_testnet_3: true, appdir: Some(dir.path().to_str().unwrap().to_string()), ..Args::default() };
+        let short = Args { quhash_test_fixture: true, ..full.clone() };
+        short.validate_pq_network().unwrap();
+        let actual = short.pq_params().unwrap();
+        let normal = full.pq_params().unwrap();
+        assert!(!actual.skip_proof_of_work);
+        assert_eq!(actual.genesis, normal.genesis);
+        assert_eq!(actual.pruning_depth(), 200);
+        assert_ne!(actual.network_name(), normal.network_name());
+        assert_ne!(crate::profile::identity(&actual), crate::profile::identity(&normal));
+        assert_ne!(short.data_network_name(), full.data_network_name());
+    }
+
+    #[test]
     fn public_testnet_requires_explicit_selection_and_preserves_safe_defaults() {
         let args = Args::parse(["kaspad", "--pq-testnet"]).unwrap();
         assert_eq!(args.pq_profile(), Some(PqProfile::Testnet2));
@@ -745,9 +865,6 @@ mod pq_network_tests {
         for other in ["--pq-devnet", "--pq-t32-devnet", "--devnet", "--simnet", "--testnet", "--netsuffix=1"] {
             assert!(Args::parse(["kaspad", "--pq-testnet", other]).is_err());
         }
-        assert!(Args::parse(["kaspad", "--pq-testnet-3"]).is_err());
-        assert!(Args::parse(["kaspad", "--testnet", "--netsuffix=3"]).unwrap().validate_pq_network().is_err());
-        assert!(from_str::<Args>("testnet = true\nnetsuffix = 3").unwrap().validate_pq_network().is_err());
         for suffix in ["--netsuffix=1", "--netsuffix=2"] {
             let legacy_alias = Args::parse(["kaspad", "--testnet", suffix]).unwrap();
             assert!(legacy_alias.pq_profile().is_none());
@@ -841,9 +958,13 @@ mod pq_network_tests {
     #[test]
     fn pq_profile_rejects_preallocated_utxos() {
         // The feature supplies a nonzero default amount even when no preallocation is requested.
-        for profile in [PqProfile::Devnet1, PqProfile::Testnet2] {
-            let defaults =
-                Args { pq_devnet: profile == PqProfile::Devnet1, pq_testnet: profile == PqProfile::Testnet2, ..Default::default() };
+        for profile in PqProfile::ALL {
+            let defaults = Args {
+                pq_devnet: profile == PqProfile::Devnet1,
+                pq_testnet: profile == PqProfile::Testnet2,
+                pq_testnet_3: profile == PqProfile::Testnet3,
+                ..Default::default()
+            };
             assert_ne!(defaults.prealloc_amount, 0);
             defaults.validate_pq_network().unwrap();
             let args =

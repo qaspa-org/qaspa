@@ -368,40 +368,6 @@ impl Factory {
         wal_dir: Option<PathBuf>,
         cache_budget: Option<usize>,
     ) -> Result<Self, String> {
-        // Keep candidate startup closed until the peer protocol is integrated.
-        // Do this before opening slots, metadata writes or inactive-slot cleanup.
-        config.params.validate_muhash_profile()?;
-        Self::open_checked(
-            management_db,
-            config,
-            db_root_dir,
-            db_parallelism,
-            notification_root,
-            counters,
-            tx_script_cache_counters,
-            fd_budget,
-            mining_rules,
-            rocksdb_preset,
-            wal_dir,
-            cache_budget,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn open_checked(
-        management_db: Arc<DB>,
-        config: &Config,
-        db_root_dir: PathBuf,
-        db_parallelism: usize,
-        notification_root: Arc<ConsensusNotificationRoot>,
-        counters: Arc<ProcessingCounters>,
-        tx_script_cache_counters: Arc<TxScriptCacheCounters>,
-        fd_budget: i32,
-        mining_rules: Arc<MiningRules>,
-        rocksdb_preset: RocksDbPreset,
-        wal_dir: Option<PathBuf>,
-        cache_budget: Option<usize>,
-    ) -> Result<Self, String> {
         if fd_budget <= 0 {
             return Err("fd_budget has to be positive".into());
         }
@@ -697,13 +663,12 @@ mod tests {
         }
     }
 
-    fn build_factory(root: &Path, config: &Config, public: bool) -> Result<LiveFactory, String> {
+    fn try_factory(root: &Path, config: &Config) -> Result<LiveFactory, String> {
         let management = ConnBuilder::default().with_db_path(root.join("meta")).with_files_limit(10).build().unwrap();
         let (tx, _rx) = async_channel::unbounded();
         let consensus = root.join("consensus");
         std::fs::create_dir_all(&consensus).unwrap();
-        let open = if public { Factory::try_new } else { Factory::open_checked };
-        let inner = open(
+        let inner = Factory::try_new(
             management,
             config,
             consensus,
@@ -721,7 +686,7 @@ mod tests {
     }
 
     fn factory(root: &Path, config: &Config) -> LiveFactory {
-        build_factory(root, config, !config.uses_quhash()).unwrap()
+        try_factory(root, config).unwrap()
     }
 
     #[test]
@@ -767,15 +732,16 @@ mod tests {
     }
 
     #[test]
-    fn candidate_factory_refuses_before_allocating_or_cleaning_up() {
+    fn mismatched_candidate_factory_refuses_before_allocating_or_cleaning_up() {
         let dir = get_kaspa_tempdir().expect("failed to create test directory");
         let root = dir.path();
-        let config = Config::new(PqProfile::Testnet3.params());
+        let mut config = Config::new(PqProfile::Testnet3.params());
+        config.params.pq_chain_id = Some(PqProfile::Testnet2.chain_id());
         let sentinel = root.join("consensus/consensus-002");
         std::fs::create_dir_all(&sentinel).unwrap();
         std::fs::write(sentinel.join("private"), b"keep").unwrap();
-        let err = build_factory(root, &config, true).err().unwrap();
-        assert_eq!(err, config.params.validate_muhash_profile().unwrap_err());
+        let err = try_factory(root, &config).err().unwrap();
+        assert_eq!(err, config.params.validate_pq_profile().unwrap_err());
         let db = ConnBuilder::default().with_db_path(root.join("meta")).with_files_limit(10).build_readonly().unwrap();
         assert!(db.get(Key::MultiConsensusMetadata.as_ref()).unwrap().is_none());
         assert!(!root.join("consensus/consensus-001").exists());

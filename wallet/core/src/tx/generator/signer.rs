@@ -142,7 +142,7 @@ pub struct PqPaymentSigner {
 
 impl PqPaymentSigner {
     pub fn new(chain_id: [u8; 32], keys: Vec<kaspa_mldsa::PaymentKey>) -> Result<Self> {
-        let profile = kaspa_consensus_core::config::params::PqProfile::compiled_from_chain_id(&chain_id)
+        let profile = kaspa_consensus_core::config::params::PqProfile::from_chain_id(&chain_id)
             .ok_or_else(|| Error::Custom("unsupported PQ signing profile".into()))?;
         let mut owned = HashMap::new();
         for key in keys {

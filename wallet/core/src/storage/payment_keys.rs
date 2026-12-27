@@ -195,8 +195,7 @@ pub fn prefix_for_chain(chain: &[u8; 32]) -> Result<Prefix> {
 }
 
 fn profile_for_chain(chain: &[u8; 32]) -> Result<PqProfile> {
-    PqProfile::compiled_from_chain_id(chain)
-        .ok_or_else(|| Error::custom(format!("unsupported payment chain {}", chain.as_slice().to_hex())))
+    PqProfile::from_chain_id(chain).ok_or_else(|| Error::custom(format!("unsupported payment chain {}", chain.as_slice().to_hex())))
 }
 
 /// An exported artifact that was imported into an isolated profile and held exactly this batch.

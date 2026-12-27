@@ -8,24 +8,17 @@ use kaspa_consensus_core::config::params::PqProfile;
 
 /// Decode `text` and require a PQ profile address of the compact payment type for that profile.
 pub fn check_payout(text: &str) -> anyhow::Result<(Address, PqProfile)> {
-    let (address, profile) = decode_payout(text)?;
-    let profile = profile.ok_or_else(|| anyhow!("payout address prefix {} is not a Qaspa PQ profile", address.prefix))?;
+    let address = mining_payout(text)?;
+    let profile = PqProfile::from_prefix(address.prefix)
+        .ok_or_else(|| anyhow!("payout address prefix {} is not a Qaspa PQ profile", address.prefix))?;
     Ok((address, profile))
 }
 
 /// Historical non-PQ payouts remain usable only with a non-PQ endpoint.
 pub fn mining_payout(text: &str) -> anyhow::Result<Address> {
-    let (address, profile) = decode_payout(text)?;
-    if let Some(profile) = profile {
-        ensure!(PqProfile::from_prefix(address.prefix) == Some(profile), "offline qualification payout cannot be mined");
-    }
-    Ok(address)
-}
-
-fn decode_payout(text: &str) -> anyhow::Result<(Address, Option<PqProfile>)> {
     let address = Address::try_from(text).map_err(|error| anyhow!("payout address does not decode: {error}"))?;
-    let Some(profile) = PqProfile::ALL.into_iter().find(|p| p.prefix() == address.prefix) else {
-        return Ok((address, None));
+    let Some(profile) = PqProfile::from_prefix(address.prefix) else {
+        return Ok(address);
     };
     ensure!(
         address.version == Version::PubKeyMLDSAHash,
@@ -34,7 +27,7 @@ fn decode_payout(text: &str) -> anyhow::Result<(Address, Option<PqProfile>)> {
         Version::PubKeyMLDSAHash
     );
     ensure!(address.payload.len() == profile.payment_suite().commitment_len(), "incorrect payment commitment length");
-    Ok((address, Some(profile)))
+    Ok(address)
 }
 
 /// One line of JSON for `--check-payout`.
@@ -71,7 +64,6 @@ mod tests {
         for row in fixture["addresses"].as_array().unwrap() {
             let (address, profile) = check_payout(row["address"].as_str().unwrap()).unwrap();
             assert_eq!(profile, PqProfile::Testnet3);
-            assert!(mining_payout(row["address"].as_str().unwrap()).is_err());
             assert_eq!(address.to_string(), row["address"]);
             assert_eq!(profile.payment_suite().suite_byte(), fixture["suite_byte"].as_u64().unwrap() as u8);
         }

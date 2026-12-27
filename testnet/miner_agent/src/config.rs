@@ -45,6 +45,10 @@ pub struct Config {
     #[arg(long, env = "TARGET_BPS")]
     pub target_bps: Option<f64>,
 
+    /// Stop solo mining before solving a template at or beyond this DAA score.
+    #[arg(long)]
+    pub stop_at_daa: Option<u64>,
+
     /// Extra data to include in mined blocks (solo mode); with --bridge-node-oracle, the Bridge's coinbase tag
     #[arg(long, env = "EXTRA_DATA", default_value = "miner-agent")]
     pub extra_data: String,
@@ -88,13 +92,7 @@ impl Config {
     }
 
     pub fn validate(&self) -> anyhow::Result<()> {
-        // An offline compact address must not reach a legacy connection without PQ identity checks.
-        if let Ok(address) = kaspa_addresses::Address::try_from(self.payout_address.trim()) {
-            anyhow::ensure!(
-                self.check_payout || address.prefix != kaspa_addresses::Prefix::PqTestnet3,
-                "Testnet3 payouts are not enabled"
-            );
-        }
+        anyhow::ensure!(self.stop_at_daa.is_none() || self.mining_mode == MiningMode::Solo, "--stop-at-daa requires solo mode");
         anyhow::ensure!(self.threads > 0, "THREADS must be at least 1");
         if let Some(bps) = self.target_bps {
             anyhow::ensure!(bps.is_finite() && bps > 0.0, "TARGET_BPS must be finite and greater than zero");
@@ -136,20 +134,14 @@ mod tests {
     }
 
     #[test]
-    fn rejects_offline_payment_profile_before_mining() {
-        use kaspa_addresses::{Address, Prefix, Version};
+    fn daa_checkpoint_is_solo_only() {
         let mut config = config();
-        config.payout_address = Address::new(Prefix::PqTestnet3, Version::PubKeyMLDSAHash, &[7; 32]).to_string();
-        for mode in [MiningMode::Solo, MiningMode::Bridge, MiningMode::Pool] {
+        config.stop_at_daa = Some(1000);
+        config.validate().unwrap();
+        for mode in [MiningMode::Bridge, MiningMode::Pool] {
             config.mining_mode = mode;
-            assert!(config.validate().unwrap_err().to_string().contains("Testnet3 payouts are not enabled"));
+            assert!(config.validate().unwrap_err().to_string().contains("requires solo mode"));
         }
-        config.mining_mode = MiningMode::Solo;
-        config.check_payout = true;
-        config.validate().unwrap();
-        config.check_payout = false;
-        config.payout_address = Address::new(Prefix::PqTestnet, Version::PubKeyMLDSAHash, &[7; 32]).to_string();
-        config.validate().unwrap();
     }
 
     #[test]

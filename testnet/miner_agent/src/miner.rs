@@ -160,6 +160,9 @@ impl Miner {
 
             // Extract header for PoW
             let header: Header = template.block.header.clone().try_into()?;
+            if self.config.stop_at_daa.is_some_and(|stop| header.daa_score >= stop) {
+                break;
+            }
             let block_hash = header.hash;
 
             debug!("Got template with DAA score {}", header.daa_score);
@@ -353,12 +356,20 @@ mod tests {
         assert!(completed.is_ok(), "Testnet solo miner lifecycle exceeded its bounded budget");
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pq_testnet3_solo_miner_reconnects_and_refuses_wrong_identity() {
+        let mut scenario = Box::pin(run_lifecycle(PqProfile::Testnet3));
+        let completed = timeout(Duration::from_secs(300), scenario.as_mut()).await;
+        assert!(completed.is_ok(), "qualification solo miner lifecycle exceeded its bounded budget");
+    }
+
     async fn run_lifecycle(profile: PqProfile) {
         kaspa_alloc::init_allocator_with_default_settings();
         assert!(!profile.params().skip_proof_of_work);
         let args = Args {
             pq_devnet: profile == PqProfile::Devnet1,
             pq_testnet: profile == PqProfile::Testnet2,
+            pq_testnet_3: profile == PqProfile::Testnet3,
             enable_unsynced_mining: true,
             disable_dns_seeding: true,
             disable_upnp: true,
@@ -379,12 +390,29 @@ mod tests {
             payout_address: Address::try_new(profile.prefix(), Version::PubKeyMLDSAHash, &[7; 32]).unwrap().to_string(),
             threads: 1,
             target_bps: Some(20.0),
+            stop_at_daa: None,
             extra_data: "pq-miner-reconnect-test".into(),
             bridge_node_oracle: None,
             stats_host: std::net::Ipv4Addr::LOCALHOST.into(),
             stats_port: 0,
             check_payout: false,
         };
+        if profile == PqProfile::Testnet3 {
+            for prefix in [kaspa_addresses::Prefix::Devnet, PqProfile::Devnet1.prefix(), PqProfile::Testnet2.prefix()] {
+                let version = if prefix == kaspa_addresses::Prefix::Devnet { Version::PubKey } else { Version::PubKeyMLDSAHash };
+                let bad =
+                    Config { payout_address: Address::try_new(prefix, version, &[7; 32]).unwrap().to_string(), ..config.clone() };
+                let error = Miner::new(bad).await.err().expect("wrong payout must fail before work");
+                assert!(error.is::<IdentityMismatch>());
+            }
+
+            // H4 advances an isolated chain to the exact E + M - 1 and E + M checkpoints.
+            let target = rpc.get_block_dag_info().await.unwrap().virtual_daa_score + 2;
+            let bounded = Miner::new(Config { stop_at_daa: Some(target), ..config.clone() }).await.unwrap();
+            bounded.run().await.unwrap();
+            assert_eq!(rpc.get_block_dag_info().await.unwrap().virtual_daa_score, target);
+            assert_eq!(bounded.stats.blocks_found.load(Ordering::Acquire), 2);
+        }
         let miner = Arc::new(Miner::new(config.clone()).await.unwrap());
         let running = tokio::spawn({
             let miner = miner.clone();
@@ -419,6 +447,7 @@ mod tests {
         let mut replacement_args = node.args.read().clone();
         replacement_args.pq_devnet = profile != PqProfile::Devnet1;
         replacement_args.pq_testnet = false;
+        replacement_args.pq_testnet_3 = false;
         replacement_args.devnet = profile == PqProfile::Devnet1;
         rpc.disconnect().await.unwrap();
         node.shutdown();

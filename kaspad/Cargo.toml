@@ -68,6 +68,7 @@ toml = "0.8.10"
 serde_with = "3.7.0"
 
 [features]
+quhash-test-fixture = ["kaspa-consensus-core/quhash-test-fixture"]
 heap = ["dhat", "kaspa-alloc/heap"]
 devnet-prealloc = ["kaspa-consensus/devnet-prealloc"]
 semaphore-trace = ["kaspa-utils/semaphore-trace"]
