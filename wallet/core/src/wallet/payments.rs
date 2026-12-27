@@ -1054,7 +1054,8 @@ impl Wallet {
         let balance = self.pq_balance(secret).await?;
         let spendable: Vec<&PqUtxo> = balance.utxos.iter().filter(|u| u.mature && !u.reserved).collect();
         if spendable.is_empty() {
-            return Err(balance.insufficient(max_fee + 1, 0));
+            let needed = max_fee.checked_add(1).ok_or_else(|| Error::custom("the fee limit is too large"))?;
+            return Err(balance.insufficient(needed, 0));
         }
         if spendable.len() > kaspa_consensus_core::constants::PQ_PAYMENT_MAX_INPUTS {
             return Err(Error::custom(format!(
