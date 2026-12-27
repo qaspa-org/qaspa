@@ -155,6 +155,11 @@ class Rules(unittest.TestCase):
             with mock.patch.dict(os.environ, {"UPGRADE_TEST_ROOT": "/srv/operator root"}, clear=True):
                 path.write_text('UPGRADE_PG_DATA_FS="$UPGRADE_TEST_ROOT/pg"\n')
                 self.assertEqual(upgrade.read_pilot_env(home)["UPGRADE_PG_DATA_FS"], "/srv/operator root/pg")
+            # pilot.sh sources ops.sh first: its variables are set, whatever the operator's shell exports
+            path.write_text("UPGRADE_PG_DATA_FS=$BACKUPS\n")
+            for exported in ({}, {"BACKUPS": "/elsewhere"}):
+                with self.subTest(exported=exported), mock.patch.dict(os.environ, exported):
+                    self.assertEqual(upgrade.read_pilot_env(home)["UPGRADE_PG_DATA_FS"], f"{home}/backups")
             for contents in ('UPGRADE_PG_DATA_FS="$MISSING_UPGRADE_ROOT/pg"\n',
                              'false\nUPGRADE_PG_DATA_FS=/srv/pg\n',
                              'false | true\nUPGRADE_PG_DATA_FS=/srv/pg\n'):

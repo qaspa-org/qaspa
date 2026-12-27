@@ -5,7 +5,10 @@ import { ShareValidator } from '../../src/stratum/shares';
 import { initInstanceId, resetInstanceId } from '../../src/instance-identity';
 
 const socket = process.env.POOL_TEST_REDIS_SOCKET;
-const redis = socket ? createClient({ socket: { path: socket } }) : undefined;
+const url = process.env.POOL_TEST_REDIS_URL;
+const redis = socket
+  ? createClient({ socket: { path: socket } })
+  : url ? createClient({ url }) : undefined;
 
 vi.mock('../../src/redis', () => ({
   getRedis: () => redis,
@@ -25,7 +28,7 @@ const job = {
   instanceId: 'issuer',
 };
 
-describe.skipIf(!redis)('Redis job freshness (requires an isolated Redis socket)', () => {
+describe.skipIf(!redis)('Redis job freshness (requires an isolated Redis)', () => {
   const writer = new RedisJobCache();
   const reader = new RedisJobCache();
 
@@ -67,7 +70,7 @@ describe.skipIf(!redis)('Redis job freshness (requires an isolated Redis socket)
 
   it('keeps old jobs stale when the generation key is lost and recreated', async () => {
     await writer.setJob('old', job);
-    await redis!.del('pool:jobs:generation');
+    await redis!.del('pool:jobs:generation:issuer');
     expect(await reader.getJob('old')).toMatchObject({ isStale: true });
     await writer.setJob('new', job);
     expect(await reader.getJob('old')).toMatchObject({ isStale: true });

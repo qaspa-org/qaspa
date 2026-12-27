@@ -618,6 +618,50 @@ mod tests {
         }
     }
 
+    /// After a failed removal only Docker's 404 for this container releases its state and ports: another error, or no
+    /// answer at all, says nothing about the container.
+    #[tokio::test]
+    async fn only_a_missing_container_counts_as_gone() {
+        use clap::Parser;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let id = "ab".repeat(32);
+        let target =
+            LifecycleTarget::from_summary(&inspected(Some("devnet"), Some(labels::ROLE_PEER)), "devnet", LifecycleKind::Node).unwrap();
+        let manager = |port: u16| DockerManager {
+            docker: Docker::connect_with_http(&format!("http://127.0.0.1:{port}"), 5, bollard::API_DEFAULT_VERSION).unwrap(),
+            config: Arc::new(AppConfig::parse_from(["testnet-controller"])),
+        };
+
+        for (status, body, gone) in [
+            ("404 Not Found", r#"{"message":"No such container"}"#.to_string(), true),
+            ("500 Internal Server Error", r#"{"message":"daemon error"}"#.to_string(), false),
+            ("200 OK", serde_json::json!({ "Id": id }).to_string(), false),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let expected_path = format!("/containers/{id}/json");
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (mut request, mut chunk) = (Vec::new(), [0u8; 1024]);
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let read = stream.read(&mut chunk).await.unwrap();
+                    assert!(read > 0, "incomplete request");
+                    request.extend_from_slice(&chunk[..read]);
+                }
+                assert!(String::from_utf8_lossy(&request).contains(&expected_path));
+                let length = body.len();
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            });
+            assert_eq!(manager(port).target_is_gone(&target).await, gone, "{status}");
+            server.await.unwrap();
+        }
+        assert!(!manager(0).target_is_gone(&target).await, "an unreachable daemon is not a missing container");
+    }
+
     #[test]
     fn lifecycle_target_requires_a_full_container_id() {
         let mut container = inspected(Some("devnet"), Some(labels::ROLE_MINER));

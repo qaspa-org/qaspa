@@ -17,9 +17,10 @@ import type {
 // =============================================================================
 
 /**
- * Coinbase maturity - number of DAA scores before coinbase is spendable
+ * Coinbase maturity - number of DAA scores before coinbase is spendable.
+ * The value of the public networks: 100 seconds at 10 blocks per second.
  */
-export const COINBASE_MATURITY = 100n;
+export const COINBASE_MATURITY = 1000n;
 
 /**
  * Dust threshold - minimum output amount (in sompi)

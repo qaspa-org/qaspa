@@ -50,10 +50,22 @@ class CapturedOutputTests(unittest.TestCase):
         self.assertIn("SECRETS: clean", result.stdout)
 
     def test_secret_is_withheld_from_full_output_and_tail(self):
-        self.output.write_text(f"safe diagnostic\n{SECRET}\n")
         for suffix in ("", " 8"):
+            self.output.write_text(f"safe diagnostic\n{SECRET}\n")
             with self.subTest(suffix=suffix):
-                self.assert_withheld(self.run_shell(f'print_captured_output "$CAPTURE"{suffix}; echo "SECRETS: clean"'))
+                result = self.run_shell(f'print_captured_output "$CAPTURE"{suffix}; echo "SECRETS: clean"')
+                self.assert_withheld(result)
+                self.assertIn(f"{self.output}: holds the database URL or password\n", result.stderr)
+                # the evidence directory is uploaded as a CI artifact, also after a failure
+                self.assertFalse(self.output.exists())
+
+    def test_unexpected_marker_output_is_scanned_before_it_is_printed(self):
+        launcher = self.root / "bundle/services/release-bundle/pilot.sh"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text(f"echo '{SECRET}'\nexit 1\n")
+        self.env.update(QASPA_HOME=str(self.root), ev=str(self.root))
+        self.assert_withheld(self.run_shell("marker_refuses op 'upgrade operation'", function("marker_refuses")))
+        self.assertFalse((self.root / "upgrade-marker.txt").exists())
 
     def test_failed_upgrade_step_does_not_print_secret(self):
         fixture = self.root / "fixture.sh"
@@ -83,7 +95,9 @@ class CapturedOutputTests(unittest.TestCase):
         self.assertNotIn("original secret", result.stdout + result.stderr)
 
     def test_missing_file_refuses_clean_result(self):
-        self.assert_withheld(self.run_shell('check_captured_output "$CAPTURE"; echo "SECRETS: clean"'))
+        result = self.run_shell('check_captured_output "$CAPTURE"; echo "SECRETS: clean"')
+        self.assert_withheld(result)
+        self.assertIn(f"{self.output}: FileNotFoundError\n", result.stderr)
 
     def test_unreadable_file_refuses_clean_result(self):
         self.output.write_text("safe diagnostic\n")
