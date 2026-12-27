@@ -8,6 +8,8 @@ use thiserror::Error;
 pub enum PruningImportError {
     #[error("could not set up temporary pruning proof storage: {0}")]
     TemporaryProofStorage(String),
+    #[error("invalid QuHash snapshot: {0}")]
+    InvalidQuHash(&'static str),
 
     #[error("pruning proof doesn't have {0} levels")]
     ProofNotEnoughLevels(usize),

@@ -45,6 +45,44 @@ pub struct TestConsensus {
 }
 
 impl TestConsensus {
+    #[cfg(test)]
+    pub(crate) fn dag_fixture(config: &Config) -> Self {
+        if !config.uses_quhash() {
+            return Self::new(config);
+        }
+        let (sender, _) = async_channel::unbounded();
+        Self::quhash_dag_fixture(config, None, sender)
+    }
+
+    /// Run the full local processors against a bound, archival test database.
+    /// Only unit tests can construct this fixture. No network, factory, or import
+    /// path can use it to activate a partially integrated profile.
+    #[cfg(test)]
+    pub(crate) fn quhash_dag_fixture(config: &Config, db: Option<Arc<DB>>, sender: Sender<Notification>) -> Self {
+        use super::{factory::configure_consensus_db, storage::ConsensusStorage};
+        let mut config = config.clone();
+        config.is_archival = true;
+        let config = Arc::new(config);
+        let (lifetime, db) = match db {
+            Some(db) => (DbLifetime::default(), db),
+            None => create_temp_db!(configure_consensus_db(ConnBuilder::default().with_files_limit(10), &config.params, true)),
+        };
+        let storage = ConsensusStorage::open_dag_fixture(db.clone(), config.clone());
+        let consensus = Arc::new(Consensus::with_stores(
+            db,
+            config.clone(),
+            storage,
+            Default::default(),
+            Arc::new(ConsensusNotificationRoot::new(sender)),
+            Default::default(),
+            Default::default(),
+            0,
+            Arc::new(MiningRules::default()),
+        ));
+        let block_builder = TestBlockBuilder::new(consensus.virtual_processor.clone());
+        Self { params: config.params.clone(), consensus, block_builder, _db_lifetime: lifetime }
+    }
+
     /// Creates a test consensus instance based on `config` with the provided `db` and `notification_sender`
     pub fn with_db(db: Arc<DB>, config: &Config, notification_sender: Sender<Notification>) -> Self {
         let notification_root = Arc::new(ConsensusNotificationRoot::new(notification_sender));

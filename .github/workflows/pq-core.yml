@@ -108,6 +108,7 @@ jobs:
           cargo check --locked -p kaspa-quhash --no-default-features
           check quhash-record -p kaspa-consensus-core --lib quhash
           check quhash-store -p kaspa-quhash-store --lib
+          check quhash-node -p kaspa-consensus --lib quhash
           check crypto -p kaspa-mldsa --lib
           check crypto-corpus -p kaspa-mldsa --test pq_payment_corpus
           check payment-87 -p kaspa-txscript --test pq_payment_87

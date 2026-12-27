@@ -187,15 +187,34 @@ impl Consensus {
         creation_timestamp: u64,
         mining_rules: Arc<MiningRules>,
     ) -> Self {
+        let storage = ConsensusStorage::new(db.clone(), config.clone());
+        Self::with_stores(
+            db,
+            config,
+            storage,
+            pruning_lock,
+            notification_root,
+            counters,
+            tx_script_cache_counters,
+            creation_timestamp,
+            mining_rules,
+        )
+    }
+
+    fn with_stores(
+        db: Arc<DB>,
+        config: Arc<Config>,
+        storage: Arc<ConsensusStorage>,
+        pruning_lock: SessionLock,
+        notification_root: Arc<ConsensusNotificationRoot>,
+        counters: Arc<ProcessingCounters>,
+        tx_script_cache_counters: Arc<TxScriptCacheCounters>,
+        creation_timestamp: u64,
+        mining_rules: Arc<MiningRules>,
+    ) -> Self {
         let params = &config.params;
         let perf_params = &config.perf;
         let is_consensus_exiting: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
-
-        //
-        // Storage layer
-        //
-
-        let storage = ConsensusStorage::new(db.clone(), config.clone());
 
         //
         // Services and managers
@@ -332,8 +351,11 @@ impl Consensus {
             is_consensus_exiting,
         };
 
-        // Run database upgrades if any
-        this.run_database_upgrades();
+        // Fresh QuHash stores initialize these rows in the pruning-point
+        // batch. Do not apply legacy default-value upgrades to those stores.
+        if !this.config.uses_quhash() {
+            this.run_database_upgrades();
+        }
 
         this
     }

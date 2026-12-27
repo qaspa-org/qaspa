@@ -85,6 +85,17 @@ impl ConsensusStorage {
         Self::open_stores(db, config)
     }
 
+    /// Unit-test DAGs bind slot zero and use the same stores as a managed slot.
+    /// Public constructors keep their profile guards until recovery is integrated.
+    #[cfg(test)]
+    pub(super) fn open_dag_fixture(db: Arc<DB>, config: Arc<Config>) -> Arc<Self> {
+        assert!(config.skip_proof_of_work && config.is_archival);
+        #[cfg(feature = "devnet-prealloc")]
+        assert!(config.initial_utxo_set.is_empty());
+        super::factory::bind_dag_fixture(&db, &config);
+        Self::open_stores(db, config)
+    }
+
     fn open_stores(db: Arc<DB>, config: Arc<Config>) -> Arc<Self> {
         let quhash = config.params.uses_quhash();
         let scale_factor = config.ram_scale;

@@ -27,6 +27,9 @@ impl<T: Display + Clone> Display for TwoDimVecDisplay<T> {
 
 #[derive(Error, Debug, Clone)]
 pub enum RuleError {
+    #[error("cannot build a block template during pruning-point import")]
+    PruningImportInProgress,
+
     #[error("wrong block version: got {0} but expected {}", constants::BLOCK_VERSION)]
     WrongBlockVersion(u16),
 

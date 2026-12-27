@@ -26,6 +26,7 @@ use kaspa_hashes::Hash;
 use std::{collections::VecDeque, sync::Arc, thread::JoinHandle};
 
 mod emission;
+mod quhash;
 
 struct OnetimeTxSelector {
     txs: Option<Vec<Transaction>>,

@@ -26,6 +26,12 @@ use std::{collections::HashMap, error::Error, fs, path::PathBuf, sync::Arc};
 mod quhash;
 pub(crate) use quhash::configure_consensus_db;
 
+#[cfg(test)]
+pub(super) fn bind_dag_fixture(db: &DB, config: &Config) {
+    let entry = ConsensusEntry::new(0, String::new(), 0);
+    quhash::bind_instance(db, &entry, &config.params, config.process_genesis).expect("invalid QuHash test store");
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub struct ConsensusEntry {
     key: u64,
