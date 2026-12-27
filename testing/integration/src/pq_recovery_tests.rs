@@ -4,6 +4,7 @@
 //! network throughput measurement, a hardware test, or Wallet H4 evidence.
 //! The MuHash case joins its actual imported state to an ordinary restored CLI wallet.
 
+mod archives;
 mod history;
 pub(crate) mod quhash;
 use crate::common::daemon::Daemon;
@@ -250,7 +251,7 @@ fn solve(header: &mut Header, pool: Option<&rayon::ThreadPool>) {
 
 async fn seed(
     profile: PqProfile,
-    [source, archive]: [Arc<ConsensusManager>; 2],
+    (source, archive, archive_b): (Arc<ConsensusManager>, Arc<ConsensusManager>, Option<Arc<ConsensusManager>>),
     owner: Address,
     filler: Address,
     blocks: u64,
@@ -287,6 +288,7 @@ async fn seed(
         // Each ordinary builder/validator takes its own required locks.
         let source = source.consensus().unguarded_session_blocking();
         let archive = archive.consensus().unguarded_session_blocking();
+        let archive_b = archive_b.map(|node| node.consensus().unguarded_session_blocking());
         let started = Instant::now();
         let mut old_block = None;
         let mut reward = None;
@@ -387,7 +389,14 @@ async fn seed(
             let block = block.to_immutable();
             let source_validation = source.validate_and_insert_block(block.clone()).virtual_state_task;
             let archive_validation = archive.validate_and_insert_block(block.clone()).virtual_state_task;
-            let (left, right) = futures::executor::block_on(async { futures::join!(source_validation, archive_validation) });
+            let verify_b = async {
+                if let Some(archive) = &archive_b {
+                    let status = archive.validate_and_insert_block(block.clone()).virtual_state_task.await.unwrap();
+                    assert_eq!(status, BlockStatus::StatusUTXOValid);
+                }
+            };
+            let (left, right, ()) =
+                futures::executor::block_on(async { futures::join!(source_validation, archive_validation, verify_b) });
             assert_eq!(left.unwrap(), BlockStatus::StatusUTXOValid);
             assert_eq!(right.unwrap(), BlockStatus::StatusUTXOValid);
             if let Some(journal) = &mut journal {
@@ -672,6 +681,39 @@ async fn mine_rpc(client: &GrpcClient, payout: &Address, expected: Option<Hash>)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit short real-PoW archive restore smoke test"]
+async fn pq_quhash_native_backup_restore_smoke() {
+    let profile = PqProfile::Testnet3;
+    let params = profile.params();
+    let payout = address(profile, &PaymentKey::generate_for_suite(profile.payment_suite()).unwrap());
+    let mut archive = Daemon::new_random_with_args(args(profile, true), 64);
+    let rpc = archive.start().await;
+    let first = mine_rpc(&rpc, &payout, None).await;
+    let second = mine_rpc(&rpc, &payout, None).await;
+    identity(&rpc, &params).await;
+    let block = rpc.get_block(first, true).await.unwrap();
+    assert_eq!(rpc.get_block_dag_info().await.unwrap().sink, second);
+    let template = rpc.get_block_template(payout.clone(), vec![]).await.unwrap().block;
+    rpc.disconnect().await.unwrap();
+    drop(rpc);
+    let retained = tempfile::tempdir().unwrap();
+    let backup = retained.path().join("archive-a-backup");
+    let (digest, _) = archive.with_stopped_directory(|dir| archives::backup(dir, &backup).unwrap());
+    let mut restored = Daemon::new_random_with_prepared_directory(args(profile, true), 64, |dir| {
+        archives::restore(&backup, dir, &digest).unwrap();
+    });
+    let rpc = restored.start().await;
+    identity(&rpc, &params).await;
+    assert!(rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
+    assert_eq!(rpc.get_block_dag_info().await.unwrap().sink, second);
+    assert_eq!(rpc.get_block(first, true).await.unwrap().transactions, block.transactions);
+    let restored = rpc.get_block_template(payout, vec![]).await.unwrap().block;
+    assert_eq!(restored.header.utxo_commitment, template.header.utxo_commitment);
+    assert_eq!(restored.header.accepted_id_merkle_root, template.header.accepted_id_merkle_root);
+    rpc.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "explicit 10k unchanged-profile resource calibration; not full-depth qualification"]
 async fn pq_recovery_prefix_calibration() {
     run_calibration(PqProfile::Devnet1).await;
@@ -699,7 +741,8 @@ async fn run_calibration(profile: PqProfile) {
     // At 600k attempts per block and 640k attempts/s they alone take about 94 minutes.
     let seconds = if profile.uses_quhash() { 3 * 3600 } else { 15 * 60 };
     let result =
-        seed(profile, [manager(&source), manager(&archive)], owner.clone(), filler, 10_000, Duration::from_secs(seconds), None).await;
+        seed(profile, (manager(&source), manager(&archive), None), owner.clone(), filler, 10_000, Duration::from_secs(seconds), None)
+            .await;
     for rpc in [&source_rpc, &archive_rpc] {
         identity(rpc, &params).await;
         checkpoint(rpc, result.sink, &owner, &result.reward, Duration::from_secs(60)).await;
@@ -846,6 +889,16 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
         }
         assert!(owner != recipient && owner != filler && recipient != filler);
     }
+    let mut archive_b = history.as_ref().map(|_| Daemon::new_random_with_args(args(profile, true), 64));
+    let archive_b_rpc = if let Some(node) = &mut archive_b {
+        let rpc = node.start().await;
+        identity(&rpc, &params).await;
+        assert_eq!(rpc.get_block_dag_info().await.unwrap().sink, params.genesis.hash);
+        assert!(rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
+        Some(rpc)
+    } else {
+        None
+    };
     let mut journal = history.as_ref().map(history::History::journal);
     if let Some(j) = &mut journal {
         j.nodes = Some([&source, &archive].map(|node| PathBuf::from(node.args.read().appdir.clone().unwrap())));
@@ -859,18 +912,30 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
     } else {
         None
     };
-    let mut producer =
-        Box::pin(seed(profile, [manager(&source), manager(&archive)], owner.clone(), filler.clone(), blocks, seed_budget, journal));
+    let mut producer = Box::pin(seed(
+        profile,
+        (manager(&source), manager(&archive), archive_b.as_ref().map(manager)),
+        owner.clone(),
+        filler.clone(),
+        blocks,
+        seed_budget,
+        journal,
+    ));
     if let Some(first_review) = first_review {
         let (first, resume) = tokio::select! {
             snapshot=first_review=>snapshot.expect("native history ended before first-point handoff"),
             _=&mut producer=>panic!("first pruning sample was skipped"),
         };
         let history = history.as_ref().unwrap();
-        for rpc in [&source_rpc, &archive_rpc] {
+        for rpc in [&source_rpc, &archive_rpc].into_iter().chain(archive_b_rpc.as_ref()) {
             checkpoint(rpc, first.sink, &owner, &first.reward, Duration::from_secs(300)).await;
         }
         assert_archived_payment(&archive_rpc, &first).await;
+        assert_archived_payment(archive_b_rpc.as_ref().unwrap(), &first).await;
+        assert_eq!(
+            quhash::compare_next(&archive_rpc, archive_b_rpc.as_ref().unwrap(), &owner).await,
+            quhash::compare_next(&source_rpc, &archive_rpc, &owner).await
+        );
         eventually(
             Duration::from_secs(60 * 60),
             || async {
@@ -946,9 +1011,49 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
         HISTORICAL_PAYLOAD.len()
     );
 
+    let (archive, archive_rpc, native_backup) = if let Some(history) = &history {
+        history.verify_archive(&archive, &result).await;
+        let peer = archive_b_rpc.as_ref().unwrap();
+        checkpoint(peer, result.sink, &owner, &result.reward, Duration::from_secs(60)).await;
+        assert_archived_payment(peer, &result).await;
+        history.verify_archive(archive_b.as_ref().unwrap(), &result).await;
+        let target = history.attempt.join("archive-a-backup");
+        let backup_target = target.clone();
+        archive_rpc.disconnect().await.unwrap();
+        drop(archive_rpc);
+        let (digest, files) = tokio::task::spawn_blocking(move || {
+            archive.with_stopped_directory(|path| archives::backup(path, &backup_target).unwrap())
+        })
+        .await
+        .unwrap();
+        let expected = digest.clone();
+        let mut restored = tokio::task::spawn_blocking(move || {
+            Daemon::new_random_with_prepared_directory(args(profile, true), 64, |path| {
+                archives::restore(&target, path, &expected).unwrap()
+            })
+        })
+        .await
+        .unwrap();
+        let rpc = restored.start().await;
+        identity(&rpc, &params).await;
+        assert!(rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
+        checkpoint(&rpc, result.sink, &owner, &result.reward, Duration::from_secs(60)).await;
+        assert_archived_payment(&rpc, &result).await;
+        let state = quhash::compare_next(peer, &rpc, &owner).await;
+        history.verify_archive(&restored, &result).await;
+        (
+            restored,
+            rpc,
+            serde_json::json!({"manifest_sha256":digest,"files":files,
+            "archive_a_blocks":result.blocks,"archive_b_blocks":result.blocks,
+            "restored_c_blocks":result.blocks,"state":state}),
+        )
+    } else {
+        (archive, archive_rpc, serde_json::Value::Null)
+    };
+
     if let Some(history) = &history {
         history.check_artifacts(result.blocks).await;
-        history.verify_archive(&archive, &result).await;
         assert!(history_is_pruned(&source, &source_rpc, result.first_point.unwrap()).await);
         let evidence = serde_json::json!({
             "history_sha256":result.history_sha256,"source":history.manifest["inputs"],
@@ -959,7 +1064,7 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
             "historical_payload_hex":faster_hex::hex_string(HISTORICAL_PAYLOAD),
             "historical_block":result.historical_payment_block.to_string(),
             "historical_acceptance":result.historical_payment_accepting_block.to_string(),
-            "archive_reopened_blocks_verified":result.blocks,
+            "archive_reopened_blocks_verified":result.blocks,"native_backup":native_backup,
             "replayed_blocks":history.replay_blocks
         });
         history.checkpoint("archive-reopened", &evidence);
@@ -1301,6 +1406,26 @@ async fn run_full_depth(profile: PqProfile, prepare_only: bool) {
             .await;
             receipt["accepted_change_spend"] =
                 quhash::spend_change(&recovered, &recovered_rpc, &source_rpc, work.as_path(), &filler, &accepted).await;
+            let change_receipt = &receipt["accepted_change_spend"];
+            let change_sink: Hash = change_receipt["selected_sink"].as_str().unwrap().parse().unwrap();
+            let change_block: Hash = change_receipt["containing_block"].as_str().unwrap().parse().unwrap();
+            let expected_block = source_rpc.get_block(change_block, true).await.unwrap();
+            let mut checks = Vec::new();
+            for rpc in [archive_b_rpc.as_ref().unwrap(), &archive_rpc] {
+                rpc.add_peer(format!("127.0.0.1:{}", source.p2p_port).try_into().unwrap(), false).await.unwrap();
+                eventually(
+                    Duration::from_secs(300),
+                    || async { rpc.get_block_dag_info().await.unwrap().sink == change_sink },
+                    "retained archive did not sync the accepted change spend",
+                )
+                .await;
+                assert_eq!(rpc.get_block(change_block, true).await.unwrap().transactions, expected_block.transactions);
+                assert_archived_payment(rpc, &result).await;
+                checks.push(quhash::compare_next(&source_rpc, rpc, &filler).await);
+            }
+            assert_eq!(checks[0], checks[1]);
+            receipt["native_archives_after_change"] = serde_json::json!({"sink":change_sink.to_string(),"change_block":change_block.to_string(),
+                    "archive_b":checks[0],"restored_c":checks[1]});
             receipt["history_sha256"] = serde_json::json!(result.history_sha256);
             receipt["replayed_blocks"] = serde_json::json!(history.as_ref().unwrap().replay_blocks);
             history.as_ref().unwrap().check_artifacts(result.blocks).await;

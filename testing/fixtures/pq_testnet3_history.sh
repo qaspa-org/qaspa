@@ -204,6 +204,13 @@ def qualify(mode, run, history, old_attempts, replay, pins, anchor, wallet_forma
             and archive["source"] == manifest["inputs"] and archive["history_sha256"] == tip
             and archive["replayed_blocks"] == replay and archive["historical_payload_hex"] == b"qaspa archive receipt\0\xff\x80".hex(),
             "wrong archive checkpoint")
+    native = archive["native_backup"]
+    backup = attempt / "archive-a-backup"
+    private(backup)
+    require(native["archive_a_blocks"] == native["archive_b_blocks"] == native["restored_c_blocks"] == height
+            and native["files"] > 0 and native["manifest_sha256"] == digest(backup / "manifest.json")
+            and len(load(backup / "manifest.json")) == native["files"]
+            and re.fullmatch(HEX, native["state"]["utxo_commitment"]), "native archive restore mismatch")
     result = {"blocks": height, "history_sha256": tip, "replayed_blocks": replay, "attempt": attempt.name,
               "archive_sha256": digest(attempt / "archive-reopened.json")}
     if mode == "prepare":
@@ -226,6 +233,11 @@ def qualify(mode, run, history, old_attempts, replay, pins, anchor, wallet_forma
             and load(attempt / "second-interrupted.json")["resumed_first_incomplete_bucket"] >= 4,
             "unverified receiver checkpoint")
     joined(receipt, manifest, tip, attempt)
+    archives = receipt["native_archives_after_change"]
+    change = receipt["accepted_change_spend"]
+    require(archives["sink"] == change["selected_sink"] and archives["change_block"] == change["containing_block"]
+            and archives["archive_b"] == archives["restored_c"]
+            and re.fullmatch(HEX, archives["archive_b"]["utxo_commitment"]), "archive continuation mismatch")
     require("PQ_RECOVERY_IBD" in markers and "PQ_RECOVERY_REOPEN" in markers
             and markers["PQ_QUHASH_FULL_DEPTH_RECOVERY"].startswith("PQ_QUHASH_FULL_DEPTH_RECOVERY PASS: blocks=1944200 ")
             and markers["PQ_QUHASH_JOINED_WALLET_RECOVERY"].startswith("PQ_QUHASH_JOINED_WALLET_RECOVERY PASS:")
