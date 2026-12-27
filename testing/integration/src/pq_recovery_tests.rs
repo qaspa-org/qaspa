@@ -547,7 +547,7 @@ async fn pq_recovery_prefix_calibration() {
 }
 
 async fn run_calibration(profile: PqProfile) {
-    assert!(!profile.is_public(), "the public genesis does not have the controlled full-depth historical epoch");
+    assert_eq!(profile, PqProfile::Devnet1, "recovery requires the controlled historical epoch");
     kaspa_alloc::init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("warn");
     let params = profile.params();
@@ -567,7 +567,9 @@ async fn run_calibration(profile: PqProfile) {
     resume_history(&archive_rpc, result.old_block, result.sink, "calibration-prefix", &result).await;
     let label = match profile {
         PqProfile::Devnet1 => "PQ_RECOVERY_CALIBRATION",
-        PqProfile::Testnet2 => unreachable!("historical full-depth qualification uses only the controlled elapsed epochs"),
+        PqProfile::Testnet2 | PqProfile::Testnet3 => {
+            unreachable!("historical full-depth qualification uses only the controlled elapsed epochs")
+        }
     };
     eprintln!(
         "{label} blocks={} elapsed_ms={} scope=valid_prefix_only profile={}",
@@ -586,7 +588,7 @@ async fn pq_full_depth_pruning_archive_ibd_reopen_and_spend() {
 }
 
 async fn qualify_full_depth(profile: PqProfile) {
-    assert!(!profile.is_public(), "the public genesis does not have the controlled full-depth historical epoch");
+    assert_eq!(profile, PqProfile::Devnet1, "recovery requires the controlled historical epoch");
     kaspa_alloc::init_allocator_with_default_settings();
     // Match the actual kaspa-p2p-flows crate target so a stalled proof or
     // header/body download leaves stage-level evidence in the recovery log.
@@ -962,7 +964,9 @@ async fn run_full_depth(profile: PqProfile) {
     }
     let label = match profile {
         PqProfile::Devnet1 => "PQ_FULL_DEPTH_RECOVERY",
-        PqProfile::Testnet2 => unreachable!("historical full-depth qualification uses only the controlled elapsed epochs"),
+        PqProfile::Testnet2 | PqProfile::Testnet3 => {
+            unreachable!("historical full-depth qualification uses only the controlled elapsed epochs")
+        }
     };
     eprintln!(
         "{label} PASS: blocks={} pruning_depth={} pruning_point={pruning_point} old_cursor={} recovered_spend={txid} sink={final_sink} profile={}; real PoW, archive history, actual P2P IBD, persisted reopen; no hardware/public-release/Wallet-H4 claim",

@@ -30,6 +30,7 @@ pub mod merkle;
 pub mod mining_rules;
 pub mod muhash;
 pub mod network;
+pub mod pq_payment;
 pub mod pruning;
 pub mod quhash;
 pub mod sign;

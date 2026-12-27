@@ -203,6 +203,9 @@ impl Args {
     }
 
     pub(crate) fn validate_pq_network(&self) -> std::io::Result<()> {
+        if self.testnet_suffix == 3 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "testnet-3 is reserved for offline qualification"));
+        }
         if [self.pq_devnet, self.pq_testnet].into_iter().filter(|selected| *selected).count() > 1 {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "select only one PQ profile"));
         }
@@ -742,6 +745,9 @@ mod pq_network_tests {
         for other in ["--pq-devnet", "--pq-t32-devnet", "--devnet", "--simnet", "--testnet", "--netsuffix=1"] {
             assert!(Args::parse(["kaspad", "--pq-testnet", other]).is_err());
         }
+        assert!(Args::parse(["kaspad", "--pq-testnet-3"]).is_err());
+        assert!(Args::parse(["kaspad", "--testnet", "--netsuffix=3"]).unwrap().validate_pq_network().is_err());
+        assert!(from_str::<Args>("testnet = true\nnetsuffix = 3").unwrap().validate_pq_network().is_err());
         for suffix in ["--netsuffix=1", "--netsuffix=2"] {
             let legacy_alias = Args::parse(["kaspad", "--testnet", suffix]).unwrap();
             assert!(legacy_alias.pq_profile().is_none());

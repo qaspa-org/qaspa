@@ -117,6 +117,9 @@ pub enum Prefix {
     /// Independent second PQ Testnet qualification instance. Bytes 7 and 8 are retired.
     #[serde(rename = "qaspa-test2")]
     PqTestnet = 9,
+    /// Loopback-only ML-DSA-87 and QuHash qualification instance.
+    #[serde(rename = "qaspa-qual3")]
+    PqTestnet3 = 10,
     #[cfg(test)]
     A,
     #[cfg(test)]
@@ -124,6 +127,16 @@ pub enum Prefix {
 }
 
 impl Prefix {
+    fn qaspa_alias(&self) -> &'static str {
+        match self {
+            Prefix::Mainnet => "qaspa",
+            Prefix::Testnet => "qaspatest",
+            Prefix::Simnet => "qaspasim",
+            Prefix::Devnet => "qaspadev",
+            _ => self.as_str(),
+        }
+    }
+
     fn as_str(&self) -> &'static str {
         match self {
             Prefix::Mainnet => "kaspa",
@@ -134,6 +147,7 @@ impl Prefix {
             Prefix::StealthTestnet => "qstest",
             Prefix::PqDevnet => "qaspa-dev1",
             Prefix::PqTestnet => "qaspa-test2",
+            Prefix::PqTestnet3 => "qaspa-qual3",
             #[cfg(test)]
             Prefix::A => "a",
             #[cfg(test)]
@@ -149,7 +163,7 @@ impl Prefix {
 
     /// Known compact PQ address classes; neither legacy aliases nor arbitrary HRPs qualify.
     pub const fn is_compact_pq(&self) -> bool {
-        matches!(self, Prefix::PqDevnet | Prefix::PqTestnet)
+        matches!(self, Prefix::PqDevnet | Prefix::PqTestnet | Prefix::PqTestnet3)
     }
 
     /// Returns the corresponding stealth prefix for a regular prefix
@@ -203,6 +217,7 @@ impl TryFrom<&str> for Prefix {
             "qstest" => Ok(Prefix::StealthTestnet),
             "qaspa-dev1" => Ok(Prefix::PqDevnet),
             "qaspa-test2" => Ok(Prefix::PqTestnet),
+            "qaspa-qual3" => Ok(Prefix::PqTestnet3),
             #[cfg(test)]
             "a" => Ok(Prefix::A),
             #[cfg(test)]
@@ -362,21 +377,7 @@ impl Address {
         if self.prefix.is_compact_pq() {
             return self.to_string();
         }
-        let prefix = match self.prefix {
-            Prefix::Mainnet => "qaspa",
-            Prefix::Testnet => "qaspatest",
-            Prefix::Simnet => "qaspasim",
-            Prefix::Devnet => "qaspadev",
-            // Stealth prefixes remain canonical: qs/qstest
-            Prefix::StealthMainnet => "qs",
-            Prefix::StealthTestnet => "qstest",
-            Prefix::PqDevnet => "qaspa-dev1",
-            Prefix::PqTestnet => "qaspa-test2",
-            #[cfg(test)]
-            Prefix::A => "a",
-            #[cfg(test)]
-            Prefix::B => "b",
-        };
+        let prefix = self.prefix.qaspa_alias();
         format!("{prefix}:{}", self.encode_payload())
     }
 
@@ -395,20 +396,7 @@ impl Address {
         let payload = self.encode_payload();
         let n = cmp::min(n, payload.len() / 4);
 
-        let prefix = match self.prefix {
-            Prefix::Mainnet => "qaspa",
-            Prefix::Testnet => "qaspatest",
-            Prefix::Simnet => "qaspasim",
-            Prefix::Devnet => "qaspadev",
-            Prefix::StealthMainnet => "qs",
-            Prefix::StealthTestnet => "qstest",
-            Prefix::PqDevnet => "qaspa-dev1",
-            Prefix::PqTestnet => "qaspa-test2",
-            #[cfg(test)]
-            Prefix::A => "a",
-            #[cfg(test)]
-            Prefix::B => "b",
-        };
+        let prefix = self.prefix.qaspa_alias();
 
         format!("{prefix}:{}....{}", &payload[0..n], &payload[payload.len() - n..])
     }

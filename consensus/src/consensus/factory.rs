@@ -278,6 +278,7 @@ impl Factory {
         wal_dir: Option<PathBuf>,
         cache_budget: Option<usize>,
     ) -> Self {
+        config.params.validate_muhash_profile().expect("incompatible consensus state profile");
         assert!(fd_budget > 0, "fd_budget has to be positive");
         let mut config = config.clone();
         #[cfg(feature = "devnet-prealloc")]

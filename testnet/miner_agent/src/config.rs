@@ -88,6 +88,10 @@ impl Config {
     }
 
     pub fn validate(&self) -> anyhow::Result<()> {
+        // An offline compact address must not reach a legacy connection without PQ identity checks.
+        if let Ok(address) = kaspa_addresses::Address::try_from(self.payout_address.trim()) {
+            anyhow::ensure!(address.prefix != kaspa_addresses::Prefix::PqTestnet3, "Testnet3 payouts are not enabled");
+        }
         anyhow::ensure!(self.threads > 0, "THREADS must be at least 1");
         if let Some(bps) = self.target_bps {
             anyhow::ensure!(bps.is_finite() && bps > 0.0, "TARGET_BPS must be finite and greater than zero");
@@ -126,6 +130,16 @@ mod tests {
             "127.0.0.1",
         ])
         .unwrap()
+    }
+
+    #[test]
+    fn rejects_offline_payment_profile_before_mining() {
+        use kaspa_addresses::{Address, Prefix, Version};
+        let mut config = config();
+        config.payout_address = Address::new(Prefix::PqTestnet3, Version::PubKeyMLDSAHash, &[7; 32]).to_string();
+        assert!(config.validate().is_err());
+        config.payout_address = Address::new(Prefix::PqTestnet, Version::PubKeyMLDSAHash, &[7; 32]).to_string();
+        config.validate().unwrap();
     }
 
     #[test]

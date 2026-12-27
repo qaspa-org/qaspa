@@ -78,7 +78,7 @@ impl TryFrom<Prefix> for NetworkType {
     fn try_from(prefix: Prefix) -> Result<Self, Self::Error> {
         match prefix {
             Prefix::Mainnet | Prefix::StealthMainnet => Ok(NetworkType::Mainnet),
-            Prefix::Testnet | Prefix::StealthTestnet | Prefix::PqTestnet => Ok(NetworkType::Testnet),
+            Prefix::Testnet | Prefix::StealthTestnet | Prefix::PqTestnet | Prefix::PqTestnet3 => Ok(NetworkType::Testnet),
             Prefix::Simnet => Ok(NetworkType::Simnet),
             Prefix::Devnet | Prefix::PqDevnet => Ok(NetworkType::Devnet),
             #[allow(unreachable_patterns)]
@@ -241,14 +241,24 @@ impl NetworkId {
         self.suffix
     }
 
+    // Private rehearsal services must coexist with an unchanged pilot.
+    pub fn default_rpc_port(&self) -> u16 {
+        if *self == NetworkId::with_suffix(NetworkType::Testnet, 3) { 26213 } else { self.network_type.default_rpc_port() }
+    }
+
+    pub fn default_borsh_rpc_port(&self) -> u16 {
+        if *self == NetworkId::with_suffix(NetworkType::Testnet, 3) { 27213 } else { self.network_type.default_borsh_rpc_port() }
+    }
+
+    pub fn default_json_rpc_port(&self) -> u16 {
+        if *self == NetworkId::with_suffix(NetworkType::Testnet, 3) { 28213 } else { self.network_type.default_json_rpc_port() }
+    }
+
     pub fn default_p2p_port(&self) -> u16 {
-        // We define the P2P port on the [`networkId`] type in order to adapt testnet ports according to testnet suffix,
-        // hence avoiding repeatedly failing P2P handshakes between nodes on different networks. RPC does not have
-        // this reasoning so we keep it on the same port in order to simplify RPC client management (hence [`default_rpc_port`]
-        // is defined on the [`NetworkType`] struct
         match self.network_type {
             NetworkType::Mainnet => 16111,
             NetworkType::Testnet => match self.suffix {
+                Some(3) => 26413,
                 Some(10) => 16211,
                 Some(11) => 16311,
                 None | Some(_) => 16411,
@@ -299,7 +309,11 @@ impl TryFrom<NetworkType> for NetworkId {
 
 impl From<NetworkId> for Prefix {
     fn from(net: NetworkId) -> Self {
-        if net == NetworkId::with_suffix(NetworkType::Testnet, 2) { Prefix::PqTestnet } else { (*net).into() }
+        match net {
+            NetworkId { network_type: NetworkType::Testnet, suffix: Some(2) } => Prefix::PqTestnet,
+            NetworkId { network_type: NetworkType::Testnet, suffix: Some(3) } => Prefix::PqTestnet3,
+            _ => (*net).into(),
+        }
     }
 }
 
@@ -315,6 +329,10 @@ impl FromStr for NetworkId {
         let mut parts = network_name.split('-').fuse();
         let network_type = NetworkType::from_str(parts.next().unwrap_or_default())?;
         let suffix = parts.next().map(|x| u32::from_str(x).map_err(|_| NetworkIdError::InvalidSuffix(x.to_string()))).transpose()?;
+        // Reserved for internal payment fixtures until QuHash and node selection are available.
+        if network_type == NetworkType::Testnet && suffix == Some(3) {
+            return Err(NetworkIdError::InvalidNetworkId(network_name.to_owned()));
+        }
         // Disallow testnet network without suffix.
         // Lack of suffix makes it impossible to distinguish between
         // multiple testnet networks
@@ -388,7 +406,7 @@ impl NetworkId {
 
     #[wasm_bindgen(js_name = "addressPrefix")]
     pub fn js_address_prefix(&self) -> String {
-        Prefix::from(self.network_type).to_string()
+        Prefix::from(*self).to_string()
     }
 }
 

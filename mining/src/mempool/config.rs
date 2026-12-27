@@ -1,3 +1,4 @@
+use kaspa_addresses::PaymentSuite;
 use kaspa_consensus_core::constants::TX_VERSION;
 
 pub(crate) const DEFAULT_MAXIMUM_TRANSACTION_COUNT: usize = 1_000_000;
@@ -46,12 +47,16 @@ pub struct Config {
     pub minimum_standard_transaction_version: u16,
     pub maximum_standard_transaction_version: u16,
     pub network_blocks_per_second: u64,
-    pub pq_only: bool,
+    pub pq_payment_suite: Option<PaymentSuite>,
     pub stealth_only_inputs: bool,
     pub stealth_only_outputs: bool,
 }
 
 impl Config {
+    pub fn pq_only(&self) -> bool {
+        self.pq_payment_suite.is_some()
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         maximum_transaction_count: usize,
@@ -94,7 +99,7 @@ impl Config {
             minimum_standard_transaction_version,
             maximum_standard_transaction_version,
             network_blocks_per_second,
-            pq_only: false,
+            pq_payment_suite: None,
             stealth_only_inputs: false,
             stealth_only_outputs: false,
         }
@@ -137,7 +142,7 @@ impl Config {
             minimum_standard_transaction_version: DEFAULT_MINIMUM_STANDARD_TRANSACTION_VERSION,
             maximum_standard_transaction_version: DEFAULT_MAXIMUM_STANDARD_TRANSACTION_VERSION,
             network_blocks_per_second: 1000 / target_milliseconds_per_block,
-            pq_only: false,
+            pq_payment_suite: None,
             stealth_only_inputs: stealth_only_policy_enabled,
             stealth_only_outputs: stealth_only_policy_enabled,
         }

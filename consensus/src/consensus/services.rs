@@ -78,6 +78,7 @@ impl ConsensusServices {
         is_consensus_exiting: Arc<AtomicBool>,
     ) -> Arc<Self> {
         let params = &config.params;
+        let payment_context = params.pq_payment_context().expect("PQ profile must be validated before consensus startup");
 
         let statuses_service = MTStatusesService::new(storage.statuses_store.clone());
         let relations_service = MTRelationsService::new(storage.relations_store.clone());
@@ -128,7 +129,7 @@ impl ConsensusServices {
             params.pre_deflationary_phase_base_subsidy,
             params.bps_history(),
         )
-        .with_pq_chain_id(params.pq_chain_id)
+        .with_pq_chain_id(payment_context.map(|context| context.chain_id()))
         .with_subsidy_schedule(params.subsidy_schedule);
 
         let mass_calculator = MassCalculator::new(
@@ -149,7 +150,7 @@ impl ConsensusServices {
             tx_script_cache_counters,
             mass_calculator.clone(),
         )
-        .with_pq_chain_id(params.pq_chain_id);
+        .with_pq_payment_context(payment_context);
 
         let pruning_point_manager = PruningPointManager::new(
             params.pruning_depth(),

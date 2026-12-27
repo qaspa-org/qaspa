@@ -135,6 +135,7 @@ mod tests {
             (Prefix::StealthTestnet, 5),
             (Prefix::PqDevnet, 6),
             (Prefix::PqTestnet, 9),
+            (Prefix::PqTestnet3, 10),
         ] {
             assert_eq!(borsh::to_vec(&prefix).unwrap(), [byte]);
         }
