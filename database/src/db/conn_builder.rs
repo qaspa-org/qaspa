@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn reopen_column_families() {
-        let dir = get_kaspa_tempdir();
+        let dir = get_kaspa_tempdir().unwrap();
         let builder = || ConnBuilder::default().with_db_path(dir.path().to_owned()).with_files_limit(10);
         let registered = || builder().with_column_family("markers", configure_markers);
         let discover = || builder().with_column_family_discovery();
@@ -387,7 +387,7 @@ mod tests {
 
     #[test]
     fn discovery_requires_an_existing_database() {
-        let dir = get_kaspa_tempdir();
+        let dir = get_kaspa_tempdir().unwrap();
         let builder = || ConnBuilder::default().with_db_path(dir.path().to_owned()).with_files_limit(10);
         assert!(matches!(builder().with_column_family_discovery().try_build(), Err(DbOpenError::Open(_))));
         assert!(builder().with_create_if_missing(false).try_build().is_err());
@@ -402,7 +402,7 @@ mod tests {
         // With one column family, RocksDB chooses the default cache size. Sharing one cache
         // across families requires an explicit size. Compare it with the linked RocksDB's
         // default so a dependency upgrade can't silently change the memory budget.
-        let dir = get_kaspa_tempdir();
+        let dir = get_kaspa_tempdir().unwrap();
         let db = RocksDb::open_default(dir.path()).unwrap();
         let implicit = db.property_int_value(rocksdb::properties::BLOCK_CACHE_CAPACITY).unwrap().unwrap();
         drop(db);
@@ -430,7 +430,7 @@ mod tests {
     fn both_families_use_the_configured_cache_budget() {
         const BUDGET: usize = 8 * 1024 * 1024;
         for preset in [RocksDbPreset::Default, RocksDbPreset::Hdd] {
-            let dir = get_kaspa_tempdir();
+            let dir = get_kaspa_tempdir().unwrap();
             let db = ConnBuilder::default()
                 .with_db_path(dir.path().to_owned())
                 .with_files_limit(10)
@@ -450,7 +450,7 @@ mod tests {
 
     #[test]
     fn adding_a_family_requires_an_explicit_upgrade() {
-        let dir = get_kaspa_tempdir();
+        let dir = get_kaspa_tempdir().unwrap();
         let builder = || ConnBuilder::default().with_db_path(dir.path().to_owned()).with_files_limit(10);
         builder().try_build().unwrap().put(b"k", b"legacy").unwrap();
 
@@ -467,7 +467,7 @@ mod tests {
 
     #[test]
     fn probes_never_create_database_family_or_wal() {
-        let dir = get_kaspa_tempdir();
+        let dir = get_kaspa_tempdir().unwrap();
         let path = dir.path().join("db");
         let wal = dir.path().join("wal");
         let builder = || ConnBuilder::default().with_db_path(path.clone()).with_files_limit(10);
@@ -483,7 +483,7 @@ mod tests {
 
     #[test]
     fn wal_names_include_the_database_path() {
-        let dir = get_kaspa_tempdir();
+        let dir = get_kaspa_tempdir().unwrap();
         let wal = dir.path().join("wal");
         for path in ["a/db", "b/db"] {
             ConnBuilder::default()
