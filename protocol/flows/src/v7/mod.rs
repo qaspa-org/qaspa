@@ -61,6 +61,7 @@ pub fn register(ctx: FlowContext, router: Arc<Router>) -> Vec<Box<dyn Flow>> {
             relay_receiver,
             body_only_ibd_permitted,
             header_format,
+            crate::ibd::PruningSync::MuHash,
         )),
         Box::new(HandleRelayBlockRequests::new(
             ctx.clone(),

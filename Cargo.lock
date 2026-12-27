@@ -3777,6 +3777,7 @@ dependencies = [
  "kaspa-utils-tower",
  "log",
  "parking_lot",
+ "prost",
  "rand 0.8.5",
  "thiserror 1.0.69",
  "tokio",

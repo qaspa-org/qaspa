@@ -489,13 +489,24 @@ impl Params {
         self.pq_chain_id.is_some_and(|chain| PqProfile::compiled_from_chain_id(&chain).expect("unvalidated PQ chain").uses_quhash())
     }
 
+    #[cfg(feature = "quhash-test-fixture")]
+    pub fn is_short_quhash_fixture(&self) -> bool {
+        self.uses_quhash() && self.pruning_depth() == SHORT_QUHASH_PRUNING_DEPTH
+    }
+
     pub fn network_name(&self) -> String {
         match self.pq_chain_id {
             Some(id) => {
                 let Some(profile) = PqProfile::compiled_from_chain_id(&id) else {
                     return format!("unsupported-pq-{}-{}", kaspa_hashes::Hash::from_bytes(id), self.genesis.hash);
                 };
-                format!("qaspa-pq-v{}-{}-{}", profile.admission_version(), kaspa_hashes::Hash::from_bytes(id), self.genesis.hash)
+                let name =
+                    format!("qaspa-pq-v{}-{}-{}", profile.admission_version(), kaspa_hashes::Hash::from_bytes(id), self.genesis.hash);
+                #[cfg(feature = "quhash-test-fixture")]
+                if self.is_short_quhash_fixture() {
+                    return format!("{name}-short-depth");
+                }
+                name
             }
             None => self.net.to_prefixed(),
         }
@@ -976,6 +987,32 @@ pub fn pq_testnet_params() -> Params {
 /// Private QuHash instance. Shares only the reviewed timing, subsidy and mass rules.
 pub fn pq_testnet3_params() -> Params {
     pq_testnet_rules(PqProfile::Testnet3, super::genesis::pq_testnet3_genesis())
+}
+
+#[cfg(feature = "quhash-test-fixture")]
+const SHORT_QUHASH_PRUNING_DEPTH: u64 = 200;
+
+/// Private, abbreviated proof/catch-up harness only. Ordinary node startup cannot select it.
+#[cfg(feature = "quhash-test-fixture")]
+pub fn pq_short_quhash_fixture_params() -> Params {
+    let mut params = pq_testnet3_params();
+    params.timestamp_deviation_tolerance = 16;
+    params.difficulty_window_size = 32;
+    params.min_difficulty_window_size = 16;
+    params.pruning_proof_m = 16;
+    params.blockrate = BlockrateParams {
+        target_time_per_block: 100,
+        ghostdag_k: 10,
+        past_median_time_sample_rate: 1,
+        difficulty_sample_rate: 1,
+        max_block_parents: 10,
+        mergeset_size_limit: 32,
+        merge_depth: 64,
+        finality_depth: 100,
+        pruning_depth: SHORT_QUHASH_PRUNING_DEPTH,
+        coinbase_maturity: 10,
+    };
+    params
 }
 
 fn pq_testnet_rules(profile: PqProfile, genesis: GenesisBlock) -> Params {
