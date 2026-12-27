@@ -193,6 +193,22 @@ mod tests {
     }
 
     #[test]
+    fn data_of_the_first_pq_testnet_2_chain_is_never_adopted() {
+        // The marker written by release 0.1.0: same network name and directory, other chain, genesis and payment rules.
+        let old = "chain-id=d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d7\ngenesis-hash=b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4\npayment-version=2\n";
+        let current = identity(&pq_testnet_params()).unwrap();
+        for (stored, expected) in [(old, current.as_str()), (current.as_str(), old)] {
+            let temp = tempfile::tempdir().unwrap();
+            initialize(temp.path(), Some(stored)).unwrap();
+            fs::write(temp.path().join("existing-data"), b"preserve me").unwrap();
+            assert!(check(temp.path(), Some(expected)).is_err());
+            assert!(initialize(temp.path(), Some(expected)).is_err());
+            assert_eq!(fs::read(temp.path().join(MARKER)).unwrap(), stored.as_bytes());
+            assert_eq!(fs::read(temp.path().join("existing-data")).unwrap(), b"preserve me");
+        }
+    }
+
+    #[test]
     fn retired_testnet_and_devnet32_markers_are_never_adopted() {
         let public = identity(&pq_testnet_params()).unwrap();
         // Frozen identities from the retired profiles, including their old state binding.
