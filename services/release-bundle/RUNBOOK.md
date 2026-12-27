@@ -292,7 +292,15 @@ if [[ -n "${MINE_STOP_DAA:-}" ]]; then mine_args+=(--stop-at-daa "$MINE_STOP_DAA
 timeout "${MINE_SECONDS:-60}" "$B/built-cli/miner-agent" "${mine_args[@]}" --node-url "grpc://$NODE_RPC" \
     --payout-address "$MINER_PAYOUT_ADDRESS" --threads "${MINE_THREADS:-2}" --target-bps "$MINER_BPS" --stats-port 0 >>"$LOGS/miner.log" 2>&1 \
     || [ $? = 124 ]
-node_dag
+dag=$(node_dag)
+echo "$dag"
+if [[ -n "${MINE_STOP_DAA:-}" ]]; then
+    read -r _ _ current_daa _ <<< "$dag"
+    if ((current_daa < MINE_STOP_DAA)); then
+        echo "Mining ended at DAA $current_daa before target $MINE_STOP_DAA" >&2
+        exit 1
+    fi
+fi
 ```
 
 ### 4.2 PostgreSQL schema and indexer
