@@ -169,10 +169,12 @@ async fn mine_payments_with_pool(
     hash
 }
 
-/// This public-profile fixture needs roughly 600,000 nonce checks per block on average.
+/// This public-profile fixture needs roughly 65,000 (pq-testnet-2) or 600,000 (Testnet3) nonce checks per block on average.
 /// The controlled pilot's one-million-nonce limit would randomly fail about 19% of blocks.
 /// Keep searching the ordinary template without changing its timestamp, target or consensus params.
 struct PublicMiningProgress {
+    /// Starting difficulty of the network under test
+    bits: u32,
     deadline: Instant,
     blocks: u64,
     nonce_checks: u64,
@@ -203,7 +205,7 @@ async fn mine_public_payment_block(
     .expect("public-profile payment did not reach an ordinary mining template");
     // This linear scenario stays below the minimum sampled DAA window. Neither
     // easier bits nor the pilot's shortened maturity may silently substitute for the public profile.
-    assert_eq!(block.header.bits, 0x1e1b_f647);
+    assert_eq!(block.header.bits, progress.bits);
     for transaction in &block.transactions {
         assert!(
             transaction
@@ -667,8 +669,14 @@ async fn run_public_payment_qualification(profile: PqProfile, deadline: Instant)
         "public-profile loopback peer pair did not connect",
     )
     .await;
-    let mut mining =
-        PublicMiningProgress { deadline, blocks: 0, nonce_checks: 0, search_elapsed: Duration::ZERO, pool: Some(load::pool()) };
+    let mut mining = PublicMiningProgress {
+        bits: params.genesis.bits,
+        deadline,
+        blocks: 0,
+        nonce_checks: 0,
+        search_elapsed: Duration::ZERO,
+        pool: Some(load::pool()),
+    };
     let first_block = mine_public_payment_block(&client, &peer_client, &miner_address, None, &mut mining).await;
     let reward_block = mine_public_payment_block(&client, &peer_client, &miner_address, None, &mut mining).await;
     let reward = Transaction::try_from(client.get_block(reward_block, true).await.unwrap().transactions[0].clone()).unwrap();
