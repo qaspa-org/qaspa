@@ -580,6 +580,8 @@ impl Router {
             routing_map_by_id: Default::default(),
             queued_transaction_bytes: Arc::new(Semaphore::new(MAX_QUEUED_RELAY_TRANSACTION_BYTES)),
             outgoing_route: OutgoingRoute::channel(1).0,
+            quhash: Mutex::default(),
+            closing: tokio::sync::watch::channel(false).0,
             hub_sender: mpsc_channel(1).0,
             mutable_state: Mutex::new(RouterMutableState::new(None, Some(shutdown_signal))),
         });

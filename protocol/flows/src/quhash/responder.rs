@@ -12,12 +12,13 @@ use kaspa_hashes::Hash;
 use kaspa_p2p_lib::quhash::{QUEUE_WINDOW, ROW_ENVELOPE_LIMIT, ROW_LIMIT};
 use kaspa_p2p_lib::{
     IncomingRoute, Router,
-    common::ProtocolError,
+    common::{DEFAULT_TIMEOUT, ProtocolError},
     dequeue_with_timeout, make_message,
     pb::{
         DonePruningPointUtxoSetChunksMessage, KaspadMessage, OutpointAndUtxoEntryPair, PruningPointUtxoSetChunkMessage,
         QuHashChunkMessage, QuHashMetadataMessage, UnexpectedPruningPointMessage, kaspad_message::Payload,
     },
+    unwrap_message,
 };
 use prost::Message;
 use std::sync::Arc;
@@ -151,16 +152,21 @@ impl RequestPruningPointQuHashFlow {
         let router = &self.router;
         #[cfg(feature = "quhash-test-fixture")]
         let probe = probe.as_ref();
-        let sent = send_windowed(is_quhash, &mut self.incoming_route, &mut replies, |msg| async move {
-            #[cfg(feature = "quhash-test-fixture")]
-            let barrier = probe.filter(|p| p.pause_after(&msg));
-            router.send_quhash_reply(msg).await?;
-            #[cfg(feature = "quhash-test-fixture")]
-            if let Some(p) = barrier {
-                p.wait_for_disconnect().await?;
-            }
-            Ok(())
-        })
+        let sent = send_windowed(
+            is_quhash,
+            async || self.incoming_route.recv().await,
+            &mut replies,
+            |msg| async move {
+                #[cfg(feature = "quhash-test-fixture")]
+                let barrier = probe.filter(|p| p.pause_after(&msg));
+                router.send_quhash_reply(msg).await?;
+                #[cfg(feature = "quhash-test-fixture")]
+                if let Some(p) = barrier {
+                    p.wait_for_disconnect().await?;
+                }
+                Ok(())
+            },
+        )
         .await;
         // Unblock a producer waiting for capacity before joining after any send error.
         drop(replies);
@@ -174,7 +180,7 @@ impl RequestPruningPointQuHashFlow {
 
 async fn send_windowed<F: Future<Output = Result<(), ProtocolError>>>(
     is_quhash: bool,
-    incoming: &mut IncomingRoute,
+    mut receive: impl AsyncFnMut() -> Option<KaspadMessage>,
     replies: &mut mpsc::Receiver<KaspadMessage>,
     mut send: impl FnMut(KaspadMessage) -> F,
 ) -> Result<(), ProtocolError> {
@@ -187,10 +193,12 @@ async fn send_windowed<F: Future<Output = Result<(), ProtocolError>>>(
         // A terminal reply after a full window needs a credit too. An
         // exhausted queue never awaits a credit for a nonexistent Done.
         if chunks == window {
+            let credit =
+                tokio::time::timeout(DEFAULT_TIMEOUT, receive()).await.map_err(|_| ProtocolError::Timeout(DEFAULT_TIMEOUT))?;
             if is_quhash {
-                dequeue_with_timeout!(incoming, Payload::RequestNextPruningPointQuHashChunk)?;
+                unwrap_message!(credit, Payload::RequestNextPruningPointQuHashChunk)?;
             } else {
-                dequeue_with_timeout!(incoming, Payload::RequestNextPruningPointUtxoSetChunk)?;
+                unwrap_message!(credit, Payload::RequestNextPruningPointUtxoSetChunk)?;
             }
             chunks = 0;
         }
@@ -288,8 +296,7 @@ mod tests {
                 for wrong_credit in [true, false] {
                     tokio::task::yield_now().await;
                     let (tx, mut replies) = mpsc::channel(IBD_BATCH_SIZE + 1);
-                    let (peer, rx) = mpsc::channel(1);
-                    let mut incoming = IncomingRoute::new(rx);
+                    let (peer, mut incoming) = mpsc::channel(1);
                     let before_credit = if queue {
                         tx.try_send(make_message!(Payload::QuHashMetadata, QuHashMetadataMessage { data: vec![0; 120] })).unwrap();
                         for _ in 0..QUEUE_WINDOW {
@@ -311,10 +318,15 @@ mod tests {
                     }
                     drop(tx);
                     let count = Cell::new(0);
-                    let mut transfer = Box::pin(send_windowed(queue, &mut incoming, &mut replies, |_| {
-                        count.set(count.get() + 1);
-                        std::future::ready(Ok(()))
-                    }));
+                    let mut transfer = Box::pin(send_windowed(
+                        queue,
+                        async || incoming.recv().await,
+                        &mut replies,
+                        |_| {
+                            count.set(count.get() + 1);
+                            std::future::ready(Ok(()))
+                        },
+                    ));
                     let first = futures::poll!(transfer.as_mut());
                     assert_eq!(count.get(), before_credit);
                     if queue && !point_changed {
