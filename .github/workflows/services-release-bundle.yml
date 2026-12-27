@@ -305,7 +305,7 @@ jobs:
     name: Clean install from the bundle only (RUNBOOK.md, measurements)
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: ${{ inputs.profile == 'pq-testnet-3' && 110 || 60 }}
     services:
       postgres:
         image: postgres:16

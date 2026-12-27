@@ -290,7 +290,7 @@ Demo only: produce blocks with real PoW. On a multi-node network the node syncs 
 mine_args=()
 if [[ -n "${MINE_STOP_DAA:-}" ]]; then mine_args+=(--stop-at-daa "$MINE_STOP_DAA"); fi
 timeout "${MINE_SECONDS:-60}" "$B/built-cli/miner-agent" "${mine_args[@]}" --node-url "grpc://$NODE_RPC" \
-    --payout-address "$MINER_PAYOUT_ADDRESS" --threads 2 --target-bps "$MINER_BPS" --stats-port 0 >>"$LOGS/miner.log" 2>&1 \
+    --payout-address "$MINER_PAYOUT_ADDRESS" --threads "${MINE_THREADS:-2}" --target-bps "$MINER_BPS" --stats-port 0 >>"$LOGS/miner.log" 2>&1 \
     || [ $? = 124 ]
 node_dag
 ```

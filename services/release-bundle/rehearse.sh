@@ -200,12 +200,22 @@ if [ "$wallet_pq" = True ]; then
     export MINER_PAYOUT_ADDRESS; MINER_PAYOUT_ADDRESS=$(sed -n 's/^PAYOUT=//p' "$ev/wallet-demo.txt")
     MINE_SECONDS=40
     if [[ "$BUNDLE_PROFILE" == pq-testnet-3 ]]; then
-        MINE_SECONDS=240
+        # Fresh-chain difficulty can keep real PoW below the nominal 10 BPS for this entire window.
+        # Stop at the template DAA target, with a wall-clock cap for a stalled miner.
+        MINE_SECONDS=3600
+        export MINE_THREADS=4
         read -r _ _ before _ < <(node_dag)
-        # Stop a few blocks after the first payout should mature. The wallet demo checks actual reward DAAs.
         export MINE_STOP_DAA=$((before + 1020))
     fi
     step mine
+    if [[ "$BUNDLE_PROFILE" == pq-testnet-3 ]]; then
+        read -r _ _ after _ < <(node_dag)
+        if ((after < MINE_STOP_DAA - 1)); then
+            echo "Testnet3 funding ended after DAA $after (started at $before, target $MINE_STOP_DAA)" >&2
+            exit 1
+        fi
+        unset MINE_THREADS
+    fi
     unset MINE_STOP_DAA
     step wait-indexed
     demo refuse-and-pay
