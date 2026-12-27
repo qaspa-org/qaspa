@@ -1557,7 +1557,7 @@ mod pruning_utxo_multiset_tests {
         use kaspa_quhash::{Hash384, SpendDiff};
         use kaspa_quhash_store::{ActiveFrameStoreReader, SpendSetStore};
 
-        let directory = get_kaspa_tempdir();
+        let directory = get_kaspa_tempdir().expect("failed to create test directory");
         let config = ConfigBuilder::new(pq_testnet3_params()).skip_proof_of_work().build();
         let builder = |new| {
             configure_consensus_db(
@@ -1631,7 +1631,7 @@ mod pruning_utxo_multiset_tests {
         use kaspa_notify::{notification::Notification as _, subscriber::SubscriptionManager};
         use std::panic::{AssertUnwindSafe, catch_unwind};
 
-        let directory = get_kaspa_tempdir();
+        let directory = get_kaspa_tempdir().expect("failed to create test directory");
         let config = ConfigBuilder::new(pq_testnet3_params()).skip_proof_of_work().build();
         let builder = |new| {
             configure_consensus_db(

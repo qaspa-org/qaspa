@@ -412,7 +412,7 @@ mod signed {
         use kaspa_database::{prelude::ConnBuilder, utils::get_kaspa_tempdir};
 
         let profile = PqProfile::Testnet3;
-        let directory = get_kaspa_tempdir();
+        let directory = get_kaspa_tempdir().expect("failed to create test directory");
         let key = PaymentKey::from_seed_for_suite(profile.payment_suite(), &[52; 32]).unwrap();
         let commitment = payment_commitment_for_suite(key.suite(), key.public_key().as_bytes()).unwrap();
         let open = |fresh| {

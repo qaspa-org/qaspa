@@ -679,7 +679,7 @@ mod tests {
 
     #[test]
     fn quhash_family_is_created_only_when_allocating_a_new_slot() {
-        let dir = get_kaspa_tempdir();
+        let dir = get_kaspa_tempdir().expect("failed to create test directory");
         let builder = |name: &str| ConnBuilder::default().with_db_path(dir.path().join(name)).with_files_limit(10);
         let params = PqProfile::Testnet3.params();
         let open = |name: &str, fresh| configure_consensus_db(builder(name), &params, fresh).try_build();
@@ -704,7 +704,7 @@ mod tests {
 
     #[test]
     fn mismatched_candidate_factory_refuses_before_allocating_or_cleaning_up() {
-        let dir = get_kaspa_tempdir();
+        let dir = get_kaspa_tempdir().expect("failed to create test directory");
         let root = dir.path();
         let mut config = Config::new(PqProfile::Testnet3.params());
         config.params.pq_chain_id = Some(PqProfile::Testnet2.chain_id());
@@ -721,7 +721,7 @@ mod tests {
 
     #[test]
     fn candidate_binding_refuses_foreign_slots_and_mixed_virtual_formats() {
-        let dir = get_kaspa_tempdir();
+        let dir = get_kaspa_tempdir().expect("failed to create test directory");
         let params = PqProfile::Testnet3.params();
         let builder = |fresh| {
             configure_consensus_db(
@@ -765,7 +765,7 @@ mod tests {
     #[test]
     fn quhash_factory_distinguishes_restart_from_staging() {
         for profile in PqProfile::ALL {
-            let dir = get_kaspa_tempdir();
+            let dir = get_kaspa_tempdir().expect("failed to create test directory");
             let config = Config::new(profile.params());
             let create = || factory(dir.path(), &config);
             {
@@ -792,7 +792,7 @@ mod tests {
 
     #[test]
     fn quhash_refuses_occupied_fresh_directory_and_incomplete_active_without_repair() {
-        let dir = get_kaspa_tempdir();
+        let dir = get_kaspa_tempdir().expect("failed to create test directory");
         let config = Config::new(PqProfile::Testnet3.params());
         let root = dir.path();
         let path = root.join("consensus/consensus-001");
@@ -841,7 +841,7 @@ mod tests {
     #[test]
     fn retained_staging_requires_the_checkpoint_and_the_same_instance_marker() {
         use super::{Consensus, ConsensusApi, SessionLock};
-        let dir = get_kaspa_tempdir();
+        let dir = get_kaspa_tempdir().expect("failed to create test directory");
         let config = Config::new(PqProfile::Testnet3.params());
         let generation = {
             let instance = factory(dir.path(), &config);
@@ -922,7 +922,7 @@ mod tests {
             );
             std::process::exit(0);
         }
-        let dir = get_kaspa_tempdir();
+        let dir = get_kaspa_tempdir().expect("failed to create test directory");
         for phase in ["allocated", "family", "unpublished", "complete"] {
             let root = dir.path().join(phase);
             let status = std::process::Command::new(std::env::current_exe().unwrap())

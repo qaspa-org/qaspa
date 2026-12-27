@@ -131,7 +131,7 @@ fn active_frame_changes_match_memory() {
 
 #[test]
 fn active_frame_reorg_and_pruning_survive_reopen() {
-    let dir = get_kaspa_tempdir();
+    let dir = get_kaspa_tempdir().expect("failed to create test directory");
     let open = |create| {
         ConnBuilder::default().with_db_path(dir.path().to_owned()).with_create_if_missing(create).with_files_limit(10).build().unwrap()
     };
@@ -170,7 +170,7 @@ fn open_spend_db(path: &std::path::Path, create: bool) -> Arc<DB> {
 
 #[test]
 fn spend_markers_match_memory() {
-    let dir = get_kaspa_tempdir();
+    let dir = get_kaspa_tempdir().expect("failed to create test directory");
     let db = open_spend_db(dir.path(), true);
     let cf = db.cf_handle(DbSpendSetStore::CF_NAME).unwrap();
     let mut spends = DbSpendSetStore::new(db.clone());
@@ -203,7 +203,7 @@ fn spend_markers_match_memory() {
 
 #[test]
 fn active_frames_and_spends_reopen_together() {
-    let dir = get_kaspa_tempdir();
+    let dir = get_kaspa_tempdir().expect("failed to create test directory");
     let mut queue = ActiveQueue::default();
     let creates = (1..=7).map(create).collect::<Vec<_>>();
     let parent = queue.publish_block(1.into(), Cursor::initial(), &creates);
@@ -245,7 +245,7 @@ fn active_frames_and_spends_reopen_together() {
 
 #[test]
 fn clear_spend_markers_in_batch() {
-    let dir = get_kaspa_tempdir();
+    let dir = get_kaspa_tempdir().expect("failed to create test directory");
     let db = open_spend_db(dir.path(), true);
     let mut spends = DbSpendSetStore::new(db.clone());
 
@@ -291,7 +291,7 @@ fn conflicting_immutable_frame_is_never_an_idempotent_duplicate() {
 
 #[test]
 fn rejected_history_and_active_batch_has_no_cache_side_effects_and_retries_once() {
-    let dir = get_kaspa_tempdir();
+    let dir = get_kaspa_tempdir().expect("failed to create test directory");
     let a = append(Cursor::initial(), 1);
     let b = append(Cursor::initial(), 2).cursor;
     {
@@ -361,7 +361,7 @@ fn rejected_history_and_active_batch_has_no_cache_side_effects_and_retries_once(
 
 #[test]
 fn reopened_partial_frame_drains_and_reinserts_at_the_next_ordinal() {
-    let dir = get_kaspa_tempdir();
+    let dir = get_kaspa_tempdir().expect("failed to create test directory");
     let mut memory = ActiveQueue::default();
     let initial = (1..=7).map(create).collect::<Vec<_>>();
     let mut parent = Cursor::initial();

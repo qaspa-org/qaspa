@@ -468,7 +468,7 @@ mod tests {
         use kaspa_quhash::{Hash384, SpendDiff};
         use kaspa_quhash_store::{ActiveFrameStore, ActiveFrameStoreReader, DbActiveFrameStore, SpendSetStore as _};
         const READ_BACK: &str = "QASPA_TEST_Q2_READ_COMMITTED";
-        let dir = get_kaspa_tempdir();
+        let dir = get_kaspa_tempdir().expect("failed to create test directory");
         let child_path = std::env::var_os(READ_BACK).map(std::path::PathBuf::from);
         let builder = || {
             ConnBuilder::default()
