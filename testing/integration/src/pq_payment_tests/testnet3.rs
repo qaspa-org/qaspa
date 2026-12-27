@@ -1,4 +1,4 @@
-//! Private Testnet3 payment qualification. These disposable, encrypted batches
+//! ML-DSA-87 payment qualification of pq-testnet-2 and the private Testnet3. These disposable, encrypted batches
 //! exercise actual wallet material validation. The separate CLI flow owns H2-H5.
 
 use super::*;
@@ -34,14 +34,20 @@ pub(crate) fn verify_profile(params: &Params) {
     assert_eq!(report["authorization"]["signature_script_bytes"], 7226);
 }
 
+/// The start of the log lines of a profile, as its CI step reads them.
+pub(super) fn marker(profile: PqProfile) -> &'static str {
+    if profile == PROFILE { "PQ_TESTNET3" } else { "PQ_TESTNET" }
+}
+
 pub(crate) struct Backup {
+    profile: PqProfile,
     artifact: tempfile::NamedTempFile,
     password: Secret,
 }
 
 impl Backup {
-    pub(crate) fn covered_keys() -> (Self, PaymentKey, PaymentKey) {
-        let chain = PROFILE.chain_id();
+    pub(crate) fn covered_keys(profile: PqProfile) -> (Self, PaymentKey, PaymentKey) {
+        let chain = profile.chain_id();
         let mut wallet = Decrypted::new(PaymentKeyInventory::default());
         let batch = wallet.generate_batch(&chain, &[(KeyRole::Payout, 1), (KeyRole::Receive, 1)]).unwrap();
         let password = Secret::new(rand::random::<[u8; 32]>().to_vec());
@@ -50,7 +56,7 @@ impl Backup {
         let mut artifact = tempfile::NamedTempFile::new().unwrap();
         artifact.write_all(&bytes).unwrap();
         artifact.as_file().sync_all().unwrap();
-        let backup = Self { artifact, password };
+        let backup = Self { profile, artifact, password };
         wallet.verify_restored_batch(batch, &backup.restore()).unwrap();
         let digest = wallet.batch_digest(batch, &chain);
         let checksum = sha256_hash(&bytes);
@@ -66,13 +72,13 @@ impl Backup {
     fn restore(&self) -> PaymentKeyInventory {
         let encrypted: Encrypted = serde_json::from_reader(self.artifact.reopen().unwrap()).unwrap();
         let wallet = encrypted.decrypt::<PaymentKeyInventory>(&self.password).unwrap().unwrap();
-        wallet.ensure_chain(&PROFILE.chain_id()).unwrap();
+        wallet.ensure_chain(&self.profile.chain_id()).unwrap();
         wallet.validate().unwrap();
         wallet
     }
 
     pub(crate) fn restored_key(&self, role: KeyRole) -> PaymentKey {
-        self.restore().keys().iter().find(|key| key.role == role).unwrap().reconstruct(&PROFILE.chain_id()).unwrap()
+        self.restore().keys().iter().find(|key| key.role == role).unwrap().reconstruct(&self.profile.chain_id()).unwrap()
     }
 }
 
@@ -80,14 +86,16 @@ impl Backup {
 #[test]
 fn testnet3_backup_restores_both_payment_roles() {
     verify_profile(&PROFILE.params());
-    let (backup, payout, recipient) = Backup::covered_keys();
-    let original = [payout, recipient].map(|key| address_for_profile(PROFILE, &key));
-    assert_ne!(original[0], original[1]);
-    let recovered = [KeyRole::Payout, KeyRole::Receive].map(|role| address_for_profile(PROFILE, &backup.restored_key(role)));
-    assert_eq!(recovered, original);
+    for profile in [PqProfile::Testnet2, PROFILE] {
+        let (backup, payout, recipient) = Backup::covered_keys(profile);
+        let original = [payout, recipient].map(|key| address_for_profile(profile, &key));
+        assert_ne!(original[0], original[1]);
+        let recovered = [KeyRole::Payout, KeyRole::Receive].map(|role| address_for_profile(profile, &backup.restored_key(role)));
+        assert_eq!(recovered, original);
+    }
 }
 
-pub(super) async fn check_relay(nodes: [&GrpcClient; 2], signed: &SignableTransaction, fee: u64) {
+pub(super) async fn check_relay(profile: PqProfile, nodes: [&GrpcClient; 2], signed: &SignableTransaction, fee: u64) {
     let tx = &signed.tx;
     let n = tx.inputs.len() as u64;
     let m = tx.outputs.len() as u64;
@@ -101,7 +109,7 @@ pub(super) async fn check_relay(nodes: [&GrpcClient; 2], signed: &SignableTransa
     let storage = tx.outputs.iter().map(|output| C / output.value).sum::<u64>().saturating_sub(credit);
     assert_eq!(total - tx.outputs.iter().map(|o| o.value).sum::<u64>(), fee);
     assert_eq!(storage, tx.mass());
-    let meter = MassCalculator::new(&PROFILE.params()).assess_pq_transaction(&signed.as_verifiable()).unwrap();
+    let meter = MassCalculator::new(&profile.params()).assess_pq_transaction(&signed.as_verifiable()).unwrap();
     assert_eq!(meter.estimated_serialized_size, size);
     assert_eq!(meter.non_contextual_masses.compute_mass, compute);
     assert_eq!(meter.non_contextual_masses.transient_mass, 4 * size);
@@ -118,7 +126,8 @@ pub(super) async fn check_relay(nodes: [&GrpcClient; 2], signed: &SignableTransa
         assert_eq!(kaspa_consensus_core::hashing::tx::hash(&observed), kaspa_consensus_core::hashing::tx::hash(tx));
     }
     eprintln!(
-        "PQ_TESTNET3_RELAY {}",
+        "{}_RELAY {}",
+        marker(profile),
         serde_json::json!({
             "id": tx.id().to_string(), "full_hash": kaspa_consensus_core::hashing::tx::hash(tx).to_string(),
             "inputs": n, "outputs": m, "payload_bytes": tx.payload.len(), "compute": compute,
@@ -154,7 +163,13 @@ pub(super) async fn check_outputs(
     }
 }
 
-fn split(funding: &[RpcUtxosByAddressesEntry], addresses: &[Address; 2], fee: u64, payload_len: usize) -> SignableTransaction {
+fn split(
+    profile: PqProfile,
+    funding: &[RpcUtxosByAddressesEntry],
+    addresses: &[Address; 2],
+    fee: u64,
+    payload_len: usize,
+) -> SignableTransaction {
     let total = funding.iter().map(|coin| coin.utxo_entry.amount).sum::<u64>();
     let mut payment = unsigned_payment(
         funding,
@@ -162,7 +177,7 @@ fn split(funding: &[RpcUtxosByAddressesEntry], addresses: &[Address; 2], fee: u6
             TransactionOutput::new(total / 2, pay_to_address_script(&addresses[1]).unwrap()),
             TransactionOutput::new(total - total / 2 - fee, pay_to_address_script(&addresses[0]).unwrap()),
         ],
-        &PROFILE.params(),
+        &profile.params(),
     );
     payment.tx.payload = (0..payload_len).map(|i| i as u8).collect();
     payment.tx.finalize();
@@ -171,10 +186,10 @@ fn split(funding: &[RpcUtxosByAddressesEntry], addresses: &[Address; 2], fee: u6
 
 // Negative fixtures deliberately bypass wallet policy. They still use valid
 // signatures and exact mass over real, current funding entries.
-fn sign_negative(mut tx: SignableTransaction, key: &PaymentKey) -> Transaction {
+fn sign_negative(profile: PqProfile, mut tx: SignableTransaction, key: &PaymentKey) -> Transaction {
     let context = match key.suite() {
-        PaymentSuite::Mldsa87 => PqPaymentContext::from_profile(PROFILE),
-        PaymentSuite::Mldsa44 => PqPaymentContext::legacy_44(PROFILE.chain_id()),
+        PaymentSuite::Mldsa87 => PqPaymentContext::from_profile(profile),
+        PaymentSuite::Mldsa44 => PqPaymentContext::legacy_44(profile.chain_id()),
     };
     for index in 0..tx.tx.inputs.len() {
         let message = pq_payment_signing_message_with_context(&tx.as_verifiable(), index, context).unwrap();
@@ -188,6 +203,7 @@ fn sign_negative(mut tx: SignableTransaction, key: &PaymentKey) -> Transaction {
 }
 
 pub(super) struct Matrix<'a> {
+    pub profile: PqProfile,
     pub nodes: [&'a GrpcClient; 2],
     pub addresses: &'a [Address; 2],
     pub signer: &'a PqPaymentSigner,
@@ -203,6 +219,7 @@ impl Matrix<'_> {
         change: RpcUtxosByAddressesEntry,
         progress: &mut PublicMiningProgress,
     ) -> (Hash, Vec<Accepted>) {
+        let profile = self.profile;
         let [client, peer] = self.nodes;
         let payout = &self.addresses[0];
         let (before, coins) = loop {
@@ -230,33 +247,41 @@ impl Matrix<'_> {
                 output(21_983),
                 TransactionOutput::new(first[0].utxo_entry.amount - 21_983 - 100_000, pay_to_address_script(payout).unwrap()),
             ],
-            &PROFILE.params(),
+            &profile.params(),
         );
         let four = unsigned_payment(
             &coins,
             vec![output(coins.iter().map(|coin| coin.utxo_entry.amount).sum::<u64>() - 100_000)],
-            &PROFILE.params(),
+            &profile.params(),
         );
         let mut rejected = HashSet::new();
         for (case, tx, reason) in [
             (
                 "fee",
-                sign_negative(split(first, self.addresses, 8407, 0), &key),
+                sign_negative(profile, split(profile, first, self.addresses, 8407, 0), &key),
                 "transaction has 8407 fees which is under the required amount of 8408",
             ),
-            ("dust", sign_negative(dust, &key), "transaction output #0: payment of 21983 is dust"),
+            ("dust", sign_negative(profile, dust, &key), "transaction output #0: payment of 21983 is dust"),
             (
                 "payload",
-                sign_negative(split(first, self.addresses, 100_000, 17_529), &key),
+                sign_negative(profile, split(profile, first, self.addresses, 100_000, 17_529), &key),
                 "transient (storage) mass of 100004 is larger than max allowed size of 100000",
             ),
-            ("four_one", sign_negative(four, &key), "transient (storage) mass of 117024 is larger than max allowed size of 100000"),
+            (
+                "four_one",
+                sign_negative(profile, four, &key),
+                "transient (storage) mass of 117024 is larger than max allowed size of 100000",
+            ),
             (
                 "four_two",
-                sign_negative(split(&coins, self.addresses, 100_000, 0), &key),
+                sign_negative(profile, split(profile, &coins, self.addresses, 100_000, 0), &key),
                 "transient (storage) mass of 117224 is larger than max allowed size of 100000",
             ),
-            ("wrong_suite", sign_negative(split(first, self.addresses, 100_000, 1), &foreign), "noncanonical payment witness"),
+            (
+                "wrong_suite",
+                sign_negative(profile, split(profile, first, self.addresses, 100_000, 1), &foreign),
+                "noncanonical payment witness",
+            ),
         ] {
             assert!(rejected.insert(tx.id()));
             let error = client.submit_transaction((&tx).into(), false).await.unwrap_err();
@@ -267,17 +292,17 @@ impl Matrix<'_> {
                 assert_eq!(template.block.transactions.len(), 1);
                 verify_payment_checkpoint(node, sink, self.addresses, &before).await;
             }
-            eprintln!("PQ_TESTNET3_REFUSAL {case} id={} reason={reason}", tx.id());
+            eprintln!("{}_REFUSAL {case} id={} reason={reason}", marker(profile), tx.id());
         }
         let start = sink;
         let mut history = Vec::new();
         for (inputs, payload_len, fee) in [(vec![change, coins[0].clone()], 10_250, 26_736), (coins[1..4].to_vec(), 2_972, 27_536)] {
-            let signed = self.signer.try_sign(split(&inputs, self.addresses, fee, payload_len), &[]).unwrap();
+            let signed = self.signer.try_sign(split(profile, &inputs, self.addresses, fee, payload_len), &[]).unwrap();
             let id = signed.tx.id();
             tokio::time::sleep(Duration::from_millis(600)).await;
             assert_eq!(client.submit_transaction((&signed.tx).into(), false).await.unwrap(), id);
             wait_for_mempool_ids(&self.nodes, &[id]).await;
-            check_relay(self.nodes, &signed, fee).await;
+            check_relay(profile, self.nodes, &signed, fee).await;
             let block = mine_public_payment_block(peer, client, payout, Some(id), progress).await;
             sink = mine_public_payment_block(peer, client, payout, None, progress).await;
             let checkpoint = capture_payment_checkpoint(client, sink, self.addresses).await;

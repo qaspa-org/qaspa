@@ -1,6 +1,6 @@
 # PQ root wallet recovery descriptor — derivation version 1
 
-**Status: frozen for Testnet on 25 December 2026 (F1, F2, F3 and F5); not selected for Mainnet.** Proposed by the [PQ root wallet plan](../execution/PQ_ROOT_WALLET_PLAN.md) (§2.1, A1.4). The wallet commands and storage below implement it on `pq-devnet-1` and `pq-testnet-2`. The [freeze status](#freeze-status-f1f8) lists what is still open. Mainnet gets its own decision together with ML-DSA-87. A published version is a permanent recovery obligation: later releases must keep deriving it byte for byte.
+**Status: frozen for Testnet on 25 December 2026 (F1, F2, F3 and F5); not selected for Mainnet.** Proposed by the [PQ root wallet plan](../execution/PQ_ROOT_WALLET_PLAN.md) (§2.1, A1.4). The wallet commands and storage below implement it on `pq-devnet-1`. Since 27 December 2026 `pq-testnet-2` uses ML-DSA-87, which this version does not derive, so the wallet refuses a root there and uses covered random-key batches. The `pq-testnet-2` vectors belong to its retired ML-DSA-44 instance. The [freeze status](#freeze-status-f1f8) lists what is still open. Mainnet gets its own decision together with ML-DSA-87. A published version is a permanent recovery obligation: later releases must keep deriving it byte for byte.
 
 This descriptor is public, non-secret information. The 24 words do not encode the network, the suite or this version; a user recovering funds needs the words plus the values below and an explicit choice of chain.
 
@@ -11,7 +11,7 @@ This descriptor is public, non-secret information. The 24 words do not encode th
 | BIP39 seed | PBKDF2-HMAC-SHA512, 2,048 rounds, password the canonical phrase (single spaces), salt `mnemonic` (empty passphrase; no passphrase is supported) |
 | Child seed | HKDF-SHA3-512 (RFC 5869). Salt: ASCII `Qaspa/WalletPQRoot/v1`. Input key material: the 64-byte BIP39 seed. Info: ASCII `Qaspa/WalletPQChild/v1` ‖ Chain ID (32 bytes) ‖ suite (1 byte) ‖ slot (unsigned 32-bit big-endian). Output: 32 bytes. |
 | Child key | ML-DSA-44 key generated from the 32-byte child seed (`PaymentKey::from_seed`), payment suite 1, with the unchanged canonical commitment and hedged signer |
-| Chain | The immutable Chain ID of the known profile the user selects (`pq-devnet-1`, `pq-testnet-2`); never a display name, prefix or a peer's claim |
+| Chain | The immutable Chain ID of the known profile the user selects (`pq-devnet-1`); never a display name, prefix or a peer's claim |
 | Namespace | One flat range of slots `0..2047` (2,048 slots). Slots 0, 1 and 2: reusable recovery receive, change and payout. Slots 3–2047: ordinary fresh slots. Recovery derives and scans the whole range; there is no gap rule. |
 
 The fixed salt is a domain separator for high-entropy input, not an entropy contribution. The payment domain is distinct from the legacy delegation/anchor derivation (`kaspa.bip39->mldsa`) and from secp256k1 derivation. A valid phrase from another wallet derives a different, unrelated Qaspa wallet; the same words on another chain derive different children, and an empty result on one chain does not prove an empty wallet.

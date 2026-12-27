@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Independent fixed-profile genesis and compact-address references (standard library only).
 
-The default retains pq-devnet-1's existing output. Select the MuHash Testnet
-qualification instance using --profile. --check-address-vectors verifies the
+The default retains pq-devnet-1's existing output. Select the Testnet
+instance (ML-DSA-87, QuHash) using --profile. --check-address-vectors verifies the
 reviewed shared fixture; --address-vectors prints independent candidate vectors
 without rewriting that fixture or accepting arbitrary profile inputs.
 """
@@ -23,10 +23,10 @@ PROFILES = {
         merkle="c2d6bda9f3051c4cfa51f0b83f59aa1782e6f7413a0b010ccbd399fbbf7cfa7e",
         genesis="1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8",
         network="devnet", hrp="qaspa-dev1", prefix=6),
-    "pq-testnet-2": dict(symbol="PQ_TESTNET", function="pq_testnet_genesis", date="2026-12-20",
-        label=b"Qaspa/PQTestnet/2\0", timestamp=1797724800000, payload_len=101, chain_offset=69, bits=0x1e1bf647,
-        merkle="cda6393b39be9bf4ed09a1d2d5aa5c2eadb3bb919d4f4ecea7518a4522dd4873",
-        genesis="b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4",
+    "pq-testnet-2": dict(symbol="PQ_TESTNET", function="pq_testnet_genesis", date="2026-12-27",
+        label=b"Qaspa/PQTestnet/2\0", timestamp=1798329600000, payload_len=101, chain_offset=69, bits=0x1f01021c, quhash=True,
+        merkle="2d72c65b2717ad601fca00485c0c66a9cc18e6667175585faf36fde6dc16beed",
+        genesis="9e08ec30413cac116da00cce1d4eacc1c2fb27f8273efc64a1d0b887ee0646c0",
         network="testnet-2", hrp="qaspa-test2", prefix=9),
 }
 
@@ -55,10 +55,15 @@ def reference(profile):
                     "payload[51+i]=label[i];", f"payload[{spec['chain_offset']}+i]={symbol}_CHAIN_ID[i];"):
         assert literal in compact, f"Genesis source changed: {literal}"
     assert "Transaction::new(0,Vec::new(),Vec::new(),0,SUBNETWORK_ID_COINBASE,0,self.coinbase_payload.to_vec())" in "".join(source.split())
-    assert "utxo_commitment: EMPTY_MUHASH," in fields
-    muhash_source = (ROOT / "crypto/muhash/src/lib.rs").read_text()
-    root = bytes(int(n, 16) for n in re.findall(r"0x[0-9a-f]+", capture(
-        r"pub const EMPTY_MUHASH: Hash = Hash::from_bytes\(\[(.*?)\]\);", muhash_source)))
+    if spec.get("quhash"):
+        # The initial QuHash cursor, as in pq_testnet3_reference.py; the Rust constant is not read.
+        assert "utxo_commitment: kaspa_quhash::EMPTY_QUHASH," in fields
+        root = bytes.fromhex("0501b8c515611cd123ba16b25872250c2c5d7259b64f7fbd4c669fffce5ed133")
+    else:
+        assert "utxo_commitment: EMPTY_MUHASH," in fields
+        muhash_source = (ROOT / "crypto/muhash/src/lib.rs").read_text()
+        root = bytes(int(n, 16) for n in re.findall(r"0x[0-9a-f]+", capture(
+            r"pub const EMPTY_MUHASH: Hash = Hash::from_bytes\(\[(.*?)\]\);", muhash_source)))
     assert len(root) == 32
 
     # u64 counts/lengths, no inputs or outputs; coinbase subnet = 01 || 00*19.

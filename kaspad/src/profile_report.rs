@@ -1,6 +1,8 @@
 //! Compiled executable profile facts; the pure Params report has one shared source.
 //! This module neither selects configuration nor attests live node state.
 
+use kaspa_consensus_core::config::params::PqProfile;
+
 mod effective;
 pub use effective::effective_profile;
 use serde_json::{Value, json};
@@ -25,7 +27,11 @@ pub fn executable_profile(args: &crate::args::Args) -> std::io::Result<Value> {
     });
     if params.uses_quhash() {
         report["node_storage"]["format"] = json!("quhash-v1");
-        report["node_storage"]["policy"] = json!("fresh private instance only, no migration or reset");
+        report["node_storage"]["policy"] = json!(if args.pq_profile().is_some_and(PqProfile::is_public) {
+            "fresh instance only, no migration from another state format"
+        } else {
+            "fresh private instance only, no migration or reset"
+        });
         report["identity"]["default_borsh_rpc_port"] = json!(params.net.default_borsh_rpc_port());
         report["identity"]["default_json_rpc_port"] = json!(params.net.default_json_rpc_port());
     }
@@ -138,9 +144,13 @@ mod tests {
         assert_eq!(report["identity"]["genesis"]["hash"], "08".repeat(32));
         assert_eq!(report["identity"]["genesis"]["spendable_outputs"], 0);
         assert_eq!(report["state_commitment"]["root_bytes"], 32);
-        assert_eq!(report["state_commitment"]["scheme"], "muhash3072-blake2b256");
-        assert!(report["state_commitment"]["serialized_version"].is_null());
+        assert_eq!(report["state_commitment"]["scheme"], "quhash-v1");
+        assert_eq!(report["authorization"]["suite"], 2);
         assert_eq!(report["authorization"]["max_payment_inputs"], 6);
-        assert_eq!(report["authorization"]["signature_script_bytes"], 3739);
+        assert_eq!(report["authorization"]["signature_script_bytes"], 7226);
+        let pilot = effective_profile(&pq_devnet_params());
+        assert_eq!(pilot["state_commitment"]["scheme"], "muhash3072-blake2b256");
+        assert!(pilot["state_commitment"]["serialized_version"].is_null());
+        assert_eq!(pilot["authorization"]["signature_script_bytes"], 3739);
     }
 }

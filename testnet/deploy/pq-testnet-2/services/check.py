@@ -12,7 +12,7 @@ import sys
 from urllib.parse import parse_qsl, urlsplit
 
 PROFILE = "pq-testnet-2"
-GENESIS = "b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4"
+GENESIS = "9e08ec30413cac116da00cce1d4eacc1c2fb27f8273efc64a1d0b887ee0646c0"
 NETWORK_NAME = "kaspa-testnet-2"  # the name the node reports for this profile
 ADDRESS_PREFIX = "qaspa-test2"
 DATABASE = "qaspa_testnet2"

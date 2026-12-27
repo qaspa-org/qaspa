@@ -14,6 +14,10 @@ On 5 December 2026, the owner accepted the recommended choices and plan structur
 
 The recommendations below record the accepted engineering direction, including their existing conditions. Acceptance does not select an unresolved digest, opcode byte, activation parameter or qualified RNG implementation, and does not establish cryptographic safety or release readiness. Complete the remaining protocol work in section 19 without reopening already accepted product choices unless new evidence requires a change. Option letters are local to each table; only section 9 defines the release stages B and A.
 
+## `pq-testnet-2` rules of 27 December 2026
+
+This update takes precedence over the "First operational Testnet" row below. The first public Testnet uses **ML-DSA-87** per input and **QuHash**, and keeps the name `pq-testnet-2`. It gets a new Chain ID and an unfunded genesis with starting difficulty 32,500, from the hashrate measured on the closed network; the [fixed values](../protocol/PQ_PAYMENT_V1.md#known-profile-bindings-in-the-prelaunch-candidate) are in the payment contract. The closed MuHash and ML-DSA-44 instance is retired and restarts from zero on the new rules. `pq-testnet-3` stays a private qualification profile. Covered random keys, solo-first mining and the separate go/no-go for the public launch are unchanged.
+
 ## Launch decisions of 20 December 2026
 
 This owner update takes precedence over the 13 December alternatives below and the [18 December choice in draft #122](https://github.com/qaspa-org/qaspa/blob/5c29ce96e91d9eab9472a5e1b776c2279368db52/docs/product/OPEN_DECISIONS.md#L31-L47) wherever they differ. The target window for the first Testnet in late December 2026 or early January 2027 is a planning goal. Deployment still requires the [release evidence](LAUNCH_READINESS_CHECKLIST.md#2-before-a-public-testnet) and an explicit go/no-go decision.

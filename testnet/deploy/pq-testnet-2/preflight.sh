@@ -10,8 +10,8 @@
 # 2. The images were built from that commit: their revision label, and the commit hash compiled into kaspad.
 # 3. The node's effective profile: `docker compose run node` with the mounted kaspad.toml and the Compose environment,
 #    i.e. exactly what `docker compose up` would start, printed by `kaspad --print-pq-profile` and compared with the
-#    pq-testnet-2 entry of this checkout's shared fixture. Unsafe RPC must be disabled. If this source defines an
-#    admission contract version, the image must report the same one.
+#    pq-testnet-2 entry of this checkout's shared fixture. Unsafe RPC must be disabled. The image must report
+#    ML-DSA-87 payments (admission contract version 3) and the QuHash state commitment.
 # 4. kaspad.toml values that Compose depends on (RPC listeners, no externalip, yes or enabled reset-db);
 #    EXTERNAL_IP in .env.
 # 5. With --mining: `docker compose run miner miner-agent --check-payout` decodes PAYOUT_ADDRESS with the standard
@@ -148,8 +148,7 @@ ok "images built from $sha"
 compose run --rm --no-deps -T node /app/kaspad --configfile=/etc/qaspa/kaspad.toml --print-pq-profile \
     >"$scratch/profile.json" 2>"$scratch/profile.err" \
     || fail "kaspad refused the configuration: $(tail -3 "$scratch/profile.err" | tr '\n' ' ')"
-admission=$(sed -nE 's/^pub const PQ_PAYMENT_CONTRACT_VERSION: u16 = ([0-9]+);.*/\1/p' "$root/consensus/core/src/constants.rs")
-python3 -I - "$root/testing/fixtures/pq_address_profiles_v1.json" "$scratch/profile.json" "$admission" <<'PY'
+python3 -I - "$root/testing/fixtures/pq_address_profiles_v1.json" "$scratch/profile.json" <<'PY'
 import json, sys
 fixture = [p for p in json.load(open(sys.argv[1]))['profiles'] if p['profile'] == 'pq-testnet-2']
 assert len(fixture) == 1, 'fixture has no single pq-testnet-2 entry'
@@ -171,15 +170,15 @@ checks = {
     'premine outputs': (identity['genesis']['spendable_outputs'], 0),
     'proof of work': (actual['timing_and_consensus']['skip_proof_of_work'], False),
     'test build features': (any(actual['build_features'].values()), False),
+    'admission contract': (identity.get('admission_contract_version'), 3),
+    'payment suite': (actual['authorization']['suite'], 2),  # ML-DSA-87
+    'state commitment': (actual['state_commitment']['scheme'], 'quhash-v1'),
 }
-source_admission = sys.argv[3]
-if source_admission:
-    checks['admission contract'] = (str(identity.get('admission_contract_version')), source_admission)
 bad = [f'{k}: effective {a!r}, expected {e!r}' for k, (a, e) in checks.items() if a != e]
 if bad:
     sys.exit('PREFLIGHT FAIL: ' + '; '.join(bad))
-admission = f"admission contract {source_admission}" if source_admission else "no admission contract version in this source"
-print(f"ok: effective profile {fixture['profile']}, genesis {fixture['genesis_hash']}, chain {fixture['chain_id']}, {admission}")
+print(f"ok: effective profile {fixture['profile']}, genesis {fixture['genesis_hash']}, chain {fixture['chain_id']}, "
+      "admission contract 3, ML-DSA-87, QuHash")
 PY
 
 # 5. Payout address, through Compose

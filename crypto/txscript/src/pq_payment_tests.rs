@@ -265,9 +265,11 @@ fn pq_testnet3_direct_vm_binds_the_full_message_and_selected_input() {
         changed.finalize();
         assert_eq!(execute(&changed, &entries, 0, context), (Err(TxScriptError::EvalFalse), 1));
     }
-    for old in [PqProfile::Devnet1, PqProfile::Testnet2] {
-        assert!(matches!(execute(&tx, &entries, 0, PqPaymentContext::from_profile(old)), (Err(TxScriptError::PqPayment(_)), 0)));
-    }
+    let old = PqPaymentContext::from_profile(PqProfile::Devnet1);
+    assert!(matches!(execute(&tx, &entries, 0, old), (Err(TxScriptError::PqPayment(_)), 0)));
+    // The same suite on another chain parses and fails the signature check.
+    let same_suite = PqPaymentContext::from_profile(PqProfile::Testnet2);
+    assert_eq!(execute(&tx, &entries, 0, same_suite), (Err(TxScriptError::EvalFalse), 1));
     let mut changed = tx.clone();
     for at in [27, 59, 60, 61] {
         let mut wrong_domain = message(&tx, 0);

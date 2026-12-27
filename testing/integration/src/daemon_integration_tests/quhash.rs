@@ -101,7 +101,7 @@ async fn run(catch_up: bool) {
         ram_scale: 0.25,
         ..Default::default()
     };
-    let (backup, key, recipient) = Backup::covered_keys();
+    let (backup, key, recipient) = Backup::covered_keys(PqProfile::Testnet3);
     let payout = address(profile, &key);
     let receiver_address = address(profile, &recipient);
     drop(key);

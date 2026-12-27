@@ -51,11 +51,11 @@ pub fn pq_devnet_genesis() -> GenesisBlock {
     genesis
 }
 
-/// Owner-selected MuHash qualification instance under P0-03 section 6.
-/// SHA-256("Qaspa/pq-testnet-2/2026-12-20"), fixed before genesis construction.
+/// SHA-256("Qaspa/pq-testnet-2/2026-12-27"), fixed before genesis construction.
+/// Replaces the closed MuHash and ML-DSA-44 instance of 2026-12-20 under the same network name.
 pub const PQ_TESTNET_CHAIN_ID: [u8; 32] = [
-    214, 195, 2, 64, 124, 171, 121, 25, 185, 158, 70, 7, 229, 198, 36, 216, 3, 98, 129, 90, 231, 222, 191, 173, 178, 165, 205, 65, 18,
-    105, 35, 215,
+    41, 106, 182, 206, 62, 180, 33, 120, 14, 70, 198, 205, 186, 181, 245, 46, 184, 222, 208, 89, 108, 52, 90, 136, 1, 206, 139, 77,
+    79, 168, 153, 15,
 ];
 
 const PQ_TESTNET_PAYLOAD: [u8; 101] = {
@@ -82,11 +82,11 @@ pub fn pq_testnet_genesis() -> GenesisBlock {
         hash: ZERO_HASH,
         version: 0,
         hash_merkle_root: ZERO_HASH,
-        utxo_commitment: EMPTY_MUHASH,
-        timestamp: 1797724800000,
-        // 10 BPS at the conservative 6 MH/s whole-host estimate supplied by the
-        // owner. This is a bootstrap estimate, not a measured full-PoW hashrate.
-        bits: 0x1e1bf647,
+        utxo_commitment: kaspa_quhash::EMPTY_QUHASH,
+        timestamp: 1798329600000,
+        // Difficulty 32,500: 10 BPS at the 0.65 MH/s measured on the only miner of the
+        // closed network. Measure the starting miners again if this genesis is replaced.
+        bits: 0x1f01021c,
         nonce: 0,
         daa_score: 0,
         coinbase_payload: &PQ_TESTNET_PAYLOAD,
@@ -435,11 +435,11 @@ mod pq_profile_tests {
     #[test]
     fn public_testnet_genesis_is_distinct_and_unfunded() {
         let genesis = pq_testnet_genesis();
-        assert_eq!(genesis.hash.to_string(), "b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4");
-        assert_eq!(genesis.hash_merkle_root.to_string(), "cda6393b39be9bf4ed09a1d2d5aa5c2eadb3bb919d4f4ecea7518a4522dd4873");
-        assert_eq!(genesis.utxo_commitment.to_string(), "544eb3142c000f0ad2c76ac41f4222abbababed830eeafee4b6dc56b52d5cac0");
-        assert_eq!(genesis.timestamp, 1_797_724_800_000);
-        assert_eq!(genesis.bits, 0x1e1bf647);
+        assert_eq!(genesis.hash.to_string(), "9e08ec30413cac116da00cce1d4eacc1c2fb27f8273efc64a1d0b887ee0646c0");
+        assert_eq!(genesis.hash_merkle_root.to_string(), "2d72c65b2717ad601fca00485c0c66a9cc18e6667175585faf36fde6dc16beed");
+        assert_eq!(genesis.utxo_commitment.to_string(), "0501b8c515611cd123ba16b25872250c2c5d7259b64f7fbd4c669fffce5ed133");
+        assert_eq!(genesis.timestamp, 1_798_329_600_000);
+        assert_eq!(genesis.bits, 0x1f01021c);
         assert_eq!(&genesis.coinbase_payload[69..], &PQ_TESTNET_CHAIN_ID);
         assert_ne!(genesis.hash, pq_devnet_genesis().hash);
         assert_eq!(genesis.hash, pq_testnet_params().genesis.hash);

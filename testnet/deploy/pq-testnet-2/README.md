@@ -61,7 +61,7 @@ Bring up a network only from a merged candidate commit. A change to the transact
 
    - what Compose itself resolves (`docker compose config`: image tags, build revision, data directory, `KASPAD_EXTERNALIP`, config mount) agrees with the checkout, which has no changes to tracked files. Compose prefers a variable exported in the shell over `.env`; preflight refuses one that differs from `.env`, so keep all values in `.env`;
    - the images were built from that commit: their `org.opencontainers.image.revision` label, and the commit hash compiled into `kaspad`;
-   - the **effective** network: `docker compose run node` with the mounted `kaspad.toml` and the Compose environment prints `kaspad --print-pq-profile`, which must match the `pq-testnet-2` entry of `testing/fixtures/pq_address_profiles_v1.json` from the same checkout (profile, network, genesis, Chain ID, address prefix, no premine, proof of work, no test build features), and, once the source defines one, the admission contract version. The report must also show that unsafe RPC is disabled;
+   - the **effective** network: `docker compose run node` with the mounted `kaspad.toml` and the Compose environment prints `kaspad --print-pq-profile`, which must match the `pq-testnet-2` entry of `testing/fixtures/pq_address_profiles_v1.json` from the same checkout (profile, network, genesis, Chain ID, address prefix, no premine, proof of work, no test build features), ML-DSA-87 payments (admission contract version 3) and the QuHash state commitment. The report must also show that unsafe RPC is disabled;
    - `kaspad.toml`: RPC on `0.0.0.0` at the Compose ports, no `externalip`, `yes` or enabled `reset-db`; `EXTERNAL_IP` and `QASPA_DATA_DIR` (owned by 65532:65532) in `.env`;
    - with `--mining`: `docker compose run miner miner-agent --check-payout` decodes `PAYOUT_ADDRESS` with the standard address decoder and requires a `pq-testnet-2` PQ reward address.
 
@@ -124,7 +124,7 @@ curl -s http://<host>/healthz            # nginx is up
 
 ## Measure mining hashrate
 
-Before the starting difficulty is fixed, measure `miner-agent` on every host that will mine. The planned 6 MH/s is the total over all mining hosts.
+Before the starting difficulty is fixed, measure `miner-agent` on every host that will mine. The current genesis starts at difficulty 32,500, which is 10 blocks per second at 0.65 MH/s in total over all mining hosts.
 
 ```sh
 docker compose --profile mining build

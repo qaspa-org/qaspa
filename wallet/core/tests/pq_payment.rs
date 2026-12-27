@@ -136,8 +136,10 @@ fn known_profile_signatures_and_address_hints_stay_in_their_own_domain() {
     for (profile, other) in [(PqProfile::Testnet2, PqProfile::Devnet1), (PqProfile::Devnet1, PqProfile::Testnet2)] {
         let chain = profile.params().pq_chain_id.unwrap();
         let foreign = other.params().pq_chain_id.unwrap();
-        let signer = PqPaymentSigner::new(chain, vec![key(0)]).unwrap();
-        let commitment = payment_commitment(key(0).public_key().as_bytes()).unwrap();
+        let suite = profile.payment_suite();
+        let key = PaymentKey::from_seed_for_suite(suite, &[7; 32]).unwrap();
+        let commitment = kaspa_mldsa::payment_commitment_for_suite(suite, key.public_key().as_bytes()).unwrap();
+        let signer = PqPaymentSigner::new(chain, vec![key]).unwrap();
         let own = Address::new(profile.prefix(), Version::PubKeyMLDSAHash, &commitment);
         let signed = signer.try_sign(draft(1, 2), &[own]).unwrap();
         assert!(verify(&signed, chain));
@@ -167,7 +169,11 @@ fn root_derived_children_are_ordinary_keys_of_their_profile() {
     for entry in entries {
         let (profile, other) = match entry["chain"].as_str().unwrap() {
             "pq-devnet-1" => (PqProfile::Devnet1, PqProfile::Testnet2),
-            "pq-testnet-2" => (PqProfile::Testnet2, PqProfile::Devnet1),
+            // These vectors belong to the retired ML-DSA-44 instance; wallet/keys checks them.
+            "pq-testnet-2" => {
+                assert!(pq_root_context(PqProfile::Testnet2).is_err());
+                continue;
+            }
             name => panic!("unknown chain {name}"),
         };
         let root = PqRoot::from_entropy(&hex(&entry["entropy"])).unwrap();
@@ -175,8 +181,6 @@ fn root_derived_children_are_ordinary_keys_of_their_profile() {
         let child = root.session(pq_root_context(profile).unwrap()).unwrap().child_key(slot).unwrap();
         let commitment = payment_commitment(child.public_key().as_bytes()).unwrap();
         assert_eq!(commitment.to_vec(), hex(&entry["commitment"]));
-        let foreign = root.session(pq_root_context(other).unwrap()).unwrap().child_key(slot).unwrap();
-        assert_ne!(payment_commitment(foreign.public_key().as_bytes()).unwrap(), commitment);
         let chain = profile.params().pq_chain_id.unwrap();
         let own = Address::new(profile.prefix(), Version::PubKeyMLDSAHash, &commitment);
         let mut unsigned = draft(1, 2);

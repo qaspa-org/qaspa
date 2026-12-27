@@ -37,7 +37,7 @@ describe("network identity", () => {
     for (const source of all) {
       const { address, commitment_hex } = source.addresses[0];
       const output = { ...pq, script_public_key_address: address, script_public_key: commitment_hex };
-      const suite = source.profile === "pq-testnet-3" ? " · ML-DSA-87" : " · ML-DSA-44";
+      const suite = source.profile === "pq-devnet-1" ? " · ML-DSA-44" : " · ML-DSA-87";
       for (const indexed of all) {
         const profile = knownProfile({ history_start_hash: indexed.genesis_hash, history_from_genesis: true });
         expect(outputSuiteLabel(profile, output)).toBe(indexed.profile === source.profile ? suite : "");
@@ -84,7 +84,7 @@ describe("classification", () => {
 describe("the label of the live graph", () => {
   it("names the network of the chain that is shown, and no network for an unknown chain", () => {
     expect(networkLabel("1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8")).toBe("Devnet");
-    expect(networkLabel("b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4")).toBe("Testnet");
+    expect(networkLabel("9e08ec30413cac116da00cce1d4eacc1c2fb27f8273efc64a1d0b887ee0646c0")).toBe("Testnet");
     expect(networkLabel("0".repeat(64))).toBeUndefined();
     expect(networkLabel(undefined)).toBeUndefined();
   });

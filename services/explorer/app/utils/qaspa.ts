@@ -28,8 +28,8 @@ const PROFILES: Record<string, { profile: string; coinbaseMaturityDaa: number }>
     profile: "pq-devnet-1",
     coinbaseMaturityDaa: 10,
   },
-  // pq_testnet_params(); MuHash qualification instance.
-  "b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4": {
+  // pq_testnet_params(); ML-DSA-87 and QuHash.
+  "9e08ec30413cac116da00cce1d4eacc1c2fb27f8273efc64a1d0b887ee0646c0": {
     profile: "pq-testnet-2",
     coinbaseMaturityDaa: 1000,
   },
@@ -40,7 +40,7 @@ const PROFILES: Record<string, { profile: string; coinbaseMaturityDaa: number }>
 };
 
 export const paymentSuiteLabel = (profile: ReturnType<typeof knownProfile>) =>
-  profile ? (profile.profile === "pq-testnet-3" ? " · ML-DSA-87" : " · ML-DSA-44") : "";
+  profile ? (profile.profile === "pq-devnet-1" ? " · ML-DSA-44" : " · ML-DSA-87") : "";
 
 /** The profile of the indexed chain: known only when the index starts at a known genesis (GET /ready coverage). */
 export const knownProfile = (coverage: { history_start_hash?: string; history_from_genesis?: boolean } | undefined) =>

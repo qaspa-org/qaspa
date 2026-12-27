@@ -54,8 +54,8 @@ struct RunArgs {
 async fn main() -> anyhow::Result<ExitCode> {
     let profile = PqProfile::Testnet2;
     match Cli::parse().command {
-        Command::Keygen { key_file } => println!("{}", key::address(profile, &key::create(&key_file)?)?),
-        Command::Address { key_file } => println!("{}", key::address(profile, &key::load(&key_file)?)?),
+        Command::Keygen { key_file } => println!("{}", key::address(profile, &key::create(profile, &key_file)?)?),
+        Command::Address { key_file } => println!("{}", key::address(profile, &key::load(profile, &key_file)?)?),
         Command::Run(args) => {
             let settings = Settings {
                 profile,
@@ -66,7 +66,7 @@ async fn main() -> anyhow::Result<ExitCode> {
                 max_pending: args.max_pending,
                 drain: Duration::from_secs(args.drain),
             };
-            let key = key::load(&args.key_file)?;
+            let key = key::load(profile, &args.key_file)?;
             // Before the run: a result must not be lost because its directory cannot be written.
             fs::create_dir(&args.out).with_context(|| format!("cannot create {}", args.out.display()))?;
             let (stop, stopped) = watch::channel(false);

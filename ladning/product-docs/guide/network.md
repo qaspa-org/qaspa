@@ -31,7 +31,7 @@ If a value differs, stop and [verify your node and image](/pq-testnet-2/run-a-no
 
 ## Why pq-testnet-2?
 
-The number identifies a configuration. An earlier experiment, `pq-testnet-1`, used T32 to summarize network state. The MuHash test profile has a different first block (**genesis**) and Chain ID. Its number does not imply a previous public launch.
+The number identifies a configuration. An earlier experiment, `pq-testnet-1`, used T32 to summarize network state. `pq-testnet-2` signs payments with ML-DSA-87, summarizes network state with QuHash and has a different first block (**genesis**) and Chain ID. Its number does not imply a previous public launch.
 
 ::: details What if the network resets?
 Check the joining instructions again for the new release and genesis. Keep old data separate, confirm the new profile and follow the updated node instructions before reconnecting a wallet or miner.

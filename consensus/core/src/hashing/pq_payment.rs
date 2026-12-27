@@ -203,13 +203,11 @@ mod tests {
         assert_eq!(legacy[59], 1);
         assert_eq!(&message[..59], &legacy[..59]);
         assert_eq!(&message[60..], &legacy[60..]);
-        for profile in [PqProfile::Devnet1, PqProfile::Testnet2] {
-            let old = PqPaymentContext::from_profile(profile);
-            assert_eq!(
-                pq_payment_signing_message_with_context(&populated, 0, old),
-                pq_payment_signing_message(&populated, 0, old.chain_id())
-            );
-        }
+        let old = PqPaymentContext::from_profile(PqProfile::Devnet1);
+        assert_eq!(
+            pq_payment_signing_message_with_context(&populated, 0, old),
+            pq_payment_signing_message(&populated, 0, old.chain_id())
+        );
     }
 
     #[test]

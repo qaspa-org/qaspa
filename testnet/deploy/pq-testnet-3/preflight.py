@@ -185,7 +185,7 @@ def main():
     wallet = parse(run(HERE / "build/kaspa-cli", "--print-pq-wallet-format"))
     match(wallet, {"schema": "qaspa.pq-wallet-format.v2", "format": {
         "payment_suites": [1, 2], "root_payment_suite": 1,
-        "write_suite_by_profile": {"pq-devnet-1": 1, "pq-testnet-2": 1, PROFILE: 2},
+        "write_suite_by_profile": {"pq-devnet-1": 1, "pq-testnet-2": 2, PROFILE: 2},
     }})
     run(HERE / "build/stratum-bridge", "--help")
     services = parse(run("docker", "compose", "-f", "docker-compose.yml", "--profile", "mining",

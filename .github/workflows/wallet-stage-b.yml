@@ -208,7 +208,8 @@ jobs:
                   assert actual['state_commitment']['scheme'] == 'quhash-v1'
               else:
                   reference = json.loads(subprocess.check_output(['python', 'testing/fixtures/pq_genesis_reference.py', '--profile', profile]))
-                  assert actual['identity']['admission_contract_version'] == 2 and actual['authorization']['suite'] == 1
+                  version, suite = (2, 1) if profile == 'pq-devnet-1' else (3, 2)
+                  assert actual['identity']['admission_contract_version'] == version and actual['authorization']['suite'] == suite
               identity = actual['identity']
               assert identity['profile_name'] == reference['profile']
               assert identity['chain_id'] == reference['chain_id']
@@ -221,7 +222,7 @@ jobs:
           wallet = json.loads(Path('wallet-evidence/wallet-format.json').read_text())
           assert wallet['schema'] == 'qaspa.pq-wallet-format.v2'
           assert wallet['format']['payment_suites'] == [1, 2] and wallet['format']['root_payment_suite'] == 1
-          assert wallet['format']['write_suite_by_profile'] == {'pq-devnet-1': 1, 'pq-testnet-2': 1, 'pq-testnet-3': 2}
+          assert wallet['format']['write_suite_by_profile'] == {'pq-devnet-1': 1, 'pq-testnet-2': 2, 'pq-testnet-3': 2}
           assert wallet['format']['container_write'] == 0 and wallet['format']['payload_write'] == 4
           assert wallet['capacity']['max_inventory_keys'] == wallet['capacity']['max_payment_records'] == 2048
           PYCODE

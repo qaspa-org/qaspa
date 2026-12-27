@@ -77,7 +77,7 @@ docker run --rm ghcr.io/qaspa-org/kaspad:pq-testnet-2-0.1.0 \
   /app/kaspad --pq-testnet --print-pq-profile
 ```
 
-The genesis hash in the output must be `b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4`.
+The genesis hash in the output must be `9e08ec30413cac116da00cce1d4eacc1c2fb27f8273efc64a1d0b887ee0646c0`.
 
 ## Options
 

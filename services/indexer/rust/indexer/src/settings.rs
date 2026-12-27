@@ -114,12 +114,12 @@ mod tests {
 
     #[test]
     fn testnet_requires_its_own_genesis_and_refuses_retired_profiles() {
-        let genesis = "b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4";
+        let genesis = "9e08ec30413cac116da00cce1d4eacc1c2fb27f8273efc64a1d0b887ee0646c0";
         let profile = ("ADDRESS_PROFILE", Some("pq-testnet-2"));
         let expected = ("EXPECTED_GENESIS_HASH", Some(genesis));
         let config = env(&[profile, expected]).unwrap();
         assert_eq!(config.profile.name, "pq-testnet-2");
-        assert_eq!(config.profile.chain.to_string(), "d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d7");
+        assert_eq!(config.profile.chain.to_string(), "296ab6ce3eb421780e46c6cdbab5f52eb8ded0596c345a8801ce8b4d4fa8990f");
         assert!(env(&[profile]).is_err());
         assert!(env(&[expected]).is_err());
         let qualification = ("ADDRESS_PROFILE", Some("pq-testnet-3"));

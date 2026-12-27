@@ -1674,7 +1674,7 @@ mod tests {
             info.pq_chain_id = Some(kaspa_hashes::Hash::from_bytes(profile_chain_id(profile).unwrap()));
             verify_pq_server_info(&info, profile).unwrap();
             assert!(verify_pq_server_info(&info, other).is_err());
-            info.pq_payment_version = Some(if profile == PqProfile::Testnet3 { 2 } else { 3 });
+            info.pq_payment_version = Some(if profile == PqProfile::Devnet1 { 3 } else { 2 });
             assert!(verify_pq_server_info(&info, profile).is_err());
             let destination = Address::new(profile.prefix(), kaspa_addresses::Version::PubKeyMLDSAHash, &[0x33; 32]);
             check_pq_destination(&destination, profile).unwrap();

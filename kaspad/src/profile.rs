@@ -165,7 +165,7 @@ mod tests {
         assert_eq!(current, old.replace("payment-version=1\n", &format!("payment-version={PQ_PAYMENT_CONTRACT_VERSION}\n")));
         assert_ne!(current, old);
         let testnet = identity(&pq_testnet_params()).unwrap();
-        assert!(!testnet.contains("state-commitment="));
+        assert!(testnet.contains("state-commitment=quhash-v1"));
         let temp = tempfile::tempdir().unwrap();
         initialize(temp.path(), Some(&old)).unwrap();
         assert!(initialize(temp.path(), Some(&current)).is_err());
@@ -180,7 +180,7 @@ mod tests {
     #[test]
     fn testnet_profile_cannot_adopt_pilot_directory() {
         let public = identity(&PqProfile::Testnet2.params()).unwrap();
-        assert!(!public.contains("state-commitment="));
+        assert!(public.contains("state-commitment=quhash-v1"));
         let temp = tempfile::tempdir().unwrap();
         let old = identity(&PqProfile::Devnet1.params()).unwrap();
         initialize(temp.path(), Some(&old)).unwrap();
