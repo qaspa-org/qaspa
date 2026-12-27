@@ -28,7 +28,6 @@ use crate::{
             pruning::PruningProofDescriptor,
             reachability::StagingReachabilityStore,
             relations::StagingRelationsStore,
-            selected_chain::SelectedChainStore,
             virtual_state::VirtualState,
         },
     },
@@ -164,26 +163,47 @@ impl PruningProofManager {
                 .ghostdag_manager
                 .try_ghostdag(&virtual_parents)
                 .ok_or(PruningImportError::PruningProofInvalidGhostdagWork(pruning_point, 0))?,
+            utxo_commitment: if self.virtual_stores.read().state.is_quhash() {
+                crate::model::stores::virtual_state::UtxoCommitment::QuHash(pruning_point_header.utxo_commitment)
+            } else {
+                Default::default()
+            },
             ..VirtualState::default()
         });
 
-        // Once applied, store the descriptor
-        self.pruning_point_store.write().set_pruning_proof_descriptor(descriptor).unwrap();
+        let storage =
+            |error: kaspa_database::prelude::StoreError| PruningImportError::UtxoSetImportError(format!("proof placeholder: {error}"));
+        self.pruning_point_store.write().set_pruning_proof_descriptor(descriptor).map_err(storage)?;
 
         let mut batch = WriteBatch::default();
-        self.body_tips_store.write().init_batch(&mut batch, &virtual_parents).unwrap();
-        self.headers_selected_tip_store
-            .write()
+        let mut headers_write = self.headers_selected_tip_store.write();
+        let mut headers = headers_write.clone_with_new_cache();
+        headers
             .set_batch(&mut batch, SortableBlock { hash: pruning_point, blue_work: pruning_point_header.blue_work })
-            .unwrap();
-        self.selected_chain_store.write().init_with_pruning_point(&mut batch, pruning_point).unwrap();
-        self.depth_store.insert_batch(&mut batch, pruning_point, ORIGIN, ORIGIN).unwrap();
+            .map_err(storage)?;
         let mut pruning_meta = self._pruning_meta_stores.write();
-        pruning_meta.set_pruning_utxoset_stable_flag(&mut batch, false).unwrap();
-        // Keep the proof-derived placeholder and its position metadata in the same commit.
-        // Full UTXO state remains unavailable until the separate import completes.
-        self.virtual_stores.write().state.commit_batch(batch, virtual_state).unwrap();
-        drop(pruning_meta);
+        let mut tips_write = self.body_tips_store.write();
+        let mut tips = tips_write.clone_with_new_cache();
+        tips.init_batch(&mut batch, &virtual_parents).map_err(storage)?;
+        let mut virtual_stores = self.virtual_stores.write();
+        let selected_chain = self.selected_chain_store.write();
+        selected_chain.stage_init_with_pruning_point(&mut batch, pruning_point).map_err(storage)?;
+        self.depth_store
+            .clone_with_new_cache(kaspa_database::prelude::CachePolicy::Empty)
+            .insert_batch(&mut batch, pruning_point, ORIGIN, ORIGIN)
+            .map_err(storage)?;
+        pruning_meta.stage_import(&mut batch, &[]).map_err(storage)?;
+        // A proof supplies trusted anticone bodies separately. The placeholder
+        // and unstable metadata become visible together only after the write.
+        virtual_stores
+            .state
+            .commit_batch_after(batch, virtual_state, || {
+                *headers_write = headers;
+                *tips_write = tips;
+                selected_chain.invalidate_cache();
+                pruning_meta.import_committed(vec![]);
+            })
+            .map_err(storage)?;
 
         Ok(())
     }

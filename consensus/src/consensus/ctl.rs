@@ -1,5 +1,5 @@
 use super::{Consensus, factory::MultiConsensusManagementStore};
-use kaspa_consensusmanager::ConsensusCtl;
+use kaspa_consensusmanager::{ConsensusCtl, ConsensusResetResult};
 use kaspa_database::prelude::DB;
 use parking_lot::RwLock;
 use std::{
@@ -11,7 +11,7 @@ use std::{
 pub struct Ctl {
     management_store: Arc<RwLock<MultiConsensusManagementStore>>,
     _consensus_db_ref: Weak<DB>,
-    _consensus_db_path: PathBuf,
+    consensus_db_path: PathBuf,
     consensus: Arc<Consensus>,
 }
 
@@ -21,9 +21,9 @@ impl Ctl {
         consensus_db: Arc<DB>,
         consensus: Arc<Consensus>,
     ) -> Self {
-        let _consensus_db_path = consensus_db.path().to_owned();
+        let consensus_db_path = consensus_db.path().to_owned();
         let _consensus_db_ref = Arc::downgrade(&consensus_db);
-        Self { management_store, _consensus_db_ref, _consensus_db_path, consensus }
+        Self { management_store, _consensus_db_ref, consensus_db_path, consensus }
     }
 }
 
@@ -36,9 +36,11 @@ impl ConsensusCtl for Ctl {
         self.consensus.signal_exit()
     }
 
-    fn make_active(&self) {
-        // TODO: pass a value to make sure the correct consensus is committed
-        self.management_store.write().commit_staging_consensus().unwrap();
+    fn make_active(&self) -> ConsensusResetResult {
+        self.management_store
+            .write()
+            .commit_staging_consensus_for(&self.consensus_db_path)
+            .map_err(|error| format!("staging consensus promotion failed: {error}"))
     }
 }
 
@@ -52,7 +54,7 @@ impl ConsensusCtl for Consensus {
         self.signal_exit()
     }
 
-    fn make_active(&self) {
+    fn make_active(&self) -> ConsensusResetResult {
         unimplemented!()
     }
 }

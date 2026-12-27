@@ -7,6 +7,9 @@ use kaspa_database::prelude::StoreError;
 /// Errors originating from the [`UtxoIndex`](crate::UtxoIndex).
 #[derive(Error, Debug)]
 pub enum UtxoIndexError {
+    #[error("[{IDENT}]: failed to read virtual UTXO page: {0}")]
+    VirtualRead(#[from] kaspa_consensus_core::errors::consensus::ConsensusError),
+
     #[error("[{IDENT}]: {0}")]
     StoreAccessError(#[from] StoreError),
 

@@ -1359,52 +1359,95 @@ impl VirtualStateProcessor {
     }
 
     /// Finalizes the pruning point utxoset state and imports the pruning point utxoset *to* virtual utxoset
-    pub fn import_pruning_point_utxo_set(
-        &self,
-        new_pruning_point: Hash,
-        mut imported_utxo_multiset: MuHash,
-    ) -> PruningImportResult<()> {
+    pub fn import_pruning_point_utxo_set(&self, new_pruning_point: Hash, imported_utxo_multiset: MuHash) -> PruningImportResult<()> {
         if self.quhash {
             return Err(PruningImportError::InvalidQuHash("MuHash install on a QuHash profile"));
         }
+        self.install_pruning_point_utxo_set(new_pruning_point, Some(imported_utxo_multiset))
+    }
+
+    /// Only the authenticated import handle can install an already reconciled queue.
+    pub(crate) fn import_quhash_pruning_point(&self, point: Hash) -> PruningImportResult<()> {
+        if !self.quhash {
+            return Err(PruningImportError::InvalidQuHash("QuHash install on a MuHash profile"));
+        }
+        self.install_pruning_point_utxo_set(point, None)
+    }
+
+    fn install_pruning_point_utxo_set(
+        &self,
+        new_pruning_point: Hash,
+        mut imported_utxo_multiset: Option<MuHash>,
+    ) -> PruningImportResult<()> {
         info!("Importing the UTXO set of the pruning point {}", new_pruning_point);
         let new_pruning_point_header = self
             .headers_store
             .get_header(new_pruning_point)
             .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
-        let imported_utxo_multiset_hash = imported_utxo_multiset.finalize();
-        if imported_utxo_multiset_hash != new_pruning_point_header.utxo_commitment {
-            return Err(PruningImportError::ImportedMultisetHashMismatch(
-                new_pruning_point_header.utxo_commitment,
-                imported_utxo_multiset_hash,
-            ));
-        }
+        let store_error = |error: kaspa_database::prelude::StoreError| PruningImportError::UtxoSetImportError(error.to_string());
+        let queue = if let Some(multiset) = &mut imported_utxo_multiset {
+            let actual = multiset.finalize();
+            if actual != new_pruning_point_header.utxo_commitment {
+                return Err(PruningImportError::ImportedMultisetHashMismatch(new_pruning_point_header.utxo_commitment, actual));
+            }
+            None
+        } else {
+            let current = self.pruning_point_store.read().pruning_point().map_err(store_error)?;
+            if current != new_pruning_point {
+                return Err(PruningImportError::UnexpectedPruningPoint { expected: current, actual: new_pruning_point });
+            }
+            if self.pruning_meta_stores.read().try_stable().map_err(store_error)? {
+                return Err(PruningImportError::InvalidQuHash("cannot replace stable state"));
+            }
+            let cursor = self.block_queue_store.block_cursor(new_pruning_point).map_err(store_error)?;
+            if cursor.commitment() != new_pruning_point_header.utxo_commitment {
+                return Err(PruningImportError::InvalidQuHash("persisted point cursor differs from header"));
+            }
+            Some(QueueDiff::new(cursor.next_seq))
+        };
 
         {
-            // Copy the pruning-point UTXO set into virtual's UTXO set while
-            // independently recomputing the multiset from the materialized store.
-            // This uses the existing bounded copy chunks, so no second full UTXO
-            // set is retained in memory and no additional DB scan is required.
+            // During this bounded copy the checkpoint remains durable and the ready flag stays low.
             let pruning_meta_read = self.pruning_meta_stores.read();
             let mut virtual_write = self.virtual_stores.write();
-            let mut persisted_multiset = MuHash::new();
-
-            virtual_write.utxo_set.clear().map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
-            for chunk in &pruning_meta_read.utxo_set.iterator().chunks(1000) {
-                let entries: Vec<_> = chunk
-                    .collect::<Result<_, _>>()
-                    .map_err(|error: Box<dyn std::error::Error>| PruningImportError::UtxoSetImportError(error.to_string()))?;
-
-                combine_pruning_utxo_entries(&mut persisted_multiset, &entries);
-
-                virtual_write
-                    .utxo_set
-                    .write_from_iterator_without_cache(entries.into_iter())
-                    .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
+            let row_error = |error: Box<dyn std::error::Error>| PruningImportError::UtxoSetImportError(error.to_string());
+            if imported_utxo_multiset.is_some() {
+                let mut multiset = MuHash::new();
+                virtual_write.utxo_set.clear().map_err(store_error)?;
+                for chunk in &pruning_meta_read.utxo_set.iterator().chunks(1000) {
+                    let entries: Vec<_> = chunk.collect::<Result<_, _>>().map_err(row_error)?;
+                    combine_pruning_utxo_entries(&mut multiset, &entries);
+                    virtual_write.utxo_set.write_from_iterator_without_cache(entries.into_iter()).map_err(store_error)?;
+                }
+                verify_persisted_pruning_utxo_multiset(new_pruning_point_header.utxo_commitment, multiset.finalize())?;
+            } else {
+                let commit = |batch| {
+                    self.db
+                        .write(batch)
+                        .map_err(|error| PruningImportError::UtxoSetImportError(format!("copy virtual UTXOs: {error}")))
+                };
+                let mut batch = WriteBatch::default();
+                virtual_write.utxo_set.clear_batch(&mut batch).map_err(store_error)?;
+                commit(batch)?;
+                virtual_write.utxo_set.invalidate_cache();
+                for chunk in &pruning_meta_read.utxo_set.outpoint_range(kaspa_hashes::ZERO_HASH, None, None).chunks(1000) {
+                    let entries: Vec<_> = chunk.collect::<Result<_, _>>().map_err(store_error)?;
+                    let mut batch = WriteBatch::default();
+                    virtual_write.utxo_set.write_many_batch(&mut batch, entries.iter()).map_err(store_error)?;
+                    commit(batch)?;
+                    virtual_write.utxo_set.invalidate_cache();
+                }
+                // Compare the two physical stores in key order, including EOF on both.
+                let mut copy = virtual_write.utxo_set.iterator();
+                for source in pruning_meta_read.utxo_set.iterator() {
+                    if Some(source.map_err(row_error)?) != copy.next().transpose().map_err(row_error)? {
+                        return Err(PruningImportError::InvalidQuHash("virtual copy differs from verified UTXOs"));
+                    }
+                }
+                if copy.next().transpose().map_err(row_error)?.is_some() {
+                    return Err(PruningImportError::InvalidQuHash("unexpected virtual UTXOs"));
+                }
             }
-
-            let persisted_multiset_hash = persisted_multiset.finalize();
-            verify_persisted_pruning_utxo_multiset(imported_utxo_multiset_hash, persisted_multiset_hash)?;
         }
 
         let virtual_read = self.virtual_stores.upgradable_read();
@@ -1426,17 +1469,12 @@ impl VirtualStateProcessor {
         }
 
         {
-            // Submit partial UTXO state for the pruning point.
-            // Note we only have and need the multiset; acceptance data and utxo-diff are irrelevant.
             let mut batch = WriteBatch::default();
-            self.utxo_multisets_store
-                .set_batch(&mut batch, new_pruning_point, imported_utxo_multiset)
-                .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
-
-            let statuses_write = self
-                .statuses_store
-                .stage_set_batch(&mut batch, new_pruning_point, StatusUTXOValid)
-                .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
+            if let Some(multiset) = imported_utxo_multiset {
+                self.utxo_multisets_store.set_batch(&mut batch, new_pruning_point, multiset).map_err(store_error)?;
+            }
+            let statuses_write =
+                self.statuses_store.stage_set_batch(&mut batch, new_pruning_point, StatusUTXOValid).map_err(store_error)?;
             self.db.write(batch).map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
             statuses_write.invalidate_hash(new_pruning_point);
             drop(statuses_write);
@@ -1450,21 +1488,12 @@ impl VirtualStateProcessor {
             virtual_read,
             virtual_parents,
             virtual_ghostdag_data,
-            &mut VirtualDiff::default(),
+            &mut VirtualDiff { utxos: UtxoDiff::default(), queue },
             &ChainPath::default(),
         )?;
 
-        // Publish the new position only after the imported store and virtual state
-        // have both been verified/committed. The stable flag is raised by the IBD
-        // caller only after this method succeeds.
-        let mut batch = WriteBatch::default();
-        let mut pruning_meta_write = self.pruning_meta_stores.write();
-        pruning_meta_write
-            .set_utxoset_position(&mut batch, new_pruning_point)
-            .map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
-        self.db.write(batch).map_err(|error| PruningImportError::UtxoSetImportError(error.to_string()))?;
-
-        Ok(())
+        // A failed virtual commit must never advance the recoverable point.
+        self.pruning_meta_stores.write().commit_position(&self.db, WriteBatch::default(), new_pruning_point).map_err(store_error)
     }
 
     pub fn are_pruning_points_violating_finality(&self, pp_list: PruningPointsList) -> bool {

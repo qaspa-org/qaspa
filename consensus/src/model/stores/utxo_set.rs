@@ -149,7 +149,7 @@ impl DbUtxoSetStore {
     }
 
     /// Scan by outpoint prefix, resuming strictly after the last full key of the previous batch.
-    pub fn outpoint_range(
+    pub(crate) fn outpoint_range(
         &self,
         start_outpoint_prefix: Hash,
         end_outpoint_prefix: Option<Hash>,
@@ -185,12 +185,12 @@ impl DbUtxoSetStore {
     }
 
     /// Only stages deletion. Invalidate under the write guard after DB commit.
-    pub fn clear_batch(&mut self, batch: &mut WriteBatch) -> StoreResult<()> {
+    pub(crate) fn clear_batch(&mut self, batch: &mut WriteBatch) -> StoreResult<()> {
         self.access.stage_delete_all(batch)
     }
 
     /// Commit verified records and their import checkpoint in the same batch.
-    pub fn write_many_batch<'a>(
+    pub(crate) fn write_many_batch<'a>(
         &mut self,
         batch: &mut WriteBatch,
         records: impl Iterator<Item = &'a (TransactionOutpoint, UtxoEntry)>,

@@ -58,6 +58,10 @@ pub enum QuHashExportMode {
 pub const QUHASH_EXPORT_CHUNK_SIZE: usize = 1 << 20;
 pub const QUHASH_EXPORT_METADATA_SIZE: usize = kaspa_quhash::wire::METADATA_SIZE;
 
+/// Durable point, verified whole frames and first incomplete UTXO bucket.
+/// The bucket is absent until the queue completes and again once all rows match.
+pub type QuHashImportProgress = (Hash, u64, Option<u32>);
+
 pub type QuHashUtxoRangeConsumer<'a> = dyn FnMut(Vec<(TransactionOutpoint, UtxoEntry)>) -> ConsensusResult<()> + 'a;
 
 /// Abstracts the consensus external API
@@ -252,6 +256,15 @@ pub trait ConsensusApi: Send + Sync {
         chunk_size: usize,
         skip_first: bool,
     ) -> Vec<(TransactionOutpoint, UtxoEntry)> {
+        self.try_get_virtual_utxos(from_outpoint, chunk_size, skip_first).expect("virtual UTXO page read failed")
+    }
+
+    fn try_get_virtual_utxos(
+        &self,
+        from_outpoint: Option<TransactionOutpoint>,
+        chunk_size: usize,
+        skip_first: bool,
+    ) -> ConsensusResult<Vec<(TransactionOutpoint, UtxoEntry)>> {
         unimplemented!()
     }
 
@@ -280,6 +293,20 @@ pub trait ConsensusApi: Send + Sync {
     }
 
     fn import_pruning_points(&self, pruning_points: PruningPointsList) -> PruningImportResult<()> {
+        unimplemented!()
+    }
+
+    /// Return a validated local resume point, if the interrupted import has one.
+    fn resumed_quhash_import(&self) -> PruningImportResult<Option<Hash>> {
+        Ok(self.quhash_import_progress()?.map(|(point, _, _)| point))
+    }
+
+    /// Observe checkpoint progress without exposing partially installed UTXOs.
+    fn quhash_import_progress(&self) -> PruningImportResult<Option<QuHashImportProgress>> {
+        Ok(None)
+    }
+
+    fn open_quhash_import(&self, pruning_point: Hash) -> PruningImportResult<Box<dyn QuHashImport>> {
         unimplemented!()
     }
 
@@ -501,3 +528,22 @@ pub trait ConsensusApi: Send + Sync {
 }
 
 pub type DynConsensus = Arc<dyn ConsensusApi>;
+
+/// One pruning-point import. Dropping the handle discards only incomplete work.
+/// Resume by opening another handle for the same validated point.
+pub trait QuHashImport: Send {
+    /// Number of complete frames already persisted, or None once the queue is complete.
+    fn queue_start(&self) -> Option<u64>;
+    /// Check the cursor opening and return the remaining combined stream size in bytes.
+    fn begin_queue(&mut self, metadata: &[u8]) -> PruningImportResult<u64>;
+    fn append_queue(&mut self, chunk: &[u8]) -> PruningImportResult<()>;
+
+    /// Start the UTXO scan, resuming at the first incomplete bucket. The upper bound is exclusive.
+    fn begin_utxo_range(&mut self) -> Option<core::ops::Range<u32>>;
+    fn append_utxos(&mut self, records: &[(TransactionOutpoint, UtxoEntry)]) -> PruningImportResult<()>;
+    fn end_utxo_range(&mut self) -> PruningImportResult<()>;
+
+    /// Install virtual and reset dependent indexes before publishing stability.
+    /// The callback sees the installed state and can run again after a restart.
+    fn finish(self: Box<Self>, reset_indexes: &dyn Fn() -> PruningImportResult<()>) -> PruningImportResult<()>;
+}

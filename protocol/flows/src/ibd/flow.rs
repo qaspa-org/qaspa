@@ -156,13 +156,13 @@ impl IbdFlow {
             }
             IbdType::DownloadHeadersProof => {
                 drop(session); // Avoid holding the previous consensus throughout the staging IBD
-                let staging = self.ctx.consensus_manager.new_staging_consensus();
+                let staging = self.ctx.consensus_manager.try_new_staging_consensus().map_err(ProtocolError::OtherOwned)?;
                 match self.ibd_with_headers_proof(&staging, negotiation_output.syncer_virtual_selected_parent, &relay_block).await {
                     Ok(()) => {
-                        if let Err(err) = spawn_blocking(|| staging.commit()).await {
-                            warn!("staging.commit join error: {err}");
-                            return Err(ProtocolError::OtherOwned(format!("staging.commit join error: {err}")));
-                        }
+                        spawn_blocking(move || staging.commit())
+                            .await
+                            .map_err(|err| ProtocolError::OtherOwned(format!("staging commit worker failed: {err}")))?
+                            .map_err(ProtocolError::OtherOwned)?;
                         info!(
                             "Header download stage of IBD with headers proof completed successfully from {}. Committed staging consensus.",
                             self.router
@@ -590,7 +590,10 @@ impl IbdFlow {
         // Keep virtual processing and monetary RPCs unready throughout the index's chunked
         // read. A pruning read session alone does not exclude concurrent virtual updates.
         let consensus_manager = self.ctx.consensus_manager.clone();
-        spawn_blocking(move || consensus_manager.invoke_consensus_reset_handlers()).await.unwrap();
+        spawn_blocking(move || consensus_manager.invoke_consensus_reset_handlers())
+            .await
+            .map_err(|err| ProtocolError::OtherOwned(format!("index reset worker failed: {err}")))?
+            .map_err(ProtocolError::OtherOwned)?;
         // Publish readiness only after every synchronous reset handler has completed.
         consensus.async_set_pruning_utxoset_stable().await;
         self.ctx.on_pruning_point_utxoset_override();

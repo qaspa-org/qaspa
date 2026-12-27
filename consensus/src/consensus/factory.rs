@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, error::Error, fs, path::PathBuf, sync::Arc};
 
 mod quhash;
+pub use quhash::check_quhash_storage;
 pub(crate) use quhash::configure_consensus_db;
 
 #[cfg(test)]
@@ -367,12 +368,50 @@ impl Factory {
         wal_dir: Option<PathBuf>,
         cache_budget: Option<usize>,
     ) -> Result<Self, String> {
+        // Keep candidate startup closed until the peer protocol is integrated.
+        // Do this before opening slots, metadata writes or inactive-slot cleanup.
+        config.params.validate_muhash_profile()?;
+        Self::open_checked(
+            management_db,
+            config,
+            db_root_dir,
+            db_parallelism,
+            notification_root,
+            counters,
+            tx_script_cache_counters,
+            fd_budget,
+            mining_rules,
+            rocksdb_preset,
+            wal_dir,
+            cache_budget,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_checked(
+        management_db: Arc<DB>,
+        config: &Config,
+        db_root_dir: PathBuf,
+        db_parallelism: usize,
+        notification_root: Arc<ConsensusNotificationRoot>,
+        counters: Arc<ProcessingCounters>,
+        tx_script_cache_counters: Arc<TxScriptCacheCounters>,
+        fd_budget: i32,
+        mining_rules: Arc<MiningRules>,
+        rocksdb_preset: RocksDbPreset,
+        wal_dir: Option<PathBuf>,
+        cache_budget: Option<usize>,
+    ) -> Result<Self, String> {
         if fd_budget <= 0 {
             return Err("fd_budget has to be positive".into());
         }
-        // Block candidate startup before allocating a slot or cleaning up
-        // old ones until both QuHash processing and import are available.
-        config.params.validate_muhash_profile()?;
+        if config.params.validate_pq_profile()?.is_some_and(|p| p.uses_quhash()) {
+            #[cfg(feature = "devnet-prealloc")]
+            if !config.initial_utxo_set.is_empty() {
+                return Err("QuHash preallocation is unsupported".into());
+            }
+            quhash::check_management(&management_db, &db_root_dir, config, wal_dir.as_deref(), true)?;
+        }
         let mut config = config.clone();
         #[cfg(feature = "devnet-prealloc")]
         set_genesis_utxo_commitment_from_config(&mut config);
@@ -430,6 +469,45 @@ impl Factory {
         }
         Ok(db)
     }
+
+    // Only this factory and its unit tests can open managed slots. The public
+    // constructor has already validated the profile before any database opens.
+    fn open_instance(&self, db: Arc<DB>, config: Config, session: SessionLock, entry: &ConsensusEntry) -> Consensus {
+        let config = Arc::new(config);
+        let stores = super::storage::ConsensusStorage::open_stores(db.clone(), config.clone());
+        Consensus::with_stores(
+            db,
+            config,
+            stores,
+            session,
+            self.notification_root.clone(),
+            self.counters.clone(),
+            self.tx_script_cache_counters.clone(),
+            entry.creation_timestamp,
+            self.mining_rules.clone(),
+        )
+    }
+
+    fn staging_slot(&self) -> Result<(ConsensusEntry, bool), String> {
+        let mut management = self.management_store.write();
+        if self.config.uses_quhash() {
+            let data = management.metadata.read().map_err(|e| e.to_string())?;
+            if let Some(key) = data.staging_consensus_key {
+                let resume = quhash::entry(&management.db, key).and_then(|entry| {
+                    if entry.key != key || entry.key == 0 || key > data.max_key_used || data.current_consensus_key == Some(key) {
+                        return Err("inconsistent QuHash staging allocation".into());
+                    }
+                    quhash::check_existing(&self.db_root_dir, &entry, &self.config, self.wal_dir.as_deref(), true)?;
+                    Ok(entry)
+                });
+                match resume {
+                    Ok(entry) => return Ok((entry, false)),
+                    Err(e) => warn!("Preserving unavailable QuHash staging slot {}: {}", key, e),
+                }
+            }
+        }
+        Ok((management.new_staging_consensus_entry().map_err(|e| e.to_string())?, true))
+    }
 }
 
 impl ConsensusFactory for Factory {
@@ -458,24 +536,21 @@ impl ConsensusFactory for Factory {
         };
 
         let db = self.open_db(&entry, is_new_consensus)?;
+        if self.config.uses_quhash() && !is_new_consensus {
+            quhash::check_state(&db, &config, false)?;
+        }
 
         let session_lock = SessionLock::new();
-        let consensus = Arc::new(Consensus::new(
-            db.clone(),
-            Arc::new(config),
-            session_lock.clone(),
-            self.notification_root.clone(),
-            self.counters.clone(),
-            self.tx_script_cache_counters.clone(),
-            entry.creation_timestamp,
-            self.mining_rules.clone(),
-        ));
+        let consensus = Arc::new(self.open_instance(db.clone(), config, session_lock.clone(), &entry));
 
         // We write the new active entry only once the instance was created successfully.
         // This way we can safely avoid processing genesis in future process runs
         if is_new_consensus {
             #[cfg(feature = "devnet-prealloc")]
             set_initial_utxo_set(&self.config.initial_utxo_set, consensus.clone(), self.config.params.genesis.hash);
+            if self.config.uses_quhash() {
+                quhash::check_state(&db, &self.config, false)?;
+            }
             self.management_store.write().save_new_active_consensus(entry).map_err(|e| e.to_string())?;
         }
 
@@ -491,24 +566,25 @@ impl ConsensusFactory for Factory {
             return Err("consensus factory is closed".into());
         }
 
-        let entry = self.management_store.write().new_staging_consensus_entry().map_err(|e| e.to_string())?;
-        let db = self.open_db(&entry, true)?;
+        let (entry, is_new) = self.staging_slot()?;
+        let db = self.open_db(&entry, is_new)?;
+        if !is_new {
+            quhash::check_state(&db, &self.config, true)?;
+        }
 
         let session_lock = SessionLock::new();
-        let consensus = Arc::new(Consensus::new(
+        let consensus = Arc::new(self.open_instance(
             db.clone(),
-            Arc::new(self.config.to_builder().skip_adding_genesis().build()),
+            self.config.to_builder().skip_adding_genesis().build(),
             session_lock.clone(),
-            self.notification_root.clone(),
-            self.counters.clone(),
-            self.tx_script_cache_counters.clone(),
-            entry.creation_timestamp,
-            self.mining_rules.clone(),
+            &entry,
         ));
 
         // The default for the body_missing_anticone_set is an empty vector, which corresponds precisely to the state before a consensus commit
         // But The default value for the pruning_utxoset_stable_flag is true, but a staging consensus does not have a utxo and hence the flag is dropped explicitly
-        consensus.set_pruning_utxoset_stable_flag(false);
+        if is_new {
+            consensus.set_pruning_utxoset_stable_flag(false);
+        }
 
         Ok((ConsensusInstance::new(session_lock, consensus.clone()), Arc::new(Ctl::new(self.management_store.clone(), db, consensus))))
     }
@@ -558,7 +634,7 @@ impl ConsensusFactory for Factory {
 
     fn delete_staging_entry(&self) {
         if self.config.uses_quhash() {
-            // Candidate staging cannot be erased by legacy cleanup.
+            // The next staging request validates the checkpoint before reuse.
             return;
         }
         let mut write_guard = self.management_store.write();
@@ -600,7 +676,10 @@ mod tests {
         assert!(store.is_archival_node().unwrap());
     }
 
-    use super::{Config, ConsensusFactory, ConsensusNotificationRoot, Factory, MiningRules, RocksDbPreset, configure_consensus_db};
+    use super::{
+        Config, ConsensusFactory, ConsensusNotificationRoot, Factory, MiningRules, RocksDbPreset, check_quhash_storage,
+        configure_consensus_db,
+    };
     use kaspa_consensus_core::config::params::PqProfile;
     use kaspa_database::{prelude::DbOpenError, registry::DatabaseStorePrefixes as Key};
     use kaspa_quhash_store::DbSpendSetStore;
@@ -618,12 +697,13 @@ mod tests {
         }
     }
 
-    fn factory(root: &Path, config: &Config) -> Result<LiveFactory, String> {
+    fn build_factory(root: &Path, config: &Config, public: bool) -> Result<LiveFactory, String> {
         let management = ConnBuilder::default().with_db_path(root.join("meta")).with_files_limit(10).build().unwrap();
         let (tx, _rx) = async_channel::unbounded();
         let consensus = root.join("consensus");
         std::fs::create_dir_all(&consensus).unwrap();
-        let inner = Factory::try_new(
+        let open = if public { Factory::try_new } else { Factory::open_checked };
+        let inner = open(
             management,
             config,
             consensus,
@@ -638,6 +718,10 @@ mod tests {
             None,
         )?;
         Ok(LiveFactory { inner, _rx })
+    }
+
+    fn factory(root: &Path, config: &Config) -> LiveFactory {
+        build_factory(root, config, !config.uses_quhash()).unwrap()
     }
 
     #[test]
@@ -690,7 +774,7 @@ mod tests {
         let sentinel = root.join("consensus/consensus-002");
         std::fs::create_dir_all(&sentinel).unwrap();
         std::fs::write(sentinel.join("private"), b"keep").unwrap();
-        let err = factory(root, &config).err().unwrap();
+        let err = build_factory(root, &config, true).err().unwrap();
         assert_eq!(err, config.params.validate_muhash_profile().unwrap_err());
         let db = ConnBuilder::default().with_db_path(root.join("meta")).with_files_limit(10).build_readonly().unwrap();
         assert!(db.get(Key::MultiConsensusMetadata.as_ref()).unwrap().is_none());
@@ -739,5 +823,169 @@ mod tests {
         assert!(bind(&db, &entry, &params, false).is_err());
         assert_eq!(db.get(Key::QuHashInstanceMarker.as_ref()).unwrap().unwrap(), marker);
         assert_eq!(db.get(Key::VirtualState.as_ref()).unwrap().unwrap(), b"legacy");
+    }
+
+    #[test]
+    fn quhash_factory_distinguishes_restart_from_staging() {
+        for profile in [PqProfile::Devnet1, PqProfile::Testnet2, PqProfile::Testnet3] {
+            let dir = get_kaspa_tempdir().expect("failed to create test directory");
+            let config = Config::new(profile.params());
+            let create = || factory(dir.path(), &config);
+            {
+                let instance = create();
+                drop(instance.new_active_consensus());
+                let (staging, _ctl) = instance.new_staging_consensus();
+                assert!(!staging.unguarded_session_blocking().is_pruning_utxoset_stable());
+            }
+            if profile.uses_quhash() {
+                check_quhash_storage(&dir.path().join("meta"), &dir.path().join("consensus"), &config.params, None).unwrap();
+            }
+            let reopened = create();
+            let (active, _ctl) = reopened.new_active_consensus();
+            assert_eq!(active.unguarded_session_blocking().get_sink(), config.genesis.hash);
+            if profile.uses_quhash() {
+                let (staging, _ctl) = reopened.new_staging_consensus();
+                assert!(!staging.unguarded_session_blocking().is_pruning_utxoset_stable());
+                // No checkpoint was established. Keep the first private slot intact and allocate a new one.
+                assert!(dir.path().join("consensus/consensus-002/CURRENT").exists());
+                assert!(dir.path().join("consensus/consensus-003/CURRENT").exists());
+            }
+        }
+    }
+
+    #[test]
+    fn quhash_refuses_occupied_fresh_directory_and_incomplete_active_without_repair() {
+        let dir = get_kaspa_tempdir().expect("failed to create test directory");
+        let config = Config::new(PqProfile::Testnet3.params());
+        let root = dir.path();
+        let path = root.join("consensus/consensus-001");
+        {
+            let other = root.join("occupied");
+            let instance = factory(&other, &config);
+            let occupied = other.join("consensus/consensus-001");
+            std::fs::create_dir(&occupied).unwrap();
+            let sentinel = occupied.join("private");
+            std::fs::write(&sentinel, b"keep").unwrap();
+            let error = instance.try_new_active_consensus().err().unwrap();
+            assert!(error.contains("cannot allocate"), "{error}");
+            assert_eq!(std::fs::read(sentinel).unwrap(), b"keep");
+            assert!(!occupied.join("CURRENT").exists());
+            assert!(instance.management_store.read().active_consensus_dir_name().unwrap().is_none());
+        }
+        drop(factory(root, &config).try_new_active_consensus().unwrap());
+        let open = || {
+            configure_consensus_db(ConnBuilder::default().with_db_path(path.clone()).with_files_limit(10), &config.params, false)
+                .build()
+                .unwrap()
+        };
+        let probe = || check_quhash_storage(&root.join("meta"), &root.join("consensus"), &config.params, None);
+        probe().unwrap();
+        for key in [
+            Key::BodyMissingAnticone,
+            Key::PruningUtxosetPosition,
+            Key::PruningUtxosetSyncFlag,
+            Key::QuHashVirtualState,
+            Key::QuHashInstanceMarker,
+        ] {
+            let row = open().get(key.as_ref()).unwrap().unwrap();
+            open().delete(key.as_ref()).unwrap();
+            assert!(probe().is_err(), "accepted missing {key:?}");
+            assert!(open().get(key.as_ref()).unwrap().is_none());
+            let mut invalid = row.clone();
+            invalid.push(0);
+            open().put(key.as_ref(), &invalid).unwrap();
+            assert!(probe().is_err(), "accepted malformed {key:?}");
+            assert_eq!(open().get(key.as_ref()).unwrap().unwrap(), invalid);
+            open().put(key.as_ref(), row).unwrap();
+        }
+        probe().unwrap();
+    }
+
+    #[test]
+    fn retained_staging_requires_the_checkpoint_and_the_same_instance_marker() {
+        use super::ConsensusApi;
+        let dir = get_kaspa_tempdir().expect("failed to create test directory");
+        let config = Config::new(PqProfile::Testnet3.params());
+        let generation = {
+            let instance = factory(dir.path(), &config);
+            drop(instance.new_active_consensus());
+            let entry = instance.management_store.write().new_staging_consensus_entry().unwrap();
+            // Use genesis as a verified point in a staging slot. This exercises
+            // the real import checkpoint without building a pruning proof.
+            let db = instance.open_db(&entry, true).unwrap();
+            let staged = instance.open_instance(db, config.clone(), Default::default(), &entry);
+            staged.set_pruning_utxoset_stable_flag(false);
+            let mut import = staged.open_quhash_import(config.genesis.hash).unwrap();
+            import.begin_queue(&kaspa_quhash::wire::encode_metadata(&kaspa_quhash::Cursor::initial())).unwrap();
+            staged.utxo_set_generation()
+        };
+        {
+            let instance = factory(dir.path(), &config);
+            let (staging, _ctl) = instance.new_staging_consensus();
+            let session = staging.unguarded_session_blocking();
+            assert!(!session.is_pruning_utxoset_stable());
+            assert_ne!(session.utxo_set_generation(), generation);
+            assert_eq!(session.resumed_quhash_import().unwrap(), Some(config.genesis.hash));
+            assert!(!dir.path().join("consensus/consensus-003").exists());
+        }
+        let old = dir.path().join("consensus/consensus-002");
+        let slot = || {
+            configure_consensus_db(ConnBuilder::default().with_db_path(old.clone()).with_files_limit(10), &config.params, false)
+                .build()
+                .unwrap()
+        };
+        slot().put(Key::QuHashInstanceMarker.as_ref(), b"foreign").unwrap();
+        let instance = factory(dir.path(), &config);
+        drop(instance.new_staging_consensus());
+        assert!(dir.path().join("consensus/consensus-003/CURRENT").exists());
+        let refused = slot();
+        assert_eq!(refused.get(Key::QuHashInstanceMarker.as_ref()).unwrap().unwrap(), b"foreign");
+        assert!(refused.get(Key::QuHashImportCheckpoint.as_ref()).unwrap().is_some());
+    }
+
+    #[test]
+    fn quhash_process_exit_does_not_publish_an_incomplete_slot() {
+        const CHILD: &str = "QASPA_TEST_Q2_EXIT_ROOT";
+        let config = Config::new(PqProfile::Testnet3.params());
+        if let Some(path) = std::env::var_os(CHILD) {
+            let path = std::path::PathBuf::from(path);
+            let instance = factory(&path, &config);
+            if path.ends_with("complete") {
+                let _active = instance.new_active_consensus();
+                std::process::exit(0);
+            }
+            let super::ConsensusEntryType::New(entry) = instance.management_store.write().active_consensus_entry().unwrap() else {
+                panic!("expected fresh allocation")
+            };
+            if path.ends_with("allocated") {
+                std::process::exit(0);
+            }
+            let db = instance.open_db(&entry, true).unwrap();
+            if path.ends_with("family") {
+                std::process::exit(0);
+            }
+            let _unpublished = instance.open_instance(db, config, Default::default(), &entry);
+            std::process::exit(0);
+        }
+        let dir = get_kaspa_tempdir().expect("failed to create test directory");
+        for phase in ["allocated", "family", "unpublished", "complete"] {
+            let root = dir.path().join(phase);
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "consensus::factory::tests::quhash_process_exit_does_not_publish_an_incomplete_slot"])
+                .env(CHILD, &root)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert!(root.join("meta/CURRENT").exists(), "child did not execute");
+            let check = check_quhash_storage(&root.join("meta"), &root.join("consensus"), &config.params, None);
+            if phase == "complete" {
+                check.unwrap();
+                let (active, _ctl) = factory(&root, &config).new_active_consensus();
+                assert_eq!(active.unguarded_session_blocking().get_sink(), config.genesis.hash);
+            } else {
+                assert!(check.unwrap_err().contains("no published QuHash consensus"));
+                assert_eq!(root.join("consensus/consensus-001/CURRENT").exists(), phase != "allocated");
+            }
+        }
     }
 }

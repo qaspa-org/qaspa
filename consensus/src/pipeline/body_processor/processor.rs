@@ -58,6 +58,7 @@ pub struct BlockBodyProcessor {
     pub(super) max_block_mass: u64,
     pub(super) genesis: GenesisBlock,
     pub(super) _ghostdag_k: KType,
+    quhash: bool,
 
     // Stores
     pub(super) statuses_store: Arc<RwLock<DbStatusesStore>>,
@@ -110,6 +111,7 @@ impl BlockBodyProcessor {
             max_block_mass: params.max_block_mass,
             genesis: params.genesis.clone(),
             _ghostdag_k: params.ghostdag_k(),
+            quhash: params.uses_quhash(),
 
             statuses_store: storage.statuses_store.clone(),
             _ghostdag_store: storage.ghostdag_store.clone(),
@@ -221,6 +223,10 @@ impl BlockBodyProcessor {
         let mass = self.validate_body_in_isolation(block)?;
         if !is_trusted {
             self.validate_body_in_context(block)?;
+        } else if self.quhash && block.hash() != self.genesis.hash {
+            // Trusted proof bodies can lack parents. Their coinbase is still
+            // decoded when deriving the first post-import virtual state.
+            self.check_coinbase_blue_score_and_subsidy(block)?;
         }
         Ok(mass)
     }
