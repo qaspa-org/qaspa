@@ -10,6 +10,7 @@ import Card from "../layout/Card";
 import CardContainer from "../layout/CardContainer";
 import FooterHelper from "../layout/FooterHelper";
 import MainBox from "../layout/MainBox";
+import { BLOCK_RATE_TITLE, blockRateText } from "../utils/blockRate";
 import dayjs from "dayjs";
 import localeData from "dayjs/plugin/localeData";
 import localizedFormat from "dayjs/plugin/localizedFormat";
@@ -33,7 +34,7 @@ export default function Blocks() {
   const { data: blockDagInfo, isLoading: isLoadingBlockDagInfo } = useBlockdagInfo();
   const { data: transactionsCount, isLoading: isLoadingTxCount } = useTransactionsCount();
   const { data: blocks = [], isError: isBlocksError } = useBlocks(20);
-  const { blocksPerSecond, newBlockHashes, blocks: liveBlocks } = useIncomingBlocks();
+  const { blockRate, newBlockHashes, blocks: liveBlocks } = useIncomingBlocks();
 
   // Merge live blocks with initial blocks, preferring live data
   const displayBlocks = useMemo(() => {
@@ -58,8 +59,6 @@ export default function Blocks() {
   }, [displayBlocks, newBlockHashes]);
 
   const totalTxCount = transactionsCount ? (transactionsCount.regular ?? 0) + (transactionsCount.coinbase ?? 0) : undefined;
-  // observed from live block events while the page is open; nothing is assumed before the first one
-  const bpsDisplay = blocksPerSecond > 0 ? `${numeral(blocksPerSecond).format("0.0")} bps` : "Not observed yet";
 
   return (
     <>
@@ -77,13 +76,8 @@ export default function Blocks() {
           />
           <Card loading={isLoadingTxCount} title="Accepted transactions" value={numeral(totalTxCount).format("0,0")} />
           <Card
-            title="Blocks per second"
-            value={
-              <AnimatedValue
-                value={bpsDisplay}
-                duration={800}
-              />
-            }
+            title={BLOCK_RATE_TITLE}
+            value={<AnimatedValue value={blockRateText(blockRate)} duration={800} />}
           />
         </CardContainer>
       </MainBox>

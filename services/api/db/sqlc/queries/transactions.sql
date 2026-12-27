@@ -137,7 +137,7 @@ FROM transactions
 WHERE is_accepted = true;
 
 -- name: GetTransactionCountsByDate :one
--- Number of transactions on a given date
+-- Number of transactions on a given UTC date; the range uses the block_time index
 SELECT
     COUNT(*) FILTER (WHERE EXISTS (
         SELECT 1 FROM tx_inputs WHERE tx_inputs.transaction_id = transactions.transaction_id
@@ -147,7 +147,8 @@ SELECT
     ))::bigint AS coinbase_count
 FROM transactions
 WHERE is_accepted = true
-  AND DATE(TO_TIMESTAMP(block_time / 1000)) = @date::date;
+  AND block_time >= EXTRACT(EPOCH FROM @date::date)::bigint * 1000
+  AND block_time < EXTRACT(EPOCH FROM @date::date + 1)::bigint * 1000;
 
 -- name: GetTransactionCountsByDays :many
 -- Number of transactions by day for the last N days

@@ -647,7 +647,9 @@ impl RawSource for PoolSource {
 /// whatever the traffic; nothing waits for acceptance or for a later block (F16, B08, Tβ01).
 #[derive(Clone, Copy, Debug)]
 pub struct RawTiming {
+    /// The most blocks one transaction stores.
     pub cluster_initial: usize,
+    /// At the tip, the fewest blocks for which a page is stored without waiting for the next one.
     pub cluster_synced: usize,
     pub idle_poll: Duration,
     pub cluster_wait: Duration,
@@ -756,14 +758,19 @@ pub async fn run_raw<S: RawSource>(
         let nothing_new = page.blocks.iter().all(|b| cluster.has_block(&b.header.hash.to_string()));
         for block in &page.blocks {
             cluster.add_block(mapper, block).map_err(RawError::Fatal)?;
-            let size = if walk.synced { timing.cluster_synced } else { timing.cluster_initial };
-            if cluster.len() >= size
+            if cluster.len() >= timing.cluster_initial
                 || cluster.bytes >= timing.cluster_bytes
                 || cluster.queued_at.is_some_and(|t| t.elapsed() >= timing.max_queue)
             {
                 store(&mut cluster, walk, database, epoch, &mut reported).await?;
                 wake.notify_one();
             }
+        }
+        // at the tip a page is stored as soon as it was read, in one transaction: a page that grew while the index was
+        // behind costs one commit, not one per `cluster_synced` blocks
+        if walk.synced && cluster.len() >= timing.cluster_synced {
+            store(&mut cluster, walk, database, epoch, &mut reported).await?;
+            wake.notify_one();
         }
         if matches!(page.end, PageEnd::Idle | PageEnd::Gap(_)) || nothing_new {
             // nothing new (also a page of blocks this walk staged or stored already), or a missing body: store the
