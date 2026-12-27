@@ -1,0 +1,110 @@
+# Services for a pq-testnet-2 node on the same host: PostgreSQL, indexer, REST API, Socket.IO and Explorer.
+# See README.md in this directory. A separate Compose project: starting or stopping it never touches the node.
+#
+# The indexer, the API and the Socket.IO server use the host network, because the node publishes its gRPC on the host's
+# loopback only (../docker-compose.yml). They listen on 127.0.0.1; nothing here is published on a public interface.
+
+name: qaspa-pq-testnet-2-services
+
+x-chain: &chain
+  ADDRESS_PROFILE: pq-testnet-2
+  EXPECTED_GENESIS_HASH: b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4
+x-database: &database
+  DATABASE_URL: postgresql://qaspa:${PG_PASSWORD:?set PG_PASSWORD in .env}@127.0.0.1:${PG_PORT:-5433}/qaspa_testnet2?sslmode=disable
+x-defaults: &defaults
+  network_mode: host
+  restart: unless-stopped
+  logging: &logging
+    driver: json-file
+    options: { max-size: "50m", max-file: "5" }
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: qaspa-pq-testnet-postgres
+    # keepalive: a vanished client releases the indexer's writer lock in seconds, not after two hours
+    command: ["postgres", "-c", "tcp_keepalives_idle=10", "-c", "tcp_keepalives_interval=5", "-c", "tcp_keepalives_count=3"]
+    environment:
+      POSTGRES_USER: qaspa
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?set PG_PASSWORD in .env}
+      POSTGRES_DB: qaspa_testnet2
+    volumes:
+      - ${QASPA_PG_DIR:?set QASPA_PG_DIR in .env}:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${PG_PORT:-5433}:5432"
+    healthcheck:
+      # over TCP: while the first start creates the database, a temporary server answers on the Unix socket only
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U qaspa -d qaspa_testnet2"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    stop_grace_period: 2m
+    restart: unless-stopped
+    logging: *logging
+
+  migrate:
+    <<: *defaults
+    build: { context: ../../../../services/api }
+    image: qaspa/api:${QASPA_SERVICES_SHA:?set QASPA_SERVICES_SHA in .env to the checked-out commit}
+    container_name: qaspa-pq-testnet-migrate
+    command: ["migrate"]
+    environment: *database
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+
+  indexer:
+    <<: *defaults
+    build: { context: ../../../.., dockerfile: services/indexer/rust/docker/Dockerfile }
+    image: qaspa/indexer:${QASPA_SERVICES_SHA}
+    container_name: qaspa-pq-testnet-indexer
+    environment:
+      <<: [*chain, *database]
+      KASPAD_HOST_1: 127.0.0.1:16210
+      ENABLE_STEALTH_INDEXING: "false"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  api:
+    <<: *defaults
+    image: qaspa/api:${QASPA_SERVICES_SHA}
+    container_name: qaspa-pq-testnet-api
+    environment:
+      <<: [*chain, *database]
+      KASPAD_ENABLED: "true"
+      KASPAD_RPC_ADDRESS: 127.0.0.1:16210
+      HOST: 127.0.0.1
+      PORT: "8080"
+      CORS_ALLOWED_ORIGINS: ${EXPLORER_ORIGIN:-http://127.0.0.1:3000}
+      RATE_LIMIT_ENABLED: "true"
+      ENABLE_STEALTH: "false"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  socket:
+    <<: *defaults
+    build: { context: ../../../../services/socket }
+    image: qaspa/socket:${QASPA_SERVICES_SHA}
+    container_name: qaspa-pq-testnet-socket
+    # the image's own command listens on every interface, which on the host network would be public
+    command: ["gunicorn", "-b", "127.0.0.1:8081", "-w", "1", "-k", "uvicorn.workers.UvicornWorker", "main:app", "--timeout", "120"]
+    environment:
+      <<: *chain
+      EXPECTED_NETWORK_NAME: kaspa-testnet-2
+      KASPAD_HOST_1: 127.0.0.1:16210
+      CORS_ORIGINS: ${EXPLORER_ORIGIN:-http://127.0.0.1:3000}
+
+  explorer:
+    build:
+      context: ../../../../services/explorer
+      args:   # fixed at build time; the browser calls these addresses
+        VITE_API_BASE: ${API_URL:-http://127.0.0.1:8080}
+        VITE_SOCKET_URL: ${SOCKET_URL:-http://127.0.0.1:8081}
+        VITE_NETWORK_ID: pq-testnet-2
+        VITE_ADDRESS_PREFIX: qaspa-test2
+    image: qaspa/explorer:${QASPA_SERVICES_SHA}
+    container_name: qaspa-pq-testnet-explorer
+    ports:
+      - "127.0.0.1:3000:3000"
+    restart: unless-stopped
+    logging: *logging

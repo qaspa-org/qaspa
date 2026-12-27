@@ -116,7 +116,8 @@ data:
 
     # Trigger BGSAVE
     log "Triggering BGSAVE..."
-    "${REDIS_CLI[@]}" BGSAVE 2>/dev/null
+    # refused while another save runs, which the wait below covers; the export does not read the RDB file
+    "${REDIS_CLI[@]}" BGSAVE 2>/dev/null || log "BGSAVE not started"
 
     # Wait for BGSAVE to complete (max 60 seconds)
     log "Waiting for BGSAVE to complete..."

@@ -2,6 +2,7 @@ import {
   atCheckpoint,
   balanceLabel,
   CHECKPOINT_KEY,
+  createChainGuard,
   createIndexRefresher,
   createRefreshCoalescer,
   INDEX_STATE_TEXT,
@@ -665,5 +666,19 @@ describe("an unchanged answer after a new cursor", () => {
     expect(answers).toEqual(["answer"]);
     stop();
     client.clear();
+  });
+});
+
+describe("an open tab whose API starts serving another chain", () => {
+  it("reports the change once, and not for an outage or the same chain", () => {
+    const change = vi.fn();
+    const guard = createChainGuard(change);
+    const from = (history_start_hash?: string) =>
+      ({ status: "ready", checks: {}, coverage: { history_start_hash } }) as ReadyResponse;
+    for (const ready of [undefined, from(), from("devnet"), from(), undefined, from("devnet")]) guard(ready);
+    expect(change).not.toHaveBeenCalled();
+    guard(from("testnet"));
+    guard(from("testnet"));
+    expect(change).toHaveBeenCalledTimes(1);
   });
 });

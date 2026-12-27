@@ -22,6 +22,14 @@ import { generateExtranonce1 } from '../instance-identity';
 // Match the Stratum bridge's line limit. The terminating LF is excluded.
 const MAX_STRATUM_LINE_BYTES = 64 * 1024;
 
+/** Keep client text from adding log lines or changing terminal display. */
+function escapeForLog(text: string): string {
+  return text.replace(
+    /[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
+    (char) => (char === '\\' ? '\\\\' : `\\u{${char.codePointAt(0)?.toString(16) ?? ''}}`)
+  );
+}
+
 export interface ConnectionCallbacks {
   onSubscribe: (conn: StratumConnection) => void;
   onAuthorize: (conn: StratumConnection, worker: string, address: string) => void;
@@ -181,18 +189,13 @@ export class StratumConnection extends EventEmitter {
           case 'mining.extranonce.subscribe':
             this.sendResponse(message.id ?? 0, true);
             break;
-          default: {
-            // Keep client text from adding log lines or changing terminal display.
-            const method = String(message.method).replace(
-              /[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
-              (char) => (char === '\\' ? '\\\\' : `\\u{${char.codePointAt(0)?.toString(16)}}`)
-            );
-            logger.warn(`Unknown Stratum method: ${method}`);
-          }
+          default:
+            logger.warn(`Unknown Stratum method: ${escapeForLog(String(message.method))}`);
         }
       }
     } catch (error) {
-      const errorMsg = getErrorMessage(error);
+      // JSON.parse errors quote part of the client's text.
+      const errorMsg = escapeForLog(getErrorMessage(error));
       logger.error(`Failed to parse Stratum message: ${errorMsg}`);
     }
   }

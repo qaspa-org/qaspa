@@ -2,14 +2,15 @@
 import type { ComponentType, ReactNode } from "react";
 import type { DagState } from "../application/use-dag";
 import type { KgiGraphProps } from "./kgi-graph";
-import { formatUnsigned, formatIndexedSupply, formatHashrate } from "../domain/snapshot";
+import { formatUnsigned, formatIndexedSupply, formatHashrate, networkLabel } from "../domain/snapshot";
 import { RollingValue } from "./rolling-value";
 const labels = {loading:"Connecting",live:"Live",delayed:"Delayed",unavailable:"Unavailable"} as const;
 const timeLabel = (time:string) => new Date(time).toISOString().slice(11,19)+" UTC";
-export function DagStatus({ status }:DagState) {
+export function DagStatus({ status, snapshot }:DagState) {
+  const network = networkLabel(snapshot?.genesis);
   return <div className="qaspa-dag__status" data-status={status}>
     <span className="qaspa-dag__dot" aria-hidden="true"/><strong role="status">{labels[status]}</strong>
-    <span>DevNet</span>
+    {network&&<span>{network}</span>}
   </div>;
 }
 function LiveMetric({label,value,detail,testId}:{label:string;value:string;detail:string;testId:string}) {

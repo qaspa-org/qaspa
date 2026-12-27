@@ -158,7 +158,9 @@ if ! gunzip -c -- "${BACKUP_FILE}" | jq -cs '
               then error("invalid zset score") else . end
           else error("unsupported Redis type") end;
     if length != 1 or (.[0] | type) != "array" then error("expected one JSON array")
-    else .[0] | map(record) | .[] end
+    # TTL -2: the key was gone when it was backed up. TTL 0: it had under half a second left. Restoring either would
+    # make a rate limit counter permanent.
+    else .[0] | map(record) | .[] | select(.ttl != -2 and .ttl != 0) end
 ' > "${RECORDS_FILE}"; then
     error "Invalid Redis backup: ${BACKUP_FILE}"
     exit 1
@@ -218,7 +220,7 @@ while IFS= read -r item; do
     fi
 
     # Restore TTL if set
-    if [[ "${TTL}" != -* && "${TTL}" != 0 ]]; then
+    if [[ "${TTL}" != -* ]]; then
         redis_write EXPIRE "${TTL}" 2>/dev/null
     fi
 

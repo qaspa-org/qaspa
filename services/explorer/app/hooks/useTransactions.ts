@@ -1,54 +1,14 @@
 import { api } from "../api/http";
-import { useQuery } from "@tanstack/react-query";
+import { pageOffset } from "../utils/paging";
+import { useAddressPage } from "./useAddressPage";
 
-export const useTransactions = (
-  address: string,
-  limit: number = 50,
-  before: number,
-  after: number,
-  fields: string,
-  resolve_previous_outpoints: "no" | "light" | "full",
-) =>
-  useQuery({
-    queryKey: ["transaction", { address, before, after, limit, fields, resolve_previous_outpoints }],
-    queryFn: async () => {
-      // API uses offset-based pagination, convert before/after to offset
-      // before > 0 means we're going forward, use before as offset hint
-      // after > 0 means we're going backward
-      let offset = 0;
-      if (before > 0) {
-        offset = before;
-      } else if (after > 0) {
-        offset = Math.max(0, after - limit);
-      }
-
-      const response = await api.get(`/addresses/${address}/full-transactions`, {
-        params: {
-          limit,
-          offset,
-        },
-      });
-
-      const data = response.data as { transactions: AddressTransaction[]; total: number };
-      const total = data.total || 0;
-      const transactions = data.transactions || [];
-      const currentOffset = offset;
-
-      // Calculate pagination info with explicit boundary checks
-      const hasNextPage = currentOffset + transactions.length < total;
-      const hasPrevPage = currentOffset > 0;
-
-      return {
-        transactions,
-        // Simulate cursor-based pagination using offset
-        nextBefore: hasNextPage ? currentOffset + limit : 0,
-        nextAfter: hasPrevPage ? currentOffset : 0,
-        xPageCount: total > 0 ? Math.ceil(total / limit) : 0,
-        hasNextPage,
-        hasPrevPage,
-        total,
-      };
-    },
+/** One page of an address's accepted transactions, newest first. */
+export const useTransactions = (address: string, page: number, size: number) =>
+  useAddressPage(["transaction", { address, page, size }], async () => {
+    const { data } = await api.get(`/addresses/${address}/full-transactions`, {
+      params: { limit: size, offset: pageOffset(page, size) },
+    });
+    return { rows: (data.transactions ?? []) as AddressTransaction[], total: (data.total ?? 0) as number };
   });
 
 /** One accepted transaction in an address's history: what it paid to the address and what it spent from it. */

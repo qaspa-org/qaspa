@@ -329,7 +329,7 @@ impl UtxoProcessor {
         for address in addresses {
             match self.address_to_utxo_context(address) {
                 Some(owner) if owner.same_instance(utxo_context) => {}
-                Some(_) => return Err(Error::Custom(format!("Address {address} is already tracked by another UTXO context"))),
+                Some(_) => return Err(Error::AddressAlreadyTracked(address.to_string())),
                 None => new_addresses.push(address.clone()),
             }
         }
@@ -353,11 +353,11 @@ impl UtxoProcessor {
             .iter()
             .filter(|address| self.address_to_utxo_context(address).is_some_and(|owner| owner.same_instance(utxo_context)))
             .collect::<Vec<_>>();
-        self.unsubscribe_addresses(owned.iter().map(|address| address.as_ref().clone()).collect()).await?;
-        for address in owned {
-            self.inner.address_to_utxo_context_map.remove(address);
+        // Release ownership even if the node does not answer, or no other context could track these addresses.
+        for address in &owned {
+            self.inner.address_to_utxo_context_map.remove(*address);
         }
-        Ok(())
+        self.unsubscribe_addresses(owned.iter().map(|address| address.as_ref().clone()).collect()).await
     }
 
     async fn unsubscribe_addresses(&self, addresses: Vec<Address>) -> Result<()> {
@@ -934,7 +934,7 @@ impl UtxoProcessor {
     }
 
     pub async fn handle_connect(&self) -> Result<()> {
-        let _ = self.inner.connect_disconnect_guard.lock().await;
+        let _lock = self.address_registration_lock().await;
 
         match self.handle_connect_impl().await {
             Err(err) => {
@@ -957,7 +957,7 @@ impl UtxoProcessor {
     }
 
     pub async fn handle_disconnect(&self) -> Result<()> {
-        let _ = self.inner.connect_disconnect_guard.lock().await;
+        let _lock = self.address_registration_lock().await;
 
         self.inner.is_connected.store(false, Ordering::SeqCst);
         // self.stop_metrics();
@@ -977,16 +977,17 @@ impl UtxoProcessor {
     }
 
     async fn cleanup_locked(&self) -> Result<()> {
-        if self.is_connected() {
-            let addresses = self.inner.address_to_utxo_context_map.iter().map(|entry| entry.key().as_ref().clone()).collect();
-            self.unsubscribe_addresses(addresses).await?;
-        }
+        let addresses = self.inner.address_to_utxo_context_map.iter().map(|entry| entry.key().as_ref().clone()).collect();
         self.inner.pending.clear();
         self.inner.stasis.clear();
         self.inner.outgoing.clear();
         self.inner.address_to_utxo_context_map.clear();
         // Clear stealth structures
         self.inner.stealth_store.clear();
+        // The local state is already released: a failed request must not keep the wallet from closing.
+        if let Err(err) = self.unsubscribe_addresses(addresses).await {
+            log_warn!("UtxoProcessor: unable to unsubscribe from address notifications: {err}");
+        }
         Ok(())
     }
 
@@ -1397,6 +1398,91 @@ mod tests {
         owner.clear().await?;
         assert!(processor.address_to_utxo_context(&address).unwrap().same_instance(&other));
         other.clear().await?;
+        processor.unregister_notification_listener().await?;
+        rpc.join().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_unsubscribe_releases_ownership_and_does_not_block_cleanup() -> Result<()> {
+        let processor = UtxoProcessor::new(Some(Arc::new(RpcCoreMock::new()).into()), None, None, None);
+        let owner = UtxoContext::new(&processor, UtxoContextBinding::default());
+        let other = UtxoContext::new(&processor, UtxoContextBinding::default());
+        let address = Address::new(Prefix::Testnet, Version::PubKey, &[11; 32]);
+
+        // Connected without a listener: every unsubscribe request fails.
+        owner.register_addresses(std::slice::from_ref(&address)).await?;
+        processor.mock_set_connected(true);
+        assert!(owner.clear().await.is_err());
+        assert!(processor.address_to_utxo_context(&address).is_none(), "a failed request must not leave a stale owner");
+
+        processor.mock_set_connected(false);
+        other.register_addresses(std::slice::from_ref(&address)).await?;
+        processor.mock_set_connected(true);
+        processor.cleanup().await?;
+        assert!(processor.address_to_utxo_context(&address).is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn address_registration_waits_until_the_connection_is_ready() -> Result<()> {
+        use std::sync::atomic::AtomicUsize;
+
+        let rpc = Arc::new(RpcCoreMock::new());
+        rpc.start();
+        let network = NetworkId::with_suffix(NetworkType::Testnet, 17);
+        let processor = UtxoProcessor::new(Some(rpc.clone().into()), Some(network), None, None);
+        let checks = Arc::new(AtomicUsize::new(0));
+        rpc.mock_set_start_notify_hook({
+            let (processor, checks) = (processor.clone(), checks.clone());
+            move || {
+                checks.fetch_add(1, Ordering::SeqCst);
+                let locked = processor.inner.connect_disconnect_guard.try_lock().is_none();
+                async move { locked.then_some(()).ok_or(kaspa_rpc_core::RpcError::General("the lock is not held".into())) }
+            }
+        });
+        let connected = processor.handle_connect().await;
+        rpc.mock_clear_start_notify_hook();
+        connected?;
+        assert_eq!(checks.load(Ordering::SeqCst), 1);
+        processor.handle_disconnect().await?;
+        rpc.join().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn account_with_already_tracked_addresses_does_not_block_other_accounts() -> Result<()> {
+        use crate::encryption::EncryptionKind;
+        use crate::storage::PrvKeyData;
+        use crate::wallet::{Wallet, args::WalletCreateArgs};
+
+        let rpc = Arc::new(RpcCoreMock::new());
+        rpc.start();
+        let network = NetworkId::with_suffix(NetworkType::Testnet, 17);
+        let wallet = Arc::new(Wallet::try_with_rpc(Some(rpc.clone().into()), Wallet::resident_store()?, Some(network))?);
+        let secret = Secret::from("same-address accounts");
+        let args = WalletCreateArgs::new(Some("same-address".into()), None, EncryptionKind::XChaCha20Poly1305, None, true);
+        crate::api::traits::WalletApi::wallet_create(wallet.clone(), secret.clone(), args).await?;
+
+        // A keypair account ignores the ECDSA flag when it builds its address, so the first two accounts share one.
+        let mut ids = Vec::new();
+        for (byte, ecdsa) in [(1u8, false), (1, true), (2, false)] {
+            let key = secp256k1::SecretKey::from_slice(&[byte; 32])?;
+            let key_data = PrvKeyData::try_new_from_secret_key(key, None, EncryptionKind::XChaCha20Poly1305)?;
+            let key_id = key_data.id;
+            wallet.store().as_prv_key_data_store()?.store(&secret, key_data).await?;
+            ids.push(*wallet.create_account_keypair(&secret, None, key_id, None, ecdsa).await?.id());
+        }
+
+        let processor = wallet.utxo_processor();
+        processor.register_notification_listener().await?;
+        processor.mock_set_connected(true);
+        let guard = wallet.guard();
+        let guard = guard.lock().await;
+        wallet.activate_accounts(Some(&ids), &guard).await?;
+        let active = ids.iter().map(|id| wallet.active_accounts().get(id).is_some()).collect::<Vec<_>>();
+        assert_eq!(active, [true, false, true]);
+
         processor.unregister_notification_listener().await?;
         rpc.join().await;
         Ok(())

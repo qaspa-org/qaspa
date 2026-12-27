@@ -31,6 +31,9 @@ pub mod rpc_perf_benchmarks;
 pub mod rpc_tests;
 
 #[cfg(test)]
+pub mod tx_relay_tests;
+
+#[cfg(test)]
 pub mod stealth_flow;
 
 #[cfg(test)]

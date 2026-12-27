@@ -270,7 +270,7 @@ jobs:
         run: |
           set -o pipefail
           cargo test --release --locked -p kaspa-consensus-core --lib config::genesis::pq_profile_tests -- --nocapture 2>&1 | tee mining-network-logs/profile-contract.log
-          grep -F 'test result: ok. 4 passed; 0 failed; 0 ignored;' mining-network-logs/profile-contract.log
+          grep -E 'test result: ok\. ([5-9]|[1-9][0-9]+) passed; 0 failed; 0 ignored;' mining-network-logs/profile-contract.log
           cargo test --release --locked -p kaspad --lib profile_report::tests -- --nocapture 2>&1 | tee mining-network-logs/effective-profile-owner.log
           grep -F 'test result: ok. 4 passed; 0 failed; 0 ignored;' mining-network-logs/effective-profile-owner.log
       - name: Immutable directory and local network guards
@@ -435,7 +435,7 @@ jobs:
           binary="$GITHUB_WORKSPACE/mining-network-logs/executables/pq_payment_calibration"
           sha256sum "$binary" >> mining-network-logs/relay-inputs.sha256
           : > mining-network-logs/vm-samples.jsonl
-          for sample in $(seq 1 20); do
+          for _ in $(seq 1 20); do
             "$binary" 1 >> mining-network-logs/vm-samples.jsonl
           done
           python3 - <<'PY' | tee mining-network-logs/vm-distribution.json

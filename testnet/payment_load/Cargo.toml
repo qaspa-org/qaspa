@@ -1,0 +1,37 @@
+[package]
+name = "payment-load"
+description = "Bounded payment load for a private PQ test network"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+kaspa-addresses.workspace = true
+kaspa-consensus-core.workspace = true
+kaspa-grpc-client.workspace = true
+kaspa-hashes.workspace = true
+kaspa-mldsa.workspace = true
+kaspa-rpc-core.workspace = true
+kaspa-txscript.workspace = true
+kaspa-wallet-core.workspace = true
+
+anyhow = "1.0"
+clap = { workspace = true, features = ["derive"] }
+hex.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["full", "signal"] }
+zeroize.workspace = true
+
+[dev-dependencies]
+kaspa-alloc.workspace = true
+kaspa-pow.workspace = true
+kaspa-testing-integration.workspace = true
+kaspad.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

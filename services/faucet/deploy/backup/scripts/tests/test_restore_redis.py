@@ -26,6 +26,8 @@ with open(os.environ["REDIS_CALLS"], "a") as out:
     out.write(json.dumps(args) + "\n")
 if "--scan" in args:
     print('"normal"\n"quoted\\x00key"')
+elif "BGSAVE" in args and os.environ.get("BGSAVE_BUSY"):
+    sys.exit("ERR Background save already in progress")
 elif "INFO" in args:
     print("rdb_bgsave_in_progress:0")
 elif "TYPE" in args:
@@ -96,8 +98,14 @@ elif "GET" in args:
         for command in ["HSET", "SADD", "RPUSH", "ZADD", "EXPIRE"]:
             self.assertTrue(any(command in call for call in calls), command)
 
+    def test_expired_keys_do_not_become_permanent(self):
+        result = self.restore([dict(key="gone", type="string", ttl=-2, value=""),
+                               dict(key="expiring", type="string", ttl=0, value="5")])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.commands(), [])
+
     def test_writer_output_is_accepted_including_quoted_keys(self):
-        result = subprocess.run(["bash", str(SCRIPTS / "backup-redis.sh")], env=self.env,
+        result = subprocess.run(["bash", str(SCRIPTS / "backup-redis.sh")], env=dict(self.env, BGSAVE_BUSY="1"),
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         snapshot = next(self.root.glob("redis_*.json.gz"))

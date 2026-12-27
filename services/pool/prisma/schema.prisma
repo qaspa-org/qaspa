@@ -72,8 +72,10 @@ model Miner {
 // =============================================================================
 
 model AcceptedShareClaim {
-  powHash Bytes @id @map("pow_hash")
+  powHash   Bytes    @id @map("pow_hash")
+  claimedAt DateTime @default(now()) @map("claimed_at") @db.Timestamptz(6)
 
+  @@index([claimedAt], map: "idx_accepted_share_claims_claimed_at")
   @@map("accepted_share_claims")
 }
 

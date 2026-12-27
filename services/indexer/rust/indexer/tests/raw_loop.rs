@@ -170,6 +170,25 @@ async fn a_full_cluster_is_stored_without_an_idle_poll() {
     db.drop().await;
 }
 
+/// A page that grew while the index was behind costs one transaction, not one per `cluster_synced` blocks: with those the
+/// index fell further behind on a slow disk as soon as blocks came faster than it could commit.
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn a_page_at_the_tip_is_stored_in_one_transaction() {
+    let db = TestDb::current().await;
+    let signal = SignalHandler::new();
+    let mut source = feed(vec![Ok(page(chain(1..=1))), Ok(page(chain(1..=61)))]);
+    source.tip = Some(h(1)); // synced by the first page, before the long one
+    source.hang = true;
+    let task = spawn(source, writer(&db).await, signal.clone(), fast(), 1);
+    until(&db, Duration::from_secs(5), |s| s.len() == 61).await;
+    let transactions: i64 = sqlx::query_scalar("SELECT count(DISTINCT xmin::text) FROM blocks").fetch_one(&db.pool).await.unwrap();
+    assert!(transactions <= 2, "61 blocks were stored in {transactions} transactions");
+    signal.request_shutdown();
+    task.await.unwrap().unwrap();
+    db.drop().await;
+}
+
 /// Independent review, second pass M1: a backfill cluster is stored once its staged bytes reach the bound, long before
 /// 3600 blocks (full pq-devnet blocks would be gigabytes). Mutation: dropping the byte bound leaves the six blocks
 /// staged (no idle poll, the next request hangs, the queue age is 10 s) and fails it.

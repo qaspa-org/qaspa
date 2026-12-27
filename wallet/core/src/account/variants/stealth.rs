@@ -17,6 +17,7 @@ use crate::storage::delegation_store::DelegationStore;
 use crate::storage::ephemeral_keys::{
     EphemeralKeyData, EphemeralKeyStatus, EphemeralKeyStorageSecret, EphemeralKeyStore, OrphanReason,
 };
+use crate::storage::local::interface::LocalStoreInner;
 use crate::storage::{AccountMetadata, PrvKeyDataId, Storable};
 use crate::tx::generator::stealth_change::{DynStealthChangeCreator, PendingStealthChange, StealthChangeCreator};
 use crate::tx::generator::stealth_signer::StealthSigner;
@@ -378,6 +379,11 @@ pub struct StealthAccount {
     /// Ephemeral key store for spending received UTXOs
     ephemeral_keys: RwLock<Arc<EphemeralKeyStore>>,
     sealed_ephemeral_keys: Arc<AsyncMutex<Option<Vec<u8>>>>,
+    /// Store session that the cached keys belong to. Another wallet may be open by the time the account is locked.
+    unlocked_session: Mutex<Option<Arc<LocalStoreInner>>>,
+    /// Network whose file holds the cached keys, or the sealed keys that could not be written. The wallet may have
+    /// switched to another network by the time they are saved. None: no network was selected at unlock.
+    ephemeral_network: Mutex<Option<NetworkId>>,
     pending_ephemeral_persist: Arc<AsyncMutex<PendingEphemeralPersist>>,
 
     /// DAA score when account was created
@@ -532,6 +538,8 @@ impl StealthAccount {
             storage_secret_cache: Arc::new(AsyncRwLock::new(None)),
             ephemeral_keys: RwLock::new(ephemeral_keys),
             sealed_ephemeral_keys: Arc::new(AsyncMutex::new(None)),
+            unlocked_session: Mutex::new(None),
+            ephemeral_network: Mutex::new(None),
             pending_ephemeral_persist: Arc::new(AsyncMutex::new(PendingEphemeralPersist::new())),
             creation_daa_score,
             creation_daa_score_override: AtomicU64::new(CREATION_DAA_OVERRIDE_NONE),
@@ -572,6 +580,8 @@ impl StealthAccount {
             storage_secret_cache: Arc::new(AsyncRwLock::new(None)),
             ephemeral_keys: RwLock::new(ephemeral_keys),
             sealed_ephemeral_keys: Arc::new(AsyncMutex::new(None)),
+            unlocked_session: Mutex::new(None),
+            ephemeral_network: Mutex::new(None),
             pending_ephemeral_persist: Arc::new(AsyncMutex::new(PendingEphemeralPersist::new())),
             creation_daa_score: payload.creation_daa_score,
             creation_daa_score_override: AtomicU64::new(CREATION_DAA_OVERRIDE_NONE),
@@ -698,10 +708,26 @@ impl StealthAccount {
         let mut sealed = self.sealed_ephemeral_keys.lock().await;
         let mut cached = self.storage_secret_cache.write().await;
         let store = Arc::new(EphemeralKeyStore::new(*self.id()));
+        let folder = descriptor.ok().and_then(|d| d.data_root());
+        let selected = self.wallet().network_id().ok();
+        // Keys that an earlier lock could not write go to the file of their own network first.
+        let sealed_network = *self.ephemeral_network.lock().unwrap();
+        if let (Some(snapshot), Some(folder), Some(network_id)) = (sealed.as_ref(), folder.as_deref(), sealed_network)
+            && selected != sealed_network
+        {
+            store.write_snapshot(folder, network_id, snapshot).await?;
+            *sealed = None;
+        }
         if let Some(snapshot) = sealed.as_ref() {
             store.restore_snapshot(snapshot, &storage_secret)?;
-        } else if let Some((folder, network_id)) = descriptor.ok().and_then(|d| d.data_root()).zip(self.wallet().network_id().ok()) {
-            store.load_with_storage_secret(&folder, network_id, wallet_secret, &storage_secret).await?;
+            if sealed_network.is_none() {
+                self.adopt_selected_network(folder.as_deref(), &store, wallet_secret, &storage_secret).await?;
+            }
+        } else {
+            if let Some((folder, network_id)) = folder.as_deref().zip(selected) {
+                store.load_with_storage_secret(folder, network_id, wallet_secret, &storage_secret).await?;
+            }
+            *self.ephemeral_network.lock().unwrap() = selected;
         }
 
         *self.ephemeral_keys.write().unwrap() = store;
@@ -714,6 +740,7 @@ impl StealthAccount {
         if let Some(session) = &session {
             session.register_sealed_sidecar(&self.sealed_ephemeral_keys);
         }
+        *self.unlocked_session.lock().unwrap() = session.clone();
         *keys = Some(derivation.into_unlocked_keys());
         self.rebuild_orphan_overlay_from_store();
         self.register_cached_stealth_outpoints();
@@ -733,12 +760,21 @@ impl StealthAccount {
         let mut sealed = self.sealed_ephemeral_keys.lock().await;
         let mut cached = self.storage_secret_cache.write().await;
         let store = self.ephemeral_keys();
-        let location = self.ephemeral_storage_location();
+        let folder = self.ephemeral_storage_folder();
+        let wallet_secret = self.wallet_secret_cache.read().await.as_ref().map(|shared| shared.lock().unwrap().clone());
         if let Some(EphemeralKeyStorageSecret::Wallet(secret)) = cached.as_mut()
-            && let Some(shared) = self.wallet_secret_cache.read().await.as_ref()
+            && let Some(current) = wallet_secret.as_ref()
         {
-            *secret = shared.lock().unwrap().clone();
+            *secret = current.clone();
         }
+        // An unreadable file must not keep the account unlocked: the keys are sealed and the error is returned below.
+        let adopted = match (cached.as_ref(), wallet_secret.as_ref()) {
+            (Some(secret), Some(wallet_secret)) if store.is_modified() => {
+                self.adopt_selected_network(folder.as_deref(), &store, wallet_secret, secret).await
+            }
+            _ => Ok(()),
+        };
+        let location = folder.zip(*self.ephemeral_network.lock().unwrap());
         if let Some(secret) = cached.as_ref() {
             *sealed = store.revoke(secret, location.is_some()).await?;
         }
@@ -747,6 +783,7 @@ impl StealthAccount {
         *self.wallet_secret_cache.write().await = None;
         *pending = PendingEphemeralPersist::new();
         self.orphan_overlay.clear();
+        adopted?;
 
         // Keep the ciphertext for resident wallets and allow a failed write to
         // be retried by locking again. The old store stays revoked either way.
@@ -757,11 +794,37 @@ impl StealthAccount {
             store.write_snapshot(&folder, network_id, snapshot).await?;
             *sealed = None;
         }
+        *self.unlocked_session.lock().unwrap() = None;
+        *self.ephemeral_network.lock().unwrap() = None;
         Ok(())
     }
 
-    fn ephemeral_storage_location(&self) -> Option<(String, NetworkId)> {
-        Some((self.wallet().store().location().ok()?.data_root()?, self.wallet().network_id().ok()?))
+    fn ephemeral_storage_folder(&self) -> Option<String> {
+        let session = self.unlocked_session.lock().unwrap().clone();
+        session.map_or_else(|| self.wallet().store().location(), |session| session.location()).ok()?.data_root()
+    }
+
+    /// Ties keys that belong to no network yet to the selected one. Its file was not read at unlock, so what it holds is
+    /// added first, or the next save would drop it.
+    async fn adopt_selected_network(
+        &self,
+        folder: Option<&str>,
+        store: &EphemeralKeyStore,
+        wallet_secret: &Secret,
+        storage_secret: &EphemeralKeyStorageSecret,
+    ) -> Result<()> {
+        if self.ephemeral_network.lock().unwrap().is_some() {
+            return Ok(());
+        }
+        let (Some(folder), Ok(network_id)) = (folder, self.wallet().network_id()) else {
+            return Ok(());
+        };
+        let saved = EphemeralKeyStore::new(*self.id());
+        saved.load_with_storage_secret(folder, network_id, wallet_secret, storage_secret).await?;
+        store.add_missing_entries(saved.entries());
+        saved.clear();
+        *self.ephemeral_network.lock().unwrap() = Some(network_id);
+        Ok(())
     }
 
     /// Returns true if the account is currently unlocked
@@ -987,8 +1050,9 @@ impl StealthAccount {
             (None, self.wallet().store().location())
         };
         let mut cached = self.storage_secret_cache.write().await;
+        let shared_secret = self.wallet_secret_cache.read().await.clone();
         if let Some(EphemeralKeyStorageSecret::Wallet(secret)) = cached.as_mut()
-            && let Some(shared) = self.wallet_secret_cache.read().await.as_ref()
+            && let Some(shared) = shared_secret.as_ref()
         {
             if session.as_ref().is_some_and(|session| !session.owns_sidecar_secret(shared)) {
                 return Err(Error::WalletNotOpen);
@@ -997,7 +1061,11 @@ impl StealthAccount {
         }
         let secret = cached.as_ref();
         let wallet_folder = descriptor.ok().and_then(|d| d.data_root());
-        let network_id = self.wallet().network_id().ok();
+        if let (Some(secret), Some(shared)) = (secret, shared_secret) {
+            let wallet_secret = shared.lock().unwrap().clone();
+            self.adopt_selected_network(wallet_folder.as_deref(), &store, &wallet_secret, secret).await?;
+        }
+        let network_id = *self.ephemeral_network.lock().unwrap();
 
         if pending.is_dirty() {
             pending.try_flush(secret, wallet_folder.as_deref(), network_id, &store).await?;
@@ -2314,7 +2382,8 @@ mod tests {
 
         *stealth.ephemeral_keys.write().unwrap() = Arc::new(EphemeralKeyStore::new(*stealth.id()));
 
-        // Provide wallet secret for persistence flush.
+        // What an unlock sets: the network of the keys and the secret for the persistence flush.
+        *stealth.ephemeral_network.lock().unwrap() = Some(network_id);
         {
             let mut cache = stealth.storage_secret_cache.write().await;
             *cache = Some(EphemeralKeyStorageSecret::Wallet(wallet_secret.clone()));
@@ -2681,6 +2750,203 @@ mod tests {
             );
         }
         assert!(legacy.load_from_storage(&folder, network_id, &wallet_secret).await.is_err());
+        Ok(())
+    }
+
+    /// A wallet file `name` with one stealth account that needs no payment secret.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn stealth_wallet_at(
+        folder: &std::path::Path,
+        name: &str,
+        wallet_secret: &Secret,
+    ) -> Result<(Arc<crate::wallet::Wallet>, Arc<StealthAccount>, String, NetworkId)> {
+        use crate::storage::local::interface::LocalStore;
+        use kaspa_bip32::{Language, Mnemonic, WordCount};
+
+        let store = Arc::new(LocalStore::at_folder(folder.to_str().unwrap()));
+        let encryption_kind = EncryptionKind::XChaCha20Poly1305;
+        store.create(wallet_secret, CreateArgs::new(None, Some(name.into()), encryption_kind, None, true)).await?;
+        let key_data =
+            PrvKeyData::try_new_from_mnemonic(Mnemonic::random(WordCount::Words12, Language::English)?, None, encryption_kind)?;
+        let key_id = key_data.id;
+        store.clone().as_prv_key_data_store()?.store(wallet_secret, key_data).await?;
+        let network_id = NetworkId::with_suffix(NetworkType::Testnet, 17);
+        let wallet = Arc::new(crate::wallet::Wallet::try_with_rpc(None, store.clone(), Some(network_id))?);
+        let account = wallet.create_account_stealth(wallet_secret, key_id, None, None, Some(0)).await?.as_stealth_account()?;
+        let folder = Interface::location(store.as_ref())?.data_root().unwrap();
+        Ok((wallet, account, folder, network_id))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn stealth_cache_with_a_previous_password_does_not_block_opening_the_wallet() -> Result<()> {
+        use crate::wallet::args::WalletOpenArgs;
+
+        let temp = tempdir()?;
+        let secret = Secret::from("current password");
+        let (wallet, account, folder, network_id) = stealth_wallet_at(temp.path(), "wallet", &secret).await?;
+        // Password changes used to leave this file encrypted with the previous password.
+        let old = EphemeralKeyStore::new(*account.id());
+        let outpoint = TransactionOutpoint::new(Hash::from_bytes([72; 32]), 0);
+        old.store(outpoint, EphemeralKeyData::new_xonly([1; 32], [2; 32], [3; 32]), 100, None, None).await?;
+        old.save_to_storage(&folder, network_id, &Secret::from("previous password")).await?;
+        let path = std::path::PathBuf::from(&folder)
+            .join("stealth")
+            .join(network_id.to_string())
+            .join(format!("{}.keys", account.id().to_hex()));
+        let bytes = std::fs::read(&path)?;
+
+        let guard = wallet.guard();
+        let guard = guard.lock().await;
+        let args = WalletOpenArgs { account_descriptors: true, legacy_accounts: true };
+        let descriptors = wallet.open(&secret, Some("wallet".into()), args, &guard).await?.unwrap();
+        assert_eq!(descriptors.len(), 1);
+
+        let err = account.unlock(&secret, None).await.unwrap_err().to_string();
+        assert!(err.contains(path.to_str().unwrap()), "the error must name the file: {err}");
+        assert!(!account.is_unlocked().await);
+        assert_eq!(std::fs::read(&path)?, bytes, "an unreadable cache is never overwritten");
+        std::fs::rename(&path, path.with_extension("old"))?;
+        account.unlock(&secret, None).await?;
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn opening_another_wallet_keeps_unsaved_stealth_keys_with_their_wallet() -> Result<()> {
+        let temp = tempdir()?;
+        let secret = Secret::from("first wallet");
+        let other_secret = Secret::from("second wallet");
+        let (other, _, other_folder, network_id) = stealth_wallet_at(temp.path(), "second", &other_secret).await?;
+        other.store().close().await?;
+        let (wallet, account, folder, _) = stealth_wallet_at(temp.path(), "first", &secret).await?;
+
+        account.clone().connect().await?;
+        account.unlock(&secret, None).await?;
+        let outpoint = TransactionOutpoint::new(Hash::from_bytes([71; 32]), 0);
+        // Not flushed yet, as after a failed write.
+        account.ephemeral_keys().store(outpoint, EphemeralKeyData::new_xonly([1; 32], [2; 32], [3; 32]), 100, None, None).await?;
+
+        let guard = wallet.guard();
+        let guard = guard.lock().await;
+        wallet.open(&other_secret, Some("second".into()), Default::default(), &guard).await?;
+
+        assert!(!EphemeralKeyStore::storage_exists(&other_folder, account.id(), network_id).await?);
+        let saved = EphemeralKeyStore::new(*account.id());
+        assert_eq!(saved.load_from_storage(&folder, network_id, &secret).await?, 1);
+        assert!(saved.contains(&outpoint));
+        Ok(())
+    }
+
+    /// Two outpoints, and a wallet unlocked on the first network while the second one already has a key file.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn stealth_wallet_with_two_networks(
+        temp: &std::path::Path,
+        secret: &Secret,
+    ) -> Result<(Arc<crate::wallet::Wallet>, Arc<StealthAccount>, [std::path::PathBuf; 2], [NetworkId; 2])> {
+        let (wallet, account, folder, first) = stealth_wallet_at(temp, "wallet", secret).await?;
+        let second = NetworkId::with_suffix(NetworkType::Testnet, 18);
+        let other = EphemeralKeyStore::new(*account.id());
+        other.store(stealth_outpoint(2), EphemeralKeyData::new_xonly([4; 32], [5; 32], [6; 32]), 100, None, None).await?;
+        other.save_to_storage(&folder, second, secret).await?;
+        let directory = |network: NetworkId| std::path::PathBuf::from(&folder).join("stealth").join(network.to_string());
+        account.unlock(secret, None).await?;
+        account
+            .ephemeral_keys()
+            .store(stealth_outpoint(1), EphemeralKeyData::new_xonly([1; 32], [2; 32], [3; 32]), 100, None, None)
+            .await?;
+        Ok((wallet, account, [directory(first), directory(second)], [first, second]))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn stealth_outpoint(value: u8) -> TransactionOutpoint {
+        TransactionOutpoint::new(Hash::from_bytes([value; 32]), 0)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn saved_stealth_outpoints(
+        account: &StealthAccount,
+        network: NetworkId,
+        secret: &Secret,
+    ) -> Result<Vec<TransactionOutpoint>> {
+        let saved = EphemeralKeyStore::new(*account.id());
+        saved.load_from_storage(&account.wallet().store().location()?.data_root().unwrap(), network, secret).await?;
+        let mut outpoints = saved.outpoints();
+        outpoints.sort_by_key(|outpoint| outpoint.transaction_id);
+        Ok(outpoints)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn stealth_keys_are_saved_to_the_network_they_were_unlocked_on() -> Result<()> {
+        for flush_first in [false, true] {
+            let temp = tempdir()?;
+            let secret = Secret::from("password");
+            let (wallet, account, [_, second_directory], [first, second]) =
+                stealth_wallet_with_two_networks(temp.path(), &secret).await?;
+            let second_file = second_directory.join(format!("{}.keys", account.id().to_hex()));
+            let before = std::fs::read(&second_file)?;
+
+            wallet.set_network_id(&second)?;
+            if flush_first {
+                account.flush_pending_ephemeral_keys().await?;
+            }
+            account.lock().await?;
+
+            assert_eq!(std::fs::read(&second_file)?, before, "the file of the selected network is not touched");
+            assert_eq!(saved_stealth_outpoints(&account, first, &secret).await?, [stealth_outpoint(1)]);
+            account.unlock(&secret, None).await?;
+            assert_eq!(account.ephemeral_keys().outpoints(), [stealth_outpoint(2)]);
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn a_retried_save_of_stealth_keys_keeps_their_network() -> Result<()> {
+        for unlock_instead_of_lock in [false, true] {
+            let temp = tempdir()?;
+            let secret = Secret::from("password");
+            let (wallet, account, [first_directory, second_directory], [first, second]) =
+                stealth_wallet_with_two_networks(temp.path(), &secret).await?;
+            let second_file = second_directory.join(format!("{}.keys", account.id().to_hex()));
+            let before = std::fs::read(&second_file)?;
+
+            std::fs::write(&first_directory, b"in the way")?;
+            assert!(account.lock().await.is_err());
+            assert!(!account.is_unlocked().await);
+            wallet.set_network_id(&second)?;
+            std::fs::remove_file(&first_directory)?;
+            if unlock_instead_of_lock {
+                account.unlock(&secret, None).await?;
+                assert_eq!(account.ephemeral_keys().outpoints(), [stealth_outpoint(2)]);
+            } else {
+                account.lock().await?;
+            }
+
+            assert_eq!(std::fs::read(&second_file)?, before);
+            assert_eq!(saved_stealth_outpoints(&account, first, &secret).await?, [stealth_outpoint(1)]);
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn stealth_keys_unlocked_before_a_network_is_selected_are_added_to_its_file() -> Result<()> {
+        for flush_first in [false, true] {
+            let temp = tempdir()?;
+            let secret = Secret::from("password");
+            let (wallet, account, [first_directory, _], [_, second]) = stealth_wallet_with_two_networks(temp.path(), &secret).await?;
+            // The state after an unlock without a network: nothing was read from disk.
+            *account.ephemeral_network.lock().unwrap() = None;
+            wallet.set_network_id(&second)?;
+            if flush_first {
+                account.flush_pending_ephemeral_keys().await?;
+            }
+            account.lock().await?;
+            assert_eq!(saved_stealth_outpoints(&account, second, &secret).await?, [stealth_outpoint(1), stealth_outpoint(2)]);
+            assert!(!first_directory.exists());
+        }
         Ok(())
     }
 
