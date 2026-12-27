@@ -1,5 +1,5 @@
 import { networkLabel } from "../../shared/live-ui/domain/snapshot";
-import { COINBASE_SUBNETWORK, knownProfile, maturity, networkKind, outputKind, txKind } from "./qaspa";
+import { COINBASE_SUBNETWORK, knownProfile, maturity, networkKind, outputKind, outputSuiteLabel, txKind } from "./qaspa";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -7,6 +7,10 @@ import { describe, expect, it } from "vitest";
 const pq = { script_public_key_type: "pubkey_mldsa_hash", script_version: 1 };
 
 describe("network identity", () => {
+  const vectors = JSON.parse(readFileSync(resolve(__dirname, "../../../../testing/fixtures/pq_address_profiles_v1.json"), "utf8"));
+  const qualification = JSON.parse(readFileSync(resolve(__dirname, "../../../../testing/fixtures/pq_testnet3.json"), "utf8"));
+  const all = [...vectors.profiles, qualification];
+
   it("reads the kind from the node's network name", () => {
     expect(networkKind("kaspa-devnet")).toBe("Devnet");
     expect(networkKind("qaspa-testnet-10")).toBe("Testnet");
@@ -19,16 +23,33 @@ describe("network identity", () => {
     expect(knownProfile({ history_start_hash: genesis, history_from_genesis: true })?.coinbaseMaturityDaa).toBe(10);
     expect(knownProfile({ history_start_hash: genesis, history_from_genesis: false })).toBeUndefined();
     expect(knownProfile({ history_start_hash: "00".repeat(32), history_from_genesis: true })).toBeUndefined();
-    const vectors = JSON.parse(readFileSync(resolve(__dirname, "../../../../testing/fixtures/pq_address_profiles_v1.json"), "utf8"));
     expect(vectors.revision).toBe("pq-address-profiles-v1-r1");
     expect(vectors.profiles).toHaveLength(2);
-    const qualification = JSON.parse(readFileSync(resolve(__dirname, "../../../../testing/fixtures/pq_testnet3.json"), "utf8"));
-    for (const candidate of [...vectors.profiles, qualification]) {
+    for (const candidate of all) {
       expect(knownProfile({ history_start_hash: candidate.genesis_hash, history_from_genesis: true })).toEqual({
         profile: candidate.profile,
         coinbaseMaturityDaa: candidate.profile === "pq-devnet-1" ? 10 : 1000,
       });
       expect(knownProfile({ history_start_hash: candidate.genesis_hash, history_from_genesis: false })).toBeUndefined();
+    }
+  });
+  it("labels only canonical PQ outputs whose address, commitment and indexed profile agree", () => {
+    for (const source of all) {
+      const { address, commitment_hex } = source.addresses[0];
+      const output = { ...pq, script_public_key_address: address, script_public_key: commitment_hex };
+      const suite = source.profile === "pq-testnet-3" ? " · ML-DSA-87" : " · ML-DSA-44";
+      for (const indexed of all) {
+        const profile = knownProfile({ history_start_hash: indexed.genesis_hash, history_from_genesis: true });
+        expect(outputSuiteLabel(profile, output)).toBe(indexed.profile === source.profile ? suite : "");
+      }
+      const profile = knownProfile({ history_start_hash: source.genesis_hash, history_from_genesis: true });
+      for (const bad of [address.toUpperCase(), address.slice(0, -1), "", null, undefined]) {
+        expect(outputSuiteLabel(profile, { ...output, script_public_key_address: bad })).toBe("");
+      }
+      expect(outputSuiteLabel(undefined, output)).toBe("");
+      expect(outputSuiteLabel(profile, { ...output, script_public_key: undefined })).toBe("");
+      expect(outputSuiteLabel(profile, { ...output, script_public_key: source.addresses[1].commitment_hex })).toBe("");
+      expect(outputSuiteLabel(profile, { ...output, script_version: 0 })).toBe("");
     }
   });
 });

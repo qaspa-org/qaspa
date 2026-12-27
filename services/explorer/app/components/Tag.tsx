@@ -1,7 +1,7 @@
 import Tooltip, { TooltipDisplayMode } from "../Tooltip";
 import { useIndexState } from "../hooks/useIndexState";
 import { type IndexState, indexStateText } from "../utils/indexState";
-import { type OutputKind, type TxKind, knownProfile, networkKind, outputKind, paymentSuiteLabel, type ScriptLike } from "../utils/qaspa";
+import { type OutputKind, type TxKind, knownProfile, networkKind, outputKind, outputSuiteLabel, type OutputScript } from "../utils/qaspa";
 import type { ReactNode } from "react";
 
 export type TagTone = "ok" | "warn" | "bad" | "pq" | "neutral";
@@ -87,14 +87,14 @@ const OUTPUT_KIND: Record<OutputKind, [TagTone, string, string]> = {
   unsupported: ["warn", "Unsupported", "A script class this network profile does not support for payments."],
   unknown: ["neutral", "Unknown", "The script could not be classified from the indexed data."],
 };
-export const OutputTag = ({ output }: { output: ScriptLike }) => {
+export const OutputTag = ({ output }: { output: OutputScript }) => {
   const { ready } = useIndexState();
   const kind = outputKind(output);
   const [tone, text, tip] = OUTPUT_KIND[kind];
   return (
     <Tag tone={tone} tip={`${tip} Script class: ${output.script_public_key_type || "none"}.`} testId="output-kind">
       {text}
-      {kind === "pq" && paymentSuiteLabel(knownProfile(ready?.coverage))}
+      {outputSuiteLabel(knownProfile(ready?.coverage), output)}
     </Tag>
   );
 };
