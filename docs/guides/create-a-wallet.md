@@ -2,7 +2,9 @@
 
 The wallet holds the keys that control your test coins. Use it to receive and send payments, or to create a payout address for mining. A wallet is optional if you only want to run a node.
 
-> **The network has not started yet.** Check [JOIN.md](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) for real peer addresses and launch instructions. You can prepare your keys and backup now; balances and payments need a connected, synced node.
+> **Do not create keys yet.** `pq-testnet-2` starts again with new rules and a new genesis, and its release is not out. Wait until [JOIN.md](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) links it.
+
+> **Keys and addresses made with release `pq-testnet-2-0.1.0` do not work on the new network.** Its addresses look the same and a miner accepts them, but coins sent to them can never be spent. Create a new wallet with the new release.
 
 > **Test coins have no value.** The network can reset, and nothing carries over to Mainnet. Use a new password for this wallet.
 
@@ -11,12 +13,14 @@ The wallet holds the keys that control your test coins. Use it to receive and se
 - **Linux x86_64** with glibc 2.39 or newer, for example Ubuntu 24.04. The wallet does not create keys on macOS or Windows; use a Linux server or virtual machine.
 - Your own node on the same computer for balances and payments: [Run a node](run-a-node.md). Mining is optional.
 
-This guide uses the random-key wallet in release `pq-testnet-2-0.1.0`. Its encrypted backup files protect the keys; recovery words are not part of this flow.
+This guide uses the random-key wallet. Its encrypted backup files protect the keys; recovery words are not part of this flow.
 
 ## 1. Download
 
+Replace `VERSION` with the release linked in JOIN.md. Do not use `0.1.0`.
+
 ```sh
-URL=https://github.com/qaspa-org/qaspa/releases/download/pq-testnet-2-0.1.0
+URL=https://github.com/qaspa-org/qaspa/releases/download/pq-testnet-2-VERSION
 FILE=qaspa-pq-testnet-2-programs-linux-x86_64.tar.gz
 mkdir -p ~/qaspa ~/qaspa-backups && cd ~/qaspa &&
   curl -fLO "$URL/$FILE" && curl -fLO "$URL/SHA256SUMS" &&

@@ -8,6 +8,8 @@
 2. [Create a wallet](../../../docs/guides/create-a-wallet.md)
 3. [Mine](../../../docs/guides/mine.md)
 
+**Create a new wallet and payout address for this genesis.** Addresses from release 0.1.0 look the same and a miner accepts them, but coins sent to them can never be spent.
+
 You need Linux x86_64 and Docker. Nothing has to be compiled.
 
 | | |

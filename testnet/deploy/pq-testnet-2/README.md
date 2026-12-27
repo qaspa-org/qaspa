@@ -69,6 +69,8 @@ Bring up a network only from a merged candidate commit. A change to the transact
 
 5. **Get a payout address** (mining hosts). Create a PQ wallet with `kaspa-cli` on the `testnet-2` network, export and verify its backup, then take `pq payout` (`qaspa-test2...`) and put it in `.env` as `PAYOUT_ADDRESS`. Keep the wallet and backup off the server. A reward is evidence only when that wallet spends it after maturity (1,000 DAA).
 
+   **After a reset, confirm that `PAYOUT_ADDRESS` is new.** The wallet must be created with the release of this genesis. An address does not show its signature scheme: an ML-DSA-44 address of the first chain passes `--check-payout` and the preflight, but its rewards can never be spent.
+
 ## Release build
 
 The `pq-testnet-2 release` workflow ([testnet-release.yml](../../../.github/workflows/testnet-release.yml)) builds both images on Linux x86_64 from one commit on master, runs `preflight.sh --mining` and then `check-images.sh`: mining, a second node syncing, a restart without any peer. It is started by hand in Actions; publishing works only from master.
@@ -156,7 +158,13 @@ To update to a compatible commit: check it out, set `QASPA_SOURCE_SHA`, `docker 
 
 ## Reset (new genesis)
 
-A reset is a new network, announced in advance. Stop everything, move the old data directory aside (keep it until the new network is checked), build the new commit, run the preflight against the new identity and start archives first again.
+A reset is a new network, announced in advance. Stop everything, move the old data directory aside (keep it until the new network is checked), build the new commit and run the preflight against the new identity. Start archives first again.
+
+Before starting any miner, confirm all three:
+
+- [ ] a new wallet was created with the release of the new genesis, and its backup is verified;
+- [ ] `PAYOUT_ADDRESS` in `.env` was replaced with `pq payout` of that wallet on every mining host;
+- [ ] the old address is not used anywhere else, for example in a pool or in scripts.
 
 ## Known limits
 

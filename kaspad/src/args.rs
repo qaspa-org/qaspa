@@ -69,7 +69,7 @@ pub struct Args {
     pub devnet: bool,
     /// Independent, disposable compact-PQ qualification network.
     pub pq_devnet: bool,
-    /// Explicit independent MuHash qualification Testnet; never an alias of legacy --testnet.
+    /// Explicit independent ML-DSA-87 and QuHash Testnet; never an alias of legacy --testnet.
     pub pq_testnet: bool,
     /// Loopback-only ML-DSA-87 and QuHash qualification instance.
     pub pq_testnet_3: bool,
@@ -526,7 +526,7 @@ Setting to 0 prevents the preallocation and sets the maximum to {}, leading to 0
         )
         .arg(arg!(--devnet "Use the development test network").env("KASPAD_DEVNET"))
         .arg(arg!(--"pq-devnet" "Use the isolated compact-PQ qualification network").conflicts_with_all(["pq-testnet", "devnet", "testnet", "simnet", "netsuffix"]))
-        .arg(arg!(--"pq-testnet" "Use the independent pq-testnet-2 MuHash qualification Testnet").conflicts_with_all(["pq-devnet", "devnet", "testnet", "simnet", "netsuffix"]))
+        .arg(arg!(--"pq-testnet" "Use the independent pq-testnet-2 Testnet (ML-DSA-87 and QuHash)").conflicts_with_all(["pq-devnet", "devnet", "testnet", "simnet", "netsuffix"]))
         .arg(arg!(--"pq-testnet-3" "Use the private loopback-only ML-DSA-87 and QuHash qualification Testnet")
             .conflicts_with_all(["pq-devnet", "pq-testnet", "devnet", "testnet", "simnet", "netsuffix"]))
         .arg(arg!(--"print-pq-profile" "Print the selected compiled PQ profile as JSON and exit without opening data").conflicts_with("reset-db"))

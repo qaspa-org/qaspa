@@ -6,12 +6,14 @@ This is **solo mining**: your miner works with your own node and uses your walle
 
 > **The network has not started yet.** Wait for real peer addresses and launch instructions in [JOIN.md](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md). These are preparation instructions.
 
+> **Use a new payout address.** Addresses made with release `pq-testnet-2-0.1.0` belong to the retired chain. The miner cannot tell them apart and accepts them, but rewards paid to them can never be spent.
+
 > **Test coins have no value.** The network may reset, and nothing carries over to Mainnet. Do not rent hardware to mine them.
 
 ## What you need
 
 1. The Docker node from [Run a node](run-a-node.md), connected to peers and finished syncing. Its log should repeat `Accepted ... blocks ... via relay`.
-2. A backed-up wallet and its address from `pq payout`: [Create a wallet](create-a-wallet.md).
+2. A backed-up wallet created with the current release, and its address from `pq payout`: [Create a wallet](create-a-wallet.md).
 3. CPU cores to spare on that Linux x86_64 host. This miner uses the processor, not the graphics card.
 
 Check your hosting provider's terms before mining; many forbid it. There is no faucet for this Testnet. You can also get test coins through an ordinary payment from someone with mature rewards.
@@ -20,7 +22,7 @@ Check your hosting provider's terms before mining; many forbid it. There is no f
 
 Run this in the Linux shell on the node's host. It expects the node container to be called `qaspa-node` on the Docker network `qaspa`, as in the node guide.
 
-Replace `YOUR_PAYOUT_ADDRESS` with the full address from `pq payout`. `THREADS=2` starts two mining threads; lower it if the host needs more CPU for the node or other work.
+Replace `VERSION` with the release linked in JOIN.md, and `YOUR_PAYOUT_ADDRESS` with the full address from `pq payout` of a wallet created with that release. `THREADS=2` starts two mining threads; lower it if the host needs more CPU for the node or other work.
 
 ```sh
 docker run -d --init --name qaspa-miner --network qaspa \
@@ -29,7 +31,7 @@ docker run -d --init --name qaspa-miner --network qaspa \
   -e NODE_GRPC_URL=grpc://qaspa-node:16210 \
   -e PAYOUT_ADDRESS=YOUR_PAYOUT_ADDRESS \
   -e THREADS=2 \
-  ghcr.io/qaspa-org/miner-agent:pq-testnet-2-0.1.0
+  ghcr.io/qaspa-org/miner-agent:pq-testnet-2-VERSION
 ```
 
 ## 2. Check that it works

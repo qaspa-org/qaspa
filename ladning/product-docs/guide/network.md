@@ -11,9 +11,9 @@ The [official joining instructions](https://github.com/qaspa-org/qaspa/blob/mast
 
 ## Check your network
 
-Use the joining instructions for the latest release, peer addresses and genesis hash. These guides cover [release pq-testnet-2-0.1.0](https://github.com/qaspa-org/qaspa/releases/tag/pq-testnet-2-0.1.0).
+Use the joining instructions for the latest release, peer addresses and genesis hash. Release `pq-testnet-2-0.1.0` is for the retired chain: do not use its images, wallet or addresses. The new release will be linked there before the start.
 
-| Check | Expected for this release |
+| Check | Expected |
 | --- | --- |
 | Network | `pq-testnet-2` |
 | Node flag | `--pq-testnet` |
@@ -34,5 +34,5 @@ If a value differs, stop and [verify your node and image](/pq-testnet-2/run-a-no
 The number identifies a configuration. An earlier experiment, `pq-testnet-1`, used T32 to summarize network state. `pq-testnet-2` signs payments with ML-DSA-87, summarizes network state with QuHash and has a different first block (**genesis**) and Chain ID. Its number does not imply a previous public launch.
 
 ::: details What if the network resets?
-Check the joining instructions again for the new release and genesis. Keep old data separate, confirm the new profile and follow the updated node instructions before reconnecting a wallet or miner.
+Check the joining instructions again for the new release and genesis. Keep old data separate, confirm the new profile and follow the updated node instructions before reconnecting a wallet or miner. If the signature rules changed, create a new wallet and a new payout address: an old address can look valid, but its coins cannot be spent.
 :::

@@ -15,7 +15,8 @@
 # 4. kaspad.toml values that Compose depends on (RPC listeners, no externalip, yes or enabled reset-db);
 #    EXTERNAL_IP in .env.
 # 5. With --mining: `docker compose run miner miner-agent --check-payout` decodes PAYOUT_ADDRESS with the standard
-#    decoder and requires a pq-testnet-2 PQ reward address.
+#    decoder and requires a pq-testnet-2 PQ reward address. It cannot tell an address of the first chain (ML-DSA-44)
+#    from a new one, so it asks the operator to confirm.
 # Exit 0 only if every check passes.
 set -euo pipefail
 mining=false
@@ -193,6 +194,8 @@ report = json.loads(lines[-1]) if lines else {}
 if report.get('profile') != 'pq-testnet-2' or report.get('version') != 'PubKeyMLDSAHash':
     sys.exit(f"PREFLIGHT FAIL: PAYOUT_ADDRESS is {report.get('profile')!r}/{report.get('version')!r}, expected a pq-testnet-2 PubKeyMLDSAHash address")
 print(f"ok: payout {report['address'][:16]}... pq-testnet-2 PubKeyMLDSAHash")
+print("CONFIRM: this address comes from a wallet created for this genesis. An address does not show its signature "
+      "scheme: one from the first chain (release 0.1.0) passes this check, but its rewards can never be spent.")
 PY
 fi
 

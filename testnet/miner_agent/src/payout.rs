@@ -1,6 +1,7 @@
 //! Payout address check shared by `--check-payout` and deployment preflight: the standard address decoder
 //! (prefix, checksum, version, payload length), then a Qaspa PQ profile and the PQ reward address type. The decoder
 //! already admits only the compact PQ type under a PQ prefix; the version check keeps that requirement explicit here.
+//! An address holds only a commitment, not the signature suite: an ML-DSA-44 address of the first pq-testnet-2 chain passes.
 
 use anyhow::{anyhow, ensure};
 use kaspa_addresses::{Address, Version};
