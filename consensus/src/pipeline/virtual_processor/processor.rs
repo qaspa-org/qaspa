@@ -1550,6 +1550,20 @@ mod pruning_utxo_multiset_tests {
     };
 
     #[test]
+    fn quhash_rejects_muhash_import_before_changing_the_checkpoint() {
+        use kaspa_consensus_core::config::params::pq_testnet3_params;
+        let config = ConfigBuilder::new(pq_testnet3_params()).skip_proof_of_work().build();
+        let consensus = TestConsensus::new(&config);
+        let processor = consensus.virtual_processor();
+        let before = processor.lkg_virtual_state.load_full();
+        let result = processor.import_pruning_point_utxo_set(config.genesis.hash, MuHash::new());
+        assert!(matches!(result, Err(PruningImportError::InvalidQuHash(_))));
+        assert!(Arc::ptr_eq(&processor.lkg_virtual_state.load_full(), &before));
+        assert_eq!(processor.block_queue_store.block_cursor(config.genesis.hash).unwrap(), Cursor::initial());
+        assert!(processor.utxo_multisets_store.get(config.genesis.hash).optional().unwrap().is_none());
+    }
+
+    #[test]
     fn rejected_virtual_commit_preserves_sink_indexes_utxos_and_lkg() {
         use crate::{consensus::factory::configure_consensus_db, model::stores::selected_chain::SelectedChainStoreReader};
         use kaspa_consensus_core::config::params::pq_testnet3_params;
