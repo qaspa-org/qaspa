@@ -3213,6 +3213,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "tempfile",
  "thiserror 1.0.69",
  "tokio",
 ]

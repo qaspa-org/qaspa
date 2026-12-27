@@ -67,6 +67,19 @@ impl PruningMetaStores {
         Ok(())
     }
 
+    /// Couple a durable position or stability transition to its data batch.
+    /// The metadata write guard must be held until cache publication.
+    pub(crate) fn commit_position(&mut self, db: &DB, mut batch: WriteBatch, point: Hash) -> StoreResult<()> {
+        self.utxoset_position_access.write_without_cache(BatchDbWriter::new(&mut batch), &point)?;
+        db.write(batch)?;
+        self.utxoset_position_access.cache_committed(point);
+        Ok(())
+    }
+
+    pub(crate) fn try_stable(&self) -> StoreResult<bool> {
+        self.utxoset_stable_flag_access.read()
+    }
+
     pub fn utxo_set_generation(&self) -> u64 {
         self.utxo_set_generation
     }

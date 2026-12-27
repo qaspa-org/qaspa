@@ -43,6 +43,7 @@ rocksdb.workspace = true
 secp256k1.workspace = true
 serde.workspace = true
 smallvec.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
