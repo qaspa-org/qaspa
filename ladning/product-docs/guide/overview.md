@@ -44,4 +44,4 @@ flowchart TD
 
 The arrows show time moving forward. Each new block records links back to its parents.
 
-[Look up a term](/guide/glossary) · [Read the ownership vision](https://github.com/qaspa-org/qaspa#ownership-first-why-start-with-a-pq-genesis)
+[Post-quantum payments](/guide/post-quantum-payments) · [Proof of work and blockDAG](/guide/proof-of-work-blockdag) · [Look up a term](/guide/glossary) · [Read the ownership vision](https://github.com/qaspa-org/qaspa#ownership-first-why-start-with-a-pq-genesis)

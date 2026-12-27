@@ -5,6 +5,7 @@ import { homeSeoDescription } from "../src/features/marketing/interface/componen
 import "./globals.css";
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://qaspa.tech"),
   applicationName: "Qaspa",
   title: "Qaspa | The new era of quantum-resistant money",
   description: homeSeoDescription,
