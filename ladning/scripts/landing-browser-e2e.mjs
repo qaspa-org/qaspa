@@ -163,6 +163,12 @@ try {
   }).length);
   assert.equal(hidden,0,"server content visible without JS");
   assert.equal(await staticPage.getByRole("navigation",{name:"Primary navigation"}).getByRole("link",{name:"Protocol",exact:true}).getAttribute("href"),"#protocol");
+  assert.equal(await staticPage.getByRole("link",{name:"Explore the documentation",exact:true}).getAttribute("href"),"https://docs.qaspa.tech/");
+  for (const name of ["Primary navigation", "Mobile navigation"]) {
+    const links = staticPage.locator(`nav[aria-label="${name}"] a`);
+    assert.deepEqual((await links.allTextContents()).slice(0, 2), ["Live network", "Documentation"]);
+    assert.equal(await links.nth(1).getAttribute("href"), "https://docs.qaspa.tech/");
+  }
   await withoutJS.close();
   const denied = await browser.newContext({reducedMotion:"reduce",colorScheme:"dark",viewport:{width:1440,height:1000}});
   await denied.addInitScript(()=>{Object.defineProperty(window,"localStorage",{configurable:true,get(){throw new DOMException("denied","SecurityError");}});});

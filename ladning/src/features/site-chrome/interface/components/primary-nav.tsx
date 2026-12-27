@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { docsSiteUrl } from "../../../site-identity/public";
 
 const items = [
   { value: "live-blockdag", label: "Live network" },
@@ -65,13 +66,13 @@ function Nav({ size }: { size: "sm" | "md" }): React.ReactElement {
   }, [active]);
   return <div ref={track} className="qaspa-nav__links" data-size={size}>
     <span className="qaspa-nav__pill" aria-hidden="true" style={pill ? { transform: `translate(${pill.left}px, ${pill.top}px)`, width: pill.width, height: pill.height, opacity: 1 } : undefined}/>
-    {items.map(({value,label}) => <a key={value} href={"#" + value}
+    {items.map(({value,label}) => <Fragment key={value}><a href={"#" + value}
       aria-current={active === value ? "location" : undefined}
       onClick={event => {
         if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
         setActive(value);
         lockUntil.current = performance.now() + 900;
-      }}>{label}</a>)}
+      }}>{label}</a>{value === "live-blockdag" && <a href={docsSiteUrl}>Documentation</a>}</Fragment>)}
   </div>;
 }
 
