@@ -113,6 +113,9 @@ pub enum PruningImportError {
 
     #[error("trusted block {0} has invalid selected parent {1}")]
     InvalidTrustedSelectedParent(Hash, Hash),
+
+    #[error("trusted block {0} has GHOSTDAG blue work that does not match its header")]
+    TrustedBlockBlueWorkMismatch(Hash),
 }
 
 impl From<std::io::Error> for PruningImportError {
