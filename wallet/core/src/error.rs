@@ -218,6 +218,10 @@ pub enum Error {
     #[error("Insufficient funds")]
     InsufficientFunds { additional_needed: u64, origin: &'static str },
 
+    /// a PQ payment the spendable outputs cannot cover, with the reason
+    #[error("Insufficient funds: {0}")]
+    PqInsufficientFunds(String),
+
     #[error(transparent)]
     Utf8Error(#[from] std::str::Utf8Error),
 

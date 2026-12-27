@@ -30,6 +30,8 @@ The last command opens the wallet's own command line. Type the `network`, `conne
 
 ## 2. Connect to your node
 
+Enter wallet commands **one at a time**: wait for the `$` prompt before the next one. If you paste several lines together, the wallet can join them into one wrong command.
+
 ```text
 network testnet-2
 connect ws://127.0.0.1:17210
