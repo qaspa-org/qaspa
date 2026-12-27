@@ -108,6 +108,15 @@ async fn run(catch_up: bool) {
     let pool = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap());
     let mut source = Daemon::new_random_with_args(args.clone(), 64);
     let source_rpc = source.start().await;
+    let mut alternate = Daemon::new_random_with_args(args.clone(), 64);
+    assert_ne!(source.args.read().appdir, alternate.args.read().appdir);
+    assert_ne!(source.p2p_port, alternate.p2p_port);
+    let alternate_rpc = alternate.start().await;
+    for rpc in [&source_rpc, &alternate_rpc] {
+        rpc.get_server_info().await.unwrap().verify_pq_identity(Hash::from_bytes(profile.chain_id()), params.genesis.hash).unwrap();
+        assert_eq!(rpc.get_block_dag_info().await.unwrap().sink, params.genesis.hash);
+        assert!(rpc.get_connected_peer_info().await.unwrap().peer_info.is_empty());
+    }
     let source_manager = manager(&source);
     let block_count = params.pruning_depth() + 2 * params.finality_depth() + 5;
     let epoch = kaspa_core::time::unix_now() - block_count * 100;
@@ -118,27 +127,48 @@ async fn run(catch_up: bool) {
         block.header.timestamp = epoch + height * 100;
         let (header, block) = solve_block(block, &pool).await;
         assert_eq!(header.blue_score, height);
-        assert!(source_rpc.submit_block(block, false).await.unwrap().report.is_success());
+        // Each isolated daemon validates the same solved blocks from genesis.
+        let (primary, replica) =
+            futures::join!(source_rpc.submit_block(block.clone(), false), alternate_rpc.submit_block(block, false));
+        assert!(primary.unwrap().report.is_success());
+        assert!(replica.unwrap().report.is_success());
         headers.push(header);
     }
     let first = headers[params.finality_depth() as usize - 1].hash;
     let point = headers[(2 * params.finality_depth()) as usize - 1].hash;
     let sink = headers.last().unwrap().hash;
     let source_session = source_manager.consensus().unguarded_session();
-    wait_for(
-        200,
-        200,
-        || async {
-            source_session.async_get_sink().await == sink
-                && source_session.async_pruning_point().await == point
-                && source_session.async_is_pruning_utxoset_stable().await
-                && !source_session.async_get_block_status(first).await.is_some_and(|s| s.has_block_body())
-        },
-        "source did not commit second point and prune first body",
+    let alternate_session = manager(&alternate).consensus().unguarded_session();
+    for session in [&source_session, &alternate_session] {
+        wait_for(
+            200,
+            200,
+            || async {
+                session.async_get_sink().await == sink
+                    && session.async_pruning_point().await == point
+                    && session.async_is_pruning_utxoset_stable().await
+                    && !session.async_get_block_status(first).await.is_some_and(|s| s.has_block_body())
+            },
+            "source did not commit second point and prune first body",
+        )
+        .await;
+    }
+    drop(alternate_session);
+    let expected = readback(&source, point, sink).await;
+    assert_eq!(readback(&alternate, point, sink).await, expected);
+    interrupt::run(
+        [(&source, &source_rpc), (&alternate, &alternate_rpc)],
+        args.clone(),
+        if catch_up { &headers } else { &[] },
+        point,
+        &payout,
+        &expected,
     )
     .await;
-    let expected = readback(&source, point, sink).await;
-    interrupt::run(&source, &source_rpc, args.clone(), if catch_up { &headers } else { &[] }, point, &payout, &expected).await;
+    alternate_rpc.disconnect().await.unwrap();
+    drop(alternate_rpc);
+    alternate.shutdown();
+    drop(alternate);
     let mut receiver = Daemon::new_random_with_args(args, 64);
     assert_ne!(receiver.args.read().appdir, source.args.read().appdir);
     let receiver_rpc = receiver.start().await;

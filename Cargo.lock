@@ -3773,6 +3773,7 @@ dependencies = [
  "kaspa-notify",
  "kaspa-p2p-lib",
  "kaspa-p2p-mining",
+ "kaspa-quhash",
  "kaspa-utils",
  "kaspa-utils-tower",
  "log",
