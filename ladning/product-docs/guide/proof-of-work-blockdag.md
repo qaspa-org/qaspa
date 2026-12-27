@@ -15,7 +15,7 @@ Qaspa's accepted proof-of-work and GHOSTDAG direction builds on inherited open-s
 
 ## What does a miner do?
 
-A solo miner connects to a node, receives work and tries to produce a valid block. Other nodes still check that block. If the network accepts the block, its reward is subject to the network's maturity rules before it can be spent. The initial Stage B sequence is solo-first; pool accounting is later work, and the Mainnet mining model is not yet decided.
+A solo miner connects to a node, receives work and tries to produce a valid block. Other nodes still check that block. Acceptance does not guarantee that its miner receives a reward; verify that a reward was assigned to your address, then wait for it to mature before spending it. The initial Stage B sequence is solo-first; pool accounting is later work, and the Mainnet mining model is not yet decided.
 
 For the test profile, follow [solo CPU mining](/pq-testnet-2/mine) and [track mining rewards](/guide/mining-rewards). The [network status](/guide/network) explains whether public peers are available. Test rewards have no monetary value.
 
