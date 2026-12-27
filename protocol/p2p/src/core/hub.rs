@@ -46,7 +46,12 @@ impl Hub {
                         let result = initialized.and_then(|()| self.register_new_router(new_router.clone(), initializer.as_ref()));
                         match result {
                             Ok(()) => {
-                                info!("P2P Connected to peer {} (outbound: {})", new_router, new_router.is_outbound());
+                                // The node guide tells operators to look for these exact lines.
+                                if new_router.is_outbound() {
+                                    info!("P2P Connected to outgoing peer {} (outbound: {})", new_router, self.peers_query(true));
+                                } else {
+                                    info!("P2P Connected to incoming peer {} (inbound: {})", new_router, self.peers_query(false));
+                                }
                             }
                             Err(err) => {
                                 new_router.try_sending_reject_message(&err).await;
