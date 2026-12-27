@@ -86,11 +86,11 @@ ORDER BY blue_score ASC, hash ASC
 LIMIT $2;
 
 -- name: GetBlockParentHashes :many
--- Get the parent hashes of a block
+-- Get the direct parents of a block; an older index also holds higher levels
 SELECT parent_hash
 FROM block_parents
-WHERE block_hash = $1
-ORDER BY parent_level, parent_hash;
+WHERE block_hash = $1 AND parent_level = 0
+ORDER BY parent_hash;
 
 -- name: GetBlockTransactionIDs :many
 -- Get the transaction IDs of a block

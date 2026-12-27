@@ -221,8 +221,8 @@ func (db *TestDB) InsertBlockParent(t *testing.T, blockHash, parentHash string, 
 func (db *TestDB) InsertBlockWithParents(t *testing.T, hash string, daaScore, blueScore uint64, parentHashes []string) {
 	t.Helper()
 	db.InsertBlockWithDetails(t, hash, daaScore, blueScore, time.Now().UnixMilli(), true)
-	for i, parentHash := range parentHashes {
-		db.InsertBlockParent(t, hash, parentHash, i)
+	for _, parentHash := range parentHashes {
+		db.InsertBlockParent(t, hash, parentHash, 0)
 	}
 }
 

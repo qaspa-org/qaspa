@@ -90,11 +90,11 @@ func (q *Queries) GetBlockByHash(ctx context.Context, hash string) (*GetBlockByH
 const getBlockParentHashes = `-- name: GetBlockParentHashes :many
 SELECT parent_hash
 FROM block_parents
-WHERE block_hash = $1
-ORDER BY parent_level, parent_hash
+WHERE block_hash = $1 AND parent_level = 0
+ORDER BY parent_hash
 `
 
-// Get the parent hashes of a block
+// Get the direct parents of a block; an older index also holds higher levels
 func (q *Queries) GetBlockParentHashes(ctx context.Context, blockHash string) ([]string, error) {
 	rows, err := q.db.Query(ctx, getBlockParentHashes, blockHash)
 	if err != nil {

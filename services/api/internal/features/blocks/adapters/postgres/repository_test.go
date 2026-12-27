@@ -65,7 +65,7 @@ func TestRepository_GetByHash_Integration(t *testing.T) {
 
 		db.InsertBlockWithDetails(t, hash, 1000, 500, time.Now().UnixMilli(), true)
 		db.InsertBlockParent(t, hash, parent1, 0)
-		db.InsertBlockParent(t, hash, parent2, 1)
+		db.InsertBlockParent(t, hash, parent2, 0)
 
 		block, err := repo.GetByHash(context.Background(), hash)
 
@@ -305,8 +305,8 @@ func TestRepository_GetParentHashes_Integration(t *testing.T) {
 
 		db.InsertBlockWithDetails(t, hash, 1000, 500, time.Now().UnixMilli(), true)
 		db.InsertBlockParent(t, hash, parent1, 0)
-		db.InsertBlockParent(t, hash, parent2, 1)
-		db.InsertBlockParent(t, hash, parent3, 2)
+		db.InsertBlockParent(t, hash, parent2, 0)
+		db.InsertBlockParent(t, hash, parent3, 0)
 
 		parents, err := repo.GetParentHashes(context.Background(), hash)
 
@@ -537,7 +537,7 @@ func TestRepository_DeterministicOrder_Integration(t *testing.T) {
 		assert.Equal(t, []string{hashA, hashB}, hashesOf(blocks))
 	})
 
-	t.Run("parents at the same level are ordered by hash", func(t *testing.T) {
+	t.Run("only direct parents, ordered by hash", func(t *testing.T) {
 		seed(t)
 		db.InsertBlockParent(t, high, hashC, 0)
 		db.InsertBlockParent(t, high, low, 1)
@@ -546,7 +546,7 @@ func TestRepository_DeterministicOrder_Integration(t *testing.T) {
 
 		parents, err := repo.GetParentHashes(ctx, high)
 		require.NoError(t, err)
-		assert.Equal(t, []string{hashA, hashB, hashC, low}, parents)
+		assert.Equal(t, []string{hashA, hashB, hashC}, parents)
 	})
 
 	t.Run("transaction IDs are ordered per block, single and batched", func(t *testing.T) {
