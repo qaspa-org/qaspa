@@ -1,3 +1,4 @@
+use super::quhash::Outgoing;
 use crate::{
     common::{DEFAULT_TIMEOUT, ProtocolError},
     pb::KaspadMessage,
@@ -13,13 +14,13 @@ use tokio::{
 
 #[derive(Debug)]
 pub(super) struct OutgoingMessage {
-    message: KaspadMessage,
+    message: Outgoing,
     _block_slot: Option<OwnedSemaphorePermit>,
 }
 
 impl OutgoingMessage {
-    pub(super) fn into_message(self) -> KaspadMessage {
-        self.message
+    pub(super) fn into_message(self) -> Option<KaspadMessage> {
+        self.message.dequeue()
     }
 }
 
@@ -40,7 +41,9 @@ impl OutgoingRoute {
 
     pub(super) fn send(&self, peer: SocketAddr, message: KaspadMessage) -> Result<(), ProtocolError> {
         assert!(message.payload.is_some(), "Kaspad P2P message should always have a value");
-        self.sender.try_send(OutgoingMessage { message, _block_slot: None }).map_err(|err| capacity_error(peer, err))
+        self.sender
+            .try_send(OutgoingMessage { message: Outgoing::Ordinary(message), _block_slot: None })
+            .map_err(|err| capacity_error(peer, err))
     }
 
     pub(super) async fn send_block_response<F, Fut>(&self, peer: SocketAddr, build: F) -> Result<(), ProtocolError>
@@ -62,8 +65,15 @@ impl OutgoingRoute {
             result = build() => result?,
         };
         assert!(message.payload.is_some(), "Kaspad P2P message should always have a value");
-        queue_slot.send(OutgoingMessage { message, _block_slot: Some(block_slot) });
+        queue_slot.send(OutgoingMessage { message: Outgoing::Ordinary(message), _block_slot: Some(block_slot) });
         Ok(())
+    }
+
+    pub(super) async fn send_transfer(&self, peer: SocketAddr, message: KaspadMessage) -> Result<(), ProtocolError> {
+        Outgoing::transfer(message, |message| {
+            self.sender.try_send(OutgoingMessage { message, _block_slot: None }).map_err(|err| capacity_error(peer, err))
+        })
+        .await
     }
 
     pub(super) fn close_block_responses(&self) {
@@ -108,7 +118,7 @@ mod tests {
 
         // Other traffic can still be queued while the block producer waits.
         route.send(peer, ping()).unwrap();
-        assert!(receiver.recv().await.unwrap().into_message().payload.is_some());
+        assert!(receiver.recv().await.unwrap().into_message().unwrap().payload.is_some());
         assert!(matches!(futures::poll!(&mut next), Poll::Ready(Ok(()))));
         assert!(built.get());
     }
