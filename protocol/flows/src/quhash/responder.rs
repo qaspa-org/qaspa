@@ -419,6 +419,7 @@ mod loopback {
                         Route::QuHashChunk,
                         Route::PruningPointUtxoSetChunk,
                         Route::DonePruningPointUtxoSetChunks,
+                        Route::UnexpectedPruningPoint,
                     ]),
                     Route::Pong,
                 )
@@ -495,9 +496,14 @@ mod loopback {
         Queue,
         Resume,
         Rows,
+        RowsPointMoved,
     }
 
     impl Request {
+        fn row_count(self) -> usize {
+            if matches!(self, Self::RowsPointMoved) { ROWS } else { ROWS + 1 }
+        }
+
         fn message(self, point: Hash) -> KaspadMessage {
             match self {
                 Self::Queue | Self::Resume => make_message!(
@@ -508,7 +514,7 @@ mod loopback {
                         end_frame: 0,
                     }
                 ),
-                Self::Rows => make_message!(
+                Self::Rows | Self::RowsPointMoved => make_message!(
                     Payload::RequestPruningPointUtxoRange,
                     RequestPruningPointUtxoRangeMessage {
                         pruning_point_hash: Some(point.into()),
@@ -532,25 +538,30 @@ mod loopback {
                         tx.blocking_send(make_message!(Payload::QuHashChunk, QuHashChunkMessage { data: chunk.to_vec() })).unwrap();
                     }
                 }
-                Self::Rows => {
-                    export_utxo_chunks((0..=ROWS).map(row), ROW_ENVELOPE_LIMIT, |chunk| {
+                Self::Rows | Self::RowsPointMoved => {
+                    export_utxo_chunks((0..self.row_count()).map(row), ROW_ENVELOPE_LIMIT, |chunk| {
                         tx.blocking_send(make_message!(Payload::PruningPointUtxoSetChunk, chunk)).unwrap();
                         Ok(())
                     })
                     .unwrap();
-                    tx.blocking_send(make_message!(Payload::DonePruningPointUtxoSetChunks, DonePruningPointUtxoSetChunksMessage {}))
-                        .unwrap();
+                    // Model a point advance detected at the final export check.
+                    let terminal = if matches!(self, Self::RowsPointMoved) {
+                        make_message!(Payload::UnexpectedPruningPoint, UnexpectedPruningPointMessage {})
+                    } else {
+                        make_message!(Payload::DonePruningPointUtxoSetChunks, DonePruningPointUtxoSetChunksMessage {})
+                    };
+                    tx.blocking_send(terminal).unwrap();
                 }
             }
         }
     }
 
     async fn exercise(request: Request, client: &mut Peer, server: &mut Peer, cursor: Cursor, bytes: Arc<[u8]>) {
-        let point = Hash::from(123u64);
+        let point = Hash::from(if matches!(request, Request::RowsPointMoved) { 122u64 } else { 123u64 });
         let message = request.message(point);
         client.router.request_quhash(message.clone()).await.unwrap();
         assert_eq!(server.data.recv().await.unwrap(), message);
-        let queue = !matches!(request, Request::Rows);
+        let queue = matches!(request, Request::Queue | Request::Resume);
         let (tx, mut rx) = mpsc::channel(EXPORT_CHANNEL_CAPACITY);
         let source = bytes.clone();
         let mut worker = spawn_blocking(move || request.produce(cursor, &source, tx));
@@ -606,13 +617,18 @@ mod loopback {
                     }
                     Some(Payload::PruningPointUtxoSetChunk(chunk)) if !queue && index < window => {
                         let decoded: Vec<(TransactionOutpoint, UtxoEntry)> = chunk.try_into().unwrap();
-                        assert_eq!(decoded.len(), ROW_LIMIT.min(ROWS + 1 - records));
+                        assert_eq!(decoded.len(), ROW_LIMIT.min(request.row_count() - records));
                         for actual in decoded {
                             assert_eq!(actual, row(records));
                             records += 1;
                         }
                     }
-                    Some(Payload::DonePruningPointUtxoSetChunks(_)) if !queue && index == window => assert_eq!(records, ROWS + 1),
+                    Some(Payload::DonePruningPointUtxoSetChunks(_)) if matches!(request, Request::Rows) && index == window => {
+                        assert_eq!(records, ROWS + 1);
+                    }
+                    Some(Payload::UnexpectedPruningPoint(_)) if matches!(request, Request::RowsPointMoved) && index == window => {
+                        assert_eq!(records, ROWS);
+                    }
                     other => panic!("unexpected reply for {request:?}: {:?}", other.as_ref().map(Route::from)),
                 }
                 if index + 1 == window {
@@ -661,7 +677,10 @@ mod loopback {
             dialer.connect_peer_with_retries(addr.to_string(), 20, Duration::from_millis(50)).await.unwrap();
             let mut server = incoming.recv().await.unwrap();
             let mut client = outgoing.recv().await.unwrap();
-            for request in [Request::Queue, Request::Resume, Request::Rows] {
+            // Point 122 advances after its 99th row envelope. On this same
+            // connection, the next request must start point 123 at frame zero.
+            // A leftover credit would be read in place of that request.
+            for request in [Request::RowsPointMoved, Request::Queue, Request::Resume, Request::Rows] {
                 exercise(request, &mut client, &mut server, cursor, bytes.clone()).await;
             }
             dialer.close().await;
