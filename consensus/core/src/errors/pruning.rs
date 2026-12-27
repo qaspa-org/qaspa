@@ -113,6 +113,12 @@ pub enum PruningImportError {
 
     #[error("trusted block {0} has invalid selected parent {1}")]
     InvalidTrustedSelectedParent(Hash, Hash),
+
+    #[error("pruning proof header {0} does not have strictly greater blue work than retained parent {1}")]
+    InvalidPruningProofParentOrder(Hash, Hash),
+
+    #[error("failed to reconstruct reachability for pruning proof header {0}: {1}")]
+    PruningProofReachability(Hash, String),
 }
 
 impl From<std::io::Error> for PruningImportError {
