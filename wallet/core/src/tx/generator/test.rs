@@ -583,6 +583,63 @@ fn test_generator_sweep_two_utxos() -> Result<()> {
 }
 
 #[test]
+fn test_generator_relay_must_reduce_utxo_count() -> Result<()> {
+    let settings = |sig_op_count, input_count| {
+        let network = test_network_id();
+        let entries = (0..input_count).map(|_| UtxoEntryReference::simulated(kaspa_to_sompi(10.0)));
+        GeneratorSettings::try_new_with_iterator(
+            network,
+            Box::new(entries),
+            None,
+            change_address(network.into()),
+            sig_op_count,
+            1,
+            PaymentDestination::Change,
+            None,
+            Fees::None,
+            None,
+            None,
+            None,
+        )
+    };
+
+    // These settings fit one input per relay. Fail before emitting any relay.
+    let generator = Generator::try_new(settings(75, 2)?, None, None)?;
+    assert!(matches!(generator.generate_transaction(), Err(Error::GeneratorTransactionIsTooHeavy)));
+    assert_eq!(generator.summary().number_of_generated_transactions, 0);
+    assert!(generator.generate_transaction()?.is_none());
+
+    // Two inputs fit per relay here. The last input can use a separate edge
+    // because the first relay has already consolidated the stage.
+    let generator = Generator::try_new(settings(50, 3)?, None, None)?;
+    let transactions = generator.iter().collect::<Result<Vec<_>>>()?;
+    assert_eq!(transactions.len(), 3);
+    assert!(transactions[0].inner.kind.is_stage_node());
+    assert!(transactions[1].inner.kind.is_stage_edge());
+    assert_eq!(transactions[1].transaction().inputs.len(), 1);
+    assert!(transactions[2].is_final());
+
+    // A single input can fund the payment directly. If a payload makes the
+    // final transaction too heavy, a standalone edge cannot make progress.
+    for payload_size in [0, 45_000] {
+        let mut payment = settings(75, 1)?;
+        payment.final_transaction_destination =
+            PaymentOutputs::from([(output_address(payment.network_id.into()), kaspa_to_sompi(5.0))].as_slice()).into();
+        payment.final_transaction_priority_fee = Fees::SenderPays(0);
+        payment.final_transaction_payload = Some(vec![0; payload_size]);
+        let generator = Generator::try_new(payment, None, None)?;
+        if payload_size == 0 {
+            assert!(generator.generate_transaction()?.unwrap().is_final());
+        } else {
+            assert!(matches!(generator.generate_transaction(), Err(Error::GeneratorTransactionIsTooHeavy)));
+            assert_eq!(generator.summary().number_of_generated_transactions, 0);
+            assert!(generator.generate_transaction()?.is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn test_generator_sweep_two_utxos_with_priority_fees_rejection() -> Result<()> {
     let generator = make_generator(
         test_network_id(),
