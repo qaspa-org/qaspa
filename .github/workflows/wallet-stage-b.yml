@@ -162,7 +162,7 @@ jobs:
           for name in bip39_codec_agrees_with_the_published_vectors child_seeds_agree_with_the_independent_reference \
               child_keys_are_ordinary_payment_keys_with_the_recorded_commitments contexts_and_slots_separate_children \
               unsupported_context_and_range_refuse_before_derivation words_refuse_without_secret_output \
-              generation_fails_closed the_fixture_chains_are_the_compiled_profile_chain_ids; do
+              generation_fails_closed the_fixture_chains_are_the_pilot_and_the_retired_testnet; do
             grep -F "pq_payment_derivation::tests::$name ... ok" wallet-evidence/pq-root.log
           done
       - name: Build exact wallet, node and software miner
