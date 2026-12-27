@@ -314,6 +314,42 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
       fixture.remove();
     }
   })).toBe(true);
+  // A popup can suspend the preview's stream. If REST is frozen before it catches up, a missing
+  // parent starts a separate local-height group offscreen. Wait for a real handoff in this document.
+  const expectSocketHeader = async (baseline?: Set<string>) => {
+    const phase = baseline ? "REST held" : "indexed handoff";
+    await expect(async () => {
+      const { hashes, edges, visible } = await graph.evaluate(canvas => ({
+        ...JSON.parse(canvas.getAttribute("data-rendered-graph")!),
+        visible: JSON.parse(canvas.getAttribute("data-visible-blocks") ?? "[]"),
+      })) as { hashes: string[]; edges: string[]; visible: Array<{hash: string}> };
+      const anchor = baseline ?? indexedHeaders;
+      const fresh = [...socketHeaders.values()].filter(header => !baseline?.has(header.hash));
+      const linked = fresh.filter(header => header.parents.some(parent => anchor.has(parent)));
+      const rendered = fresh.filter(header => hashes.includes(header.hash));
+      const onscreen = rendered.filter(header => visible.some(block => block.hash === header.hash));
+      // The join edge itself can be outside the viewport. Follow only rendered edges that the
+      // actual Socket.IO headers name, including when child and parent arrived out of order.
+      const connected = new Set<string>();
+      for (let pass = 0; pass < rendered.length; pass++) {
+        const previous = connected.size;
+        for (const { hash, parents } of rendered) {
+          if (parents.some(parent => (anchor.has(parent) || connected.has(parent)) && edges.includes(parent + ":" + hash))) {
+            connected.add(hash);
+          }
+        }
+        if (connected.size === previous) break;
+      }
+      const handoff = onscreen.some(header => connected.has(header.hash));
+      const details = { phase, anchor: anchor.size, received: socketHeaders.size, fresh: fresh.length,
+        linked: linked.length, rendered: rendered.length, visible: onscreen.length, connected: connected.size, handoff };
+      expect(baseline ? onscreen.length > 0 : handoff, JSON.stringify(details)).toBe(true);
+    }).toPass({ timeout: baseline ? 30_000 : 60_000 });
+  };
+  await preview.scrollIntoViewIfNeeded();
+  socketHeaders.clear();
+  startLiveMining();
+  await expectSocketHeader();
   await expect(page.getByTestId("indexed-supply-state")).toHaveAttribute("data-state", "current");
   // Live socket transactions may legitimately replace the first row while
   // REST is delayed. Watch the whole feed for an empty flash instead.
@@ -347,16 +383,12 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
     before = (await shown()) ?? "";
     expect(before).not.toBe("");
     await page.evaluate(() => ((window as unknown as { __noReload: number }).__noReload = 1));
-    startLiveMining();
     await expect.poll(() => heldSupply, { timeout: 60_000 }).toBeGreaterThan(0);
     await expect.poll(() => heldFeed, { timeout: 60_000 }).toBeGreaterThan(0);
     await preview.scrollIntoViewIfNeeded();
     const heldBaseline = new Set<string>(JSON.parse((await graph.getAttribute("data-rendered-graph"))!).hashes);
     socketHeaders.clear();
-    await expect(async()=>{
-      const visible=JSON.parse((await graph.getAttribute("data-visible-blocks"))??"[]") as Array<{hash:string}>;
-      expect(visible.some(({hash})=>!heldBaseline.has(hash)&&socketHeaders.has(hash))).toBe(true);
-    }).toPass({timeout:30_000}); // genuine node header renders while replacement REST is held
+    await expectSocketHeader(heldBaseline); // another genuine node header, first seen after both REST holds
     await expect(feed.first()).toBeVisible();
     expect(await page.evaluate(() => (window as unknown as { __emptyFeedChanges: number }).__emptyFeedChanges)).toBe(0);
     await expect(page.getByTestId("indexed-supply")).toHaveText(before);
