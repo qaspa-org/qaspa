@@ -1332,7 +1332,7 @@ mod tests {
         use kaspa_consensus_core::{Hash, config::params::PqProfile};
         use kaspa_rpc_core::GetServerInfoResponse;
         use prost::Message;
-        for profile in [PqProfile::Devnet1, PqProfile::Testnet2] {
+        for profile in PqProfile::ALL {
             let params = profile.params();
             let chain = Hash::from_bytes(params.pq_chain_id.unwrap());
             let genesis = params.genesis.hash;
@@ -1350,14 +1350,22 @@ mod tests {
                 mldsa_master_activation_daa: None,
                 pq_chain_id: Some(chain),
                 genesis_hash: Some(genesis),
-                pq_payment_version: Some(kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION),
+                pq_payment_version: Some(profile.admission_version()),
             };
             let proto: protowire::GetServerInfoResponseMessage = RpcResult::Ok(&response).into();
             let bytes = proto.encode_to_vec();
             let decoded = protowire::GetServerInfoResponseMessage::decode(bytes.as_slice()).unwrap();
+            if profile == PqProfile::Testnet3 {
+                assert_eq!(decoded.network_id, "testnet-3");
+                assert_eq!(decoded.pq_payment_version, Some(3));
+                assert!(GetServerInfoResponse::try_from(&decoded).is_err());
+                continue;
+            }
             let restored = GetServerInfoResponse::try_from(&decoded).unwrap();
             restored.verify_pq_identity(chain, genesis).unwrap();
             let mut invalid = proto.clone();
+            invalid.pq_payment_version = Some(3);
+            assert!(GetServerInfoResponse::try_from(&invalid).unwrap().verify_pq_identity(chain, genesis).is_err());
             invalid.pq_payment_version = Some(65_537);
             assert!(GetServerInfoResponse::try_from(&invalid).is_err());
             invalid = proto.clone();

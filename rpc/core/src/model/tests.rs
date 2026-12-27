@@ -1254,26 +1254,41 @@ mod mockery {
         response.mldsa_master_activation_daa = None;
         response.pq_chain_id = params.pq_chain_id.map(Hash::from_bytes);
         response.genesis_hash = Some(params.genesis.hash);
-        response.pq_payment_version = Some(kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION);
+        response.pq_payment_version = Some(profile.admission_version());
         response
     }
 
     #[test]
     fn pq_identity_survives_json_and_wrpc_roundtrips() {
         use kaspa_consensus_core::config::params::PqProfile;
-        for profile in [PqProfile::Devnet1, PqProfile::Testnet2] {
+        for profile in [PqProfile::Devnet1, PqProfile::Testnet2, PqProfile::Testnet3] {
             let response = pq_server_info(profile);
             let chain = response.pq_chain_id.unwrap();
             let genesis = response.genesis_hash.unwrap();
             let bytes = response.try_to_vec().unwrap();
             assert_eq!(&bytes[..2], &5u16.to_le_bytes());
             let decoded = GetServerInfoResponse::deserialize(&mut bytes.as_slice()).unwrap();
-            decoded.verify_pq_identity(chain, genesis).unwrap();
+            decoded.verify_pq_tuple(profile, genesis).unwrap();
             let json = serde_json::to_vec(&response).unwrap();
+            if profile == PqProfile::Testnet3 {
+                assert_eq!(decoded.pq_payment_version, Some(3));
+                assert!(decoded.verify_pq_identity(chain, genesis).is_err());
+                assert!(serde_json::from_slice::<GetServerInfoResponse>(&json).is_err());
+                let mut wrong_admission = decoded;
+                wrong_admission.pq_payment_version = Some(2);
+                assert!(wrong_admission.verify_pq_tuple(profile, genesis).is_err());
+                continue;
+            }
+            decoded.verify_pq_identity(chain, genesis).unwrap();
             let decoded: GetServerInfoResponse = serde_json::from_slice(&json).unwrap();
             decoded.verify_pq_identity(chain, genesis).unwrap();
             assert!(decoded.verify_pq_identity(Hash::from_bytes([0; 32]), genesis).is_err());
             assert!(decoded.verify_pq_identity(chain, Hash::from_bytes([0; 32])).is_err());
+            // An otherwise valid identity cannot be paired with the other payment contract.
+            let mut wrong_admission = decoded.clone();
+            assert_eq!(decoded.pq_payment_version, Some(2));
+            wrong_admission.pq_payment_version = Some(3);
+            assert!(wrong_admission.verify_pq_identity(chain, genesis).is_err());
             let mut wrong_network = decoded.clone();
             wrong_network.network_id =
                 if profile == PqProfile::Devnet1 { PqProfile::Testnet2.network_id() } else { PqProfile::Devnet1.network_id() };

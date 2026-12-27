@@ -37,6 +37,9 @@ pub(crate) async fn connect_verified(url: &str, payout: &Address) -> anyhow::Res
             let _ = client.disconnect().await;
             return Err(IdentityMismatch(error).into());
         }
+    } else if server_info.pq_chain_id.is_some() || server_info.pq_payment_version.is_some() {
+        let _ = client.disconnect().await;
+        return Err(IdentityMismatch(kaspa_rpc_core::RpcError::General("PQ node requires a matching PQ reward address".into())).into());
     }
     info!("Connected to {} (network: {:?}, synced: {})", server_info.server_version, server_info.network_id, server_info.is_synced);
     Ok(client)
@@ -85,7 +88,7 @@ pub struct Miner {
 impl Miner {
     pub async fn new(config: Config) -> anyhow::Result<Self> {
         info!("Connecting to node at {}", config.node_url);
-        let payout_address: Address = config.payout_address.as_str().try_into()?;
+        let payout_address = crate::payout::mining_payout(config.payout_address.trim())?;
         let client = connect_verified(&config.node_url, &payout_address).await?;
         info!("Payout address: {}", payout_address);
 

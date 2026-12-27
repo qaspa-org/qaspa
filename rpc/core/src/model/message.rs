@@ -2780,11 +2780,20 @@ impl GetServerInfoResponse {
     pub fn verify_pq_identity(&self, expected_chain: RpcHash, expected_genesis: RpcHash) -> crate::RpcResult<()> {
         let expected_profile = kaspa_consensus_core::config::params::PqProfile::from_chain_id(&expected_chain.as_bytes())
             .ok_or_else(|| crate::RpcError::General("unsupported trusted PQ payment profile".into()))?;
+        self.verify_pq_tuple(expected_profile, expected_genesis)
+    }
+
+    /// Validate the advertised fields independently of the runtime network allowlist.
+    pub(crate) fn verify_pq_tuple(
+        &self,
+        expected_profile: kaspa_consensus_core::config::params::PqProfile,
+        expected_genesis: RpcHash,
+    ) -> crate::RpcResult<()> {
         if expected_genesis != expected_profile.params().genesis.hash
             || self.network_id != expected_profile.network_id()
-            || self.pq_chain_id != Some(expected_chain)
+            || self.pq_chain_id != Some(RpcHash::from_bytes(expected_profile.chain_id()))
             || self.genesis_hash != Some(expected_genesis)
-            || self.pq_payment_version != Some(kaspa_consensus_core::constants::PQ_PAYMENT_CONTRACT_VERSION)
+            || self.pq_payment_version != Some(expected_profile.admission_version())
         {
             return Err(crate::RpcError::General("PQ payment identity, genesis or contract mismatch".into()));
         }
