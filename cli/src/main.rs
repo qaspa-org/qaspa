@@ -14,7 +14,7 @@ cfg_if::cfg_if! {
                 }
                 use kaspa_wallet_core::storage::{local::WalletStorage, payment_keys::{MAX_BATCH_KEYS, MAX_INVENTORY_KEYS, MAX_OPERATIONS}};
                 let report = serde_json::json!({
-                    "schema": "qaspa.pq-wallet-format.v1",
+                    "schema": "qaspa.pq-wallet-format.v2",
                     "scope": "compiled reader/writer capabilities; no wallet opened or migrated",
                     "format": WalletStorage::format(),
                     "capacity": {"max_batch_keys": MAX_BATCH_KEYS, "max_inventory_keys": MAX_INVENTORY_KEYS,

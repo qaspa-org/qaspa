@@ -131,6 +131,11 @@ jobs:
           marker = 'WALLET_CAPACITY_MEASUREMENT '
           rows = [json.loads(line.split(marker, 1)[1]) for line in Path('wallet-evidence/unit.log').read_text().splitlines() if marker in line]
           assert {(row['keys'], row['synthetic_cancelled_records']) for row in rows} >= {(5, 1024), (1024, 1024), (1024, 2048), (2048, 1024), (2048, 2048)}
+          marker = 'WALLET_87_CAPACITY_MEASUREMENT '
+          candidate = [json.loads(line.split(marker, 1)[1]) for line in Path('wallet-evidence/unit.log').read_text().splitlines() if marker in line]
+          assert {(row['keys'], row['synthetic_cancelled_records']) for row in candidate} >= {(5, 2048), (1024, 1024), (2048, 2048)}
+          assert all(row['profile'] == 'pq-testnet-3' and row['input_count'] == 3 and row['witness_bytes_per_input'] == 7226 for row in candidate)
+          rows.extend(candidate)
           Path('wallet-evidence/capacity-measurements.jsonl').write_text(''.join(json.dumps(row, sort_keys=True) + '\n' for row in rows))
           PY
           grep -F 'reconciliation_follows_the_node_through_a_reorg_and_distrusts_restored_records ... ok' wallet-evidence/unit.log
@@ -202,7 +207,9 @@ jobs:
               assert actual['timing_and_consensus']['coinbase_maturity_daa_score'] == expected_maturity
               assert actual['timing_and_consensus']['effective_bps_at_genesis'] == 10
           wallet = json.loads(Path('wallet-evidence/wallet-format.json').read_text())
-          assert wallet['schema'] == 'qaspa.pq-wallet-format.v1'
+          assert wallet['schema'] == 'qaspa.pq-wallet-format.v2'
+          assert wallet['format']['payment_suites'] == [1, 2] and wallet['format']['root_payment_suite'] == 1
+          assert wallet['format']['write_suite_by_profile'] == {'pq-devnet-1': 1, 'pq-testnet-2': 1, 'pq-testnet-3': 2}
           assert wallet['format']['container_write'] == 0 and wallet['format']['payload_write'] == 4
           assert wallet['capacity']['max_inventory_keys'] == wallet['capacity']['max_payment_records'] == 2048
           PYCODE

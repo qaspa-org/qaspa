@@ -99,6 +99,11 @@ fn contexts_and_slots_separate_children() {
 
 #[test]
 fn unsupported_context_and_range_refuse_before_derivation() {
+    let candidate = kaspa_consensus_core::config::params::PqProfile::Testnet3.params().pq_chain_id.unwrap();
+    for chain in [candidate, [0x55; 32]] {
+        assert_eq!(PqRootContext::new(1, chain, 1), Err(PqRootError::UnsupportedChain));
+        assert_eq!(PqRootContext::new(1, chain, 2), Err(PqRootError::UnsupportedSuite(2)));
+    }
     assert_eq!(PqRootContext::new(0, PQ_DEVNET_CHAIN_ID, PAYMENT_SUITE), Err(PqRootError::UnsupportedVersion(0)));
     assert_eq!(PqRootContext::new(2, PQ_DEVNET_CHAIN_ID, PAYMENT_SUITE), Err(PqRootError::UnsupportedVersion(2)));
     assert_eq!(PqRootContext::new(1, PQ_DEVNET_CHAIN_ID, 2), Err(PqRootError::UnsupportedSuite(2)));

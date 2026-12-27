@@ -870,7 +870,8 @@ pub enum PqProfile {
 }
 
 impl PqProfile {
-    const ALL: [Self; 3] = [Self::Devnet1, Self::Testnet2, Self::Testnet3];
+    /// Includes offline payment contracts. Runtime selection still requires a supported network.
+    pub const ALL: [Self; 3] = [Self::Devnet1, Self::Testnet2, Self::Testnet3];
 
     pub const fn chain_id(self) -> [u8; 32] {
         match self {
@@ -954,7 +955,8 @@ impl PqProfile {
         Self::compiled_from_chain_id(chain).filter(|profile| !profile.uses_quhash())
     }
 
-    fn compiled_from_chain_id(chain: &[u8; 32]) -> Option<Self> {
+    /// For stored material and offline signing. A match does not enable node startup or network submission.
+    pub fn compiled_from_chain_id(chain: &[u8; 32]) -> Option<Self> {
         Self::ALL.into_iter().find(|profile| &profile.chain_id() == chain)
     }
 

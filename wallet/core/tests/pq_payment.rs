@@ -326,6 +326,75 @@ fn pq_txid_full_hash_and_resource_commitment_have_distinct_lifetimes() {
 }
 
 #[test]
+fn candidate_corpus_and_new_signatures_agree_on_authorization_and_relay() {
+    use kaspa_consensus_core::{config::params::PqProfile, pq_payment::PqPaymentContext};
+    use kaspa_mldsa::payment_commitment_for_suite;
+    let corpus = fixture::corpus_87();
+    let profile = PqProfile::Testnet3;
+    let context = PqPaymentContext::from_profile(profile);
+    let calculator = MassCalculator::new(&profile.params());
+    assert_eq!(profile.chain_id().as_slice(), fixture::bytes(&corpus["chain_id_hex"]));
+    let keys = corpus["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|record| {
+            let key = PaymentKey::from_seed_for_suite(context.suite(), &fixture::bytes(&record["test_only_seed_hex"])).unwrap();
+            let commitment = payment_commitment_for_suite(context.suite(), key.public_key().as_bytes()).unwrap();
+            assert_eq!(commitment.as_slice(), fixture::bytes(&record["commitment_hex"]));
+            let address = Address::new(profile.prefix(), Version::PubKeyMLDSAHash, &commitment);
+            assert_eq!(address.to_string(), record["address"].as_str().unwrap());
+            key
+        })
+        .collect::<Vec<_>>();
+    assert!(PqPaymentSigner::new(profile.chain_id(), vec![key(0)]).is_err());
+    let signer = PqPaymentSigner::new(profile.chain_id(), keys).unwrap();
+    for case in corpus["cases"].as_array().unwrap() {
+        let signed = fixture::transaction(case);
+        let expected = &case["expected"];
+        assert_eq!(hash(&signed.tx).to_string(), expected["full_hash_hex"].as_str().unwrap());
+        let populated = signed.as_verifiable();
+        let reused = SigHashReusedValuesUnsync::new();
+        let cache = Cache::new(0);
+        for (index, input) in signed.tx.inputs.iter().enumerate() {
+            assert_eq!(input.signature_script.len(), 7226);
+            let entry = signed.entries[index].as_ref().unwrap();
+            TxScriptEngine::from_transaction_input(&populated, input, index, entry, &reused, &cache)
+                .with_pq_payment_context(Some(context))
+                .execute()
+                .unwrap();
+        }
+        assert!(!verify(&signed, profile.chain_id()), "the legacy 44 wrapper cannot authorize an 87 payment");
+        let mut unsigned = signed.clone();
+        for input in &mut unsigned.tx.inputs {
+            input.signature_script.clear();
+        }
+        let rebuilt = signer.try_sign(unsigned, &[]);
+        let assessment = calculator.assess_pq_transaction(&populated);
+        match expected["standard_relay"].as_str().unwrap() {
+            "accept" => {
+                let rebuilt = rebuilt.unwrap();
+                assert_eq!(rebuilt.id(), signed.id());
+                assert_ne!(hash(&rebuilt.tx), hash(&signed.tx), "hedged signatures");
+                assert_eq!(rebuilt.tx.mass(), signed.tx.mass());
+                let assessment = assessment.unwrap();
+                assert_eq!(assessment.estimated_serialized_size, fixture::number(&expected["estimated_serialized_size"]));
+                assert_eq!(assessment.minimum_relay_fee, fixture::number(&expected["minimum_relay_fee"]));
+            }
+            "transient" | "storage" => {
+                assert!(matches!(assessment, Err(Error::GeneratorTransactionIsTooHeavy)));
+                assert!(matches!(rebuilt, Err(Error::GeneratorTransactionIsTooHeavy)));
+            }
+            "dust" | "fee" => {
+                assert!(matches!(assessment, Err(Error::Custom(_))));
+                assert!(matches!(rebuilt, Err(Error::Custom(_))));
+            }
+            unknown => panic!("unknown policy result {unknown}"),
+        }
+    }
+}
+
+#[test]
 fn common_corpus_agrees_with_wallet_message_codec_vm_ids_and_resources() {
     use kaspa_consensus_core::hashing::sighash::pq_payment_signing_message;
     use kaspa_txscript::{extract_pq_commitment, pay_to_address_script};

@@ -180,6 +180,9 @@ impl LocalStoreInner {
         let wallet = WalletStorage::try_load(&storage).await?;
         let mut cache = Cache::from_wallet(wallet.clone(), wallet_secret)?;
         let mut payment_keys = cache.payment_keys.decrypt::<PaymentKeyInventory>(wallet_secret)?;
+        if let Some(profile) = args.payment_profile {
+            payment_keys.ensure_chain(&profile.chain_id())?;
+        }
         payment_keys.validate()?;
         // a recovery-mode copy opened in place of a wallet (not imported) may predate later issuance: watch the whole
         // supported range from the first scan; the next durable update writes it (root wallet plan A5)
@@ -376,6 +379,7 @@ impl LocalStoreInner {
             let mut cache = self.cache.write().unwrap();
             let mut inventory = cache.payment_keys.decrypt::<PaymentKeyInventory>(secret)?;
             let out = update(&mut inventory)?;
+            inventory.validate_binding()?;
             if let Some(root) = inventory.root() {
                 root.validate(inventory.keys())?; // never publish an inconsistent root
             }
@@ -1345,6 +1349,7 @@ mod tests {
         use super::*;
         use crate::storage::local::wallet::durable::{Stage, hook};
         use crate::storage::payment_keys;
+        use kaspa_consensus_core::config::params::PqProfile;
         use std::path::{Path, PathBuf};
         use std::time::{Duration, Instant};
 
@@ -1709,7 +1714,7 @@ mod tests {
                 let payout = Address::try_from(fixture["payout_address"].as_str().unwrap())?;
                 let key = inventory.keys().iter().find(|k| k.commitment.as_slice() == payout.payload.as_slice()).expect("payout key");
                 assert_eq!((key.role, key.batch, key.state().clone()), (KeyRole::Payout, 0, KeyState::Retired));
-                key.reconstruct()?;
+                key.reconstruct(&batch.chain)?;
                 assert_eq!(inventory.keys().len(), 9);
                 store.close().await?;
                 Ok(())
@@ -1833,16 +1838,21 @@ mod tests {
         }
 
         /// Optional artifact for capacity.sh. The password and every seed are public test material. Only the normal
-        /// CLI spends actual mined funds; all 1024 retained originals here are explicitly synthetic and Cancelled.
+        /// CLI spends actual mined funds; all retained originals here are explicitly synthetic and Cancelled.
         async fn emit_capacity_fixture(
             store: &LocalStore,
             secret: &Secret,
             covering_artifact: &[u8],
-            retained_cap: bool,
+            profile: PqProfile,
+            subdir: &str,
         ) -> Result<()> {
             use std::io::Write;
             let Some(folder) = std::env::var_os("QASPA_CAPACITY_FIXTURE_DIR") else { return Ok(()) };
-            let folder = if retained_cap { PathBuf::from(folder).join("retained-cap") } else { PathBuf::from(folder) };
+            let mut folder = PathBuf::from(folder);
+            if profile == PqProfile::Testnet3 {
+                folder.push(profile.name());
+            }
+            folder.push(subdir);
             std::fs::create_dir_all(&folder)?;
             super::super::super::wallet::durable::publish_new(&folder.join("coverage.wallet"), |file| {
                 Ok(file.write_all(covering_artifact)?)
@@ -1879,9 +1889,9 @@ mod tests {
                 .map(|batch| serde_json::json!([batch.id, batch.digest().as_slice().to_hex()]))
                 .collect::<Vec<_>>();
             let manifest = serde_json::json!({
-                "profile": payment_keys::pq_profile().network_name(),
+                "profile": profile.params().network_name(),
                 "cli_keys_projection": { "keys": keys, "batches": batches },
-                "synthetic_cancelled_records": 1024,
+                "synthetic_cancelled_records": inventory.operations().len(),
                 "key_count": inventory.keys().len(),
                 "next_batch": inventory.batches().iter().map(|batch| batch.id + 1).max().unwrap_or(0),
                 "password": "a",
@@ -1903,11 +1913,20 @@ mod tests {
         #[test]
         fn h2_native_capacity_snapshot_measurements() -> Result<()> {
             futures::executor::block_on(async {
-                for (keys, payments) in [(5, 1024), (1024, 1024), (1024, 2048), (2048, 1024), (2048, 2048)] {
+                let pilot = [(5, 1024), (1024, 1024), (1024, 2048), (2048, 1024), (2048, 2048)];
+                let candidate = [(5, 2048), (1024, 1024), (2048, 2048)];
+                for (profile, (keys, payments)) in pilot
+                    .into_iter()
+                    .map(|shape| (PqProfile::Devnet1, shape))
+                    .chain(candidate.into_iter().map(|shape| (PqProfile::Testnet3, shape)))
+                {
                     let dir = tempfile::tempdir().unwrap();
                     let store = create_a(dir.path()).await?;
                     let secret = pw("a");
-                    let inventory = payment_keys::capacity_fixture(keys, payments);
+                    let inventory = payment_keys::capacity_fixture_for_profile(profile, keys, payments);
+                    let witness = &inventory.operations()[0].transaction.as_ref().unwrap().inputs;
+                    let dimensions = (witness.len(), witness[0].signature_script.len());
+                    assert_eq!(dimensions, if profile == PqProfile::Testnet3 { (3, 7226) } else { (6, 3739) });
                     let expected_keys = summary(&inventory);
                     let originals = originals_digest(&inventory);
                     let start = Instant::now();
@@ -1972,8 +1991,10 @@ mod tests {
                             .and_then(|line| line.split_whitespace().nth(1)?.parse::<u64>().ok())
                     });
                     println!(
-                        "WALLET_CAPACITY_MEASUREMENT {}",
+                        "{} {}",
+                        if profile == PqProfile::Testnet3 { "WALLET_87_CAPACITY_MEASUREMENT" } else { "WALLET_CAPACITY_MEASUREMENT" },
                         serde_json::json!({
+                            "profile": profile.name(), "input_count": dimensions.0, "witness_bytes_per_input": dimensions.1,
                             "keys": keys, "synthetic_cancelled_records": payments, "full_wallet_bytes": file_bytes,
                             "export_bytes": artifact.len(), "replacement_two_file_bytes": file_bytes * 2,
                             "populate_ms": populate_ms, "update_ms": update_ms, "reopen_ms": reopen_ms,
@@ -1981,8 +2002,14 @@ mod tests {
                             "process_peak_rss_kib": peak_rss_kib, "format": WalletStorage::format()
                         })
                     );
-                    if payments == 1024 && (keys == 5 || keys == 1024) {
-                        emit_capacity_fixture(&store, &secret, &artifact, keys == 1024).await?;
+                    let subdir = match (profile, keys, payments) {
+                        (PqProfile::Devnet1, 5, 1024) => Some(""),
+                        (PqProfile::Testnet3, 5, 2048) => Some("full-cap"),
+                        (_, 1024, 1024) => Some("retained-cap"),
+                        _ => None,
+                    };
+                    if let Some(subdir) = subdir {
+                        emit_capacity_fixture(&store, &secret, &artifact, profile, subdir).await?;
                     }
                     store.close().await?;
                 }
@@ -2080,6 +2107,13 @@ mod tests {
 
         #[test]
         fn h2_last_payment_slot_is_atomic_and_failed_admission_keeps_retry_scope() -> Result<()> {
+            for profile in [PqProfile::Devnet1, PqProfile::Testnet3] {
+                h2_last_payment_slot_is_atomic_and_failed_admission_keeps_retry_scope_on(profile)?;
+            }
+            Ok(())
+        }
+
+        fn h2_last_payment_slot_is_atomic_and_failed_admission_keeps_retry_scope_on(profile: PqProfile) -> Result<()> {
             futures::executor::block_on(async {
                 let dir = tempfile::tempdir().unwrap();
                 let store = create_a(dir.path()).await?;
@@ -2087,7 +2121,7 @@ mod tests {
                 store
                     .inner()?
                     .update_payment_keys(&secret, |inventory| {
-                        *inventory = payment_keys::capacity_fixture(5, payment_keys::MAX_OPERATIONS - 1);
+                        *inventory = payment_keys::capacity_fixture_for_profile(profile, 5, payment_keys::MAX_OPERATIONS - 1);
                         Ok(())
                     })
                     .await?;
@@ -2095,7 +2129,8 @@ mod tests {
                 let admit = || {
                     inner.update_payment_keys(&secret, |inventory| {
                         let id = inventory.new_operation_id();
-                        inventory.begin_sweep(&id, &devnet(), "qaspa-dev1x", 10, 1)?;
+                        let to = Address::new(profile.prefix(), kaspa_addresses::Version::PubKeyMLDSAHash, &[0x55; 32]);
+                        inventory.begin_sweep(&id, &profile.chain_id(), &to.to_string(), 10, 1)?;
                         Ok(id)
                     })
                 };
@@ -2128,18 +2163,94 @@ mod tests {
         )]
         #[test]
         fn h2_generate_verify_cover_reserve_and_round_trip() -> Result<()> {
+            for profile in [PqProfile::Devnet1, PqProfile::Testnet3] {
+                h2_generate_verify_cover_reserve_and_round_trip_on(profile)?;
+            }
+            Ok(())
+        }
+
+        // A real hedged signature against a synthetic populated reward. Node acceptance is tested separately.
+        async fn save_original_payment(
+            store: &LocalStore,
+            secret: &Secret,
+            profile: PqProfile,
+            payout: &payment_keys::PaymentKeyRecord,
+            recipient: &Address,
+        ) -> Result<Vec<u8>> {
+            use crate::tx::{PqPaymentSigner, SignerT};
+            use kaspa_consensus_core::{subnets::SUBNETWORK_ID_NATIVE, tx::*};
+            use kaspa_txscript::pay_to_pq_commitment;
+            let chain = profile.chain_id();
+            let amount = 40_000_000;
+            let fee = 100_000;
+            let input = payment_keys::ReservedInput {
+                transaction_id: [0x44; 32],
+                index: 1,
+                amount: 100_000_000,
+                commitment: payout.commitment,
+            };
+            let change = store
+                .inner()?
+                .update_payment_keys(secret, |inventory| {
+                    inventory.begin_operation("payment", &chain, &recipient.to_string(), amount, fee)
+                })
+                .await?;
+            let change_amount = input.amount - amount - fee;
+            let change_commitment: [u8; 32] = change.payload.as_slice().try_into().unwrap();
+            let unsigned = SignableTransaction::with_entries(
+                Transaction::new(
+                    0,
+                    vec![TransactionInput::new(
+                        TransactionOutpoint::new(kaspa_hashes::Hash::from_bytes(input.transaction_id), input.index),
+                        vec![],
+                        0,
+                        1,
+                    )],
+                    vec![
+                        TransactionOutput::new(amount, pay_to_pq_commitment(recipient.payload.as_slice().try_into().unwrap())),
+                        TransactionOutput::new(change_amount, pay_to_pq_commitment(&change_commitment)),
+                    ],
+                    0,
+                    SUBNETWORK_ID_NATIVE,
+                    0,
+                    vec![0, 255, 7],
+                ),
+                vec![UtxoEntry::new(input.amount, pay_to_pq_commitment(&payout.commitment), 1, true)],
+            );
+            let signed = PqPaymentSigner::new(chain, vec![payout.reconstruct(&chain)?])?.try_sign(unsigned, &[])?.tx;
+            assert_eq!(signed.inputs[0].signature_script.len(), profile.payment_suite().witness_len());
+            let bytes = borsh::to_vec(&signed)?;
+            store
+                .inner()?
+                .update_payment_keys(secret, |inventory| {
+                    inventory.attach_signed("payment", vec![input], Some((change_commitment, change_amount)), fee, signed)
+                })
+                .await?;
+            Ok(bytes)
+        }
+
+        fn h2_generate_verify_cover_reserve_and_round_trip_on(profile: PqProfile) -> Result<()> {
             futures::executor::block_on(async {
                 use sha2::{Digest, Sha256};
                 let dir = tempfile::tempdir().unwrap();
                 let store = create_a(dir.path()).await?;
                 let a = pw("a");
                 let batch = store
-                    .generate_payment_key_batch(&a, devnet(), vec![(KeyRole::Receive, 2), (KeyRole::Change, 2), (KeyRole::Payout, 1)])
+                    .generate_payment_key_batch(
+                        &a,
+                        profile.chain_id(),
+                        vec![(KeyRole::Receive, 2), (KeyRole::Change, 2), (KeyRole::Payout, 1)],
+                    )
                     .await?;
 
                 // committed uncovered: on disk, nothing allocatable
                 let disk = disk_inventory(dir.path(), &a).await?;
+                let mut foreign = OpenArgs::new(Some(NAME.to_string()));
+                foreign.payment_profile = Some(PqProfile::Testnet2);
+                assert!(store.open(&a, foreign).await.is_err());
+                assert_eq!(summary(&store.payment_keys(&a).await?), summary(&disk));
                 assert_eq!(disk.keys.len(), 5);
+                assert!(disk.keys.iter().all(|key| key.suite == profile.payment_suite().suite_byte()));
                 assert!(disk.keys.iter().all(|k| k.state == KeyState::Fresh) && disk.batch(batch)?.coverage.is_none());
                 disk.validate()?;
                 assert!(matches!(
@@ -2160,12 +2271,16 @@ mod tests {
                 // verified, but not covered until custody is acknowledged
                 let sha = store.verify_payment_key_backup(&a, batch, &artifact).await?;
                 assert_eq!(sha, <[u8; 32]>::from(Sha256::digest(&artifact)));
-                assert!(store.reserve_payment_key(&a, KeyRole::Payout, "mining-payout").await.is_err());
+                for role in [KeyRole::Receive, KeyRole::Change, KeyRole::Payout] {
+                    assert!(
+                        matches!(store.reserve_payment_key(&a, role, "uncovered").await, Err(Error::PaymentKeysExhausted(r)) if r == role)
+                    );
+                }
                 store.acknowledge_payment_key_custody(&a, batch, sha, "test: disposable copy in a separate directory").await?;
 
                 // the payout destination is durable before it is returned, and a retry gets the same one
                 let payout = store.reserve_payment_key(&a, KeyRole::Payout, "mining-payout").await?;
-                assert_eq!((payout.prefix, payout.version), (Prefix::PqDevnet, kaspa_addresses::Version::PubKeyMLDSAHash));
+                assert_eq!((payout.prefix, payout.version), (profile.prefix(), kaspa_addresses::Version::PubKeyMLDSAHash));
                 let disk = disk_inventory(dir.path(), &a).await?;
                 let held = disk.keys.iter().find(|k| k.state == KeyState::Allocated("mining-payout".into())).unwrap();
                 assert_eq!(held.commitment.as_slice(), payout.payload.as_slice());
@@ -2173,9 +2288,11 @@ mod tests {
                 assert!(store.reserve_payment_key(&a, KeyRole::Payout, "other").await.is_err(), "one payout key in the batch");
 
                 // a later batch is not covered by the earlier artifact
-                let second = store.generate_payment_key_batch(&a, devnet(), vec![(KeyRole::Receive, 1)]).await?;
+                let second = store.generate_payment_key_batch(&a, profile.chain_id(), vec![(KeyRole::Receive, 1)]).await?;
                 assert!(store.verify_payment_key_backup(&a, second, &artifact).await.is_err());
                 let receive = store.reserve_payment_key(&a, KeyRole::Receive, "receive-1").await?; // from batch 0
+                let original = save_original_payment(&store, &a, profile, held, &receive).await?;
+                let saved = store.payment_keys(&a).await?.operation("payment")?.clone();
                 let before = summary(&store.payment_keys(&a).await?);
 
                 // reopen, password change, export and restore preserve keys, commitments, reservations and coverage
@@ -2187,6 +2304,8 @@ mod tests {
                 store.close().await?;
                 let store = open(dir.path(), &pw("b")).await?;
                 assert_eq!(summary(&store.payment_keys(&pw("b")).await?), before);
+                let rekeyed = store.payment_keys(&pw("b")).await?;
+                assert_eq!(borsh::to_vec(rekeyed.operation("payment")?.transaction.as_ref().unwrap())?, original);
                 // the old artifact still opens with the old password only
                 assert!(LocalStoreInner::restore_in_isolation(dir.path(), &a, &artifact).await.is_ok());
                 assert!(LocalStoreInner::restore_in_isolation(dir.path(), &pw("b"), &artifact).await.is_err());
@@ -2206,6 +2325,27 @@ mod tests {
                 let exported = store.wallet_export(&pw("b"), WalletExportOptions { include_transactions: false }).await?;
                 store.close().await?;
                 let restored = store_at(restored_dir.path());
+                if profile == PqProfile::Testnet3 {
+                    // Authenticated but incompatible copies must fail before publication.
+                    for wrong_key in [true, false] {
+                        let mut wallet = WalletStorage::try_from_slice(&exported)?;
+                        let mut payload = wallet.payload(&pw("b"))?;
+                        let inventory = &mut payload.payment_keys;
+                        if wrong_key {
+                            inventory.keys[0].suite = PqProfile::Testnet2.payment_suite().suite_byte();
+                            inventory.batches[0].digest = inventory.batch_digest(batch, &profile.chain_id());
+                        } else {
+                            let tx = inventory.operations[0].transaction.as_mut().unwrap();
+                            tx.inputs[0].signature_script.truncate(PqProfile::Testnet2.payment_suite().witness_len());
+                        }
+                        wallet.payload = payload.encrypt(&pw("b"), wallet.encryption_kind)?;
+                        let incompatible = borsh::to_vec(&wallet)?;
+                        let error = restored.wallet_import(&pw("b"), &incompatible).await.expect_err("refuse incompatible copy");
+                        let reason = if wrong_key { "unsupported payment key material" } else { "noncanonical payment witness" };
+                        assert!(error.to_string().contains(reason), "{error}");
+                        assert!(restored.wallet_list().await?.is_empty());
+                    }
+                }
                 let descriptor = restored.wallet_import(&pw("b"), &exported).await?;
                 restored.open(&pw("b"), OpenArgs::new(Some(descriptor.filename))).await?;
                 let inv = restored.payment_keys(&pw("b")).await?;
@@ -2216,6 +2356,16 @@ mod tests {
                     // allocated keys keep their reservation; fresh ones are retired on restore
                     assert_eq!(state, &if *state0 == KeyState::Fresh { KeyState::Retired } else { state0.clone() });
                 }
+                assert_eq!(inv.operation("payment")?.full_hash(), saved.full_hash());
+                assert_eq!(inv.operation("payment")?.witness_sha256(), saved.witness_sha256());
+                let inner = restored.inner()?;
+                let rejected = inner.update_payment_keys(&pw("b"), |keys| keys.mark_submitting("payment", false)).await;
+                assert!(matches!(rejected, Err(Error::Custom(message)) if message.contains("explicitly as restored")));
+                for allow_restored in [true, false] {
+                    let retry = inner.update_payment_keys(&pw("b"), |keys| keys.mark_submitting("payment", allow_restored)).await?;
+                    assert_eq!(borsh::to_vec(&retry)?, original);
+                }
+                drop(inner);
                 assert_eq!(restored.reserve_payment_key(&pw("b"), KeyRole::Receive, "receive-1").await?, receive);
                 assert!(restored.reserve_payment_key(&pw("b"), KeyRole::Receive, "receive-2").await.is_err());
                 restored.close().await?;
@@ -2229,11 +2379,18 @@ mod tests {
         )]
         #[test]
         fn h2_concurrent_last_key_reservation_commits_once() -> Result<()> {
+            for profile in [PqProfile::Devnet1, PqProfile::Testnet3] {
+                h2_concurrent_last_key_reservation_commits_once_on(profile)?;
+            }
+            Ok(())
+        }
+
+        fn h2_concurrent_last_key_reservation_commits_once_on(profile: PqProfile) -> Result<()> {
             futures::executor::block_on(async {
                 let dir = tempfile::tempdir().unwrap();
                 let store = create_a(dir.path()).await?;
                 let a = pw("a");
-                let batch = store.generate_payment_key_batch(&a, devnet(), vec![(KeyRole::Receive, 1)]).await?;
+                let batch = store.generate_payment_key_batch(&a, profile.chain_id(), vec![(KeyRole::Receive, 1)]).await?;
                 back_up(&store, &a, batch).await?;
                 let (x, y) = futures::join!(
                     store.reserve_payment_key(&a, KeyRole::Receive, "x"),
@@ -2254,11 +2411,18 @@ mod tests {
         )]
         #[test]
         fn h2_lost_reservation_acknowledgement_recovers_the_same_key() -> Result<()> {
+            for profile in [PqProfile::Devnet1, PqProfile::Testnet3] {
+                h2_lost_reservation_acknowledgement_recovers_the_same_key_on(profile)?;
+            }
+            Ok(())
+        }
+
+        fn h2_lost_reservation_acknowledgement_recovers_the_same_key_on(profile: PqProfile) -> Result<()> {
             futures::executor::block_on(async {
                 let dir = tempfile::tempdir().unwrap();
                 let store = create_a(dir.path()).await?;
                 let a = pw("a");
-                let batch = store.generate_payment_key_batch(&a, devnet(), vec![(KeyRole::Receive, 2)]).await?;
+                let batch = store.generate_payment_key_batch(&a, profile.chain_id(), vec![(KeyRole::Receive, 2)]).await?;
                 back_up(&store, &a, batch).await?;
 
                 // the reservation reached the disk but its acknowledgement was lost
