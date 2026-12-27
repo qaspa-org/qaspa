@@ -31,6 +31,7 @@ kaspa-hashes.workspace = true
 kaspa-math.workspace = true
 kaspa-merkle.workspace = true
 kaspa-muhash.workspace = true
+kaspa-quhash = { workspace = true, features = ["std"] }
 kaspa-txscript-errors.workspace = true
 kaspa-utils.workspace = true
 rand.workspace = true
@@ -49,6 +50,7 @@ workflow-wasm.workspace = true
 [dev-dependencies]
 criterion.workspace = true
 bincode.workspace = true
+hex-literal.workspace = true
 wasm-bindgen-test.workspace = true
 web-sys.workspace = true
 
