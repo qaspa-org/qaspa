@@ -226,11 +226,11 @@ fn manager(node: &Daemon) -> Arc<ConsensusManager> {
     Arc::downcast::<ConsensusManager>(node.core.find(ConsensusManager::IDENT).unwrap().into_any_arc()).unwrap()
 }
 
-pub(crate) fn transaction_hashes(transactions: Vec<RpcTransaction>) -> Vec<Hash> {
+fn transaction_hashes(transactions: Vec<RpcTransaction>) -> Vec<Hash> {
     transactions.into_iter().map(|tx| kaspa_consensus_core::hashing::tx::hash(&Transaction::try_from(tx).unwrap())).collect()
 }
 
-fn address(profile: PqProfile, key: &PaymentKey) -> Address {
+pub(crate) fn address(profile: PqProfile, key: &PaymentKey) -> Address {
     assert_eq!(key.suite(), profile.payment_suite());
     Address::try_new(
         profile.prefix(),
