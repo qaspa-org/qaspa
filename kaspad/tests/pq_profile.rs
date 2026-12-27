@@ -41,17 +41,19 @@ fn pq_profile_binary_reports_only_the_selected_identity() {
     assert_eq!(identity["p2p_network_name"], expected["network_name"]);
     assert_eq!(profile["node_storage"]["format"], "quhash-v1");
     assert_eq!(profile["authorization"]["signature_script_bytes"], 7226);
-    let historical: Value = serde_json::from_str(include_str!("../../testing/fixtures/pq_address_profiles_v1.json")).unwrap();
-    for (index, flag) in ["--pq-devnet", "--pq-testnet"].into_iter().enumerate() {
+    let shared: Value = serde_json::from_str(include_str!("../../testing/fixtures/pq_address_profiles_v1.json")).unwrap();
+    for (index, flag, admission, commitment, script_bytes) in
+        [(0, "--pq-devnet", 2, "muhash3072-blake2b256", 3739), (1, "--pq-testnet", 3, "quhash-v1", 7226)]
+    {
         let output = report(dir.path(), &[flag]);
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-        let legacy = &historical["profiles"][index];
-        assert_eq!(report["identity"]["chain_id"], legacy["chain_id"]);
-        assert_eq!(report["identity"]["genesis"]["hash"], legacy["genesis_hash"]);
-        assert_eq!(report["identity"]["admission_contract_version"], 2);
-        assert_eq!(report["state_commitment"]["scheme"], "muhash3072-blake2b256");
-        assert_eq!(report["authorization"]["signature_script_bytes"], 3739);
+        let expected = &shared["profiles"][index];
+        assert_eq!(report["identity"]["chain_id"], expected["chain_id"]);
+        assert_eq!(report["identity"]["genesis"]["hash"], expected["genesis_hash"]);
+        assert_eq!(report["identity"]["admission_contract_version"], admission);
+        assert_eq!(report["state_commitment"]["scheme"], commitment);
+        assert_eq!(report["authorization"]["signature_script_bytes"], script_bytes);
     }
 }
 
