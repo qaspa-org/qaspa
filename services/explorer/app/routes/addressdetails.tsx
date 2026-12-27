@@ -267,6 +267,9 @@ function RegularAddressDetails({ loaderData }: Route.ComponentProps) {
                     <Tags>
                       <OutputTag
                         output={{
+                          // UTXO rows carry no address. OutputTag checks the page address against each script.
+                          script_public_key_address: pqAddress ? address : null,
+                          script_public_key: utxo.utxoEntry.scriptPublicKey?.scriptPublicKey,
                           script_public_key_type: utxo.utxoEntry.scriptType,
                           script_version: utxo.utxoEntry.scriptPublicKey?.version,
                         }}

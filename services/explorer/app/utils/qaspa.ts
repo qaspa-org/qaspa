@@ -1,4 +1,5 @@
 import { config } from "../config";
+import { parsePQAddress } from "../crypto/pqAddress";
 
 /** The coin symbol shown next to every amount. */
 export const COIN = "QASPA";
@@ -66,6 +67,19 @@ export function outputKind(o: ScriptLike): OutputKind {
   if (STAGE_A_PRIVACY && o.stealth_data) return "stealth";
   if (["pubkey", "pubkey_ecdsa", "pubkey_mldsa", "script_hash"].includes(type)) return "unsupported";
   return "unknown";
+}
+
+export interface OutputScript extends ScriptLike {
+  script_public_key_address: string | null | undefined;
+  script_public_key: string | undefined;
+}
+
+/** A script class alone cannot identify the suite. Bind the indexed profile to this output's address and bytes. */
+export function outputSuiteLabel(profile: ReturnType<typeof knownProfile>, output: OutputScript) {
+  const address = output.script_public_key_address;
+  if (!profile?.profile || outputKind(output) !== "pq" || typeof address !== "string") return "";
+  const decoded = parsePQAddress(address, profile.profile);
+  return decoded?.address === address && decoded.commitmentHex === output.script_public_key ? paymentSuiteLabel(profile) : "";
 }
 
 export interface TxLike {
