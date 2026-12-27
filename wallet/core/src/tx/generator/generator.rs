@@ -1493,6 +1493,15 @@ impl Generator {
                     ..
                 } = data;
 
+                // Each node must reduce the UTXO count. A single-input edge is
+                // allowed only after a node has already reduced this stage.
+                // This bounds relay work by the number of supplied UTXOs.
+                if inputs.len() < 2 && (kind.is_stage_node() || context.stage.as_ref().unwrap().number_of_transactions == 0) {
+                    context.is_done = true;
+                    context.stage.take();
+                    return Err(Error::GeneratorTransactionIsTooHeavy);
+                }
+
                 assert_eq!(change_output_value, None);
 
                 if aggregate_input_value <= transaction_fees {
