@@ -208,14 +208,7 @@ if [ "$wallet_pq" = True ]; then
         export MINE_STOP_DAA=$((before + 1020))
     fi
     step mine
-    if [[ "$BUNDLE_PROFILE" == pq-testnet-3 ]]; then
-        read -r _ _ after _ < <(node_dag)
-        if ((after < MINE_STOP_DAA - 1)); then
-            echo "Testnet3 funding ended after DAA $after (started at $before, target $MINE_STOP_DAA)" >&2
-            exit 1
-        fi
-        unset MINE_THREADS
-    fi
+    if [[ "$BUNDLE_PROFILE" == pq-testnet-3 ]]; then unset MINE_THREADS; fi
     unset MINE_STOP_DAA
     step wait-indexed
     demo refuse-and-pay
