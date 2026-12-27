@@ -13,7 +13,7 @@ use kaspa_p2p_lib::quhash::{QUEUE_WINDOW, ROW_ENVELOPE_LIMIT, ROW_LIMIT};
 use kaspa_p2p_lib::{
     IncomingRoute, Router,
     common::{DEFAULT_TIMEOUT, ProtocolError},
-    dequeue_with_timeout, make_message,
+    make_message,
     pb::{
         DonePruningPointUtxoSetChunksMessage, KaspadMessage, OutpointAndUtxoEntryPair, PruningPointUtxoSetChunkMessage,
         QuHashChunkMessage, QuHashMetadataMessage, UnexpectedPruningPointMessage, kaspad_message::Payload,
@@ -152,21 +152,16 @@ impl RequestPruningPointQuHashFlow {
         let router = &self.router;
         #[cfg(feature = "quhash-test-fixture")]
         let probe = probe.as_ref();
-        let sent = send_windowed(
-            is_quhash,
-            async || self.incoming_route.recv().await,
-            &mut replies,
-            |msg| async move {
-                #[cfg(feature = "quhash-test-fixture")]
-                let barrier = probe.filter(|p| p.pause_after(&msg));
-                router.send_quhash_reply(msg).await?;
-                #[cfg(feature = "quhash-test-fixture")]
-                if let Some(p) = barrier {
-                    p.wait_for_disconnect().await?;
-                }
-                Ok(())
-            },
-        )
+        let sent = send_windowed(is_quhash, CreditReceiver::Peer(&mut self.incoming_route), &mut replies, |msg| async move {
+            #[cfg(feature = "quhash-test-fixture")]
+            let barrier = probe.filter(|p| p.pause_after(&msg));
+            router.send_quhash_reply(msg).await?;
+            #[cfg(feature = "quhash-test-fixture")]
+            if let Some(p) = barrier {
+                p.wait_for_disconnect().await?;
+            }
+            Ok(())
+        })
         .await;
         // Unblock a producer waiting for capacity before joining after any send error.
         drop(replies);
@@ -335,15 +330,10 @@ mod tests {
                     }
                     drop(tx);
                     let count = Cell::new(0);
-                    let mut transfer = Box::pin(send_windowed(
-                        queue,
-                        async || incoming.recv().await,
-                        &mut replies,
-                        |_| {
-                            count.set(count.get() + 1);
-                            std::future::ready(Ok(()))
-                        },
-                    ));
+                    let mut transfer = Box::pin(send_windowed(queue, CreditReceiver::Test(&mut incoming), &mut replies, |_| {
+                        count.set(count.get() + 1);
+                        std::future::ready(Ok(()))
+                    }));
                     let first = futures::poll!(transfer.as_mut());
                     assert_eq!(count.get(), before_credit);
                     if queue && !point_changed {
