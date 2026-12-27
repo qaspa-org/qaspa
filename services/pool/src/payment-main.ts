@@ -33,13 +33,7 @@ import {
   OnBlockRejectedHandler,
   PrismaBlockRepository,
 } from './features/blocks';
-import {
-  PayoutRetryService,
-  PayoutRetryJob,
-  PrismaStealthPayoutRepository,
-  OnPayoutRetriedHandler,
-  OnPayoutConfirmedHandler,
-} from './features/payouts';
+import { OnPayoutConfirmedHandler } from './features/payouts';
 
 // Rewards Feature (for block confirmed handler)
 import {
@@ -126,7 +120,7 @@ async function main(): Promise<void> {
   }
 
   // ==========================================================================
-  // DDD FEATURES: Block Confirmation & Payout Retry
+  // DDD FEATURES: Block Confirmation
   // ==========================================================================
 
   // Domain Event Emitter
@@ -134,7 +128,6 @@ async function main(): Promise<void> {
 
   // Prisma Repositories
   const blockRepository = new PrismaBlockRepository();
-  const payoutRepository = new PrismaStealthPayoutRepository();
   const shareRepository = new PrismaShareRepository();
   const rewardRepository = new PrismaRewardRepository();
 
@@ -166,12 +159,6 @@ async function main(): Promise<void> {
     { confirmationsRequired: 100, batchSize: 50 }
   );
 
-  const payoutRetryService = new PayoutRetryService(
-    payoutRepository,
-    eventEmitter,
-    { maxRetries: 5, baseDelayMs: 60_000, maxDelayMs: 3_600_000, batchSize: 50 }
-  );
-
   // Event Handlers
   // Reward distribution handler (PPLNS/PPS/Solo)
   const onBlockConfirmedRewardHandler = new OnBlockConfirmedRewardHandler(rewardService);
@@ -183,9 +170,6 @@ async function main(): Promise<void> {
   const onBlockRejectedHandler = new OnBlockRejectedHandler();
   eventEmitter.on('block.rejected', onBlockRejectedHandler);
 
-  const onPayoutRetriedHandler = new OnPayoutRetriedHandler();
-  eventEmitter.on('payout.retried', onPayoutRetriedHandler);
-
   const onPayoutConfirmedHandler = new OnPayoutConfirmedHandler();
   eventEmitter.on('payout.confirmed', onPayoutConfirmedHandler);
 
@@ -195,15 +179,10 @@ async function main(): Promise<void> {
     { intervalMs: 30_000 } // 30 seconds
   );
 
-  const payoutRetryJob = new PayoutRetryJob(
-    payoutRetryService,
-    { intervalMs: 300_000 } // 5 minutes
-  );
-
-  // Start DDD jobs
+  // Failed payouts leave the balance eligible for a fresh reservation.
+  // Resetting an old payout to PENDING would hold funds without a sender.
   blockConfirmationJob.start();
-  payoutRetryJob.start();
-  logger.info('Block confirmation and payout retry jobs started');
+  logger.info('Block confirmation job started');
 
   // ==========================================================================
   // PAYOUT PROCESSOR
@@ -235,7 +214,6 @@ async function main(): Promise<void> {
   // Stop DDD jobs
   shutdownManager.register(() => {
     blockConfirmationJob.stop();
-    payoutRetryJob.stop();
     logger.info('DDD jobs stopped');
     return Promise.resolve();
   });

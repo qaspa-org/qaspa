@@ -52,10 +52,11 @@
    Example response:
    ```json
    {
-     "version": 1,
+     "version": 3,
      "masterAnchor": "a1b2c3d4...",
      "masterLevel": 2,
      "requestId": "cafebabe...",
+     "authorizationSignature": "base64_mldsa_authorization_sig",
      "delegations": [
        {
          "version": 1,
@@ -76,7 +77,8 @@
 3) **Online (apply)**
    - CLI: `wallet master apply-delegation --request deleg.json --response deleg_signed.json`
    - API: `wallet.applyMasterDelegationResponse(...)`
-   - Checks: matching `request_id` and `master_anchor/level`, valid signature, DAA window, monotonic nonce. On success the delegations are written to `DelegationStore` and the stealth account gets a `delegation_id`.
+   - Before writing, the wallet verifies the master's signature over the keyed BLAKE2b-256 hash of `request_id`, using the key `mldsa-delegation-authorization-v3`. The request ID binds the exact network (including its suffix), master identity, timestamp and all delegation headers. Individual record signatures and nonce checks remain in place.
+   - Sign older requests again after upgrading both sides: responses with versions 1 and 2 cannot be imported. Stored records need no migration. The `--force-network-mismatch` flag does not disable request authorization verification.
 
 ## 3. Rotation and revocation
 

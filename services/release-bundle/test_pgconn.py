@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import pgconn
@@ -55,6 +56,38 @@ class Redaction(unittest.TestCase):
     def test_preflight_uses_the_one_redaction(self):
         import preflight
         self.assertIs(preflight.redact, pgconn.redact)
+
+
+class DestinationEnvironment(unittest.TestCase):
+    def test_hidden_destination_is_refused_before_connecting_or_starting_a_client(self):
+        parsed = {"host": pgconn.Field("host", "PGHOST", "127.0.0.1", False)}
+        for name in ("PGHOSTADDR", "PGSERVICE", "PGPORT"):
+            with self.subTest(name=name), mock.patch.dict(os.environ, {name: "remote"}, clear=True):
+                with mock.patch.object(pgconn, "fields", return_value=parsed), mock.patch.object(pgconn, "libpq") as lib:
+                    with self.assertRaisesRegex(pgconn.Refused, name):
+                        pgconn.Connection("host=127.0.0.1")
+                    lib.assert_not_called()
+                    with self.assertRaisesRegex(pgconn.Refused, name):
+                        pgconn.child_env("host=127.0.0.1")
+
+    def test_explicit_remote_connections_remain_supported(self):
+        parsed = {"host": pgconn.Field("host", "PGHOST", "remote.example", False),
+                  "port": pgconn.Field("port", "PGPORT", "6543", False)}
+        with mock.patch.object(pgconn, "fields", return_value=parsed):
+            env = pgconn.child_env("remote", base={})
+        self.assertEqual((env["PGHOST"], env["PGPORT"]), ("remote.example", "6543"))
+
+    def test_explicit_destination_wins_without_mutating_the_parent_environment(self):
+        parsed = {key: pgconn.Field(key, env, value, False) for key, env, value in
+                  (("host", "PGHOST", "localhost"), ("hostaddr", "PGHOSTADDR", "127.0.0.1"),
+                   ("port", "PGPORT", "5432"))}
+        base = {"PGHOSTADDR": "192.0.2.10", "PGHOST": "remote", "PGPORT": "9999"}
+        with mock.patch.object(pgconn, "fields", return_value=parsed):
+            env = pgconn.child_env("explicit", base=base)
+        self.assertEqual((env["PGHOST"], env["PGHOSTADDR"], env["PGPORT"]), ("localhost", "127.0.0.1", "5432"))
+        self.assertEqual(base["PGHOSTADDR"], "192.0.2.10")
+        with self.assertRaisesRegex(pgconn.Refused, "PGHOST"):
+            pgconn.validate_destination_environment({}, {"PGHOST": "remote"})
 
 
 @unittest.skipUnless(LIBPQ, "libpq is not installed")
