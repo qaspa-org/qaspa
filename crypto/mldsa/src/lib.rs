@@ -12,7 +12,7 @@
 //! and 5, respectively. Parameter categories do not by themselves establish
 //! entropy-source, implementation, or deployment assurance.
 //!
-//! [`PaymentKey`] implements the ordinary-payment contract with ML-DSA-44,
+//! [`PaymentKey`] implements the ordinary-payment contract with ML-DSA-44 or ML-DSA-87,
 //! a fixed nonempty context, seed-backed keys, and fallible hedged signing.
 //! Payment key generation and signing currently support Linux x86_64 and use
 //! the operating system's randomness source; entropy qualification remains a
@@ -50,7 +50,8 @@ pub use keypair::{MlDsaKeypair, PrivateKey, PublicKey, SecretKey, generate_keypa
 pub use master::{MASTER_SEED_LEN, MasterSeed, derive_keypair_from_master_seed, derive_keypair_from_seed};
 pub use params::{MASTER_SIGN_DOMAIN_DELEGATION, MlDsaLevel};
 pub use payment::{
-    PAYMENT_CONTEXT, PAYMENT_SEED_LEN, PAYMENT_SEED_VERSION, PAYMENT_SUITE, PaymentKey, payment_commitment, verify_payment,
+    PAYMENT_CONTEXT, PAYMENT_SEED_LEN, PAYMENT_SEED_VERSION, PAYMENT_SUITE, PaymentKey, payment_commitment,
+    payment_commitment_for_suite, verify_payment, verify_payment_for_suite,
 };
 pub use sign::{Signature, sign, try_sign};
 pub use verify::verify;

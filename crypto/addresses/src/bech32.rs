@@ -188,6 +188,7 @@ impl Address {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::string::ToString;
 
     #[test]
     fn decode_payload_rejects_checksum_only_string() {
