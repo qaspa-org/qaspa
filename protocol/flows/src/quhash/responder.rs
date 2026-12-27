@@ -178,9 +178,25 @@ impl RequestPruningPointQuHashFlow {
     }
 }
 
+enum CreditReceiver<'a> {
+    Peer(&'a mut IncomingRoute),
+    #[cfg(test)]
+    Test(&'a mut mpsc::Receiver<KaspadMessage>),
+}
+
+impl CreditReceiver<'_> {
+    async fn recv(&mut self) -> Option<KaspadMessage> {
+        match self {
+            Self::Peer(route) => route.recv().await,
+            #[cfg(test)]
+            Self::Test(route) => route.recv().await,
+        }
+    }
+}
+
 async fn send_windowed<F: Future<Output = Result<(), ProtocolError>>>(
     is_quhash: bool,
-    mut receive: impl AsyncFnMut() -> Option<KaspadMessage>,
+    mut credit_receiver: CreditReceiver<'_>,
     replies: &mut mpsc::Receiver<KaspadMessage>,
     mut send: impl FnMut(KaspadMessage) -> F,
 ) -> Result<(), ProtocolError> {
@@ -193,8 +209,9 @@ async fn send_windowed<F: Future<Output = Result<(), ProtocolError>>>(
         // A terminal reply after a full window needs a credit too. An
         // exhausted queue never awaits a credit for a nonexistent Done.
         if chunks == window {
-            let credit =
-                tokio::time::timeout(DEFAULT_TIMEOUT, receive()).await.map_err(|_| ProtocolError::Timeout(DEFAULT_TIMEOUT))?;
+            let credit = tokio::time::timeout(DEFAULT_TIMEOUT, credit_receiver.recv())
+                .await
+                .map_err(|_| ProtocolError::Timeout(DEFAULT_TIMEOUT))?;
             if is_quhash {
                 unwrap_message!(credit, Payload::RequestNextPruningPointQuHashChunk)?;
             } else {
