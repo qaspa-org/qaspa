@@ -170,6 +170,17 @@ class StaticTest(PreflightFixture):
             result = self.cli({**self.env, "RATE_LIMIT_ENABLED": '"${LIMIT}"'}, "--static-only")
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn("RATE_LIMIT_ENABLED in the env file must be a literal shell assignment", result.stderr)
+        with mock.patch.dict(os.environ, RATE_LIMIT_ENABLED="true"):
+            # bash also exports these: `export NAME=off`, and an assignment behind another one on the same line
+            for name, expected in (("export RATE_LIMIT_ENABLED", "development override rate-limit-disabled"),
+                                   ("OTHER=1 RATE_LIMIT_ENABLED", "must be a literal shell assignment"),
+                                   ("OTHER=1; export RATE_LIMIT_ENABLED", "must be a literal shell assignment")):
+                with self.subTest(name=name):
+                    result = self.cli({**self.env, name: "off"}, "--static-only")
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(expected, result.stderr)
+            result = self.cli({**self.env, "export RATE_LIMIT_ENABLED": "true"}, "--static-only")
+            self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class LiveTest(PreflightFixture):

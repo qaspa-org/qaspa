@@ -206,6 +206,9 @@ pub enum Error {
     #[error("Account not active: {0}")]
     AccountNotActive(AccountId),
 
+    #[error("Address {0} is already tracked by another UTXO context")]
+    AddressAlreadyTracked(String),
+
     #[error("Invalid account id: {0}")]
     InvalidAccountId(String),
 

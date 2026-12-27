@@ -210,8 +210,8 @@ def read_env_file(path):
 
 
 def read_pilot_env(home):
-    """The pilot.env values the upgrade needs, as pilot.sh gets them: the file is shell code that bash sources, so
-    $QASPA_HOME, quotes and comments mean what they mean there."""
+    """The pilot.env values the upgrade needs, as pilot.sh gets them: the file is shell code that bash sources after
+    ops.sh, so $QASPA_HOME, $BACKUPS, quotes and comments mean what they mean there."""
     path = Path(home) / "pilot.env"
     if not path.exists():
         return {}
@@ -220,9 +220,9 @@ def read_pilot_env(home):
     # source in an `if`/`||` condition, which would disable errexit inside the entire file.
     try:
         r = subprocess.run(["bash", "-euo", "pipefail", "-c",
-                            '. "$1" >/dev/null; shift; for n; do printf "%s\\0" "${!n-}"; done', "pilot.env",
-                            str(path), *names], capture_output=True, text=True, timeout=30,
-                           env={**os.environ, "QASPA_HOME": str(home)})
+                            '. "$1"; . "$2" >/dev/null; shift 2; for n; do printf "%s\\0" "${!n-}"; done', "pilot.env",
+                            str(Path(__file__).resolve().parent / "ops.sh"), str(path), *names],
+                           capture_output=True, text=True, timeout=30, env={**os.environ, "QASPA_HOME": str(home)})
     except subprocess.TimeoutExpired as e:
         raise OSError(f"{path} cannot be read as shell code: timed out") from e
     values = r.stdout.split("\0")[:-1]

@@ -25,9 +25,31 @@ describe('share result handling', () => {
     };
     const outcome = await handleValidatedShare(networkOnly, handling);
     expect(handling.submitBlock).toHaveBeenCalledTimes(1);
-    expect(handling.claim).not.toHaveBeenCalled();
+    expect(handling.claim).toHaveBeenCalledTimes(1);
     expect(outcome).toEqual({ error: 'Hash above target', disconnect: false });
-    expect(handling.record.mock.calls).toEqual([[true, 'rate'], [false, 'verdict']]);
+    expect(handling.record.mock.calls).toEqual([[true, 'rate'], [true, 'verdict']]);
+  });
+
+  it('does not ban a miner for finding blocks below the share difficulty, but counts replays', async () => {
+    const protection = new ConnectionProtection({ maxSharesPerSecond: 1000, maxInvalidSharesPercent: 50 });
+    const submit = (claimed: boolean) => handleValidatedShare(
+      {
+        valid: false, isBlock: true, hash: 'ab'.repeat(32), error: 'Hash above target',
+        solution: { prePoWHash: 'cd'.repeat(32), nonce: 42n, timestamp: 100n },
+      },
+      {
+        ...defaults(),
+        claim: vi.fn().mockResolvedValue(claimed),
+        record: (valid, phase) => protection.recordShare('connection', '192.0.2.57', valid, phase),
+      }
+    );
+    for (let block = 0; block < 20; block++) {
+      await expect(submit(true)).resolves.toEqual({ error: 'Hash above target', disconnect: false });
+    }
+    await expect(submit(false)).resolves.toEqual({ error: 'Duplicate share', disconnect: false });
+    let outcome = await submit(false);
+    for (let replay = 0; replay < 20 && !outcome.disconnect; replay++) outcome = await submit(false);
+    expect(outcome).toEqual({ error: 'Too many invalid shares', disconnect: true });
   });
 
   it('starts block delivery before an accounting failure', async () => {

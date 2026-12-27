@@ -30,11 +30,12 @@ t_start=$(date +%s)
 
 
 # Captured command output stays private until every requested file has been read and checked.
-# A secret match and a scanner/I/O failure both refuse publication without echoing the input.
+# A secret match and a scanner/I/O failure both refuse publication without echoing the input; only the file and the kind
+# of failure are named.
 check_captured_output() {
     local output=none
     if [[ $1 == --print ]]; then output=$2; shift 2; fi
-    if W_URL=${MAIN_URL:-$QASPA_DATABASE_URL} W_ORIGINAL=$QASPA_DATABASE_URL python3.11 -I - "$output" "$@" 2>/dev/null <<'PY_CAPTURED'
+    if W_URL=${MAIN_URL:-$QASPA_DATABASE_URL} W_ORIGINAL=$QASPA_DATABASE_URL python3.11 -I - "$output" "$@" <<'PY_CAPTURED'
 import os, stat, sys, urllib.parse
 from pathlib import Path
 needles = set()
@@ -49,7 +50,14 @@ for url in (os.environ["W_URL"], os.environ["W_ORIGINAL"]):
     for password in passwords:
         if password:
             needles.update((password.encode(), urllib.parse.unquote(password).encode()))
+current = None
+def refused(kind, error, trace):
+    print(f"{current or 'database URL'}: {'holds the database URL or password' if kind is ValueError and current else kind.__name__}",
+          file=sys.stderr)
+sys.excepthook = refused   # never a traceback: it could quote the input
 def check(path):
+    global current
+    current = path
     mode = path.stat().st_mode
     if stat.S_ISDIR(mode):
         for child in path.iterdir():
@@ -60,7 +68,7 @@ def check(path):
             raise ValueError("secret in captured output")
         return data
     else:
-        raise ValueError("cannot scan captured output")
+        raise OSError("not a regular file")
 output, *paths = sys.argv[1:]
 if output == "none":
     for name in paths:
@@ -77,8 +85,8 @@ PY_CAPTURED
     echo "captured output secret check failed; output withheld" >&2
     return 1
 }
-print_captured_output() {
-    check_captured_output --print "${2:-all}" "$1"
+print_captured_output() { # FILE [LINES]: a refused file also leaves the evidence directory, which CI publishes on failure
+    check_captured_output --print "${2:-all}" "$1" || { rm -f -- "$1"; return 1; }
 }
 
 extract_step() { # name document output: shared literal extraction, including the one interrupted update attempt
@@ -615,7 +623,8 @@ marker_refuses() { # op pattern: a pilot.sh start of the instance while the oper
     if out=$(bash "$QASPA_HOME/bundle/services/release-bundle/pilot.sh" start 2>&1); then
         echo "pilot.sh start ran during an open upgrade operation" >&2; return 1
     fi
-    grep -Eq "$2" <<<"$out" || { echo "$out" >&2; return 1; }
+    printf '%s\n' "$out" >"$ev/upgrade-marker.txt"
+    grep -Eq "$2" "$ev/upgrade-marker.txt" || { print_captured_output "$ev/upgrade-marker.txt" >&2; return 1; }
     echo "   REFUSED: pilot.sh start while $1 is $(op_state "$1")"
 }
 # no connection string or password in the argv of any process an upgrade step started, the Services it started

@@ -923,10 +923,21 @@ impl ConsensusApi for Consensus {
                     && self.services.reachability_service.try_is_chain_ancestor_of(retention_root, hash).unwrap_or(false)
             })
             .unwrap_or(sink);
-        let path = self.services.dag_traversal_manager.calculate_chain_path(previous_sink, sink, None);
+        // The cursor does not move during IBD, so the gap to the sink can be arbitrarily long. Bound the work
+        // to the most recent chain blocks, and stop at history imported without acceptance data (an archival
+        // node keeps its old cursor valid across a pruning catch-up).
+        let mut added: Vec<_> = self
+            .services
+            .reachability_service
+            .default_backward_chain_iterator(sink)
+            .take(self.config.mergeset_size_limit() as usize)
+            .take_while(|&hash| !self.services.reachability_service.is_chain_ancestor_of(hash, previous_sink))
+            .map_while(|hash| self.acceptance_data_store.get(hash).optional().unwrap())
+            .collect();
+        added.reverse();
         let mut transactions = Vec::new();
-        for accepting_block in path.added {
-            for merged_block in self.get_block_acceptance_data(accepting_block)?.iter() {
+        for acceptance_data in added {
+            for merged_block in acceptance_data.iter() {
                 if merged_block.accepted_transactions.iter().all(|entry| entry.index_within_block == 0) {
                     continue;
                 }
@@ -1638,9 +1649,10 @@ mod pruning_catchup_tests {
     use crate::{config::ConfigBuilder, consensus::test_consensus::TestConsensus};
     use kaspa_consensus_core::config::params::MAINNET_PARAMS;
 
-    #[tokio::test]
-    async fn catchup_publishes_validated_history_and_virtual_checkpoint() {
-        let config = ConfigBuilder::new(MAINNET_PARAMS)
+    /// Builds a chain of 106 headers over genesis, returning the consensus and the header tip.
+    async fn header_chain(archival: bool) -> (TestConsensus, Hash) {
+        let builder = ConfigBuilder::new(MAINNET_PARAMS);
+        let config = if archival { builder.set_archival() } else { builder }
             .skip_proof_of_work()
             .edit_consensus_params(|params| {
                 params.finality_depth = 2;
@@ -1667,7 +1679,13 @@ mod pruning_catchup_tests {
             parent = hash;
         }
         consensus.shutdown(handles);
+        (consensus, parent)
+    }
 
+    #[tokio::test]
+    async fn catchup_publishes_validated_history_and_virtual_checkpoint() {
+        let (consensus, parent) = header_chain(false).await;
+        let genesis = consensus.params().genesis.hash;
         let checkpoint = Hash::from(6u64);
         assert_eq!(consensus.pruning_point(), genesis);
         assert!(consensus.is_pruning_utxoset_stable());
@@ -1679,6 +1697,22 @@ mod pruning_catchup_tests {
         let history: Vec<_> = consensus.pruning_point_headers().iter().map(|header| header.hash).collect();
         assert_eq!(history, vec![genesis, 2u64.into(), 4u64.into(), checkpoint]);
         consensus.validate_pruning_points(parent).unwrap();
+    }
+
+    /// An archival node keeps genesis as its retention root, so the sink from before the catch-up stays
+    /// a valid cursor although the chain blocks up to the new pruning point have no acceptance data.
+    #[tokio::test]
+    async fn accepted_transactions_are_readable_after_archival_catchup() {
+        let (consensus, parent) = header_chain(true).await;
+        let previous_sink = consensus.get_sink();
+        let checkpoint = Hash::from(6u64);
+        consensus.intrusive_pruning_point_update(checkpoint, parent).unwrap();
+        consensus.set_pruning_utxoset_stable_flag(true);
+
+        assert_eq!(consensus.get_retention_period_root(), previous_sink);
+        let (sink, _, transactions) = consensus.get_virtual_accepted_transactions([Some(previous_sink), Some(checkpoint)]).unwrap();
+        assert_eq!(sink, checkpoint);
+        assert!(transactions.is_empty());
     }
 }
 

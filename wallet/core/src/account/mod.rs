@@ -289,7 +289,16 @@ pub trait Account: AnySync + Send + Sync + 'static {
     async fn connect(self: Arc<Self>) -> Result<()> {
         let vacated = self.wallet().active_accounts().insert(self.clone().as_dyn_arc());
         if vacated.is_none() && self.wallet().is_connected() {
-            self.scan(None, None).await?;
+            match self.clone().scan(None, None).await {
+                // Another active account has the same address, for example a watch-only copy. Leave this one
+                // inactive: it must not keep the other accounts of the wallet from being activated.
+                Err(err @ Error::AddressAlreadyTracked(_)) => {
+                    self.clone().stop().await?;
+                    let message = format!("account {} is not activated: {err}", self.name_with_id());
+                    self.wallet().notify(Events::WalletError { message }).await?;
+                }
+                result => result?,
+            }
         }
         Ok(())
     }

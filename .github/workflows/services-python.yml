@@ -2,9 +2,9 @@ name: Services Python
 on:
   push:
     branches: [master, mvp/services]
-    paths: ['services/indexer/**', 'services/socket/**', 'services/docker-compose.yml', 'services/release-bundle/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
+    paths: ['services/indexer/**', 'services/socket/**', 'services/docker-compose.yml', 'services/release-bundle/**', 'testnet/deploy/pq-testnet-2/services/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
   pull_request:
-    paths: ['services/indexer/**', 'services/socket/**', 'services/docker-compose.yml', 'services/release-bundle/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
+    paths: ['services/indexer/**', 'services/socket/**', 'services/docker-compose.yml', 'services/release-bundle/**', 'testnet/deploy/pq-testnet-2/services/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -38,6 +38,16 @@ jobs:
           python -m pytest -rs tests 2>&1 | tee pytest.log
           grep -Eq '[1-9][0-9]* passed' pytest.log
           if grep -E '^SKIPPED' pytest.log | grep -v 'tests/test_live_'; then echo 'only live-node modules may skip here' >&2; exit 1; fi
+  testnet-services-config:
+    name: pq-testnet-2 Services configuration check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: testnet/deploy/pq-testnet-2/services
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest -v test_check
   release-bundle:
     name: Release bundle manifest, verifier and preflight (real PostgreSQL)
     runs-on: ubuntu-24.04   # the bundle's documented host (RUNBOOK.md); PGDG publishes PostgreSQL 15 clients for it

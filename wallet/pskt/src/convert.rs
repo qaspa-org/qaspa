@@ -7,7 +7,7 @@
 use crate::error::Error;
 use crate::input::{Input, InputBuilder};
 use crate::output::{Output, OutputBuilder};
-use crate::pskt::{Global, Inner};
+use crate::pskt::{Global, Inner, Version};
 use kaspa_consensus_client::{Transaction, TransactionInput, TransactionInputInner, TransactionOutput, TransactionOutputInner};
 use kaspa_consensus_core::tx as cctx;
 
@@ -88,7 +88,10 @@ impl TryFrom<(cctx::Transaction, Vec<(&cctx::TransactionInput, &cctx::UtxoEntry)
             })
             .collect::<Result<_, _>>();
 
-        let global = Global { fallback_lock_time: Some(transaction.lock_time), ..Global::default() };
+        // Only version one and higher carries a payload.
+        let payload = (!transaction.payload.is_empty()).then_some(transaction.payload);
+        let version = if payload.is_some() { Version::One } else { Version::Zero };
+        let global = Global { version, payload, fallback_lock_time: Some(transaction.lock_time), ..Global::default() };
         Ok(Inner { global, inputs: inputs?, outputs: outputs? })
     }
 }
@@ -113,5 +116,26 @@ impl TryFrom<cctx::Transaction> for Inner {
             .collect::<Result<_, _>>()?;
 
         Ok(Inner { global: Global::default(), inputs, outputs })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pskt::{Creator, PSKT};
+    use kaspa_consensus_core::subnets::SubnetworkId;
+
+    #[test]
+    fn populated_transaction_keeps_its_payload_and_id() {
+        let input =
+            cctx::TransactionInput::new(cctx::TransactionOutpoint::new(cctx::TransactionId::from_bytes([1; 32]), 0), vec![], 0, 1);
+        let output = cctx::TransactionOutput::new(1_000, cctx::ScriptPublicKey::from_vec(0, vec![]));
+        let entry = cctx::UtxoEntry::new(2_000, cctx::ScriptPublicKey::from_vec(0, vec![]), 0, false);
+        for payload in [vec![], b"payload".to_vec()] {
+            let tx = cctx::Transaction::new(0, vec![input.clone()], vec![output.clone()], 5, SubnetworkId::default(), 0, payload);
+            let id = tx.id();
+            let inner = Inner::try_from((tx.clone(), vec![(&tx.inputs[0], &entry)])).unwrap();
+            assert_eq!(PSKT::<Creator>::from(inner).constructor().updater().signer().calculate_id(), id);
+        }
     }
 }

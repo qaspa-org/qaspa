@@ -1,6 +1,6 @@
 "use client";
 import { useCallback,useEffect,useState,type ComponentType,type ReactNode } from "react";
-import { formatUnsigned,type DagBlock,type DagGraph } from "../domain/snapshot";
+import { formatUnsigned,networkLabel,type DagBlock,type DagGraph } from "../domain/snapshot";
 import type { DagState } from "../application/use-dag";
 import type { KgiGraphProps } from "./kgi-graph";
 import { EmptyGraph } from "./live-dag-view";
@@ -43,7 +43,7 @@ export function LiveDagFull({state,Graph,themeControl,homeHref="/"}:{state:DagSt
     <div className="qaspa-dag-full__live qaspa-dag__status" data-status={state.status}>
       <span className="qaspa-dag__dot" aria-hidden="true"/>
       <strong role="status">{state.status==="live"?(tracking?"Live":"Paused"):state.status==="loading"?"Connecting":state.status==="delayed"?"Reconnecting":"Unavailable"}</strong>
-      <span>DevNet</span>
+      {live&&networkLabel(live.genesis)&&<span>{networkLabel(live.genesis)}</span>}
     </div>
     <aside className="qaspa-dag-full__sidebar" aria-label="Graph controls">
       <div className="qaspa-dag-full__top">

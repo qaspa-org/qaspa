@@ -1,6 +1,7 @@
 package http_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -286,6 +288,32 @@ func TestHandler_GetCountByDate_E2E(t *testing.T) {
 		assert.Equal(t, int64(2), response.Regular)
 		assert.Equal(t, int64(3), response.Coinbase)
 		assert.Equal(t, int64(5), response.Total)
+	})
+
+	t.Run("counts the UTC day whatever the session time zone", func(t *testing.T) {
+		db.Truncate(t, "tx_inputs", "transactions")
+
+		config, err := pgxpool.ParseConfig(db.DSN)
+		require.NoError(t, err)
+		config.ConnConfig.RuntimeParams["timezone"] = "Pacific/Auckland" // 12 hours ahead of UTC in June
+		pool, err := pgxpool.NewWithConfig(context.Background(), config)
+		require.NoError(t, err)
+		defer pool.Close()
+
+		midnight := time.Date(2025, 6, 15, 0, 0, 0, 0, time.UTC).UnixMilli()
+		const day = 24 * 60 * 60 * 1000
+		for id, at := range map[string]int64{
+			"before": midnight - 1, "first": midnight, "last": midnight + day - 1, "after": midnight + day,
+		} {
+			db.InsertTransaction(t, id, at, true)
+		}
+
+		repo := postgres.NewRepository(sqlcdb.New(pool), zap.NewNop())
+		for date, want := range map[string]int64{"2025-06-14": 1, "2025-06-15": 2, "2025-06-16": 1} {
+			counts, err := repo.GetCountsByDate(context.Background(), date)
+			require.NoError(t, err)
+			assert.Equal(t, want, counts.Regular+counts.Coinbase, date)
+		}
 	})
 
 	t.Run("returns zeros for date with no transactions", func(t *testing.T) {

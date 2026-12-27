@@ -553,14 +553,24 @@ impl EphemeralKeyStore {
         }
     }
 
-    fn insert_entries(&self, entries: Vec<EphemeralKeyEntry>) {
-        for entry in entries {
-            self.keys.insert(entry.outpoint, entry.data);
-            self.statuses.insert(entry.outpoint, entry.status);
-            self.delegations.insert(entry.outpoint, (entry.master_anchor, entry.delegation_id));
-            self.created_daa_scores.insert(entry.outpoint, entry.created_daa_score);
-            self.valid_until_daa.insert(entry.outpoint, entry.valid_until_daa);
+    /// Adds the entries this store does not have. What is unsaved stays unsaved.
+    pub(crate) fn add_missing_entries(&self, entries: Vec<EphemeralKeyEntry>) {
+        let revoked = self.revoked.lock().unwrap();
+        if !*revoked {
+            entries.into_iter().filter(|entry| !self.keys.contains_key(&entry.outpoint)).for_each(|entry| self.insert_entry(entry));
         }
+    }
+
+    fn insert_entry(&self, entry: EphemeralKeyEntry) {
+        self.keys.insert(entry.outpoint, entry.data);
+        self.statuses.insert(entry.outpoint, entry.status);
+        self.delegations.insert(entry.outpoint, (entry.master_anchor, entry.delegation_id));
+        self.created_daa_scores.insert(entry.outpoint, entry.created_daa_score);
+        self.valid_until_daa.insert(entry.outpoint, entry.valid_until_daa);
+    }
+
+    fn insert_entries(&self, entries: Vec<EphemeralKeyEntry>) {
+        entries.into_iter().for_each(|entry| self.insert_entry(entry));
         self.mark_saved();
         self.saving.store(false, Ordering::SeqCst);
     }
@@ -700,7 +710,13 @@ impl EphemeralKeyStore {
             return Err(Error::Custom("truncated stealth key cache".into()));
         }
         let encrypted = Encrypted::try_from_slice(encoded)?;
-        let decrypted: Decrypted<Vec<EphemeralKeyEntry>> = encrypted.decrypt(secret)?;
+        let decrypted: Decrypted<Vec<EphemeralKeyEntry>> = encrypted.decrypt(secret).map_err(|err| {
+            Error::Custom(format!(
+                "unable to read the stealth key cache {}: {err}. If an older version changed the wallet password, \
+                 move this file away and unlock the account again to rebuild the cache",
+                path.display()
+            ))
+        })?;
         if migrate {
             Self::write_encoded_snapshot(&path, &Self::encrypt_entries(decrypted.0.clone(), storage_secret)?).await?;
         }

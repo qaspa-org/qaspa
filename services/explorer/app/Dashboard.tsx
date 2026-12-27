@@ -6,6 +6,7 @@ import { useHashrate } from "./hooks/useHashrate";
 import { useIncomingBlocks } from "./hooks/useIncomingBlocks";
 import { useIndexState } from "./hooks/useIndexState";
 import Card from "./layout/Card";
+import { BLOCK_RATE_TITLE, blockRateText } from "./utils/blockRate";
 import { balanceLabel } from "./utils/indexState";
 import { useRetainedSupply } from "./hooks/useRetainedSupply";
 import { knownProfile } from "./utils/qaspa";
@@ -28,7 +29,7 @@ const Dashboard = () => {
   const { state, ready, current } = useIndexState();
   const { data: blocks } = useBlocks(8);
   const { data: hashrate } = useHashrate();
-  const { blocksPerSecond } = useIncomingBlocks();
+  const { blockRate } = useIncomingBlocks();
   const coverage = ready?.coverage;
   const name = coverage?.network_name;
   const profile = knownProfile(coverage);
@@ -90,15 +91,15 @@ const Dashboard = () => {
           subtext="newest indexed block"
         />
         <Card
-          title="Blocks per second"
+          title={BLOCK_RATE_TITLE}
           value={
-            blocksPerSecond > 0 ? (
-              numeral(blocksPerSecond).format("0.00")
+            blockRate.kind === "unavailable" ? (
+              <Unavailable why="The live block feed is not connected." />
             ) : (
-              <Unavailable why="No new block observed since this page opened." />
+              blockRateText(blockRate)
             )
           }
-          subtext="observed while this page is open"
+          subtext="received by this page from the live feed"
         />
         <Card
           title="Hashrate"

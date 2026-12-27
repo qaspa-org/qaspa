@@ -179,8 +179,8 @@ async function main(): Promise<void> {
     { intervalMs: 30_000 } // 30 seconds
   );
 
-  // Failed payouts leave the balance eligible for a fresh reservation.
-  // Resetting an old payout to PENDING would hold funds without a sender.
+  // There is no payout retry job. Old FAILED payouts stay reserved until an operator
+  // reconciles them, and resetting them to PENDING would erase the recorded error.
   blockConfirmationJob.start();
   logger.info('Block confirmation job started');
 

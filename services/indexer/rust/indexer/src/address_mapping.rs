@@ -11,6 +11,7 @@ use simply_kaspa_database::client::{BLOCK_TIME_LOCK_ID, KaspaDbClient};
 use simply_kaspa_database::failure::Failure;
 use simply_kaspa_signal::signal_handler::SignalHandler;
 use sqlx::PgConnection;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
 
 pub const INPUT_COUNTER_KEY: &str = "last_id_counter_inputs";
@@ -23,10 +24,23 @@ const OVERFLOW_GAP: &str = "address_mapping_unresolved_overflow";
 
 #[derive(serde::Deserialize, serde::Serialize)]
 struct RescanProgress {
+    /// `mapper_state` of the pass that wrote this record. Absent in records of the first release with sweeps, which
+    /// therefore never match and restart the sweep.
+    #[serde(default)]
+    state: Option<u64>,
     after: i64,
     through: i64,
     next_from: Option<i64>,
     accepted_overflow: bool,
+}
+
+/// Identifies what a pass left behind. A release without recovery sweeps rewrites these values but not the saved
+/// progress, so after a rollback and a new upgrade the cursor no longer describes them and the sweep must restart.
+/// The hash may differ between Rust releases; that only restarts a sweep.
+fn mapper_state(rescan: Option<&str>, input_counter: i64, unresolved: Option<&str>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (rescan, input_counter, unresolved).hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Python `LIMIT`, `UNRESOLVED_LIMIT` and the 10 s pause after a pass that was not a full batch.
@@ -52,6 +66,8 @@ pub struct MappingPass {
     pub counters: (i64, i64),
     /// Both counters advanced by less than a batch: the mapper caught up and pauses.
     pub caught_up: bool,
+    /// A recovery sweep has more pages: the pause is shorter.
+    pub sweeping: bool,
     pub gap: String,
 }
 
@@ -83,7 +99,7 @@ pub async fn map_once(database: &KaspaDbClient, limits: MapperLimits) -> Result<
     let outputs = update_outputs(&mut tx, old_out, max_out).await?;
     let inputs = update_inputs(&mut tx, old_in, max_in).await? + update_inputs_of_outputs(&mut tx, old_out, max_out).await?;
 
-    let mut gap = unresolved_gap(&mut tx, old_in, max_in, max_out, limits).await?;
+    let (mut gap, sweeping) = unresolved_gap(&mut tx, old_in, max_in, max_out, limits).await?;
     if gap.is_empty() && (max_in, max_out) != (latest_in, latest_out) {
         gap = "address_mapping_behind".into();
     }
@@ -96,7 +112,7 @@ pub async fn map_once(database: &KaspaDbClient, limits: MapperLimits) -> Result<
     database.fence_write(&mut tx, epoch).await?;
     tx.commit().await.map_err(|e| Failure::sql("address mapping commit failed", e))?;
     let caught_up = old_in + limits.batch > max_in && old_out + limits.batch > max_out;
-    Ok(MappingPass { inputs, outputs, counters: (max_in, max_out), caught_up, gap })
+    Ok(MappingPass { inputs, outputs, counters: (max_in, max_out), caught_up, sweeping, gap })
 }
 
 /// Own outputs with an address in `(min, max]` (Python `update_outputs`; the mapping address is NOT NULL).
@@ -159,23 +175,24 @@ async fn update_inputs_of_outputs(c: &mut PgConnection, min: i64, max: i64) -> R
 /// Keep a bounded set of unresolved inputs, accepted first, and revisit omitted inputs one page per pass.
 /// A sweep stops at a fixed high water mark even as ingestion advances. New inputs and retained IDs are checked
 /// every pass. An omitted input may wait for its next page to be checked after acceptance; late output mapping
-/// itself does not wait for recovery (see `update_inputs_of_outputs`).
+/// itself does not wait for recovery (see `update_inputs_of_outputs`). Returns the gap and whether pages remain.
 async fn unresolved_gap(
     c: &mut PgConnection,
     old_in: i64,
     max_in: i64,
     max_out: i64,
     limits: MapperLimits,
-) -> Result<String, Failure> {
+) -> Result<(String, bool), Failure> {
     if get(c, "history_from_genesis").await?.as_deref() != Some("true") {
-        return Ok(String::new());
+        return Ok((String::new(), false));
     }
-    let mut from = get(c, UNRESOLVED_RESCAN_KEY)
-        .await?
+    let (stored_from, stored_ids) = (get(c, UNRESOLVED_RESCAN_KEY).await?, get(c, UNRESOLVED_KEY).await?);
+    let mut from = stored_from
+        .as_deref()
         .filter(|v| !v.is_empty())
         .map(|v| v.parse::<i64>().map_err(|_| Failure::invariant(format!("invalid {UNRESOLVED_RESCAN_KEY} {v:?}"))))
         .transpose()?;
-    let mut ids = match get(c, UNRESOLVED_KEY).await?.as_deref().map(serde_json::from_str::<Vec<i64>>) {
+    let mut ids = match stored_ids.as_deref().map(serde_json::from_str::<Vec<i64>>) {
         None => vec![],
         Some(Ok(ids)) => ids,
         Some(Err(_)) => {
@@ -184,14 +201,26 @@ async fn unresolved_gap(
         }
     };
     let saved = get(c, RESCAN_PROGRESS_KEY).await?.filter(|v| !v.is_empty());
-    let mut progress = match saved.as_deref() {
-        Some(v) => {
-            serde_json::from_str::<RescanProgress>(v).map_err(|e| Failure::invariant(format!("invalid {RESCAN_PROGRESS_KEY}: {e}")))?
-        }
-        None => RescanProgress { after: from.unwrap_or(old_in), through: old_in, next_from: None, accepted_overflow: false },
-    };
+    let resumed = saved
+        .as_deref()
+        .map(serde_json::from_str::<RescanProgress>)
+        .transpose()
+        .map_err(|e| Failure::invariant(format!("invalid {RESCAN_PROGRESS_KEY}: {e}")))?
+        .filter(|p| p.state == Some(mapper_state(stored_from.as_deref(), old_in, stored_ids.as_deref())));
+    if saved.is_some() && resumed.is_none() {
+        // An interrupted count-only rebuild has no boundary, so without its cursor only a full sweep is safe.
+        from = from.or(Some(0));
+    }
+    let sweep = from.is_some() || resumed.is_some();
+    let mut progress = resumed.unwrap_or(RescanProgress {
+        state: None, // set when the record is written
+        after: from.unwrap_or(old_in),
+        through: old_in,
+        next_from: None,
+        accepted_overflow: false,
+    });
     let mut more = false;
-    if from.is_some() || saved.is_some() {
+    if sweep {
         // A saved page also resumes a count-only rebuild, which may have no legacy boundary.
         // Page raw IDs before any acceptance or prevout checks. A limit on *unresolved results* could still
         // scan the entire history to fill one page. The primary key supplies both the seek and ordering.
@@ -241,6 +270,7 @@ async fn unresolved_gap(
     }
     progress.accepted_overflow |= dropped.iter().any(|(_, accepted)| *accepted);
     let overflow = if more {
+        progress.state = Some(mapper_state(stored_from.as_deref(), max_in, Some(&json)));
         let json = serde_json::to_string(&progress).map_err(|e| Failure::invariant(e.to_string()))?;
         set(c, RESCAN_PROGRESS_KEY, &json).await?;
         // Do not clear a known accepted overflow while its page may still be ahead of the cursor.
@@ -255,17 +285,19 @@ async fn unresolved_gap(
         }
         progress.accepted_overflow
     };
-    Ok(if overflow {
+    let gap = if overflow {
         OVERFLOW_GAP.into()
     } else if kept.iter().any(|(_, accepted)| *accepted) {
         "address_mapping_unresolved_inputs".into()
     } else {
         String::new()
-    })
+    };
+    Ok((gap, more))
 }
 
 /// The mapper task (Python `loop`): one pass after another, pausing `limits.idle` after a pass that was not a full
-/// batch. A stop request ends it at the next pass boundary or during the pause (it subscribes before checking the
+/// batch, or a fiftieth of it (0.2 s) while a recovery sweep has more pages: ten million inputs take under an hour
+/// instead of a day, and a sweep that a miner keeps alive with junk still leaves the database mostly idle. A stop request ends it at the next pass boundary or during the pause (it subscribes before checking the
 /// flag, review X6/F51). A transient database failure is retried after a bounded backoff (Python retried three
 /// times, 10 s apart, then crashed the thread); an invariant violation ends the task with its error, and the process
 /// exits nonzero.
@@ -286,7 +318,8 @@ pub async fn run_mapper(database: &KaspaDbClient, signal: &SignalHandler, limits
                     info!("Mapped {} input and {} output addresses", pass.inputs, pass.outputs);
                 }
                 debug!("Address mapping counters: inputs {}, outputs {}", pass.counters.0, pass.counters.1);
-                if pass.caught_up && signal.pause(limits.idle).await {
+                let pause = if pass.sweeping { limits.idle / 50 } else { limits.idle };
+                if pass.caught_up && signal.pause(pause).await {
                     return Ok(());
                 }
             }

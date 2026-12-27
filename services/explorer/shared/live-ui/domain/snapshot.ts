@@ -122,3 +122,10 @@ export function formatHashrate(value: string): string {
   }
   return value + " H/s";
 }
+
+const NETWORK_LABELS: Record<string, string> = {
+  "1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8": "Devnet",
+  b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4: "Testnet",
+};
+/** The network of the chain that is shown, by its genesis; nothing for an unknown one. */
+export const networkLabel = (genesis: string | undefined): string | undefined => genesis ? NETWORK_LABELS[genesis] : undefined;

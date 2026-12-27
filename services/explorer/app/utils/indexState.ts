@@ -222,6 +222,21 @@ export function createIndexRefresher(queryClient: QueryClient, delayMs = 1500) {
   };
 }
 
+/**
+ * Calls `onChange` when /ready reports an index that starts at another block than before: an open tab is now served
+ * from a different chain (Devnet replaced by Testnet). An answer without a start, as during an outage, changes nothing.
+ */
+export function createChainGuard(onChange: () => void) {
+  let start: string | undefined;
+  return (ready: ReadyResponse | undefined) => {
+    const next = ready?.coverage?.history_start_hash;
+    if (!next || next === start) return;
+    const changed = start !== undefined;
+    start = next;
+    if (changed) onChange();
+  };
+}
+
 export type BalanceLabel = { kind: "verified_zero" | "stale" | "not_verified"; text: string } | null;
 
 export const REFRESHING_TEXT = "Refreshing to the index's current checkpoint.";

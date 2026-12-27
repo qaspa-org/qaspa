@@ -312,6 +312,42 @@ async fn merged_reward_queries_use_actual_coinbase_accounting() {
     }
 }
 
+/// The first block after a long IBD finds the acceptance cursor far behind the sink. Only the most
+/// recent chain blocks may be read, or the transactions of the whole gap would be loaded into memory.
+#[tokio::test]
+async fn accepted_transactions_query_reads_a_bounded_chain_suffix() {
+    const LIMIT: usize = 10;
+    let config = ConfigBuilder::new(MAINNET_PARAMS)
+        .skip_proof_of_work()
+        .edit_consensus_params(|p| {
+            p.blockrate.mergeset_size_limit = LIMIT as u64;
+            p.blockrate.coinbase_maturity = 0;
+        })
+        .build();
+    let mut ctx = TestContext::new(TestConsensus::new(&config));
+    let payout_script = ScriptPublicKey::new(0, ScriptVec::from_slice(&[0x51]));
+    ctx.miner_data = MinerData::new(payout_script.clone(), vec![]);
+    let outpoint = TransactionOutpoint::new(Hash::from_bytes([1; 32]), 0);
+    let entry = UtxoEntry::new(1_000_000, payout_script.clone(), config.genesis.daa_score, false);
+    seed_test_utxos(&ctx.consensus, &[(outpoint, entry.clone())]);
+
+    let start = ctx.consensus.get_sink();
+    let transaction = fee_transaction(&config.params, outpoint, &entry, 17, &payout_script);
+    ctx.build_and_insert_row_with_transactions(vec![vec![transaction.clone()]]).await;
+    let accepted_since_start = |ctx: &TestContext| {
+        let (_, _, transactions) = ctx.consensus.get_virtual_accepted_transactions([Some(start), None]).unwrap();
+        transactions.iter().map(Transaction::id).collect::<Vec<_>>()
+    };
+
+    // The next chain block accepts the transaction, and stays within the limit for LIMIT - 1 more blocks.
+    for _ in 0..LIMIT {
+        ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
+        assert_eq!(accepted_since_start(&ctx), vec![transaction.id()]);
+    }
+    ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
+    assert!(accepted_since_start(&ctx).is_empty());
+}
+
 #[tokio::test]
 async fn merged_reward_queries_preserve_omitted_blue_output_positions_and_distinct_fees() {
     let config = ConfigBuilder::new(MAINNET_PARAMS)

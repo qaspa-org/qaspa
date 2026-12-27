@@ -5,11 +5,11 @@ import { WalletService } from '../../src/wallet/application/wallet.service';
 import { PayoutProcessor } from '../../src/treasury/payout';
 import { TransactionStatus } from '../../src/wallet/domain/wallet.interface';
 
-const repository = vi.hoisted(() => ({ tracked: vi.fn(), settle: vi.fn() }));
+const repository = vi.hoisted(() => ({ tracked: vi.fn(), settle: vi.fn(), miners: vi.fn() }));
 vi.mock('../../src/stealth/repository', () => ({
   getTrackedPayoutBatches: repository.tracked,
   settlePayoutBatch: repository.settle,
-  getStealthMinersWithBalance: vi.fn(),
+  getStealthMinersWithBalance: repository.miners,
   reservePayoutBatch: vi.fn(),
   getPendingStealthPayouts: vi.fn(),
 }));
@@ -119,5 +119,18 @@ describe('bounded payout confirmation progress', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('leaves out balances below the dust limit, which the wallet would refuse with the whole batch', async () => {
+    repository.miners.mockReset().mockResolvedValue([]);
+    const processor = (minPayoutAmount: bigint) => new PayoutProcessor(
+      {} as ConstructorParameters<typeof PayoutProcessor>[0],
+      {} as ConstructorParameters<typeof PayoutProcessor>[1],
+      { minPayoutAmount, maxAmountPerTx: 10000n, maxOutputsPerTx: 10,
+        maxRetries: 2, payoutIntervalMs: 1000, confirmationIntervalMs: 1000, payoutTimeoutMs: 3600000 },
+    );
+    await processor(1n).processPayouts();
+    await processor(1000n).processPayouts();
+    expect(repository.miners.mock.calls).toEqual([[546n], [1000n]]);
   });
 });
