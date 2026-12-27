@@ -104,6 +104,7 @@ jobs:
           check quhash-storage -p kaspa-quhash --all-features --lib
           cargo check --locked -p kaspa-quhash --no-default-features
           check quhash-record -p kaspa-consensus-core --lib quhash
+          check quhash-store -p kaspa-quhash-store --lib
           check crypto -p kaspa-mldsa --lib
           check crypto-corpus -p kaspa-mldsa --test pq_payment_corpus
           check metadata -p kaspa-addresses --no-default-features --lib payment_contract
