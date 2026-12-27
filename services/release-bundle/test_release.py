@@ -81,7 +81,7 @@ class Fixture(unittest.TestCase):
                                  "data_directory_name": "qaspa-" + genesis["profile"],
                                  "policy": "synthetic fixture, no native migration exercised"},
             },
-            "wallet_format": {"schema": "qaspa.pq-wallet-format.v1", "scope": "synthetic verifier fixture",
+            "wallet_format": {"schema": "qaspa.pq-wallet-format.v2", "scope": "synthetic verifier fixture",
                               "format": storage["wallet_formats"], "capacity": storage["wallet_capacity"]},
         }
         capture = patch.object(release, "capture_compiled_reports", return_value=self.compiled_reports)
@@ -307,6 +307,10 @@ class VerifyTest(Fixture):
         self.edit_report("node_profile", lambda r: r["identity"].update(chain_id=genesis["chain_id"]))
         release.verify(self.bundle)
         self.rejects("Genesis/Chain ID differs from the canonical source", repo=self.repo)
+
+    def test_wallet_write_suite_is_bound_to_its_profile(self):
+        self.edit_report("wallet_format", lambda r: r["format"]["write_suite_by_profile"].update({"pq-testnet-3": 1}))
+        self.rejects("unsupported wallet payment suites")
 
     def test_compiled_profile_and_manifest_must_agree(self):
         self.edit_report("node_profile", lambda r: r["identity"].update(profile_name="invalid-other-profile"))

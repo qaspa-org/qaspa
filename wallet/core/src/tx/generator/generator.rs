@@ -67,7 +67,7 @@ use crate::tx::{
 use crate::utxo::{NetworkParams, UtxoContext, UtxoEntryReference};
 use kaspa_addresses::Version;
 use kaspa_consensus_client::UtxoEntry;
-use kaspa_consensus_core::constants::{MAX_SOMPI, PQ_PAYMENT_MAX_INPUTS, PQ_PAYMENT_MAX_OUTPUTS, UNACCEPTED_DAA_SCORE};
+use kaspa_consensus_core::constants::{MAX_SOMPI, PQ_PAYMENT_MAX_OUTPUTS, UNACCEPTED_DAA_SCORE};
 use kaspa_consensus_core::subnets::SUBNETWORK_ID_NATIVE;
 use kaspa_consensus_core::tx::{Transaction, TransactionInput, TransactionOutpoint, TransactionOutput};
 use kaspa_stealth::StealthAddress;
@@ -314,6 +314,8 @@ struct Inner {
     signature_mass_per_input: u64,
     // The bounded compact-PQ path cannot produce intermediate batch transactions.
     pq_only: bool,
+    // Coin control confirms every nominated outpoint, even if a prefix could fund the payment.
+    required_inputs: usize,
     // fee rate
     fee_rate: Option<f64>,
     // final transaction amount and fees
@@ -382,6 +384,15 @@ pub struct Generator {
 impl Generator {
     /// Create a new [`Generator`] instance using [`GeneratorSettings`].
     pub fn try_new(settings: GeneratorSettings, signer: Option<Arc<dyn SignerT>>, abortable: Option<&Abortable>) -> Result<Self> {
+        Self::try_new_with_required_inputs(settings, signer, abortable, 0)
+    }
+
+    pub(crate) fn try_new_with_required_inputs(
+        settings: GeneratorSettings,
+        signer: Option<Arc<dyn SignerT>>,
+        abortable: Option<&Abortable>,
+        required_inputs: usize,
+    ) -> Result<Self> {
         let GeneratorSettings {
             network_id,
             multiplexer,
@@ -407,7 +418,11 @@ impl Generator {
         let pq_only = change_address.version == Version::PubKeyMLDSAHash;
         let pq_profile = if pq_only {
             Some(
-                kaspa_consensus_core::config::params::PqProfile::from_network_id(network_id)
+                // An offline generator may estimate and sign a compiled profile. Network selection
+                // and submission still require a runtime profile and verified node.
+                kaspa_consensus_core::config::params::PqProfile::ALL
+                    .into_iter()
+                    .find(|profile| profile.network_id() == network_id)
                     .ok_or_else(|| Error::Custom("unsupported PQ payment generator network".into()))?,
             )
         } else {
@@ -503,12 +518,14 @@ impl Generator {
             .any(|output| (ScriptClass::from_script(&output.script_public_key) == ScriptClass::PubKeyMLDSAHash) != pq_only)
             || (pq_only
                 && (final_transaction_amount.is_some_and(|amount| amount > MAX_SOMPI)
-                    || final_transaction_outputs.len() > PQ_PAYMENT_MAX_OUTPUTS
-                    || final_transaction_outputs.iter().any(is_transaction_output_dust)))
+                    || final_transaction_outputs.len() > PQ_PAYMENT_MAX_OUTPUTS))
         {
             return Err(Error::Custom("PQ payment/change outputs must use the same supported compact class".into()));
         }
 
+        if pq_only && final_transaction_outputs.iter().any(|output| mass_calculator.is_pq_dust(output)) {
+            return Err(Error::Custom("PQ payment output is below the profile dust threshold".into()));
+        }
         let (final_transaction_priority_fee, random_fee_offset) =
             Self::randomize_priority_fee(&random_fee_settings, final_transaction_priority_fee)?;
 
@@ -544,7 +561,7 @@ impl Generator {
             ))
         };
         let signature_mass_per_input = if pq_only {
-            mass_calculator.calc_compute_mass_for_pq_signature()
+            mass_calculator.calc_compute_mass_for_pq_signature()?
         } else {
             mass_calculator.calc_compute_mass_for_signature(minimum_signatures)
         };
@@ -604,6 +621,7 @@ impl Generator {
             standard_change_output_compute_mass: standard_change_output_mass,
             signature_mass_per_input,
             pq_only,
+            required_inputs,
             fee_rate,
             final_transaction,
             final_transaction_priority_fee,
@@ -850,13 +868,19 @@ impl Generator {
                 }
             };
 
-            if self.inner.pq_only
-                && (data.inputs.len() == PQ_PAYMENT_MAX_INPUTS
-                    || ScriptClass::from_script(&utxo_entry_reference.utxo.script_public_key) != ScriptClass::PubKeyMLDSAHash
+            if self.inner.pq_only {
+                let limit = kaspa_consensus_core::mass::pq_standard_max_inputs(calc.pq_suite()?);
+                if data.inputs.len() >= limit {
+                    return Err(Error::Custom(format!(
+                        "fragmented balance: one standard PQ payment spends at most {limit} inputs; automatic splitting is unsupported"
+                    )));
+                }
+                if ScriptClass::from_script(&utxo_entry_reference.utxo.script_public_key) != ScriptClass::PubKeyMLDSAHash
                     || utxo_entry_reference.amount() == 0
-                    || data.aggregate_input_value.checked_add(utxo_entry_reference.amount()).is_none_or(|amount| amount > MAX_SOMPI))
-            {
-                return Err(Error::Custom("PQ payment requires 1..6 compact inputs; automatic splitting is unsupported".into()));
+                    || data.aggregate_input_value.checked_add(utxo_entry_reference.amount()).is_none_or(|amount| amount > MAX_SOMPI)
+                {
+                    return Err(Error::Custom("invalid compact PQ payment input".into()));
+                }
             }
 
             if let Some(node) = self.aggregate_utxo(context, calc, stage, &mut data, utxo_entry_reference) {
@@ -866,6 +890,9 @@ impl Generator {
                 return Ok((node, data));
             }
 
+            if data.inputs.len() < self.inner.required_inputs {
+                continue;
+            }
             if let Some(final_transaction) = &self.inner.final_transaction {
                 // try finish a stage or produce a final transaction with target value
                 // use basic condition checks to avoid unnecessary processing
@@ -962,7 +989,9 @@ impl Generator {
             let change_output_value = data.aggregate_input_value - data.transaction_fees;
 
             if self.is_change_dust(change_output_value) {
-                // sweep transaction resulting in dust output
+                if self.inner.pq_only && self.inner.mass_calculator.pq_suite()? == kaspa_addresses::PaymentSuite::Mldsa87 {
+                    return Err(Error::Custom("send-all would produce a dust output after fees".into()));
+                }
                 Ok((DataKind::NoOp, data))
             } else {
                 data.aggregate_mass += self.inner.standard_change_output_compute_mass;
@@ -987,7 +1016,7 @@ impl Generator {
         if self.inner.pq_only {
             // Construction was checked when the generator accepted its settings.
             match pay_to_address_script(&self.inner.change_address) {
-                Ok(script) => is_transaction_output_dust(&TransactionOutput::new(value, script)),
+                Ok(script) => self.inner.mass_calculator.is_pq_dust(&TransactionOutput::new(value, script)),
                 Err(_) => true,
             }
         } else {
@@ -1160,8 +1189,18 @@ impl Generator {
         // Reducing an output changes storage mass. Reassess the actual shape,
         // with a fixed bound and no underpriced result on nonconvergence.
         for _ in 0..16 {
-            let extra = required_fee(&assessment)?.saturating_sub(assessment.fee);
+            let required = required_fee(&assessment)?;
+            let extra = required.saturating_sub(assessment.fee);
             if extra == 0 {
+                // A candidate sender confirms the recipient amount plus the requested rate.
+                // Never quietly turn dust or uneconomic change into an additional fee.
+                if assessment.fee > required
+                    && change_index.is_none()
+                    && self.inner.final_transaction_priority_fee.sender_pays()
+                    && self.inner.mass_calculator.pq_suite()? == kaspa_addresses::PaymentSuite::Mldsa87
+                {
+                    return Err(Error::Custom("PQ change is dust or too small to cover its storage cost".into()));
+                }
                 return Ok(assessment);
             }
             let payer = if self.inner.final_transaction_priority_fee.receiver_pays() {
@@ -1174,7 +1213,7 @@ impl Generator {
                 .value
                 .checked_sub(extra)
                 .ok_or(Error::InsufficientFunds { additional_needed: extra.saturating_sub(output.value), origin: "pq-fee-rate" })?;
-            if *change_index == Some(payer) && is_transaction_output_dust(output) && tx.outputs.len() > 1 {
+            if *change_index == Some(payer) && self.inner.mass_calculator.is_pq_dust(output) && tx.outputs.len() > 1 {
                 tx.outputs.remove(payer);
                 *change_index = None;
             }
@@ -1783,7 +1822,11 @@ mod pq_generator_tests {
     #[test]
     fn pq_generator_binds_exact_network_and_address_prefixes() {
         use kaspa_consensus_core::config::params::PqProfile;
-        for (profile, other) in [(PqProfile::Testnet2, PqProfile::Devnet1), (PqProfile::Devnet1, PqProfile::Testnet2)] {
+        for (profile, other) in [
+            (PqProfile::Testnet2, PqProfile::Devnet1),
+            (PqProfile::Devnet1, PqProfile::Testnet2),
+            (PqProfile::Testnet3, PqProfile::Testnet2),
+        ] {
             let address = Address::new(profile.prefix(), Version::PubKeyMLDSAHash, &[0x6a; 32]);
             let mut valid = settings_for_address(address.clone(), 1, 40_000_000);
             valid.network_id = profile.network_id();
@@ -1805,6 +1848,37 @@ mod pq_generator_tests {
         let mut unknown = settings(1, 40_000_000);
         unknown.network_id = NetworkId::with_suffix(NetworkType::Devnet, 31);
         assert!(Generator::try_new(unknown, None, None).is_err());
+    }
+
+    #[test]
+    fn candidate_relay_envelope_applies_before_signing_without_splitting() {
+        let profile = kaspa_consensus_core::config::params::PqProfile::Testnet3;
+        let address = Address::new(profile.prefix(), Version::PubKeyMLDSAHash, &[0x6a; 32]);
+        let make = |inputs, payment| {
+            let mut settings = settings_for_address(address.clone(), inputs, payment);
+            settings.network_id = profile.network_id();
+            settings.fee_rate = Some(1.);
+            Generator::try_new(settings, None, None)
+        };
+        assert!(make(1, 21_983).is_err());
+        let dust_change = make(1, 99_970_000).unwrap();
+        assert!(matches!(dust_change.generate_transaction(), Err(Error::Custom(reason)) if reason.contains("dust")));
+        let generator = make(3, 250_000_000).unwrap();
+        let pending = generator.generate_transaction().unwrap().unwrap();
+        assert!(pending.is_final());
+        assert_eq!(pending.transaction().inputs.len(), 3);
+        assert_eq!(pending.transaction().outputs.len(), 2);
+        assert_eq!(pending.mass(), 88_112);
+        assert_eq!(pending.fees(), 88_112);
+        let mut selected = settings_for_address(address.clone(), 3, 40_000_000);
+        selected.network_id = profile.network_id();
+        let selected = Generator::try_new_with_required_inputs(selected, None, None, 3).unwrap();
+        assert_eq!(selected.generate_transaction().unwrap().unwrap().transaction().inputs.len(), 3);
+
+        let fragmented = make(4, 300_000_000).unwrap();
+        let error = fragmented.generate_transaction().err().unwrap();
+        assert!(error.to_string().contains("at most 3 inputs"), "{error}");
+        assert_eq!(fragmented.summary().number_of_generated_transactions, 0);
     }
 
     #[test]

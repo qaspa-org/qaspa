@@ -31,6 +31,8 @@ TARGET, PLATFORM = "x86_64-unknown-linux-gnu", {"os": "linux", "arch": "x86_64"}
 SUPPORTED_FEATURES = frozenset()  # default features only; kaspad refuses devnet-prealloc on the PQ profile
 # No public Qaspa profile exists yet (P0-03/G1): every bundle is a controlled development candidate.
 RELEASE_CLASS = "development"
+# Storage contracts include offline keys. The launch selector of this bundle remains pq-devnet-1.
+WRITE_SUITES = {"pq-devnet-1": 1, "pq-testnet-2": 1, "pq-testnet-3": 2}
 MIGRATIONS = "services/api/db/migrations"
 LOCKFILES = ("Cargo.lock", "services/api/go.sum", "services/explorer/package-lock.json",
              "services/explorer/shared/live-ui/kgi/package-lock.json",
@@ -41,7 +43,7 @@ PROTOCOL = {"spec": "docs/protocol/PQ_PAYMENT_V1.md", "corpus": "testing/fixture
 PROFILE_SOURCES = ("testing/fixtures/pq_genesis_reference.py", "consensus/core/src/config/genesis.rs",
                    "consensus/core/src/config/params.rs", "kaspad/src/daemon.rs", "kaspad/src/args.rs",
                    "kaspad/src/profile_report.rs", "kaspad/src/profile_report/effective.rs",
-                   "crypto/muhash/src/lib.rs")
+                   "crypto/muhash/src/lib.rs", "crypto/addresses/src/payment_contract.rs")
 FORMAT_SOURCES = ("wallet/core/src/storage/local/wallet.rs", "wallet/core/src/storage/local/payload.rs",
                   "wallet/core/src/storage/payment_keys.rs", "crypto/mldsa/src/payment.rs",
                   "consensus/src/consensus/factory.rs", "cli/src/main.rs", "wallet/keys/src/pq_payment_derivation.rs")
@@ -314,6 +316,13 @@ def storage_from_source(root):
         return int(matches[0].replace("_", ""))
 
     wallet, payload, keys, payment, node, _, derivation = FORMAT_SOURCES
+    # The suite and material tags are closed match arms in the address contract.
+    contract = (root / "crypto/addresses/src/payment_contract.rs").read_text()
+    def tags(method):
+        body = re.search(rf"pub const fn {method}\(self\) -> u8 \{{(.*?)\n    \}}", contract, re.S)
+        require(body, f"payment contract method not found: {method}")
+        return [int(x) for x in re.findall(r"=> (\d+),", body[1])]
+    require(tags("suite_byte") == [1, 2] and tags("material_version") == [1], "unsupported payment contract tags")
     container = constant(wallet, "STORAGE_VERSION")
     payload_version = constant(payload, "STORAGE_VERSION")
     return {
@@ -323,7 +332,8 @@ def storage_from_source(root):
             "pq_payload_read_min": constant(payload, "FIRST_PAYMENT_KEYS_VERSION"),
             "payment_material_kind": constant(keys, "MATERIAL_ML_DSA_SEED"),
             "payment_material_version": constant(payment, "PAYMENT_SEED_VERSION"),
-            "payment_suite": constant(payment, "PAYMENT_SUITE"),
+            "payment_suites": [1, 2], "write_suite_by_profile": dict(WRITE_SUITES),
+            "root_payment_suite": constant(payment, "PAYMENT_SUITE"),
             "payment_seed_bytes": constant(payment, "PAYMENT_SEED_LEN"),
             "root_derivation_version": constant(derivation, "PQ_ROOT_DERIVATION_VERSION"),
             "root_slot_count": constant(derivation, "PQ_ROOT_SLOT_COUNT"),
@@ -354,7 +364,7 @@ def capture_compiled_reports(bundle):
 def check_compiled_reports(reports, genesis, source_storage=None):
     node, wallet = reports["node_profile"], reports["wallet_format"]
     require(node.get("schema") == "qaspa.pq-effective-profile.v1"
-            and wallet.get("schema") == "qaspa.pq-wallet-format.v1", "unsupported compiled report schema")
+            and wallet.get("schema") == "qaspa.pq-wallet-format.v2", "unsupported compiled report schema")
     identity = node["identity"]
     require((identity["profile_name"], identity["chain_id"], identity["genesis"]["hash"])
             == (genesis["profile"], genesis["chain_id"], genesis["genesis_hash"]),
@@ -366,7 +376,12 @@ def check_compiled_reports(reports, genesis, source_storage=None):
                                         "semaphore_trace": False, "debug_assertions": False},
             "compiled executable has unsupported build features")
     formats, capacity = wallet["format"], wallet["capacity"]
-    require(all(type(v) is int and v >= 0 for v in formats.values()), "invalid compiled wallet format number")
+    suites, writers = formats.get("payment_suites"), formats.get("write_suite_by_profile")
+    require(suites == [1, 2] and all(type(v) is int for v in suites)
+            and writers == WRITE_SUITES and all(type(v) is int for v in writers.values())
+            and formats.get("root_payment_suite") == 1, "unsupported wallet payment suites")
+    require(all(type(v) is int and v >= 0 for k, v in formats.items()
+                if k not in {"payment_suites", "write_suite_by_profile"}), "invalid compiled wallet format number")
     require(all(type(v) is int and v > 0 for v in capacity.values()), "invalid compiled wallet capacity")
     require(formats["container_write"] <= formats["container_read_max"]
             and formats["pq_payload_read_min"] <= formats["payload_write"] <= formats["payload_read_max"],
