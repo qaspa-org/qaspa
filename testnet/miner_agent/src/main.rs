@@ -78,11 +78,6 @@ fn mask_grpc_url(url: &str) -> String {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // Initialize tracing
-    tracing_subscriber::fmt().with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))).init();
-
-    info!("Starting Miner Agent");
-
     // Load configuration
     let config = Config::load();
     config.validate()?;
@@ -92,6 +87,11 @@ async fn main() -> anyhow::Result<()> {
         println!("{}", payout::report(&address, profile));
         return Ok(());
     }
+
+    // Initialize tracing
+    tracing_subscriber::fmt().with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))).init();
+
+    info!("Starting Miner Agent");
 
     // Validate payout address is not empty
     if config.payout_address.trim().is_empty() {

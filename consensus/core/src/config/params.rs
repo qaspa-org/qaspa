@@ -870,7 +870,8 @@ pub enum PqProfile {
 }
 
 impl PqProfile {
-    const ALL: [Self; 3] = [Self::Devnet1, Self::Testnet2, Self::Testnet3];
+    /// Includes offline qualification profiles. Runtime selection must use the guarded lookups.
+    pub const ALL: [Self; 3] = [Self::Devnet1, Self::Testnet2, Self::Testnet3];
 
     pub const fn chain_id(self) -> [u8; 32] {
         match self {

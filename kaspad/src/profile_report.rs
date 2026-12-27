@@ -38,6 +38,31 @@ mod tests {
     use kaspa_hashes::Hash;
 
     #[test]
+    fn offline_testnet3_profile_matches_independent_anchor() {
+        let vector: Value = serde_json::from_str(include_str!("../../testing/fixtures/pq_testnet3.json")).unwrap();
+        let params = kaspa_consensus_core::config::params::pq_testnet3_params();
+        let report = effective_profile(&params);
+        let identity = &report["identity"];
+        assert_eq!(identity["profile_name"], vector["profile"]);
+        assert_eq!(identity["release_class"], "local-qualification");
+        assert_eq!(identity["network_id"], vector["network_id"]);
+        assert_eq!(identity["address_hrp"], vector["hrp"]);
+        assert_eq!(identity["chain_id"], vector["chain_id"]);
+        assert_eq!(identity["genesis"]["hash"], vector["genesis_hash"]);
+        assert_eq!(identity["genesis"]["utxo_commitment"], vector["utxo_commitment"]);
+        assert_eq!(identity["genesis"]["coinbase_payload_hex"], vector["coinbase_payload_hex"]);
+        assert_eq!(identity["p2p_network_name"], vector["network_name"]);
+        assert_eq!(identity["admission_contract_version"], 3);
+        assert_eq!(report["authorization"]["suite"], 2);
+        assert_eq!(report["authorization"]["signature_script_bytes"], 7226);
+        assert_eq!(report["timing_and_consensus"]["coinbase_maturity_daa_score"], "1000");
+        assert_eq!(report["timing_and_consensus"]["skip_proof_of_work"], false);
+        assert_eq!(report["state_commitment"]["scheme"], "quhash-v1");
+        assert_eq!(report["state_commitment"]["digest_bytes"], 48);
+        assert!(report.get("node_storage").is_none());
+    }
+
+    #[test]
     fn executable_report_tracks_effective_unsafe_rpc() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("node.toml");

@@ -90,7 +90,10 @@ impl Config {
     pub fn validate(&self) -> anyhow::Result<()> {
         // An offline compact address must not reach a legacy connection without PQ identity checks.
         if let Ok(address) = kaspa_addresses::Address::try_from(self.payout_address.trim()) {
-            anyhow::ensure!(address.prefix != kaspa_addresses::Prefix::PqTestnet3, "Testnet3 payouts are not enabled");
+            anyhow::ensure!(
+                self.check_payout || address.prefix != kaspa_addresses::Prefix::PqTestnet3,
+                "Testnet3 payouts are not enabled"
+            );
         }
         anyhow::ensure!(self.threads > 0, "THREADS must be at least 1");
         if let Some(bps) = self.target_bps {
@@ -137,7 +140,14 @@ mod tests {
         use kaspa_addresses::{Address, Prefix, Version};
         let mut config = config();
         config.payout_address = Address::new(Prefix::PqTestnet3, Version::PubKeyMLDSAHash, &[7; 32]).to_string();
-        assert!(config.validate().is_err());
+        for mode in [MiningMode::Solo, MiningMode::Bridge, MiningMode::Pool] {
+            config.mining_mode = mode;
+            assert!(config.validate().unwrap_err().to_string().contains("Testnet3 payouts are not enabled"));
+        }
+        config.mining_mode = MiningMode::Solo;
+        config.check_payout = true;
+        config.validate().unwrap();
+        config.check_payout = false;
         config.payout_address = Address::new(Prefix::PqTestnet, Version::PubKeyMLDSAHash, &[7; 32]).to_string();
         config.validate().unwrap();
     }
