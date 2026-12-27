@@ -755,12 +755,12 @@ mod tests {
             let dir = get_kaspa_tempdir().expect("failed to create test directory");
             let config = Config::new(profile.params());
             {
-                let instance = factory(dir.path(), &config).unwrap();
+                let instance = factory(dir.path(), &config);
                 drop(instance.try_new_active_consensus().unwrap());
                 let (staging, _ctl) = instance.try_new_staging_consensus().unwrap();
                 assert!(!staging.unguarded_session_blocking().is_pruning_utxoset_stable());
             }
-            let reopened = factory(dir.path(), &config).unwrap();
+            let reopened = factory(dir.path(), &config);
             let (active, _ctl) = reopened.try_new_active_consensus().unwrap();
             assert_eq!(active.unguarded_session_blocking().get_sink(), config.genesis.hash);
         }
