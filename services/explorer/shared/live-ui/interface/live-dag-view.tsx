@@ -41,7 +41,7 @@ export function DagMetrics({snapshot,status,lastSupply}:DagState) {
 }
 
 export function EmptyGraph({status}:Pick<DagState,"status">) {
-  return <div className="qaspa-dag__empty">{status==="loading"?"Connecting to the development network…":"Live data is currently unavailable"}</div>;
+  return <div className="qaspa-dag__empty">{status==="loading"?"Connecting to the network…":"Live data is currently unavailable"}</div>;
 }
 const noSelection = () => {};
 

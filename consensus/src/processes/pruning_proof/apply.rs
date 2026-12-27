@@ -58,12 +58,15 @@ fn validate_reachability_parent_order(dag: &BlockHashMap<DagEntry>) -> PruningIm
     Ok(())
 }
 
-fn validate_trusted_selected_parents(headers: &[Arc<Header>], trusted_gd_map: &BlockHashMap<GhostdagData>) -> PruningImportResult<()> {
+fn validate_trusted_ghostdag_data(headers: &[Arc<Header>], trusted_gd_map: &BlockHashMap<GhostdagData>) -> PruningImportResult<()> {
     // ORIGIN marks a selected parent outside the retained history. Every other link
     // must point to a retained direct parent with strictly less header blue work.
     let work_by_hash: HashMap<_, _> = headers.iter().map(|header| (header.hash, header.blue_work)).collect();
     for header in headers {
         let Some(gd) = trusted_gd_map.get(&header.hash) else { continue };
+        if gd.blue_work != header.blue_work {
+            return Err(PruningImportError::TrustedBlockBlueWorkMismatch(header.hash));
+        }
         let parent = gd.selected_parent;
         if parent != ORIGIN
             && (!header.direct_parents().contains(&parent) || work_by_hash.get(&parent).is_none_or(|work| *work >= header.blue_work))
@@ -111,7 +114,7 @@ impl PruningProofManager {
             level_proof.sort_by(|a, b| a.blue_work.cmp(&b.blue_work));
         });
 
-        validate_trusted_selected_parents(&expanded_proof[0], &trusted_gd_map)?;
+        validate_trusted_ghostdag_data(&expanded_proof[0], &trusted_gd_map)?;
         self.populate_reachability_and_headers(&expanded_proof)?;
 
         // sanity check
@@ -302,6 +305,12 @@ impl PruningProofManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::consensus::test_consensus::TestConsensus;
+    use kaspa_consensus_core::{
+        api::ConsensusApi,
+        block::Block,
+        config::{Config, params::MAINNET_PARAMS},
+    };
 
     #[test]
     fn reachability_order_checks_all_retained_parents() {
@@ -345,17 +354,37 @@ mod tests {
             Arc::new(child_header),
         ];
         let mut trusted = BlockHashMap::new();
+        let trusted_data = |selected_parent| {
+            let mut gd = GhostdagData::new_with_selected_parent(selected_parent, 1);
+            gd.blue_work = 1u64.into();
+            gd
+        };
         for selected_parent in [ORIGIN, parent] {
-            trusted.insert(child, GhostdagData::new_with_selected_parent(selected_parent, 1));
-            validate_trusted_selected_parents(&headers, &trusted).unwrap();
+            trusted.insert(child, trusted_data(selected_parent));
+            validate_trusted_ghostdag_data(&headers, &trusted).unwrap();
         }
 
         for selected_parent in [unrelated, missing, equal_work] {
-            trusted.insert(child, GhostdagData::new_with_selected_parent(selected_parent, 1));
+            trusted.insert(child, trusted_data(selected_parent));
             assert!(matches!(
-                validate_trusted_selected_parents(&headers, &trusted),
+                validate_trusted_ghostdag_data(&headers, &trusted),
                 Err(PruningImportError::InvalidTrustedSelectedParent(h, p)) if h == child && p == selected_parent
             ));
         }
+    }
+
+    #[test]
+    fn apply_proof_rejects_trusted_blue_work_that_does_not_match_the_header() {
+        let consensus = TestConsensus::new(&Config::new(MAINNET_PARAMS));
+        let proof = consensus.get_pruning_point_proof().unwrap().as_ref().clone();
+        let header = proof[0].last().unwrap().clone();
+        let hash = header.hash;
+        let mut gd = GhostdagData::new_with_selected_parent(ORIGIN, 1);
+        gd.blue_work = header.blue_work + 1u64;
+        let trusted = TrustedBlock::new(Block::from_header_arc(header), (&gd).into());
+        assert!(matches!(
+            consensus.apply_pruning_proof(proof, &[trusted]),
+            Err(PruningImportError::TrustedBlockBlueWorkMismatch(h)) if h == hash
+        ));
     }
 }

@@ -119,6 +119,9 @@ pub enum PruningImportError {
 
     #[error("failed to reconstruct reachability for pruning proof header {0}: {1}")]
     PruningProofReachability(Hash, String),
+
+    #[error("trusted block {0} has GHOSTDAG blue work that does not match its header")]
+    TrustedBlockBlueWorkMismatch(Hash),
 }
 
 impl From<std::io::Error> for PruningImportError {

@@ -171,8 +171,7 @@ pub async fn estimate_transactions_js(settings: IGeneratorSettingsObject) -> Res
         }
         Ok(generator.summary())
     } else {
-        // use iterator to aggregate all transactions
-        generator.iter().collect::<Result<Vec<_>>>()?;
+        generator.iter().try_for_each(|result| result.map(drop))?;
         Ok(generator.summary())
     }
 }
