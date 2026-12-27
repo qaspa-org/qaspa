@@ -40,5 +40,6 @@ export function useRetainedSupply(
   return {
     value: verified ? query.data : allowRetained && last?.identity === identity ? last?.value : undefined,
     current: verified,
+    loading: query.isLoading,
   };
 }

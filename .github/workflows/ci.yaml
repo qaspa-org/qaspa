@@ -5,20 +5,33 @@ on:
     branches: [master]
     paths-ignore:
       - 'services/**'
+      - 'ladning/**'
+      - '.github/workflows/qaspa-landing-visual-qa.yml'
+      - '.github/workflows/qaspa-product-docs.yml'
+      # Keep fixtures and embedded operator contracts eligible, including on master.
+      - 'docs/guides/**/*.md'
       - 'docs/monorepo.md'
-      # Research-only evidence and product registers are not Rust build inputs.
-      # Leave PR/manual qualification unchanged and keep mixed pushes eligible.
-      - 'docs/product/research/**'
+      - 'docs/product/research/**/*.md'
       - 'docs/product/OPEN_DECISIONS.md'
       - 'docs/product/RISK_REGISTER.md'
       - 'docs/product/DECISION_REGISTER.md'
       - 'docs/product/README.md'
-      # Append-only execution records are not Rust build inputs.
-      - 'docs/product/execution/**'
+      - 'docs/product/execution/**/*.md'
   pull_request:
     paths-ignore:
       - 'services/**'
+      - 'ladning/**'
+      - '.github/workflows/qaspa-landing-visual-qa.yml'
+      - '.github/workflows/qaspa-product-docs.yml'
+      # Keep fixtures and embedded operator contracts eligible, including on master.
+      - 'docs/guides/**/*.md'
       - 'docs/monorepo.md'
+      - 'docs/product/research/**/*.md'
+      - 'docs/product/OPEN_DECISIONS.md'
+      - 'docs/product/RISK_REGISTER.md'
+      - 'docs/product/DECISION_REGISTER.md'
+      - 'docs/product/README.md'
+      - 'docs/product/execution/**/*.md'
   workflow_dispatch:
 
 
@@ -33,6 +46,9 @@ jobs:
     steps:
       - name: Checkout sources
         uses: actions/checkout@v4
+
+      - name: Test closed PR cleanup with mocked Actions responses
+        run: node --test .github/tests/cancel-closed-pr.test.mjs
 
       - name: Install Protoc
         uses: arduino/setup-protoc@v3

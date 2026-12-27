@@ -1,4 +1,5 @@
 import { ArrowUpRight } from "lucide-react";
+import { docsSiteUrl } from "../../../site-identity/public";
 
 export type HomeCtaClusterProps = {
   className?: string;
@@ -10,8 +11,8 @@ export type HomeCtaClusterProps = {
 
 export function HomeCtaCluster({
   className = "",
-  primaryHref = "#protocol",
-  primaryLabel = "Explore the protocol",
+  primaryHref = docsSiteUrl,
+  primaryLabel = "Explore the documentation",
   secondaryHref,
   secondaryLabel,
 }: HomeCtaClusterProps): React.ReactElement {

@@ -2,7 +2,8 @@ name: Cancel stale workflow runs
 
 on:
   push:
-    branches: ['**']
+    # Other branches only run PR checks. A synchronize event already reconciles those.
+    branches: [master, main, 'mvp/**', feat/operator-onboarding]
   pull_request:
     types: [opened, synchronize, reopened]
 

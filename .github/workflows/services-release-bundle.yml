@@ -6,10 +6,18 @@ name: Services release bundle (G9.2 build, G9.5 clean install)
 # (services/release-bundle/rehearse.sh) and records measurements. Every binary input is the build of this commit.
 on:
   pull_request:
-    paths-ignore: ['docs/**']
+    paths-ignore:
+      - 'docs/**'
+      - 'ladning/**'
+      - '.github/workflows/qaspa-landing-visual-qa.yml'
+      - '.github/workflows/qaspa-product-docs.yml'
   push:
     branches: ['mvp/**', master]
-    paths-ignore: ['docs/**']
+    paths-ignore:
+      - 'docs/**'
+      - 'ladning/**'
+      - '.github/workflows/qaspa-landing-visual-qa.yml'
+      - '.github/workflows/qaspa-product-docs.yml'
   workflow_dispatch:
     inputs:
       profile:
