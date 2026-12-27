@@ -196,6 +196,7 @@ jobs:
           set -euo pipefail
           if [ "$LIVE_PROFILE" = pq-testnet-3 ]; then
             python3 -B services/e2e-tests/live-chain/verify_qualification.py live > services-evidence/compiled.json
+            # Initial sample only. run.sh waits separately for mature funding before paying.
             export MINE_SECONDS=240
           fi
           services/e2e-tests/live-chain/run.sh 2>&1 | tee services-evidence/rehearsal.log
@@ -203,6 +204,10 @@ jobs:
           grep -Fx 'PQ_API_PROFILE_GENESIS_REFUSAL=PASS' services-evidence/rehearsal.log
           grep -Fx '== money: indexer crash (SIGKILL) and restart, same result' services-evidence/rehearsal.log
           grep -Fx 'Browser qualification: 10 passed, 0 skipped, 0 failed, 0 flaky' services-evidence/rehearsal.log
+          if [ "$LIVE_PROFILE" = pq-testnet-3 ]; then
+            grep -Fx 'PQ_CORPUS_FUNDING=PASS' services-evidence/rehearsal.log
+            grep -Fx 'PQ_CORPUS_BRANCH_LEAD=PASS' services-evidence/rehearsal.log
+          fi
           grep -Fx '== PASS' services-evidence/rehearsal.log
           printf -- '- Independent Services rehearsal (%s, %s): PASS\n' "$LIVE_PROFILE" "$SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
       - name: Record the separate private H5 requirement
@@ -355,7 +360,8 @@ jobs:
     name: Integrated Stage B E2E (3 nodes, wallet CLI, SQL/REST/socket/browser, recovery)
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    # Testnet3 also budgets up to one hour for real PoW to 1,000 DAA maturity.
+    timeout-minutes: ${{ inputs.profile == 'pq-testnet-3' && 210 || 150 }}
     services:
       postgres:
         image: postgres:15-alpine

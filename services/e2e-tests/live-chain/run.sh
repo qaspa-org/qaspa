@@ -38,6 +38,21 @@ P2P_PORT=$((RPC_PORT + 1))
 API_PORT=${API_PORT:-28080}
 # shellcheck source=profile.sh
 source "$here/profile.sh"
+MINING_THREADS=2
+if [[ "$LIVE_PROFILE" == pq-testnet-3 ]]; then
+    # One miner uses four workers. The simultaneous busy/outage pair still uses two each.
+    # 600k trials / (4 x 160k trials/s) + 100ms pacing is ~1s/block before RPC overhead.
+    # Keep the original samples and load checks, then wait for actual consensus progress.
+    MINING_THREADS=4
+    FUND_DEADLINE=3600
+    ACCEPT_DEADLINE=180
+    BRANCH_DEADLINE=360
+    REORG_MARGIN=40
+    echo "== Testnet3 PoW: threads=$MINING_THREADS target-bps=$MINER_BPS initial=${MINE_SECONDS}s"
+    if [[ -z "${LIVE_H4_ARTIFACT:-}" && -n "${PQ_PAY_BIN:-}" ]]; then
+        echo "== additional waits (s): fund=$FUND_DEADLINE accept=$ACCEPT_DEADLINE branch=$BRANCH_DEADLINE margin-daa=$REORG_MARGIN"
+    fi
+fi
 # public test vector, not a wallet: testing/fixtures/pq_payment_v1.json keys[0].address
 PAYOUT_ADDRESS=${PAYOUT_ADDRESS:-$(python3 -c "import json;print(json.load(open('$PAYMENT_CORPUS'))['keys'][0]['address'])")}
 
@@ -133,7 +148,7 @@ if [[ "$LIVE_PROFILE" == pq-testnet-3 ]]; then
 fi
 
 echo "== mining ${MINE_SECONDS}s to $PAYOUT_ADDRESS"
-spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads 2 \
+spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads "$MINING_THREADS" \
     --target-bps "$MINER_BPS" --stats-port 0 >"$work/miner.log" 2>&1
 miner=$!
 pids+=($miner)
@@ -515,7 +530,7 @@ if [[ -z "$h4_receipt" && -n "${PQ_PAY_BIN:-}" ]]; then
     spawn in_dir "$services/indexer" "${indexer_env[@]}" "${indexer_cmd[@]}" >>"$work/indexer.log" 2>&1
     live_indexer=$!
     pids+=($live_indexer)
-    spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads 2 \
+    spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads "$MINING_THREADS" \
         --target-bps "$MINER_BPS" --stats-port 0 >>"$work/miner.log" 2>&1
     miner=$!
     pids+=($miner)
@@ -527,10 +542,50 @@ if [[ -z "$h4_receipt" && -n "${PQ_PAY_BIN:-}" ]]; then
         done
         tail -5 "$work/pay.log" >&2; return 1
     }
+    # Only the Testnet3 corpus starts at genesis with 1,000 DAA maturity. Target BPS is
+    # a pacing ceiling, never a clock for funding, selected-chain acceptance or fork weight.
+    wait_pow() { # condition endpoint-port deadline-seconds
+        echo "   waiting for $1 on port $2 (deadline ${3}s)"
+        (cd "$services/indexer" && timeout --kill-after=2s "${3}s" "$PYTHON" - \
+            "$1" "127.0.0.1:$2" "127.0.0.1:$RPC_PORT" "$PAYOUT_ADDRESS" "$money_json" "$REORG_MARGIN" <<'PY_POW'
+import json, os, sys, time
+from tests.live_check import dag_state, selected_chain, utxos_at
+condition, endpoint, primary, payout, payments, margin = sys.argv[1:]
+if condition == "funding":
+    maturity = int(os.environ["COINBASE_MATURITY"])
+    while True:
+        score = dag_state(endpoint)[1]
+        if score >= maturity and any(cb and daa + maturity <= score
+                                     for _, daa, cb in utxos_at(endpoint, payout).values()):
+            print("PQ_CORPUS_FUNDING=PASS")
+            break
+        time.sleep(2)
+elif condition == "accepted":
+    with open(payments) as f:
+        wanted = {json.loads(line)["txid"] for line in f}
+    if not wanted:
+        raise ValueError("no submitted payments")
+    while True:
+        chain = selected_chain(endpoint, os.environ["EXPECTED_GENESIS_HASH"])
+        if wanted <= {txid for _, ids in chain for txid in ids}:
+            break
+        time.sleep(1)
+elif condition == "branch":
+    target = dag_state(primary)[1] + int(margin)
+    while dag_state(endpoint)[1] < target:
+        time.sleep(1)
+    print("PQ_CORPUS_BRANCH_LEAD=PASS")
+else:
+    raise ValueError(condition)
+PY_POW
+        )
+    }
+    if [[ "$LIVE_PROFILE" == pq-testnet-3 ]]; then wait_pow funding "$RPC_PORT" "$FUND_DEADLINE"; fi
     pay 0 1 1234567891 >>"$money_json"
     pay 1 2 1000000000 >>"$money_json"
     sed 's/^/   /' "$money_json"
     sleep 15 # more blocks, so both payments are accepted on the selected chain, not only by the virtual
+    if [[ "$LIVE_PROFILE" == pq-testnet-3 ]]; then wait_pow accepted "$RPC_PORT" "$ACCEPT_DEADLINE"; fi
     kill "$miner"; reap "$miner"
     stop_pids "$live_indexer"
     money_check() {
@@ -555,12 +610,19 @@ if [[ -z "$h4_receipt" && -n "${PQ_PAY_BIN:-}" ]]; then
         wait_for 60 "node B rpc" bash -c "exec 3<>/dev/tcp/127.0.0.1/$b_rpc"
     }
     stop_b() { stop_pids "$node_b"; }
-    mine_on() { # rpc_port seconds
-        spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$1" --payout-address "$PAYOUT_ADDRESS" --threads 2 --target-bps "$MINER_BPS" \
+    mine_on() { # rpc_port minimum_seconds condition
+        spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$1" --payout-address "$PAYOUT_ADDRESS" --threads "$MINING_THREADS" --target-bps "$MINER_BPS" \
             --stats-port 0 >>"$work/miner.log" 2>&1
         local m=$!
         pids+=($m)
         sleep "$2"
+        if [[ "$LIVE_PROFILE" == pq-testnet-3 ]]; then
+            case "$3" in
+                branch) wait_pow branch "$1" "$BRANCH_DEADLINE" ;;
+                accepted) wait_pow accepted "$1" "$ACCEPT_DEADLINE" ;;
+                *) return 1 ;;
+            esac
+        fi
         kill "$m"; reap "$m"
     }
     dag() { (cd "$services/indexer" && INDEXER_LIVE_RPC="127.0.0.1:$1" "$PYTHON" -c "from tests.live_check import rpc
@@ -574,25 +636,26 @@ d = rpc('getBlockDagInfoRequest')['getBlockDagInfoResponse']; print(d['blockCoun
     start_b $((RPC_PORT + 11)) --connect=127.0.0.1:$P2P_PORT
     wait_for 120 "node B synced with A" same_dag
     stop_b
-    spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads 2 --target-bps "$MINER_BPS" \
+    spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" --threads "$MINING_THREADS" --target-bps "$MINER_BPS" \
         --stats-port 0 >>"$work/miner.log" 2>&1
     miner=$!
     pids+=($miner)
     pay 2 3 400000000 >>"$money_json"
     tail -1 "$money_json" | sed 's/^/   /'
     sleep 8
+    if [[ "$LIVE_PROFILE" == pq-testnet-3 ]]; then wait_pow accepted "$RPC_PORT" "$ACCEPT_DEADLINE"; fi
     kill "$miner"; reap "$miner"
     run_indexer_until_caught_up TERM
     reorg_check accepted
     # B restarts on another p2p port (A cannot dial it) and mines a heavier branch without pay3
     start_b $((RPC_PORT + 12))
-    mine_on "$b_rpc" 40
+    mine_on "$b_rpc" 40 branch
     stop_b
     start_b $((RPC_PORT + 12)) --connect=127.0.0.1:$P2P_PORT
     wait_for 180 "A reorganized onto B's branch" same_dag
     run_indexer_until_caught_up TERM
     reorg_check removed
-    mine_on "$RPC_PORT" 10
+    mine_on "$RPC_PORT" 10 accepted
     run_indexer_until_caught_up TERM
     reorg_check reaccepted
     stop_b
@@ -676,7 +739,7 @@ PY_LANDING_CHECKPOINT
         landing_miner() {
             wait_for 180 "landing browser baseline" test -s "$work/start-landing-miner" || exit 1
             exec "$MINER_BIN" --node-url "grpc://127.0.0.1:$RPC_PORT" --payout-address "$PAYOUT_ADDRESS" \
-                --threads 2 --target-bps "$MINER_BPS" --stats-port 0
+                --threads "$MINING_THREADS" --target-bps "$MINER_BPS" --stats-port 0
         }
         spawn landing_miner >>"$work/miner.log" 2>&1
         landing_miner=$!

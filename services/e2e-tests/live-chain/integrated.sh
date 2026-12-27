@@ -68,6 +68,17 @@ READY_DEADLINE=90
 REFUSAL_DEADLINE=60
 REORG_MARGIN=40        # the partitioned branch ends this many DAA scores above node A's virtual
 
+MINING_THREADS=2
+if [[ "$LIVE_PROFILE" == pq-testnet-3 ]]; then
+    # At the initial difficulty, 600k trials / (4 x 160k trials/s) plus a 100ms
+    # pacing delay is about 1s per block before template and submission overhead.
+    # Fund from genesis to three mature rewards with headroom for slower CPUs.
+    # C must catch up with A and then exceed it by the full REORG_MARGIN.
+    MINING_THREADS=4
+    FUND_DEADLINE=3600
+    BRANCH_DEADLINE=360
+fi
+
 BASE=${INTEGRATED_PORT_BASE:-27000}
 A_RPC=$((BASE + 10)); A_P2P=$((BASE + 11)); A_BORSH=$((BASE + 12))
 B_RPC=$((BASE + 20)); B_P2P=$((BASE + 21))
@@ -218,7 +229,7 @@ virtual_daa() { lc dag "127.0.0.1:$(node_rpc "$1")" | cut -d' ' -f2; }
 
 # --- mining ---
 start_miner() { # node
-    spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$(node_rpc "$1")" --payout-address "$PAYOUT" --threads 2 --target-bps "$MINER_BPS" \
+    spawn "$MINER_BIN" --node-url "grpc://127.0.0.1:$(node_rpc "$1")" --payout-address "$PAYOUT" --threads "$MINING_THREADS" --target-bps "$MINER_BPS" \
         --stats-port 0 >>"$work/miner.log" 2>&1
     miner=$!
     pids+=($miner)
@@ -360,9 +371,11 @@ json.dump({"source_sha": "${SOURCE_SHA:-$(git -C "$repo" rev-parse HEAD 2>/dev/n
                            "accept": $ACCEPT_DEADLINE, "branch": $BRANCH_DEADLINE,
                            "convergence": $CONVERGENCE_DEADLINE, "index": $INDEX_DEADLINE, "ready": $READY_DEADLINE,
                            "refusal": $REFUSAL_DEADLINE},
+           "mining_threads": $MINING_THREADS, "target_bps": $MINER_BPS,
            "reorg_margin_daa": $REORG_MARGIN, "platform": platform.platform(), "python": sys.version.split()[0],
            "go": sh("go", "version"), "node": sh("node", "--version")}, open(sys.argv[1], "w"), indent=1)
 PY
+    echo "   mining: threads=$MINING_THREADS target-bps=$MINER_BPS reorg-margin-daa=$REORG_MARGIN"
     echo "   deadlines (s): start=$NODE_START_DEADLINE sync=$SYNC_DEADLINE fund=$FUND_DEADLINE accept=$ACCEPT_DEADLINE" \
         "branch=$BRANCH_DEADLINE convergence=$CONVERGENCE_DEADLINE index=$INDEX_DEADLINE ready=$READY_DEADLINE"
 }
