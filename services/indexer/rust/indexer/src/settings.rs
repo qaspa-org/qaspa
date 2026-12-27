@@ -42,7 +42,8 @@ impl QaspaConfig {
         if kaspad_hosts.is_empty() {
             return Err("Please set at least KASPAD_HOST_1 environment variable.".to_string());
         }
-        let name = get("ADDRESS_PROFILE").ok_or("ADDRESS_PROFILE must name the chain profile (pq-devnet-1 or pq-testnet-2)")?;
+        let name =
+            get("ADDRESS_PROFILE").ok_or("ADDRESS_PROFILE must name the chain profile (pq-devnet-1, pq-testnet-2 or pq-testnet-3)")?;
         let profile = TrustedProfile::from_name(&name).ok_or(format!("unsupported ADDRESS_PROFILE {name:?}"))?;
         let expected = get("EXPECTED_GENESIS_HASH").unwrap_or_default().to_lowercase();
         if expected.len() != 64 || !expected.bytes().all(|c| c.is_ascii_hexdigit()) {
@@ -121,6 +122,14 @@ mod tests {
         assert_eq!(config.profile.chain.to_string(), "d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d7");
         assert!(env(&[profile]).is_err());
         assert!(env(&[expected]).is_err());
+        let qualification = ("ADDRESS_PROFILE", Some("pq-testnet-3"));
+        let candidate_genesis = ("EXPECTED_GENESIS_HASH", Some("af0a478802aa948613d3037749d34f143d0304bd5143fac4be950469de1007c5"));
+        assert_eq!(
+            env(&[qualification, candidate_genesis]).unwrap().profile.chain.to_string(),
+            "cd2d91a713fa299331623da3b2c29eacc9437796339e91306ea30b189d2bebce"
+        );
+        assert!(env(&[profile, candidate_genesis]).is_err());
+        assert!(env(&[qualification, expected]).is_err());
         for retired in ["pq-testnet-1", "pq-t32-devnet-1"] {
             assert!(env(&[("ADDRESS_PROFILE", Some(retired)), expected]).is_err());
         }

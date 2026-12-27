@@ -16,6 +16,7 @@ import sys
 import time
 
 from kaspad.KaspadClient import KaspadClient
+from tests.live_profile import expected_profile
 
 
 def rpc_at(endpoint, command, params=None):
@@ -118,8 +119,18 @@ def utxos_at(endpoint, address):
 def identity_at(endpoint, genesis):
     info = rpc_at(endpoint, "getInfoRequest")["getInfoResponse"]
     d = dag_at(endpoint)
+    profile = expected_profile()
+    server = rpc_at(endpoint, "getServerInfoRequest")["getServerInfoResponse"]
+    if (server.get("error") or d["networkName"] != "kaspa-" + profile["network_id"]
+            or any(server.get(k) for k in ("hasStealthSupport", "hasMldsaMaster", "mldsaMasterEnabled"))
+            or server.get("mldsaMasterActivationDaa") is not None
+            or server.get("networkId") != profile["network_id"] or genesis != profile["genesis_hash"]
+            or server.get("genesisHash") != genesis or server.get("pqChainId") != profile["chain_id"]
+            or server.get("pqPaymentVersion") != profile["admission_version"]):
+        raise ValueError("node identity differs from local live profile")
     g = rpc_at(endpoint, "getBlockRequest", {"hash": genesis, "includeTransactions": False})["getBlockResponse"]
     return {"endpoint": endpoint, "network": d["networkName"], "genesis": genesis, "genesis_served": not g.get("error"),
+            "chain_id": server["pqChainId"], "admission_version": server["pqPaymentVersion"],
             "genesis_parentless": not g.get("error") and not g["block"]["header"].get("parents"),
             "p2p_id": info.get("p2pId"), "server_version": info.get("serverVersion"),
             "utxo_indexed": info.get("isUtxoIndexed"), "synced": info.get("isSynced"),
@@ -154,6 +165,20 @@ def ready_watch(api_url, seconds):
             summary["reasons"][reason] = summary["reasons"].get(reason, 0) + 1
         time.sleep(0.5)
     return summary
+
+
+def transaction_bytes(session, txids):
+    from sqlalchemy import select
+    from models import Transaction, TxInput
+
+    rows = list(session.execute(select(Transaction).where(Transaction.transaction_id.in_(txids))).scalars())
+    witnesses = {}
+    for i in session.execute(select(TxInput).where(TxInput.transaction_id.in_(txids))).scalars():
+        witnesses.setdefault(i.transaction_id, {})[i.input_index] = bytes(i.signature_script)
+    return {"hashes": {t.transaction_id: t.hash for t in rows},
+            "accepted": {t.transaction_id: t.accepting_block_hash for t in rows if t.is_accepted},
+            "payloads": {t.transaction_id: bytes(t.payload).hex() for t in rows},
+            "witnesses": witnesses}
 
 
 def _main(argv):

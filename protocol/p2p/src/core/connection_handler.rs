@@ -126,8 +126,10 @@ impl ConnectionHandler {
             .max_decoding_message_size(P2P_MAX_MESSAGE_SIZE);
 
         let (outgoing_route, outgoing_receiver) = OutgoingRoute::channel(Self::outgoing_network_channel_size());
-        let incoming_stream =
-            client.message_stream(ReceiverStream::new(outgoing_receiver).map(OutgoingMessage::into_message)).await?.into_inner();
+        let incoming_stream = client
+            .message_stream(ReceiverStream::new(outgoing_receiver).filter_map(OutgoingMessage::into_message))
+            .await?
+            .into_inner();
 
         let router = Router::new(socket_address, true, is_permanent, self.hub_sender.clone(), incoming_stream, outgoing_route).await;
 
@@ -233,8 +235,7 @@ impl ProtoP2p for ConnectionHandler {
         permit.send(HubEvent::NewPeer(router));
 
         // Give tonic a receiver stream (messages sent to it will be forwarded to the network peer)
-        Ok(Response::new(
-            Box::pin(ReceiverStream::new(outgoing_receiver).map(|response| Ok(response.into_message()))) as Self::MessageStreamStream
-        ))
+        Ok(Response::new(Box::pin(ReceiverStream::new(outgoing_receiver).filter_map(OutgoingMessage::into_message).map(Ok))
+            as Self::MessageStreamStream))
     }
 }

@@ -1,5 +1,5 @@
 /**
- * Browser view of a real pq-devnet-1 chain, run by services/e2e-tests/live-chain/run.sh (RUN_BROWSER=1).
+ * Browser view of a real PQ chain, run by services/e2e-tests/live-chain/run.sh (RUN_BROWSER=1).
  * Skipped unless LIVE_PAYOUT_ADDRESS is set; a skip is not a pass.
  */
 import { formatSompi, parseSompi } from "../../app/utils/sompi";
@@ -7,6 +7,9 @@ import { expect, type Page, type Route, test } from "@playwright/test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const address = process.env.LIVE_PAYOUT_ADDRESS ?? "";
+const qualification = process.env.LIVE_PROFILE === "pq-testnet-3";
+const networkLabel = qualification ? "Testnet" : "Devnet";
+const suite = qualification ? "ML-DSA-87" : "ML-DSA-44";
 const apiBase = process.env.LIVE_API_URL ?? "";
 const wrongChainBase = process.env.LIVE_WRONG_CHAIN_BASE_URL ?? "";
 
@@ -311,6 +314,42 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
       fixture.remove();
     }
   })).toBe(true);
+  // A popup can suspend the preview's stream. If REST is frozen before it catches up, a missing
+  // parent starts a separate local-height group offscreen. Wait for a real handoff in this document.
+  const expectSocketHeader = async (baseline?: Set<string>) => {
+    const phase = baseline ? "REST held" : "indexed handoff";
+    await expect(async () => {
+      const { hashes, edges, visible } = await graph.evaluate(canvas => ({
+        ...JSON.parse(canvas.getAttribute("data-rendered-graph")!),
+        visible: JSON.parse(canvas.getAttribute("data-visible-blocks") ?? "[]"),
+      })) as { hashes: string[]; edges: string[]; visible: Array<{hash: string}> };
+      const anchor = baseline ?? indexedHeaders;
+      const fresh = [...socketHeaders.values()].filter(header => !baseline?.has(header.hash));
+      const linked = fresh.filter(header => header.parents.some(parent => anchor.has(parent)));
+      const rendered = fresh.filter(header => hashes.includes(header.hash));
+      const onscreen = rendered.filter(header => visible.some(block => block.hash === header.hash));
+      // The join edge itself can be outside the viewport. Follow only rendered edges that the
+      // actual Socket.IO headers name, including when child and parent arrived out of order.
+      const connected = new Set<string>();
+      for (let pass = 0; pass < rendered.length; pass++) {
+        const previous = connected.size;
+        for (const { hash, parents } of rendered) {
+          if (parents.some(parent => (anchor.has(parent) || connected.has(parent)) && edges.includes(parent + ":" + hash))) {
+            connected.add(hash);
+          }
+        }
+        if (connected.size === previous) break;
+      }
+      const handoff = onscreen.some(header => connected.has(header.hash));
+      const details = { phase, anchor: anchor.size, received: socketHeaders.size, fresh: fresh.length,
+        linked: linked.length, rendered: rendered.length, visible: onscreen.length, connected: connected.size, handoff };
+      expect(baseline ? onscreen.length > 0 : handoff, JSON.stringify(details)).toBe(true);
+    }).toPass({ timeout: baseline ? 30_000 : 60_000 });
+  };
+  await preview.scrollIntoViewIfNeeded();
+  socketHeaders.clear();
+  startLiveMining();
+  await expectSocketHeader();
   await expect(page.getByTestId("indexed-supply-state")).toHaveAttribute("data-state", "current");
   // Live socket transactions may legitimately replace the first row while
   // REST is delayed. Watch the whole feed for an empty flash instead.
@@ -344,16 +383,12 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
     before = (await shown()) ?? "";
     expect(before).not.toBe("");
     await page.evaluate(() => ((window as unknown as { __noReload: number }).__noReload = 1));
-    startLiveMining();
     await expect.poll(() => heldSupply, { timeout: 60_000 }).toBeGreaterThan(0);
     await expect.poll(() => heldFeed, { timeout: 60_000 }).toBeGreaterThan(0);
     await preview.scrollIntoViewIfNeeded();
     const heldBaseline = new Set<string>(JSON.parse((await graph.getAttribute("data-rendered-graph"))!).hashes);
     socketHeaders.clear();
-    await expect(async()=>{
-      const visible=JSON.parse((await graph.getAttribute("data-visible-blocks"))??"[]") as Array<{hash:string}>;
-      expect(visible.some(({hash})=>!heldBaseline.has(hash)&&socketHeaders.has(hash))).toBe(true);
-    }).toPass({timeout:30_000}); // genuine node header renders while replacement REST is held
+    await expectSocketHeader(heldBaseline); // another genuine node header, first seen after both REST holds
     await expect(feed.first()).toBeVisible();
     expect(await page.evaluate(() => (window as unknown as { __emptyFeedChanges: number }).__emptyFeedChanges)).toBe(0);
     await expect(page.getByTestId("indexed-supply")).toHaveText(before);
@@ -398,7 +433,7 @@ test("index state while the only source is lagging: the page names it and does n
   await expect(page.getByTestId("index-status")).toHaveAttribute("data-state", expected!, { timeout: 30_000 });
   await expect(page.getByTestId("balance-state")).toContainText("Not verified");
   await expect(page.getByText(/^Verified zero/)).toHaveCount(0);
-  await expect(page.getByTestId("network")).toHaveText("Devnet");
+  await expect(page.getByTestId("network")).toHaveText(networkLabel);
   await shoot(page, "address-lagging", "balance");
   await page.goto("/");
   await expect(page.getByTestId("index-status")).toHaveAttribute("data-state", expected!, { timeout: 30_000 });
@@ -495,7 +530,7 @@ test("node, API and socket restarts under an open page recover without a reload"
   expect(await page.evaluate(() => (window as unknown as { __noReload?: number }).__noReload)).toBe(1);
 });
 
-test("a malformed pq-devnet-1 address is rejected, not shown as zero", async ({ page }) => {
+test("a malformed compact PQ address is rejected, not shown as zero", async ({ page }) => {
   const bad = address.slice(0, -1) + (address.endsWith("q") ? "p" : "q"); // checksum broken
   const response = await page.goto(`/addresses/${bad}`);
   expect(response?.status()).toBe(400);
@@ -527,16 +562,16 @@ test("a real PQ payment: the recipient shows the exact amount and the transactio
   await expect(page.getByTestId("tx-amount").first()).toHaveText(
     formatSompi(BigInt(last.amount), { group: true, minDecimals: 2, signed: true }),
   );
-  await expect(page.getByTestId("address-kind")).toHaveText("PQ Address · ML-DSA-44");
+  await expect(page.getByTestId("address-kind")).toHaveText(`PQ Address · ${suite}`);
   for (const pay of h4 ? pays : [pay1]) {
     await page.goto(`/transactions/${pay.txid}`);
     await expect(page.getByTestId("tx-fee")).toHaveText(formatSompi(BigInt(pay.fee), { group: true, minDecimals: 2 }));
-    // the classification the page shows for a real payment: every input and output is an ML-DSA-44 PQ output
+    // the classification the page shows for a real payment: every input and output is a compact PQ output
     await expect(page.getByTestId("tx-kind")).toHaveText("PQ Payment");
     await expect(page.getByTestId("tx-status")).toHaveText("Accepted");
     await expect(page.getByTestId("output-kind").first()).toBeVisible();
     for (const kind of await page.getByTestId("output-kind").allTextContents())
-      expect(kind).toBe("PQ Output · ML-DSA-44");
+      expect(kind).toBe(`PQ Output · ${suite}`);
     expect(await page.getByTestId("output-amount").allTextContents()).toContain(
       formatSompi(BigInt(pay.amount), { group: true, minDecimals: 2 }),
     );
@@ -579,7 +614,7 @@ test("visual tour: dashboard, block, PQ payment, mining rewards and addresses sh
 }) => {
   test.setTimeout(300_000);
   await page.goto("/");
-  await expect(page.getByTestId("network")).toHaveText("Devnet");
+  await expect(page.getByTestId("network")).toHaveText(networkLabel);
   await expect(page.getByRole("link", { name: "Qaspa Explorer home" })).toBeVisible();
   await expect(page.getByTestId("indexed-supply-state")).toHaveAttribute("data-state", "current", { timeout: 30_000 });
   await expect(page.getByTestId("index-status")).toHaveCount(0);
@@ -587,15 +622,26 @@ test("visual tour: dashboard, block, PQ payment, mining rewards and addresses sh
   await shoot(page, "dashboard", "network");
 
   // mining rewards to the payout address: the newest and the oldest, with the maturity the node rule gives
-  const utxos = (await (await request.get(`${apiBase}/addresses/${address}/utxos`)).json()).utxos as Array<{
+  type Utxo = {
     outpoint: { transactionId: string };
     utxoEntry: { blockDaaScore: number; isCoinbase: boolean; amount: string };
-  }>;
+  };
+  const utxos: Utxo[] = [];
+  // Qualification reaches maturity after 1,000 DAA. The oldest reward can be well beyond page one.
+  for (;;) {
+    const response = await request.get(`${apiBase}/addresses/${address}/utxos?limit=500&offset=${utxos.length}`);
+    expect(response.ok()).toBe(true);
+    const batch: { utxos: Utxo[]; total: number } = await response.json();
+    utxos.push(...batch.utxos);
+    if (utxos.length === batch.total) break;
+    expect(batch.utxos.length).toBeGreaterThan(0);
+    expect(utxos.length).toBeLessThan(batch.total);
+  }
   const rewards = utxos
     .filter((u) => u.utxoEntry.isCoinbase)
     .sort((a, b) => a.utxoEntry.blockDaaScore - b.utxoEntry.blockDaaScore);
   expect(rewards.length).toBeGreaterThan(0);
-  const maturityDaa = 10; // pq-devnet-1 coinbase maturity (consensus params, integrated.sh COINBASE_MATURITY)
+  const maturityDaa = qualification ? 1000 : 10;
   const picks = [...new Set([rewards[rewards.length - 1], rewards[0]])];
   for (const [i, reward] of picks.entries()) {
     const now = (await (await request.get(`${apiBase}/ready`)).json()).coverage.node_virtual_daa_score;

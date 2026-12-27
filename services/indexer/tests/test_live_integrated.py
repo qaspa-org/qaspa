@@ -37,6 +37,8 @@ from dbsession import session_maker  # noqa: E402
 from helper import KeyValueStore  # noqa: E402
 from models import AddressTx, Block, Transaction, TransactionBlock, TxOutput, Utxo  # noqa: E402
 from tests.live_check import all_blocks, durable_cursor, dag_at, dag_state, identity_at, selected_chain, utxos_at  # noqa: E402
+from tests.live_check import transaction_bytes  # noqa: E402
+from tests.live_profile import expected_profile  # noqa: E402
 from tests.oracle import Oracle  # noqa: E402
 
 STAGE = os.environ["LIVE_STAGE"]
@@ -83,15 +85,13 @@ def node_oracle(endpoint):
 def sql_view():
     with session_maker() as s:
         history_rows = s.execute(select(func.count()).select_from(AddressTx)).scalar()
+        txids = set(s.execute(select(Transaction.transaction_id)).scalars())
         view = {
             "blocks": set(s.execute(select(Block.hash)).scalars()),
-            "raw": set(s.execute(select(Transaction.transaction_id)).scalars()),
-            "payloads": {txid: None if value is None else bytes(value).hex()
-                         for txid, value in s.execute(select(Transaction.transaction_id, Transaction.payload)).all()},
+            "raw": txids,
+            **transaction_bytes(s, txids),
             "appearances": set(map(tuple, s.execute(select(TransactionBlock.transaction_id,
                                                            TransactionBlock.block_hash)).all())),
-            "accepted": dict(s.execute(select(Transaction.transaction_id, Transaction.accepting_block_hash)
-                                       .where(Transaction.is_accepted.is_(True))).all()),
             "unspent": {(u.transaction_id, u.output_index): (u.address, u.amount)
                         for u in s.execute(select(Utxo)).scalars()},
             "spent": {(o.transaction_id, o.output_index): o.spending_tx_id
@@ -159,7 +159,12 @@ def cp():
     prior.mkdir(parents=True, exist_ok=True)
     plan_state = {n: {"txid": p["txid"], "accepting_block": view["accepted"].get(p["txid"]),
                       "observed": p["txid"] in view["raw"]} for n, p in PLAN.items()}
+    provenance = json.loads((EVIDENCE / "provenance.json").read_text())
     (prior / f"{STAGE}.json").write_text(json.dumps({
+        "source_sha": provenance["source_sha"], "profile": expected_profile()["profile"],
+        "profile_vector_sha256": provenance["profile_vector_sha256"],
+        "payment_vector_sha256": provenance["payment_vector_sha256"],
+        "index": {"cursor": data["sql"]["cursor"], "coverage": data["rest"]["ready"][1]["coverage"]},
         "stage": STAGE, "attempts": data["attempts"], "blocks": data["dag"][0], "virtual_daa": data["dag"][1],
         "tips": list(data["dag"][2]), "sink": view["cursor"], "accepted_transactions": len(view["accepted"]),
         "raw_transactions": len(view["raw"]), "unspent_outputs": len(view["unspent"]),
@@ -186,13 +191,16 @@ def check_payload_bytes_at_checkpoint(cp):
     reward = rewards[0]
     status, body = get(f"/transactions/{reward}")
     assert status == 200, body
-    assert body["payload_available"] is True and body["payload"] == expected[reward]
+    witness_bytes = expected_profile()["witness_bytes"]
+    evidence = [cp["oracle"].verify_transaction(reward, cp["sql"], body, witness_bytes)]
     for name, p in PLAN.items():
         status, body = cp["rest"]["transactions"][name]
         if p["txid"] in expected:
             assert status == 200, body
-            assert body["payload_available"] is True and body["payload"] == expected[p["txid"]]
-    record(cp, "payload_bytes", {"rows": len(expected), "reward": reward})
+            observed = cp["oracle"].verify_transaction(p["txid"], cp["sql"], body, witness_bytes)
+            assert observed["full_hash"] == p["full_hash"] and observed["witness_sha256"] == p["witness_sha256"]
+            evidence.append(observed)
+    record(cp, "payload_bytes", {"rows": len(expected), "reward": reward, "transactions": evidence})
 
 
 def test_plan_transactions_on_the_selected_chain(cp):

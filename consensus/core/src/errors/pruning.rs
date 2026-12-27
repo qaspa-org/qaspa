@@ -6,6 +6,11 @@ use thiserror::Error;
 
 #[derive(Error, Debug, Clone)]
 pub enum PruningImportError {
+    #[error("invalid QuHash snapshot: {0}")]
+    InvalidQuHash(&'static str),
+
+    #[error("expected pruning point {expected}, got {actual}")]
+    UnexpectedPruningPoint { expected: Hash, actual: Hash },
     #[error("could not set up temporary pruning proof storage: {0}")]
     TemporaryProofStorage(String),
 

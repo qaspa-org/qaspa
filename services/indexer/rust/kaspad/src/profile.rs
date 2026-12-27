@@ -13,7 +13,7 @@ pub struct TrustedProfile {
 impl TrustedProfile {
     /// The ADDRESS_PROFILE values of the release bundle this writer supports.
     pub fn from_name(name: &str) -> Option<TrustedProfile> {
-        let profile = [PqProfile::Devnet1, PqProfile::Testnet2].into_iter().find(|p| p.name() == name)?;
+        let profile = PqProfile::ALL.into_iter().find(|p| p.name() == name)?;
         let params = profile.params();
         Some(Self { name: profile.name(), chain: RpcHash::from_bytes(params.pq_chain_id?), genesis: params.genesis.hash })
     }

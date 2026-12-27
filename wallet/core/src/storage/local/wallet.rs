@@ -12,7 +12,7 @@ use workflow_store::fs;
 
 /// Formats supported by this executable, not a claim about the version or resource cost of a particular file.
 /// Readable container/payload versions start at zero. Only payloads in the PQ range can contain payment keys.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct WalletStorageFormat {
     pub container_read_max: u32,
     pub container_write: u32,
@@ -21,7 +21,9 @@ pub struct WalletStorageFormat {
     pub pq_payload_read_min: u32,
     pub payment_material_kind: u8,
     pub payment_material_version: u8,
-    pub payment_suite: u8,
+    pub payment_suites: [u8; 2],
+    pub write_suite_by_profile: std::collections::BTreeMap<&'static str, u8>,
+    pub root_payment_suite: u8,
     pub payment_seed_bytes: usize,
     /// the PQ root derivation this release reads and writes (v1, docs/product/details/WALLET_PQ_ROOT_V1.md)
     pub root_derivation_version: u8,
@@ -48,7 +50,9 @@ impl WalletStorage {
 
     /// Derived from the same constants used by serialization and payment-key reconstruction. Adding support here
     /// must not infer a storage migration, another signing platform or capacity beyond the measured release scope.
-    pub const fn format() -> WalletStorageFormat {
+    pub fn format() -> WalletStorageFormat {
+        use kaspa_addresses::PaymentSuite;
+        use kaspa_consensus_core::config::params::PqProfile;
         WalletStorageFormat {
             container_read_max: Self::STORAGE_VERSION,
             container_write: Self::STORAGE_VERSION,
@@ -57,7 +61,12 @@ impl WalletStorage {
             pq_payload_read_min: Payload::FIRST_PAYMENT_KEYS_VERSION,
             payment_material_kind: crate::storage::payment_keys::MATERIAL_ML_DSA_SEED,
             payment_material_version: kaspa_mldsa::PAYMENT_SEED_VERSION,
-            payment_suite: kaspa_mldsa::PAYMENT_SUITE,
+            payment_suites: [PaymentSuite::Mldsa44.suite_byte(), PaymentSuite::Mldsa87.suite_byte()],
+            write_suite_by_profile: PqProfile::ALL
+                .into_iter()
+                .map(|profile| (profile.name(), profile.payment_suite().suite_byte()))
+                .collect(),
+            root_payment_suite: kaspa_mldsa::PAYMENT_SUITE,
             payment_seed_bytes: kaspa_mldsa::PAYMENT_SEED_LEN,
             root_derivation_version: kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_DERIVATION_VERSION,
             root_slot_count: kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_SLOT_COUNT,

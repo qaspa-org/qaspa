@@ -96,8 +96,49 @@ pub fn pq_testnet_genesis() -> GenesisBlock {
     genesis
 }
 
+/// SHA-256 of ASCII Qaspa/pq-testnet-3/2026-12-26. Private instance only.
+pub const PQ_TESTNET3_CHAIN_ID: [u8; 32] = [
+    205, 45, 145, 167, 19, 250, 41, 147, 49, 98, 61, 163, 178, 194, 158, 172, 201, 67, 119, 150, 51, 158, 145, 48, 110, 163, 11, 24,
+    157, 43, 235, 206,
+];
+
+/// Fresh zero-output anchor. The digest is the initial QuHash cursor, before any updates.
+pub fn pq_testnet3_genesis() -> GenesisBlock {
+    const PAYLOAD: [u8; 101] = {
+        let mut bytes = [0; 101];
+        bytes[16] = 1;
+        bytes[18] = 32;
+        let label = b"Qaspa/PQTestnet/3\0";
+        let mut i = 0;
+        while i < label.len() {
+            bytes[51 + i] = label[i];
+            i += 1;
+        }
+        i = 0;
+        while i < PQ_TESTNET3_CHAIN_ID.len() {
+            bytes[51 + label.len() + i] = PQ_TESTNET3_CHAIN_ID[i];
+            i += 1;
+        }
+        bytes
+    };
+    let mut genesis = GenesisBlock {
+        hash: ZERO_HASH,
+        version: 0,
+        hash_merkle_root: ZERO_HASH,
+        utxo_commitment: kaspa_quhash::EMPTY_QUHASH,
+        timestamp: 1_798_243_200_000,
+        bits: 0x1e1bf647,
+        nonce: 0,
+        daa_score: 0,
+        coinbase_payload: &PAYLOAD,
+    };
+    genesis.hash_merkle_root = crate::merkle::calc_hash_merkle_root(genesis.build_genesis_transactions().iter());
+    genesis.hash = Header::from(&genesis).hash;
+    genesis
+}
+
 /// The constants uniquely representing the genesis block
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GenesisBlock {
     pub hash: Hash,
     pub version: u16,
@@ -406,6 +447,42 @@ mod pq_profile_tests {
         assert_eq!(transactions.len(), 1);
         assert!(transactions[0].inputs.is_empty() && transactions[0].outputs.is_empty());
         assert_eq!(genesis.hash, Header::from(&genesis).hash);
+    }
+
+    #[test]
+    fn pq_testnet3_matches_independent_anchor_and_address_vectors() {
+        let vector: serde_json::Value = serde_json::from_str(include_str!("../../../../testing/fixtures/pq_testnet3.json")).unwrap();
+        let params = PqProfile::Testnet3.params();
+        let genesis = &params.genesis;
+        let txs = genesis.build_genesis_transactions();
+        assert_eq!(txs.len(), 1);
+        assert!(txs[0].inputs.is_empty() && txs[0].outputs.is_empty());
+        assert_eq!(vector["coinbase_transaction_id"], txs[0].id().to_string());
+        assert_eq!(vector["coinbase_payload_hex"], faster_hex::hex_string(genesis.coinbase_payload));
+        assert_eq!(vector["hash_merkle_root"], genesis.hash_merkle_root.to_string());
+        assert_eq!(vector["genesis_hash"], Header::from(genesis).hash.to_string());
+        assert_eq!(vector["utxo_commitment"], genesis.utxo_commitment.to_string());
+        assert_eq!(vector["network_name"], params.network_name());
+        assert_eq!(vector["chain_id"], Hash::from_bytes(PQ_TESTNET3_CHAIN_ID).to_string());
+        assert_eq!(vector["hrp"], params.prefix().to_string());
+        let mut wrong = genesis.clone();
+        wrong.utxo_commitment = EMPTY_MUHASH;
+        assert_ne!(genesis.hash, Header::from(&wrong).hash);
+        let payload_offset = vector["hrp"].as_str().unwrap().len() + 1;
+        assert_eq!(vector["addresses"].as_array().unwrap().len(), 3);
+        for (sample, byte) in vector["addresses"].as_array().unwrap().iter().zip([0, 7, 255]) {
+            let text = sample["address"].as_str().unwrap();
+            let expected = Address::new(Prefix::PqTestnet3, Version::PubKeyMLDSAHash, &[byte; 32]);
+            assert_eq!(expected.to_string(), text);
+            assert_eq!(Address::try_from(text).unwrap(), expected);
+            assert_eq!(Address::try_from(text.to_ascii_uppercase().as_str()).unwrap(), expected);
+            assert_eq!(borsh::from_slice::<Address>(&borsh::to_vec(&expected).unwrap()).unwrap(), expected);
+            let structured = serde_json::json!({"prefix": "qaspa-test2", "payload": &text[payload_offset..]});
+            assert!(serde_json::from_value::<Address>(structured).is_err());
+        }
+        for invalid in vector["reject"].as_array().unwrap() {
+            assert!(Address::try_from(invalid.as_str().unwrap()).is_err());
+        }
     }
 
     #[test]

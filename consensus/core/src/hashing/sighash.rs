@@ -1,4 +1,4 @@
-pub use super::pq_payment::{PqSigningError, pq_payment_signing_message};
+pub use super::pq_payment::{PqSigningError, pq_payment_signing_message, pq_payment_signing_message_with_context};
 
 use arc_swap::ArcSwapOption;
 use kaspa_hashes::{Hash, Hasher, HasherBase, TransactionSigningHash, TransactionSigningHashECDSA, ZERO_HASH};

@@ -4,7 +4,7 @@ export const DAG_MAX_AGE_MS = 15_000;
 export type DagBlock = { hash: string; daaScore: string; timestampMs: string; parents: readonly string[]; blueScore?: string; txCount?: number };
 export type ActivityTransaction = { id: string; kind: "mining_reward" | "transaction" | "pq_payment" | "unknown"; outputTotalSompi: string | null; accepted: boolean | null; timestampMs: string };
 export type DagSnapshot = {
-  network: "qaspa-devnet";
+  network: "qaspa-devnet" | "qaspa-testnet-2" | "qaspa-testnet-3";
   genesis: string;
   observedAt: string;
   indexedBlocks: string;
@@ -56,7 +56,7 @@ export function parseDagBlock(b: unknown, genesis: string): DagBlock {
 }
 
 export function parseDagSnapshot(value: unknown): DagSnapshot {
-  if (!record(value) || value.network !== "qaspa-devnet" || !hash(value.genesis) ||
+  if (!record(value) || (value.network !== "qaspa-devnet" && value.network !== "qaspa-testnet-2" && value.network !== "qaspa-testnet-3") || !hash(value.genesis) ||
       !instant(value.observedAt) || !instant(value.countObservedAt) || !uint(value.indexedBlocks) ||
       !Array.isArray(value.blocks) || value.blocks.length === 0 || value.blocks.length > DAG_WINDOW || BigInt(value.indexedBlocks) < BigInt(value.blocks.length) ||
       Date.parse(value.countObservedAt) > Date.parse(value.observedAt)) throw new Error("Invalid DAG snapshot");

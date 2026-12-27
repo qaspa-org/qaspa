@@ -1022,7 +1022,11 @@ impl Wallet {
 
         let was_open = self.is_open();
 
-        self.store().open(wallet_secret, OpenArgs::new(filename)).await?;
+        let mut open = OpenArgs::new(filename);
+        if let Ok(network) = self.network_id() {
+            open.payment_profile = kaspa_consensus_core::config::params::PqProfile::from_network_id(network);
+        }
+        self.store().open(wallet_secret, open).await?;
         // The previous profile is no longer open, even if hydration or delegation loading fails.
         self.delegation_store().clear();
         let masters_created = self.hydrate_mldsa_masters(wallet_secret).await?;

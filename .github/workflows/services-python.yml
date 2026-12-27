@@ -2,9 +2,35 @@ name: Services Python
 on:
   push:
     branches: [master, mvp/services]
-    paths: ['services/indexer/**', 'services/socket/**', 'services/docker-compose.yml', 'services/release-bundle/**', 'testnet/deploy/pq-testnet-2/services/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
+    paths:
+      - 'services/indexer/**'
+      - 'services/socket/**'
+      - 'services/docker-compose.yml'
+      - 'testnet/deploy/pq-testnet-2/services/**'
+      - 'services/release-bundle/**'
+      - '.github/workflows/services-python.yml'
+      - '.github/workflows/cancel-stale-workflow-runs.yml'
+      - 'testing/fixtures/pq_testnet3.json'
+      - 'testing/fixtures/pq_address_profiles_v1.json'
+      - 'testing/fixtures/pq_payment_v1.json'
+      - 'testing/fixtures/pq_payment_87.json'
+      - 'testing/fixtures/pq_testnet3_reference.py'
+      - 'crypto/addresses/src/payment_contract.rs'
   pull_request:
-    paths: ['services/indexer/**', 'services/socket/**', 'services/docker-compose.yml', 'services/release-bundle/**', 'testnet/deploy/pq-testnet-2/services/**', '.github/workflows/services-python.yml', '.github/workflows/cancel-stale-workflow-runs.yml']
+    paths:
+      - 'services/indexer/**'
+      - 'services/socket/**'
+      - 'services/docker-compose.yml'
+      - 'testnet/deploy/pq-testnet-2/services/**'
+      - 'services/release-bundle/**'
+      - '.github/workflows/services-python.yml'
+      - '.github/workflows/cancel-stale-workflow-runs.yml'
+      - 'testing/fixtures/pq_testnet3.json'
+      - 'testing/fixtures/pq_address_profiles_v1.json'
+      - 'testing/fixtures/pq_payment_v1.json'
+      - 'testing/fixtures/pq_payment_87.json'
+      - 'testing/fixtures/pq_testnet3_reference.py'
+      - 'crypto/addresses/src/payment_contract.rs'
   workflow_dispatch:
 permissions:
   contents: read
@@ -26,6 +52,9 @@ jobs:
         working-directory: services/indexer
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -67,6 +96,9 @@ jobs:
       PREFLIGHT_TEST_DATABASE_URL: postgresql://test:test@localhost:5432/qaspa_preflight_test
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -91,6 +123,8 @@ jobs:
           set -euo pipefail
           python -B -m unittest discover -s services/release-bundle -p 'test_*.py' -v 2>&1 | tee release-tests.log
           grep -Eq '^Ran [1-9][0-9]* tests' release-tests.log
+          grep -F 'test_qualification_requires_its_own_reports_and_selector' release-tests.log
+          grep -F 'test_configure_uses_the_sealed_qualification_profile' release-tests.log
           if grep -Eq 'skipped|^OK \(skipped' release-tests.log; then echo 'release-bundle tests skipped a case' >&2; exit 1; fi
   socket:
     name: Socket syntax, verified stream and node-restart tests (in-process gRPC node)
@@ -98,6 +132,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
@@ -147,6 +184,7 @@ jobs:
           python -m unittest discover -s tests -t . -v 2>&1 | tee socket-tests.log
           grep -Eq '^Ran [1-9][0-9]* tests' socket-tests.log
           grep -Fq 'tests.test_verified_stream.' socket-tests.log   # the verified DevNet stream suite must run
+          grep -F 'test_qualification_cannot_fall_back_to_unverified_stream' socket-tests.log
           if grep -Eq 'skipped' socket-tests.log; then echo 'socket tests skipped a case' >&2; exit 1; fi
   indexer-rust:
     # The Rust indexer's own nested workspace (services/indexer/rust; not a root workspace member, so the root
@@ -173,6 +211,9 @@ jobs:
         working-directory: services/indexer/rust
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: arduino/setup-protoc@v3
         with:
           version: '27.1'
@@ -194,4 +235,6 @@ jobs:
           set -euo pipefail
           cargo test --locked --workspace -- --include-ignored 2>&1 | tee rust-tests.log
           grep -E '^test result: ok\. [0-9]+ passed; 0 failed; 0 ignored' rust-tests.log >/dev/null
+          grep -F 'test qualification_cannot_rebind_a_pilot_database ... ok' rust-tests.log
+          grep -F 'test numeric_and_optional_fields_roundtrip_exactly ... ok' rust-tests.log
           if grep -E '^test result:' rust-tests.log | grep -vE '; 0 failed; 0 ignored;'; then echo 'a Rust test failed or was ignored' >&2; exit 1; fi

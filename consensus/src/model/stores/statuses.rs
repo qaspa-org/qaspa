@@ -39,6 +39,14 @@ impl DbStatusesStore {
         Self::new(Arc::clone(&self.db), cache_policy)
     }
 
+    pub fn invalidate_hash(&self, hash: Hash) {
+        self.access.invalidate_key(hash)
+    }
+
+    pub fn invalidate_cache(&self) {
+        self.access.invalidate_cache()
+    }
+
     pub fn set_batch(&mut self, batch: &mut WriteBatch, hash: Hash, status: BlockStatus) -> StoreResult<()> {
         self.access.write(BatchDbWriter::new(batch), hash, status)
     }
@@ -49,6 +57,13 @@ impl DbStatusesStore {
 }
 
 pub trait StatusesStoreBatchExtensions {
+    fn stage_set_batch(
+        &self,
+        batch: &mut WriteBatch,
+        hash: Hash,
+        status: BlockStatus,
+    ) -> Result<RwLockWriteGuard<'_, DbStatusesStore>, StoreError>;
+
     fn set_batch(
         &self,
         batch: &mut WriteBatch,
@@ -58,6 +73,17 @@ pub trait StatusesStoreBatchExtensions {
 }
 
 impl StatusesStoreBatchExtensions for Arc<RwLock<DbStatusesStore>> {
+    fn stage_set_batch(
+        &self,
+        batch: &mut WriteBatch,
+        hash: Hash,
+        status: BlockStatus,
+    ) -> Result<RwLockWriteGuard<'_, DbStatusesStore>, StoreError> {
+        let write_guard = self.write();
+        write_guard.access.stage_write(batch, hash, status)?;
+        Ok(write_guard)
+    }
+
     fn set_batch(
         &self,
         batch: &mut WriteBatch,
@@ -82,7 +108,11 @@ impl StatusesStoreReader for DbStatusesStore {
 
 impl StatusesStore for DbStatusesStore {
     fn set(&mut self, hash: Hash, status: BlockStatus) -> StoreResult<()> {
-        self.access.write(DirectDbWriter::new(&self.db), hash, status)
+        let mut batch = WriteBatch::default();
+        self.access.stage_write(&mut batch, hash, status)?;
+        self.db.write(batch)?;
+        self.invalidate_hash(hash);
+        Ok(())
     }
 
     fn delete(&self, hash: Hash) -> Result<(), StoreError> {

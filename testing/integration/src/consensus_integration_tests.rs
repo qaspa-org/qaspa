@@ -1399,7 +1399,7 @@ async fn staging_consensus_test() {
     let joins = core.start();
 
     let staging = consensus_manager.new_staging_consensus();
-    staging.commit();
+    staging.commit().expect("staging consensus reset must complete");
 
     core.shutdown();
     core.join(joins);

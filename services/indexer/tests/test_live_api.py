@@ -32,6 +32,21 @@ def get(path):
         return e.code, json.loads(e.read())
 
 
+def address_page(path, field, total=None):
+    """The paused checkpoint can contain more rewards than the API's per-request limit."""
+    rows = []
+    while True:
+        status, page = get(f"{path}?limit=500&offset={len(rows)}")
+        assert status == 200, page
+        if total is None:
+            total = page["total"]
+        assert page["total"] == total
+        rows.extend(page[field])
+        if len(rows) == total:
+            return rows
+        assert page[field] and len(rows) < total
+
+
 def stored_receipt():
     """What the indexer stored behind /ready: every coverage reason, the backfill target and the cursor's DAA score."""
     with session_maker() as s:
@@ -75,9 +90,8 @@ def test_balance_and_utxos_match_the_index_exactly():
     status, bal = get(f"/addresses/{PAYOUT}/balance")
     assert status == 200 and bal["balance"] == str(sum(u.amount for u in rows.values()))  # exact decimal string
 
-    status, page = get(f"/addresses/{PAYOUT}/utxos?limit=500")
-    assert status == 200 and page["total"] == len(rows)
-    got = {(x["outpoint"]["transactionId"], x["outpoint"]["index"]): x["utxoEntry"] for x in page["utxos"]}
+    utxos = address_page(f"/addresses/{PAYOUT}/utxos", "utxos", len(rows))
+    got = {(x["outpoint"]["transactionId"], x["outpoint"]["index"]): x["utxoEntry"] for x in utxos}
     assert set(got) == set(rows)
     for key, e in got.items():
         u = rows[key]
@@ -118,9 +132,7 @@ def test_address_history_lists_only_accepted_transactions():
         n = len(s.execute(select(Utxo).where(Utxo.address == PAYOUT)).scalars().all())
     status, count = get(f"/addresses/{PAYOUT}/transactions-count")
     assert status == 200 and count["total"] == n, count
-    status, page = get(f"/addresses/{PAYOUT}/full-transactions?limit=100")
-    assert status == 200 and page["total"] == n
-    rows = page["transactions"]
+    rows = address_page(f"/addresses/{PAYOUT}/full-transactions", "transactions", n)
     assert len(rows) == n and len({t["transactionId"] for t in rows}) == n  # one row per transaction
     assert all(int(t["received"]) > 0 and t["spent"] == "0" for t in rows)  # coinbase-only chain: rewards only
     with session_maker() as s:
@@ -144,7 +156,7 @@ def test_ready_reports_expected_chain_landing_dag():
     assert status == 200
     status, dag = get("/api/landing-dag")
     assert status == 200, dag
-    assert dag["network"] == "qaspa-devnet"
+    assert dag["network"] == "qaspa-" + ready["coverage"]["network_name"].removeprefix("kaspa-")
     assert dag["genesis"] == ready["coverage"]["history_start_hash"]
     with session_maker() as s:
         total = s.execute(select(func.count()).select_from(Block)).scalar_one()

@@ -72,12 +72,16 @@ def node_view(index, endpoint, profile):
     theirs = {"chain_id": identity_hash(server.get("pqChainId")),
               "genesis_hash": identity_hash(server.get("genesisHash")),
               "payment_version": int(server["pqPaymentVersion"]) if server.get("pqPaymentVersion") else None}
-    expected = (profile.get("chain_id"), profile.get("genesis_hash"), 1)
+    expected = (profile.get("chain_id"), profile.get("genesis_hash"), profile.get("admission_contract"))
     observed = (theirs["chain_id"], theirs["genesis_hash"], theirs["payment_version"])
     return {"index": index, "endpoint": endpoint, "status": "ok", "network": dag.get("networkName"),
             "blocks": int(dag.get("blockCount") or 0), "virtual_daa": int(dag.get("virtualDaaScore") or 0),
             "pruning_point": dag.get("pruningPointHash") or "", "synced": bool(server.get("isSynced")),
-            "identity": {**theirs, "match": None not in observed and observed == expected}}
+            "identity": {**theirs, "match": None not in observed and observed == expected
+                         and not any(server.get(k) for k in ("hasStealthSupport", "hasMldsaMaster", "mldsaMasterEnabled"))
+                         and server.get("mldsaMasterActivationDaa") is None
+                         and dag.get("networkName") == profile.get("network")
+                         and server.get("networkId") == profile.get("network", "").removeprefix("kaspa-")}}
 
 
 def cursor_view(node, cursor):
@@ -111,7 +115,7 @@ def collect(args, lines):
         manifest = json.loads((bundle / "release-manifest.json").read_text())
         source_txt = (bundle / "source.txt").read_text().strip()
         bundle_view = {"status": "ok", "path": str(bundle), "commit": manifest["source"]["commit"],
-                       "source_txt": source_txt, "profile": {k: manifest["profile"][k] for k in ("chain_id", "genesis_hash")}}
+                       "source_txt": source_txt, "profile": {k: manifest["profile"][k] for k in ("chain_id", "genesis_hash", "admission_contract", "network")}}
     except (OSError, ValueError, KeyError) as e:
         bundle_view = {"status": "unavailable", "path": str(bundle), "reason": f"{type(e).__name__} reading the bundle manifest"}
     processes, residents, residents_status = [], [], "ok"
@@ -161,7 +165,8 @@ def healthy(report):
     """The verdict `pilot.sh status` always printed as STATUS=OK|DEGRADED."""
     by_name = {p["name"]: p for p in report["processes"]}
     return (all(by_name.get(s, {}).get("state") == "running" for s in SERVICES)
-            and all(n["status"] == "ok" for n in report["nodes"])
+            and bool(report["nodes"])
+            and all(n["status"] == "ok" and n["identity"]["match"] for n in report["nodes"])
             and (report["ready"]["body"] or {}).get("status") == "ready"
             and not (report["cursor"] and str(report["cursor"]["behind"]).startswith("error "))
             and report["socket"]["handshake"]["ok"] and report["socket"]["ready"]["code"] == 200

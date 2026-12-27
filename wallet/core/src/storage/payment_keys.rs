@@ -2,9 +2,8 @@
 //! Typed compact PQ payment keys (P1-04): a bounded inventory of independently generated keys inside the existing
 //! encrypted wallet payload, their verified backup coverage and their allocation to one logical operation each.
 //!
-//! Key material is Core's payment contract v1 (`docs/protocol/PQ_PAYMENT_V1.md`): ML-DSA-44 suite 1, a 32-byte
-//! `ml-dsa-seed` of version 1, reconstructed only by [`PaymentKey::from_seed`] and identified by its
-//! [`payment_commitment`]. Every key is generated independently; nothing here derives keys from a master seed.
+//! Core's payment contract selects one suite per chain. The encrypted v1 seed is reconstructed under that
+//! suite and checked against the retained commitment. A supported root uses a separate derivation descriptor.
 //!
 //! A batch is committed **uncovered**. It becomes covered only after an exported artifact was imported into an
 //! isolated profile and found to hold exactly this batch ([`Coverage`]), and the user separately acknowledged keeping
@@ -14,7 +13,8 @@
 
 use crate::imports::*;
 use kaspa_addresses::Version;
-use kaspa_mldsa::{PAYMENT_SEED_LEN, PAYMENT_SEED_VERSION, PAYMENT_SUITE, PaymentKey, payment_commitment};
+use kaspa_consensus_core::config::params::PqProfile;
+use kaspa_mldsa::{PAYMENT_SEED_LEN, PaymentKey, payment_commitment_for_suite};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
@@ -121,14 +121,15 @@ impl PaymentKeyRecord {
         if key.seed().len() != PAYMENT_SEED_LEN {
             return Err(Error::custom("payment key seed has an unexpected length"));
         }
+        let suite = key.suite();
+        let commitment = payment_commitment_for_suite(suite, key.public_key().as_bytes()).map_err(mldsa)?;
         // written straight into its heap slot: no stack copy of the seed
         let mut seed = Box::new([0u8; PAYMENT_SEED_LEN]);
         seed.copy_from_slice(key.seed());
-        let commitment = payment_commitment(key.public_key().as_bytes()).map_err(mldsa)?;
         Ok(Self {
             material: MATERIAL_ML_DSA_SEED,
-            version: PAYMENT_SEED_VERSION,
-            suite: PAYMENT_SUITE,
+            version: suite.material_version(),
+            suite: suite.suite_byte(),
             seed,
             commitment,
             role,
@@ -146,16 +147,24 @@ impl PaymentKeyRecord {
         self.seed.as_slice() == seed.as_slice()
     }
 
-    /// Reconstructs the key and checks that it is the one this record names. Rejects any other material.
-    pub fn reconstruct(&self) -> Result<PaymentKey> {
-        if (self.material, self.version, self.suite) != (MATERIAL_ML_DSA_SEED, PAYMENT_SEED_VERSION, PAYMENT_SUITE) {
+    fn check_material(&self, profile: PqProfile) -> Result<()> {
+        let suite = profile.payment_suite();
+        if (self.material, self.version, self.suite) != (MATERIAL_ML_DSA_SEED, suite.material_version(), suite.suite_byte()) {
             return Err(Error::custom(format!(
                 "unsupported payment key material kind {} version {} suite {}",
                 self.material, self.version, self.suite
             )));
         }
-        let key = PaymentKey::from_seed(self.seed.as_slice()).map_err(mldsa)?;
-        if payment_commitment(key.public_key().as_bytes()).map_err(mldsa)? != self.commitment {
+        Ok(())
+    }
+
+    /// The chain selects the suite. The record alone cannot select a signing algorithm.
+    pub fn reconstruct(&self, chain: &[u8; 32]) -> Result<PaymentKey> {
+        let profile = profile_for_chain(chain)?;
+        self.check_material(profile)?;
+        let suite = profile.payment_suite();
+        let key = PaymentKey::from_seed_for_suite(suite, self.seed.as_slice()).map_err(mldsa)?;
+        if payment_commitment_for_suite(suite, key.public_key().as_bytes()).map_err(mldsa)? != self.commitment {
             return Err(Error::custom(format!("payment key {} does not match its commitment", self.commitment.as_slice().to_hex())));
         }
         Ok(key)
@@ -163,7 +172,9 @@ impl PaymentKeyRecord {
 
     /// The compact PQ destination of this key on `chain`.
     pub fn address(&self, chain: &[u8; 32]) -> Result<Address> {
-        Ok(Address::new(prefix_for_chain(chain)?, Version::PubKeyMLDSAHash, &self.commitment))
+        let profile = profile_for_chain(chain)?;
+        self.check_material(profile)?;
+        Ok(Address::new(profile.prefix(), Version::PubKeyMLDSAHash, &self.commitment))
     }
 
     /// Everything but the seed and the state: what a backup must reproduce exactly.
@@ -180,9 +191,11 @@ pub fn pq_profile() -> kaspa_consensus_core::config::params::Params {
 
 /// The prefix of an explicitly supported chain. Existing batches and backups retain their original chain binding.
 pub fn prefix_for_chain(chain: &[u8; 32]) -> Result<Prefix> {
-    kaspa_consensus_core::config::params::PqProfile::from_chain_id(chain)
-        .map(|profile| profile.prefix())
-        .ok_or_else(|| Error::custom(format!("unsupported payment chain {}", chain.as_slice().to_hex())))
+    Ok(profile_for_chain(chain)?.prefix())
+}
+
+fn profile_for_chain(chain: &[u8; 32]) -> Result<PqProfile> {
+    PqProfile::from_chain_id(chain).ok_or_else(|| Error::custom(format!("unsupported payment chain {}", chain.as_slice().to_hex())))
 }
 
 /// An exported artifact that was imported into an isolated profile and held exactly this batch.
@@ -378,7 +391,8 @@ impl PaymentKeyInventory {
 
     /// Generates an uncovered batch of independent keys with Core's key generator. Nothing is exposed.
     pub fn generate_batch(&mut self, chain: &[u8; 32], roles: &[(KeyRole, usize)]) -> Result<u32> {
-        self.generate_batch_with(chain, roles, || PaymentKey::generate().map_err(mldsa))
+        let suite = profile_for_chain(chain)?.payment_suite();
+        self.generate_batch_with(chain, roles, || PaymentKey::generate_for_suite(suite).map_err(mldsa))
     }
 
     pub(crate) fn generate_batch_with(
@@ -393,7 +407,10 @@ impl PaymentKeyInventory {
                 "this wallet derives its payment keys from its root; independent random keys are not added to it",
             ));
         }
-        let count: usize = roles.iter().map(|(_, n)| n).sum();
+        let count = roles
+            .iter()
+            .try_fold(0usize, |count, (_, n)| count.checked_add(*n))
+            .ok_or_else(|| Error::custom("payment key batch size overflow"))?;
         if count == 0 || count > MAX_BATCH_KEYS {
             return Err(Error::custom(format!("a payment key batch holds 1 to {MAX_BATCH_KEYS} keys, not {count}")));
         }
@@ -403,11 +420,24 @@ impl PaymentKeyInventory {
                 self.keys.len()
             )));
         }
-        let id = self.batches.iter().map(|b| b.id + 1).max().unwrap_or(0);
+        let id = match self.batches.iter().map(|b| b.id).max() {
+            Some(id) => id.checked_add(1).ok_or_else(|| Error::custom("payment batch ID exhausted"))?,
+            None => 0,
+        };
+        let suite = profile_for_chain(chain)?.payment_suite();
+        let mut seen = self.keys.iter().map(|key| key.commitment).collect::<std::collections::HashSet<_>>();
         let mut keys = Vec::with_capacity(count);
         for (role, n) in roles {
             for _ in 0..*n {
-                keys.push(PaymentKeyRecord::new(&generate()?, *role, id)?);
+                let key = generate()?;
+                if key.suite() != suite {
+                    return Err(Error::custom("generated key does not match the selected payment suite"));
+                }
+                let record = PaymentKeyRecord::new(&key, *role, id)?;
+                if !seen.insert(record.commitment) {
+                    return Err(Error::custom("duplicate generated payment key"));
+                }
+                keys.push(record);
             }
         }
         self.keys.extend(keys);
@@ -418,7 +448,7 @@ impl PaymentKeyInventory {
 
     /// An inventory belongs to one known chain. Opening another profile never relabels existing keys or originals.
     pub fn ensure_chain(&self, chain: &[u8; 32]) -> Result<()> {
-        prefix_for_chain(chain)?;
+        let profile = profile_for_chain(chain)?;
         if self.batches.iter().any(|batch| &batch.chain != chain)
             || self.operations.iter().any(|op| &op.chain != chain)
             || self.root.as_ref().is_some_and(|root| &root.chain != chain)
@@ -428,24 +458,37 @@ impl PaymentKeyInventory {
                 chain.as_slice().to_hex()
             )));
         }
+        if let Some(root) = &self.root {
+            root.context()?;
+        }
+        for key in &self.keys {
+            key.check_material(profile)?;
+        }
         Ok(())
     }
 
-    /// Checks the single-chain binding, material, reconstruction, unique commitments and unchanged batch digests.
-    pub fn validate(&self) -> Result<()> {
+    /// In-memory updates preserve the profile even when no key is allocated.
+    pub(crate) fn validate_binding(&self) -> Result<()> {
         let chain = self.root.as_ref().map(|root| &root.chain);
         if let Some(chain) =
             chain.or_else(|| self.batches.first().map(|batch| &batch.chain)).or_else(|| self.operations.first().map(|op| &op.chain))
         {
             self.ensure_chain(chain)?;
+        } else if !self.keys.is_empty() {
+            return Err(Error::custom("unbound payment key inventory"));
         }
+        Ok(())
+    }
+
+    /// Checks the single-chain binding, material, reconstruction, unique commitments and unchanged batch digests.
+    pub fn validate(&self) -> Result<()> {
+        self.validate_binding()?;
         let mut seen = std::collections::HashSet::new();
         for key in &self.keys {
-            key.reconstruct()?;
+            key.reconstruct(&self.batch(key.batch)?.chain)?;
             if !seen.insert(key.commitment) {
                 return Err(Error::custom(format!("payment key {} appears twice", key.commitment.as_slice().to_hex())));
             }
-            self.batch(key.batch)?;
         }
         let mut ids = std::collections::HashSet::new();
         for batch in &self.batches {
@@ -455,6 +498,14 @@ impl PaymentKeyInventory {
             prefix_for_chain(&batch.chain)?;
             if self.batch_digest(batch.id, &batch.chain) != batch.digest {
                 return Err(Error::custom(format!("payment key batch {} does not match its digest", batch.id)));
+            }
+        }
+        for op in self.operations.iter().filter(|op| op.holds_inputs()) {
+            // A retained original may be resubmitted without signing again. Check the
+            // candidate's framing and binding even for an authenticated imported copy.
+            if profile_for_chain(&op.chain)? == PqProfile::Testnet3 {
+                let tx = op.transaction.as_ref().ok_or_else(|| Error::custom("signed operation without its transaction"))?;
+                op.check_original_inputs(&op.inputs, tx)?;
             }
         }
         if let Some(root) = &self.root {
@@ -546,7 +597,7 @@ impl PaymentKeyInventory {
                     a.commitment.as_slice().to_hex()
                 )));
             }
-            b.reconstruct()?;
+            b.reconstruct(&theirs.chain)?;
         }
         if restored.batch_digest(id, &theirs.chain) != theirs.digest {
             return Err(Error::custom(format!("the artifact's batch {id} does not match its digest")));
@@ -586,9 +637,16 @@ impl PaymentKeyInventory {
         }
     }
 
+    fn check_reservation_key(&self, index: usize) -> Result<()> {
+        let key = &self.keys[index];
+        key.reconstruct(&self.batch(key.batch)?.chain)?;
+        Ok(())
+    }
+
     /// Reserves a covered key of `role` for `operation`, or returns the key it already holds. The caller must durably
     /// commit before using the destination.
     pub fn reserve(&mut self, role: KeyRole, operation: &str) -> Result<&PaymentKeyRecord> {
+        self.validate_binding()?;
         if operation.is_empty() {
             return Err(Error::custom("an operation id is required"));
         }
@@ -596,12 +654,15 @@ impl PaymentKeyInventory {
         // before (e.g. kept in a backup) stays owned and watched, but is not what `pq payout` hands out any more
         if role == KeyRole::Payout && self.recovery_ready() {
             let index = self.recovery_key(role)?;
-            self.keys[index].reconstruct()?;
+            self.check_reservation_key(index)?;
             return Ok(&self.keys[index]);
         }
         let held = KeyState::Allocated(operation.to_string());
         let index = match self.keys.iter().position(|k| k.role == role && k.state == held) {
-            Some(index) => index,
+            Some(index) => {
+                self.check_reservation_key(index)?;
+                index
+            }
             None => {
                 let covered: Vec<u32> = self.batches.iter().filter(|b| b.is_covered()).map(|b| b.id).collect();
                 let issuing = self.root.as_ref().is_some_and(|root| root.issues_fresh_slots());
@@ -616,12 +677,12 @@ impl PaymentKeyInventory {
                     // it stays non-fresh and shared, never Allocated to one operation
                     None if self.recovery_ready() => {
                         let index = self.recovery_key(role)?;
-                        self.keys[index].reconstruct()?;
+                        self.check_reservation_key(index)?;
                         return Ok(&self.keys[index]);
                     }
                     None => return Err(self.exhausted(role)),
                 };
-                self.keys[index].reconstruct()?;
+                self.check_reservation_key(index)?;
                 self.keys[index].state = held;
                 index
             }
@@ -800,8 +861,21 @@ impl PaymentKeyInventory {
         self.keys.iter().find(|k| &k.commitment == commitment)
     }
 
+    /// Public diagnostics can track a new candidate key across reopen without
+    /// handing out an address before the batch has verified custody. Keep the
+    /// historical listing format and all prior allocations visible.
+    pub fn listed_destination(&self, key: &PaymentKeyRecord) -> Result<String> {
+        let batch = self.batch(key.batch)?;
+        let address = key.address(&batch.chain)?.to_string();
+        if key.state == KeyState::Fresh && !batch.is_covered() && profile_for_chain(&batch.chain)? == PqProfile::Testnet3 {
+            return Ok(format!("hidden-{:x}", Sha256::digest(address.as_bytes())));
+        }
+        Ok(address)
+    }
+
     /// Every owned destination, for discovery: all keys in every state.
     pub fn addresses(&self) -> Result<Vec<(Address, &PaymentKeyRecord)>> {
+        self.validate_binding()?;
         self.keys.iter().map(|k| Ok((k.address(&self.batch(k.batch)?.chain)?, k))).collect()
     }
 }
@@ -810,8 +884,14 @@ impl PaymentKeyInventory {
 /// These records are not a claim of accepted history and can never be resumed. Production admission is not bypassed.
 #[cfg(test)]
 pub(crate) fn capacity_fixture(key_count: usize, payment_count: usize) -> PaymentKeyInventory {
-    use kaspa_consensus_core::{subnets::SUBNETWORK_ID_NATIVE, tx::*};
-    let chain = pq_profile().pq_chain_id.unwrap();
+    capacity_fixture_for_profile(PqProfile::Devnet1, key_count, payment_count)
+}
+
+#[cfg(test)]
+pub(crate) fn capacity_fixture_for_profile(profile: PqProfile, key_count: usize, payment_count: usize) -> PaymentKeyInventory {
+    use kaspa_consensus_core::{mass::pq_standard_max_inputs, subnets::SUBNETWORK_ID_NATIVE, tx::*};
+    let chain = profile.chain_id();
+    let suite = profile.payment_suite();
     let mut inventory = PaymentKeyInventory { retry_scope: 1, next_operation: payment_count as u64, ..Default::default() };
     for index in 0..key_count {
         let mut seed = [0u8; PAYMENT_SEED_LEN];
@@ -821,16 +901,16 @@ pub(crate) fn capacity_fixture(key_count: usize, payment_count: usize) -> Paymen
             1 => KeyRole::Receive,
             _ => KeyRole::Change,
         };
-        let key = PaymentKey::from_seed(&seed).unwrap();
+        let key = PaymentKey::from_seed_for_suite(suite, &seed).unwrap();
         inventory.keys.push(PaymentKeyRecord::new(&key, role, (index / MAX_BATCH_KEYS) as u32).unwrap());
     }
     for id in 0..key_count.div_ceil(MAX_BATCH_KEYS) as u32 {
         let digest = inventory.batch_digest(id, &chain);
         inventory.batches.push(KeyBatch { id, chain, digest, coverage: None });
     }
-    let destination = Address::new(pq_profile().prefix(), Version::PubKeyMLDSAHash, &[0x55; 32]).to_string();
+    let destination = Address::new(profile.prefix(), Version::PubKeyMLDSAHash, &[0x55; 32]).to_string();
     for index in 0..payment_count {
-        let inputs = (0..6u8)
+        let inputs = (0..pq_standard_max_inputs(suite) as u8)
             .map(|i| ReservedInput { transaction_id: [i; 32], index: 0, amount: 1, commitment: [0x55; 32] })
             .collect::<Vec<_>>();
         let transaction = Transaction::new(
@@ -840,7 +920,7 @@ pub(crate) fn capacity_fixture(key_count: usize, payment_count: usize) -> Paymen
                 .map(|input| {
                     TransactionInput::new(
                         TransactionOutpoint::new(kaspa_hashes::Hash::from_bytes(input.transaction_id), 0),
-                        vec![0; 3739],
+                        vec![0; suite.witness_len()],
                         0,
                         1,
                     )
@@ -906,12 +986,19 @@ mod tests {
     #[test]
     fn known_profiles_keep_separate_inventory_bindings_and_refuse_mixing_without_mutation() {
         use kaspa_consensus_core::config::params::PqProfile;
-        for (profile, other) in [(PqProfile::Testnet2, PqProfile::Devnet1), (PqProfile::Devnet1, PqProfile::Testnet2)] {
+        for (profile, other) in [
+            (PqProfile::Testnet2, PqProfile::Devnet1),
+            (PqProfile::Devnet1, PqProfile::Testnet2),
+            (PqProfile::Testnet3, PqProfile::Testnet2),
+        ] {
             let chain = profile.params().pq_chain_id.unwrap();
             let foreign = other.params().pq_chain_id.unwrap();
             let mut inv = PaymentKeyInventory::default();
-            let batch =
-                inv.generate_batch_with(&chain, &[(KeyRole::Change, 1)], || PaymentKey::from_seed(&[1; 32]).map_err(mldsa)).unwrap();
+            let batch = inv
+                .generate_batch_with(&chain, &[(KeyRole::Change, 1)], || {
+                    PaymentKey::from_seed_for_suite(profile.payment_suite(), &[1; 32]).map_err(mldsa)
+                })
+                .unwrap();
             cover(&mut inv, batch);
             let address = inv.keys()[0].address(&chain).unwrap();
             assert_eq!(address.prefix, profile.prefix());
@@ -936,6 +1023,56 @@ mod tests {
             assert_eq!(restored.batches()[0].chain, chain);
             assert_eq!(restored.operations()[0].chain, chain);
             assert_eq!(restored.keys()[0].address(&chain).unwrap(), address);
+        }
+    }
+
+    #[test]
+    fn candidate_records_require_matching_material_commitment_and_profile_before_issuance() {
+        let profile = PqProfile::Testnet3;
+        let chain = profile.params().pq_chain_id.unwrap();
+        let mut inv = PaymentKeyInventory::default();
+        let roles = [(KeyRole::Receive, 2)];
+        let before = borsh::to_vec(&inv).unwrap();
+        let generate = || PaymentKey::from_seed_for_suite(profile.payment_suite(), &[1; 32]).map_err(mldsa);
+        assert!(inv.generate_batch_with(&chain, &roles, || PaymentKey::from_seed(&[1; 32]).map_err(mldsa)).is_err());
+        let mut first = true;
+        assert!(
+            inv.generate_batch_with(&chain, &roles, || {
+                if std::mem::take(&mut first) { generate() } else { Err(Error::custom("entropy unavailable")) }
+            })
+            .is_err()
+        );
+        assert_eq!(borsh::to_vec(&inv).unwrap(), before);
+        let batch = inv.generate_batch_with(&chain, &[(KeyRole::Receive, 1)], generate).unwrap();
+        let destination = inv.addresses().unwrap()[0].0.to_string();
+        let hidden = inv.listed_destination(&inv.keys[0]).unwrap();
+        assert!(hidden.starts_with("hidden-") && !hidden.contains(&destination));
+        let digest = *inv.batch(batch).unwrap().digest();
+        inv.record_coverage(batch, &digest, [1; 32], 1).unwrap();
+        assert_eq!(inv.listed_destination(&inv.keys[0]).unwrap(), hidden);
+        inv.acknowledge_custody(batch, &[1; 32], "kept offline", 2).unwrap();
+        assert_eq!(inv.listed_destination(&inv.keys[0]).unwrap(), destination);
+        let record = &inv.keys[0];
+        assert_eq!((record.material, record.version, record.suite), (1, 1, 2));
+        assert_eq!(record.reconstruct(&chain).unwrap().public_key().as_bytes().len(), 2592);
+        assert!(record.address(&devnet()).is_err());
+        let mut relabelled = inventory(&[(KeyRole::Receive, 1)]).keys[0].clone();
+        relabelled.suite = 2;
+        assert!(relabelled.reconstruct(&chain).is_err());
+        for tamper in [
+            (|k: &mut PaymentKeyRecord| k.suite = 1) as fn(&mut PaymentKeyRecord),
+            |k| k.suite = 255,
+            |k| k.version = 2,
+            |k| k.material = 2,
+            |k| k.commitment[0] ^= 1,
+        ] {
+            let mut mixed = inv.clone();
+            tamper(&mut mixed.keys[0]);
+            mixed.batches[0].digest = mixed.batch_digest(batch, &chain);
+            let bytes = borsh::to_vec(&mixed).unwrap();
+            assert!(mixed.validate().is_err());
+            assert!(mixed.reserve(KeyRole::Receive, "x").is_err());
+            assert_eq!(borsh::to_vec(&mixed).unwrap(), bytes);
         }
     }
 
@@ -984,8 +1121,8 @@ mod tests {
         inv.validate().unwrap();
         for key in &inv.keys {
             assert_eq!((key.material, key.version, key.suite), (1, 1, 1));
-            let rebuilt = key.reconstruct().unwrap();
-            assert_eq!(payment_commitment(rebuilt.public_key().as_bytes()).unwrap(), key.commitment);
+            let rebuilt = key.reconstruct(&devnet()).unwrap();
+            assert_eq!(kaspa_mldsa::payment_commitment(rebuilt.public_key().as_bytes()).unwrap(), key.commitment);
             let address = key.address(&devnet()).unwrap();
             assert_eq!(address.prefix, Prefix::PqDevnet);
             assert_eq!(address.version, Version::PubKeyMLDSAHash);
@@ -1301,21 +1438,31 @@ mod tests {
         assert_eq!(inv.operation_chain("a").unwrap().anchor, Some([1; 32]), "the first submission's anchor is kept");
 
         // accepted on the selected chain, and its outputs spent since: the chain still proves it
-        inv.reconcile("a", &spent(Some(ChainAcceptance::AcceptedBy([2; 32])))).unwrap();
+        assert!(inv.reconcile_observed("a", &spent(Some(ChainAcceptance::AcceptedBy([2; 32])))).unwrap());
         assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
         assert_eq!(inv.operation_chain("a").unwrap().accepting_block, Some([2; 32]));
         assert_eq!(inv.accepted_intent_ids("qaspa-dev1x", Some(100), false), vec!["a".to_string()]);
         // no chain answer (unreadable, or below the node's retention root): unchanged, as before
-        inv.reconcile("a", &spent(None)).unwrap();
+        let before = borsh::to_vec(&inv).unwrap();
+        assert!(!inv.reconcile_observed("a", &spent(None)).unwrap());
         assert_eq!(inv.operation("a").unwrap().state, OperationState::Accepted);
+        assert!(before == borsh::to_vec(&inv).unwrap());
+        assert!(inv.reconcile_observed("a", &NodeEvidence { own_output_present: true, ..spent(None) }).unwrap());
+        assert!(inv.reconcile_observed("a", &NodeEvidence { spent_by_later_operation: true, ..spent(None) }).unwrap());
         // a reorg replaced its accepting block with a branch where a conflicting transaction spends the same input:
         // the input stays spent and no output of it remains, but the chain no longer accepts it
         // Even stale positive UTXO evidence cannot override the selected chain's explicit negative.
-        inv.reconcile(
-            "a",
-            &NodeEvidence { own_output_present: true, spent_by_later_operation: true, ..spent(Some(ChainAcceptance::NotAccepted)) },
-        )
-        .unwrap();
+        assert!(
+            !inv.reconcile_observed(
+                "a",
+                &NodeEvidence {
+                    own_output_present: true,
+                    spent_by_later_operation: true,
+                    ..spent(Some(ChainAcceptance::NotAccepted))
+                },
+            )
+            .unwrap()
+        );
         assert_eq!(inv.operation("a").unwrap().state, OperationState::Submitted);
         assert_eq!(inv.operation_chain("a").unwrap().accepting_block, None);
         assert!(inv.reserved_outpoints(None).contains(&([1; 32], 0)), "the inputs stay reserved");
@@ -1731,7 +1878,7 @@ pub enum OperationState {
     Submitting,
     /// a node accepted the submission into its mempool
     Submitted,
-    /// the node reports an output of this transaction (accepted by its virtual chain); reconciled, still subject to reorg
+    /// Last known acceptance. Retained if later checks lack evidence, still subject to reorg.
     Accepted,
     /// cancelled before any submission; its inputs are released
     Cancelled,
@@ -1769,6 +1916,24 @@ pub struct PaymentOperation {
 }
 
 impl PaymentOperation {
+    fn check_original_inputs(&self, reserved: &[ReservedInput], tx: &kaspa_consensus_core::tx::Transaction) -> Result<()> {
+        let suite = profile_for_chain(&self.chain)?.payment_suite();
+        if reserved.is_empty() || reserved.len() != tx.inputs.len() {
+            return Err(Error::custom("payment original does not match its reserved inputs"));
+        }
+        for (record, input) in reserved.iter().zip(&tx.inputs) {
+            let (_, public_key) = kaspa_txscript::parse_pq_signature_script_for_suite(suite, &input.signature_script)
+                .map_err(|err| Error::custom(err.to_string()))?;
+            if record.index != input.previous_outpoint.index
+                || record.transaction_id != input.previous_outpoint.transaction_id.as_bytes()
+                || record.commitment != payment_commitment_for_suite(suite, public_key).map_err(mldsa)?
+            {
+                return Err(Error::custom("payment original does not match its reserved inputs"));
+            }
+        }
+        Ok(())
+    }
+
     /// Whether its inputs are reserved: signed and not cancelled. Accepted operations keep them (they are spent).
     pub fn holds_inputs(&self) -> bool {
         matches!(
@@ -1994,6 +2159,9 @@ impl PaymentKeyInventory {
         if fee > op.max_fee {
             return Err(Error::custom(format!("the fee {fee} exceeds the confirmed maximum {}", op.max_fee)));
         }
+        if profile_for_chain(&op.chain)? == PqProfile::Testnet3 {
+            op.check_original_inputs(&inputs, &transaction)?;
+        }
         op.inputs = inputs;
         op.change = change;
         op.fee = fee;
@@ -2124,10 +2292,16 @@ impl PaymentKeyInventory {
     /// accepts it (its accepting block was reorganized away and no replacement block accepts it, as after a
     /// conflicting spend). Outputs spent later are not a reason. Inputs stay reserved throughout.
     pub fn reconcile(&mut self, id: &str, evidence: &NodeEvidence) -> Result<()> {
+        self.reconcile_observed(id, evidence).map(|_| ())
+    }
+
+    /// True only if this observation proves acceptance. An inconclusive observation can leave a prior
+    /// Accepted journal entry in place without confirming it again.
+    pub(crate) fn reconcile_observed(&mut self, id: &str, evidence: &NodeEvidence) -> Result<bool> {
         let needs_chain_proof = self.operation_chain(id).is_some_and(OperationChain::needs_chain_proof);
         let op = self.operation_mut(id)?;
         if !matches!(op.state, OperationState::Submitting | OperationState::Submitted | OperationState::Accepted) {
-            return Ok(());
+            return Ok(false);
         }
         let on_chain = match evidence.chain {
             Some(ChainAcceptance::AcceptedBy(block)) => Some(Some(block)),
@@ -2155,13 +2329,13 @@ impl PaymentKeyInventory {
                 op.state = OperationState::Submitted;
             }
         }
-        let accepted_now = op.state == OperationState::Accepted;
+        let retained_acceptance = op.state == OperationState::Accepted;
         if let Some(block) = on_chain {
-            self.chain_mut(id).accepting_block = if accepted_now { block } else { None };
-        } else if !accepted_now && let Some(chain) = self.chain.iter_mut().find(|c| c.id == id) {
+            self.chain_mut(id).accepting_block = if retained_acceptance { block } else { None };
+        } else if !retained_acceptance && let Some(chain) = self.chain.iter_mut().find(|c| c.id == id) {
             chain.accepting_block = None;
         }
-        Ok(())
+        Ok(accepted)
     }
 
     /// Cancels an operation that was never handed to a node. Its inputs are released. Its change key is released too

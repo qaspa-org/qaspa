@@ -29,13 +29,13 @@ def report(**changes):
     base = {
         "schema": services_report.SCHEMA, "observed_at": "2026-12-20T10:00:00Z", "home": "/h",
         "bundle": {"status": "ok", "path": "/h/bundle", "commit": "c" * 40, "source_txt": "c" * 40,
-                   "profile": {"chain_id": "11", "genesis_hash": "22"}},
+                   "profile": {"chain_id": "11", "genesis_hash": "22", "admission_contract": 2, "network": "kaspa-devnet"}},
         "processes": [{"name": n, "pid": str(100 + i), "state": "running", "rss_mib": 10 + i, "exe": None, "cwd": None}
                       for i, n in enumerate(services_report.SERVICES)],
         "residents": {"status": "ok", "processes": []},
         "nodes": [{"index": i, "endpoint": f"127.0.0.1:{16610 + 100 * (i - 1)}", "status": "ok", "network": "kaspa-devnet",
                    "blocks": 130, "virtual_daa": 125, "pruning_point": "ee" * 32, "synced": True,
-                   "identity": {"chain_id": "11", "genesis_hash": "22", "payment_version": 1, "match": True}}
+                   "identity": {"chain_id": "11", "genesis_hash": "22", "payment_version": 2, "match": True}}
                   for i in (1, 2, 3)],
         "ready": {"code": 200, "error": None, "body": {"status": "ready", "checks": CHECKS, "coverage": COVERAGE}},
         "cursor": {"cursor": "bb" * 32, "cursor_daa": 120, "behind": 0},
@@ -62,7 +62,7 @@ class Text(unittest.TestCase):
         self.assertEqual(next(line for line in lines if line.startswith("  node 1 ")),
                          r"  node 1 127.0.0.1:16610: réseau\n\x1b blocks 130 virtual_daa 125 "
                          r"pruning_point a\x08\x9b\u202effffffffffff")
-        self.assertTrue(services_report.healthy(r))
+        self.assertFalse(services_report.healthy(r))
 
     def test_a_healthy_instance(self):
         self.assertEqual(services_report.text(report()), "\n".join([
@@ -139,12 +139,23 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Collect(unittest.TestCase):
+    def test_status_follows_selected_admission_on_every_node(self):
+        for network, admission in (("devnet", 2), ("testnet-3", 3)):
+            profile = {"chain_id": "ab" * 32, "genesis_hash": "cd" * 32, "admission_contract": admission,
+                       "network": "kaspa-" + network}
+            for observed in (None, 1, 2, 3):
+                server = {"pqChainId": profile["chain_id"], "genesisHash": profile["genesis_hash"],
+                          "pqPaymentVersion": observed, "networkId": network}
+                with patch.object(services_report, "rpc", side_effect=[{"networkName": profile["network"]}, server]):
+                    node = services_report.node_view(1, "node:1", profile)
+                self.assertEqual(services_report.healthy(report(nodes=[node])), observed == admission)
+
     def test_node_identity_drops_oversized_hashes_without_matching_their_prefix(self):
-        server = {"pqChainId": "AB" * 32, "genesisHash": "CD" * 32, "pqPaymentVersion": 1}
-        profile = {"chain_id": "ab" * 32, "genesis_hash": "cd" * 32}
-        with patch.object(services_report, "rpc", side_effect=[{}, server]):
+        server = {"pqChainId": "AB" * 32, "genesisHash": "CD" * 32, "pqPaymentVersion": 2, "networkId": "devnet"}
+        profile = {"chain_id": "ab" * 32, "genesis_hash": "cd" * 32, "admission_contract": 2, "network": "kaspa-devnet"}
+        with patch.object(services_report, "rpc", side_effect=[{"networkName": "kaspa-devnet"}, server]):
             view = services_report.node_view(1, "node:1", profile)
-        self.assertEqual(view["identity"], {**profile, "payment_version": 1, "match": True})
+        self.assertTrue(view["identity"]["match"])
         for field, key in (("chain_id", "pqChainId"), ("genesis_hash", "genesisHash")):
             with self.subTest(field=field), patch.object(services_report, "rpc", side_effect=[{}, {
                 **server, key: server[key] + "0",
@@ -165,7 +176,7 @@ class Collect(unittest.TestCase):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root, True)
         (root / "release-manifest.json").write_text(json.dumps(
-            {"source": {"commit": "c" * 40}, "profile": {"chain_id": "11", "genesis_hash": "22"}}))
+            {"source": {"commit": "c" * 40}, "profile": {"chain_id": "11", "genesis_hash": "22", "admission_contract": 2, "network": "kaspa-devnet"}}))
         (root / "source.txt").write_text("c" * 40 + "\n")
         return root
 
@@ -212,7 +223,7 @@ class PilotStatusWritesNothing(unittest.TestCase):
         shutil.copy(HERE / "services_report.py", tool)
         (home / "bundle/services/indexer").symlink_to(HERE.parent / "indexer")
         (home / "bundle/release-manifest.json").write_text(json.dumps(
-            {"source": {"commit": "c" * 40}, "profile": {"chain_id": "11", "genesis_hash": "22"}}))
+            {"source": {"commit": "c" * 40}, "profile": {"chain_id": "11", "genesis_hash": "22", "admission_contract": 2, "network": "kaspa-devnet"}}))
         (home / "bundle/source.txt").write_text("c" * 40 + "\n")
         (home / "venv-indexer/bin").mkdir(parents=True)
         (home / "venv-indexer/bin/python").symlink_to(sys.executable)

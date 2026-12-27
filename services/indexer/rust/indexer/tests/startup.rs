@@ -269,6 +269,35 @@ async fn test_a_refused_start_mutates_nothing_before_the_binding_is_checked() {
 
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
+async fn qualification_cannot_rebind_a_pilot_database() {
+    let db = TestDb::current().await;
+    common::set_vars(
+        &db.pool,
+        &[
+            ("network_name", "kaspa-devnet"),
+            ("history_start_hash", GENESIS),
+            ("history_from_genesis", "true"),
+            ("expected_genesis_hash", GENESIS),
+            ("vspc_last_start_hash", GENESIS),
+        ],
+    )
+    .await;
+    let before = (db.snapshot().await, db.vars().await);
+    let (code, log) = indexer(
+        &db.url,
+        &[
+            ("ADDRESS_PROFILE", "pq-testnet-3"),
+            ("EXPECTED_GENESIS_HASH", "af0a478802aa948613d3037749d34f143d0304bd5143fac4be950469de1007c5"),
+        ],
+        &[],
+    );
+    assert!(code == 1 && log.contains("The index is bound to expected Genesis 1975"), "{log}");
+    assert_eq!((db.snapshot().await, db.vars().await), before);
+    db.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn a_second_writer_process_is_refused_while_the_lock_is_held() {
     let db = TestDb::current().await;
     let mut holder = simply_kaspa_database::client::KaspaDbClient::new(&db.url, 2).await.unwrap();

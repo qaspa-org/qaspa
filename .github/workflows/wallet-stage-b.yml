@@ -18,6 +18,11 @@ on:
       - 'kaspad/src/profile_report/**'
       - '.github/workflows/wallet-stage-b.yml'
   workflow_dispatch:
+    inputs:
+      testnet3_capacity:
+        description: 'Measure private Testnet3 current-limit refusal and retained-wallet continuation'
+        type: boolean
+        default: false
   push:
     branches: [master]
     paths:
@@ -131,6 +136,11 @@ jobs:
           marker = 'WALLET_CAPACITY_MEASUREMENT '
           rows = [json.loads(line.split(marker, 1)[1]) for line in Path('wallet-evidence/unit.log').read_text().splitlines() if marker in line]
           assert {(row['keys'], row['synthetic_cancelled_records']) for row in rows} >= {(5, 1024), (1024, 1024), (1024, 2048), (2048, 1024), (2048, 2048)}
+          marker = 'WALLET_87_CAPACITY_MEASUREMENT '
+          candidate = [json.loads(line.split(marker, 1)[1]) for line in Path('wallet-evidence/unit.log').read_text().splitlines() if marker in line]
+          assert {(row['keys'], row['synthetic_cancelled_records']) for row in candidate} >= {(5, 2048), (1024, 1024), (2048, 2048)}
+          assert all(row['profile'] == 'pq-testnet-3' and row['input_count'] == 3 and row['witness_bytes_per_input'] == 7226 for row in candidate)
+          rows.extend(candidate)
           Path('wallet-evidence/capacity-measurements.jsonl').write_text(''.join(json.dumps(row, sort_keys=True) + '\n' for row in rows))
           PY
           grep -F 'reconciliation_follows_the_node_through_a_reorg_and_distrusts_restored_records ... ok' wallet-evidence/unit.log
@@ -177,7 +187,7 @@ jobs:
         run: |
           set -euo pipefail
           "$CLI_LINUX_BIN" --print-pq-wallet-format > wallet-evidence/wallet-format.json
-          for profile in pq-devnet pq-testnet; do
+          for profile in pq-devnet pq-testnet pq-testnet-3; do
             "$KASPAD_BIN" "--$profile" --print-pq-profile --appdir="$RUNNER_TEMP/profile-readonly-$profile" > "wallet-evidence/$profile.json"
             test ! -e "$RUNNER_TEMP/profile-readonly-$profile"
           done
@@ -189,24 +199,33 @@ jobs:
           python - <<'PYCODE'
           import json, subprocess
           from pathlib import Path
-          for flag, profile in [('pq-devnet', 'pq-devnet-1'), ('pq-testnet', 'pq-testnet-2')]:
+          for flag, profile in [('pq-devnet', 'pq-devnet-1'), ('pq-testnet', 'pq-testnet-2'), ('pq-testnet-3', 'pq-testnet-3')]:
               actual = json.loads(Path(f'wallet-evidence/{flag}.json').read_text())
-              reference = json.loads(subprocess.check_output(['python', 'testing/fixtures/pq_genesis_reference.py', '--profile', profile]))
+              if profile == 'pq-testnet-3':
+                  reference = json.loads(Path('testing/fixtures/pq_testnet3.json').read_text())
+                  assert actual['identity']['admission_contract_version'] == 3 and actual['authorization']['suite'] == 2
+                  assert actual['authorization']['signature_script_bytes'] == 7226
+                  assert actual['state_commitment']['scheme'] == 'quhash-v1'
+              else:
+                  reference = json.loads(subprocess.check_output(['python', 'testing/fixtures/pq_genesis_reference.py', '--profile', profile]))
+                  assert actual['identity']['admission_contract_version'] == 2 and actual['authorization']['suite'] == 1
               identity = actual['identity']
               assert identity['profile_name'] == reference['profile']
               assert identity['chain_id'] == reference['chain_id']
               assert identity['genesis']['hash'] == reference['genesis_hash']
               assert identity['genesis']['spendable_outputs'] == 0
               assert not any(actual['build_features'].values())
-              expected_maturity = '1000' if profile == 'pq-testnet-2' else '10'
+              expected_maturity = '1000' if profile != 'pq-devnet-1' else '10'
               assert actual['timing_and_consensus']['coinbase_maturity_daa_score'] == expected_maturity
               assert actual['timing_and_consensus']['effective_bps_at_genesis'] == 10
           wallet = json.loads(Path('wallet-evidence/wallet-format.json').read_text())
-          assert wallet['schema'] == 'qaspa.pq-wallet-format.v1'
+          assert wallet['schema'] == 'qaspa.pq-wallet-format.v2'
+          assert wallet['format']['payment_suites'] == [1, 2] and wallet['format']['root_payment_suite'] == 1
+          assert wallet['format']['write_suite_by_profile'] == {'pq-devnet-1': 1, 'pq-testnet-2': 1, 'pq-testnet-3': 2}
           assert wallet['format']['container_write'] == 0 and wallet['format']['payload_write'] == 4
           assert wallet['capacity']['max_inventory_keys'] == wallet['capacity']['max_payment_records'] == 2048
           PYCODE
-          sha256sum wallet-evidence/built-cli/* wallet-evidence/wallet-format.json wallet-evidence/pq-devnet.json wallet-evidence/pq-testnet.json > wallet-evidence/compiled-inputs.sha256
+          sha256sum wallet-evidence/built-cli/* wallet-evidence/wallet-format.json wallet-evidence/pq-devnet.json wallet-evidence/pq-testnet.json wallet-evidence/pq-testnet-3.json > wallet-evidence/compiled-inputs.sha256
       - name: Build pinned predecessor CLI for real old-reader compatibility
         shell: bash
         run: |
@@ -222,7 +241,8 @@ jobs:
           (
             cd "$old_checkout"
             export CARGO_TARGET_DIR="$target_dir"
-            export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct HEAD)"
+            SOURCE_DATE_EPOCH="$(git log -1 --format=%ct HEAD)"
+            export SOURCE_DATE_EPOCH
             cargo build --release --locked -p kaspa-cli --bin kaspa-cli
           ) 2>&1 | tee wallet-evidence/old-cli-build.log
           install -m 755 "$target_dir/release/kaspa-cli" wallet-evidence/built-cli/predecessor-kaspa-cli
@@ -269,6 +289,20 @@ jobs:
           assert receipt['node_restart'] and receipt['stale_backup_restore_then_spend']
           assert len(set(receipt['accepted_payments'])) == 3
           PY
+      - name: Private Testnet3 real PoW, covered payout, 1000-DAA maturity, exact retry and restore
+        shell: bash
+        run: |
+          set -euo pipefail
+          export WALLET_E2E_PROFILE=pq-testnet-3
+          WALLET_E2E_OUTPUT_DIR="$GITHUB_WORKSPACE/wallet-evidence/pq-testnet-3" \
+            bash wallet/e2e/run.sh 2>&1 | tee wallet-evidence/pq-testnet-3-rehearsal.log
+          grep -F '== PQ_TESTNET3_WALLET_PASS:' wallet-evidence/pq-testnet-3-rehearsal.log
+          # Rehearse H2 only. The private H3/H4 join uses the wallet retained by its producer.
+          private=$(mktemp -d)
+          bash wallet/e2e/h2_payout.sh "$private"
+          python3 -B wallet/e2e/h2_projection.py "$private" "$(git rev-parse HEAD)" "$CLI_LINUX_BIN" \
+            --verify "$private/pq_mining_h2_payout.json"
+          cp "$private/pq_mining_h2_payout.json" wallet-evidence/pq-testnet-3/
       - name: Continue past both old wallet limits and recover late old-address funds
         shell: bash
         run: |
@@ -278,6 +312,20 @@ jobs:
             bash wallet/e2e/capacity.sh continuation 2>&1 | tee wallet-evidence/capacity-continuation.log
           grep -F 'CAPACITY_CONTINUATION_PASS:' wallet-evidence/capacity-continuation.log
           test -s wallet-evidence/capacity-continuation/capacity-receipt.json
+      - name: Private Testnet3 current-limit refusal and retained-wallet continuation
+        if: inputs.testnet3_capacity
+        shell: bash
+        run: |
+          set -euo pipefail
+          export WALLET_E2E_PROFILE=pq-testnet-3
+          for mode in refusal continuation; do
+            fixture=full-cap
+            if [ "$mode" = continuation ]; then fixture=retained-cap; fi
+            QASPA_CAPACITY_FIXTURE_DIR="$GITHUB_WORKSPACE/wallet-evidence/capacity/pq-testnet-3/$fixture" \
+              WALLET_E2E_OUTPUT_DIR="$GITHUB_WORKSPACE/wallet-evidence/pq-testnet-3/$mode" \
+              bash wallet/e2e/capacity.sh "$mode" 2>&1 | tee "wallet-evidence/pq-testnet-3/$mode.log"
+            grep -F "CAPACITY_${mode^^}_PASS:" "wallet-evidence/pq-testnet-3/$mode.log"
+          done
       - name: Consume genuine H3 if qualified, otherwise rehearse without claiming H4
         shell: bash
         env:
@@ -288,7 +336,8 @@ jobs:
           # PR, master and manual runs consume H3 from this exact checkout.
           # A manual Wallet dispatch requires a Mining run for the same SHA;
           # missing or incompatible retained evidence never qualifies H4.
-          export H4_MINING_COMMIT="$(git rev-parse HEAD)"
+          H4_MINING_COMMIT="$(git rev-parse HEAD)"
+          export H4_MINING_COMMIT
           test "$H4_MINING_COMMIT" = "$CHECKOUT_SHA"
           required_mining_head() {
             git rev-parse HEAD
@@ -336,6 +385,9 @@ jobs:
             wallet-evidence/root-measurements.jsonl
             wallet-evidence/root-e2e.log
             wallet-evidence/rehearsal.log
+            wallet-evidence/pq-testnet-3.json
+            wallet-evidence/pq-testnet-3
+            wallet-evidence/pq-testnet-3-rehearsal.log
             wallet-evidence/pq-testnet-rehearsal.log
             wallet-evidence/pq-testnet
             wallet-evidence/capacity-continuation.log

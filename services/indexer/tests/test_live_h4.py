@@ -1,9 +1,9 @@
-"""H5 money checkpoint on the retained H3 -> H4 devnet (not the standalone corpus rehearsal).
+"""H5 money checkpoint on the retained H3 -> H4 chain (not the standalone corpus rehearsal).
 
 Run only after the genuine H4 receipt and its chain have been retained. Mine until all
 receipt transactions are accepted by the selected chain, stop the miner, and let the
 indexer catch up to the sink. From services/indexer run:
-  LIVE_H4_RECEIPT=/path/h4-receipt.json INDEXER_LIVE_RPC=host:port \
+  LIVE_PROFILE=pq-testnet-3 LIVE_H4_RECEIPT=/path/h4-receipt.json INDEXER_LIVE_RPC=host:port \
     LIVE_API_URL=http://host:port PAYOUT_ADDRESS=<receipt payout> \
     python -m pytest -q tests/test_live_h4.py
 Use the same configured PostgreSQL database as the indexer/API.
@@ -36,10 +36,17 @@ def test_h4_money_checkpoint():
     assert original["schema"] == "qaspa.mining.h3-node.v1"
     assert original["wallet"] == source["h2"]
     assert original["reward"]["is_coinbase"] is True
-    genesis = "1975a83480fb493e8dc0af0a3aea4d9855e59c3269910c9faef6db1d08986cf8"
+    from tests.live_profile import expected_profile
+    profile = expected_profile()
+    genesis = profile["genesis_hash"]
     assert h3["identity"]["genesis"] == genesis
-    assert h3["identity"]["chain_id"] == "3962d65b2902aa871b0bafee60a579b2e9bc1b2c1736d93ecb46fd72cf494f9d"
-    assert h3["maturity"]["coinbase_maturity_daa"] == 10
+    assert h3["identity"]["chain_id"] == profile["chain_id"]
+    assert h3["maturity"]["coinbase_maturity_daa"] == profile["maturity"]
+    if profile["profile"] == "pq-testnet-3":
+        assert receipt["wallet_commit"] == source["mining_commit"] == os.environ["SOURCE_SHA"]
+        boundary = receipt["maturity_boundary"]
+        maturity = h3["reward"]["block_daa_score"] + profile["maturity"]
+        assert boundary["refused_at"] == maturity - 1 and boundary["submitted_at"] == maturity
     for var in ("INDEXER_LIVE_RPC", "LIVE_API_URL", "PAYOUT_ADDRESS"):
         assert os.getenv(var), f"{var} required for H5"
     payout = h3["payout_address"]
@@ -49,7 +56,8 @@ def test_h4_money_checkpoint():
     from dbsession import session_maker
     from helper import KeyValueStore
     from models import Transaction, TxOutput
-    from tests.live_check import cursor_is_sink, rpc
+    from tests.live_check import all_blocks, cursor_is_sink, identity_at, rpc, selected_chain, transaction_bytes
+    from tests.oracle import Oracle
     from tests.test_live_api import get
     from tests.test_live_node import db_utxos, node_utxos
 
@@ -79,21 +87,19 @@ def test_h4_money_checkpoint():
     status, ready = get("/ready")
     assert status == 200 and ready["status"] == "ready", ready
 
-    # Independently obtain the node's accepted IDs (the short retained devnet fixture).
-    chain = rpc("getVirtualSelectedParentChainFromBlockRequest",
-                {"startHash": genesis, "includeAcceptedTransactionIds": True})
-    chain = chain["getVirtualSelectedParentChainFromBlockResponse"]
-    assert not chain.get("error"), chain.get("error")
-    added = chain.get("addedChainBlockHashes") or []
-    accepted = chain.get("acceptedTransactionIds") or []
-    assert added and added[-1] == sink, "need complete retained history through sink"
-    assert [a["acceptingBlockHash"] for a in accepted] == added
-    node_accepted = {txid for a in accepted for txid in a.get("acceptedTransactionIds", [])}
-    assert txids <= node_accepted, "receipt transactions must be selected-chain accepted"
+    # Read through the complete selected chain, including qualification runs beyond one RPC page.
+    endpoint = os.environ["INDEXER_LIVE_RPC"]
+    identity = identity_at(endpoint, genesis)
+    assert identity["genesis_parentless"] and identity["utxo_indexed"]
+    chain = selected_chain(endpoint, genesis)
+    oracle = Oracle(genesis)
+    oracle.observe_blocks(all_blocks(endpoint, genesis))
+    oracle.observe_chain(chain)
+    assert oracle.checkpoint == sink and chain[-1][0] == sink
+    assert txids <= set(oracle.accepted)
     retained_sink = receipt["selected_checkpoint"]["sink"]
-    assert retained_sink in added, "not the retained H4 chain"
-    prefix = accepted[:added.index(retained_sink) + 1]
-    assert txids <= {txid for a in prefix for txid in a.get("acceptedTransactionIds", [])}
+    prefix = chain[:[block for block, _ in chain].index(retained_sink) + 1]
+    assert txids <= {txid for _, ids in prefix for txid in ids}
 
     # Address and amounts are derived from the receipt, not the projections under test.
     expected = {
@@ -106,6 +112,7 @@ def test_h4_money_checkpoint():
         (p3["txid"], 1): (p3["change"], None, None),
     }
     with session_maker() as s:
+        stored = transaction_bytes(s, txids)
         actual = {t.transaction_id: t.is_accepted for t in
                   s.execute(select(Transaction).where(Transaction.transaction_id.in_(txids))).scalars()}
         assert actual == dict.fromkeys(txids, True)
@@ -128,6 +135,11 @@ def test_h4_money_checkpoint():
     for txid in txids:
         status, tx = get(f"/transactions/{txid}?resolve_previous_outpoints=light")
         assert status == 200 and tx["is_accepted"] is True
+        evidence = oracle.verify_transaction(txid, stored, tx, profile["witness_bytes"])
+        if profile["profile"] == "pq-testnet-3" and txid == p1["txid"]:
+            for key in ("txid", "full_hash", "witness_sha256"):
+                assert evidence[key] == boundary["original"][key]
+        print("H5 transaction", json.dumps(evidence, sort_keys=True))
         for (parent, index), (amount, address, _) in expected.items():
             if parent == txid:
                 out = tx["outputs"][index]

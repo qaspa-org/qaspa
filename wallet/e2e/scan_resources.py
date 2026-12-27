@@ -2,6 +2,7 @@
 """Two fixed, stopped-chain wallet scan measurements inside the existing wallet E2E."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -44,6 +45,10 @@ def main():
     fixture = next(p for p in json.loads((here.parents[1] / "testing/fixtures/pq_address_profiles_v1.json").read_text())["profiles"]
                    if p["profile"] == profile)
     keys, records, maturity = (2048, 1026, 10) if case == "keys" else (5, 0, 1000)
+    if os.environ.get("WALLET_PROFILE") == "pq-testnet-3":
+        fixture = json.loads((here.parents[1] / "testing/fixtures/pq_testnet3.json").read_text())
+        profile, maturity = "pq-testnet-3", 1000
+        require(fixture["profile"] == profile and payout.startswith(fixture["hrp"] + "1"), "wrong qualification payout")
     label = "scan-keys" if case == "keys" else "a3"
     require(Path(home).name == home and Path(wallet).name == wallet, "expected one local wallet directory/name")
     wallet_path = work / home / ".kaspa" / (wallet + ".wallet")
@@ -84,11 +89,16 @@ def main():
     (work / (label + ".json")).write_text(json.dumps(script))
     with (work / (label + ".out")).open("w") as output, (work / (label + ".stderr")).open("w") as errors:
         try:
+            native = os.environ.get("WALLET_CLI_NATIVE") == "1"
+            driver = ([sys.executable, str(here / "reader_resources.py")] if native
+                      else ["docker", "exec", container, "python3", "/drv/reader_resources.py"])
+            root = work if native else Path("/work")
             result = subprocess.run(
-                ["docker", "exec", container, "python3", "/drv/reader_resources.py", "/work/cli/kaspa-cli",
-                 "/work/" + home, password, "/work/" + label + ".json", "/work/" + label + "-resources.json",
+                driver + [str(root / "cli/kaspa-cli"), str(root / home), password,
+                 str(root / (label + ".json")), str(root / (label + "-resources.json")),
                  str(keys), "current read-only scan session including startup, open/KDF, key listing, TTY and RPC",
-                 source, str(records)], stdout=output, stderr=errors, timeout=180)
+                 source, str(records)], env=(dict(os.environ, QASPA_E2E_NATIVE_WORK=str(work)) if native else None),
+                stdout=output, stderr=errors, timeout=180)
         except subprocess.TimeoutExpired:
             raise RuntimeError("scan exceeded its 180-second outer bound; the E2E trap owns container cleanup") from None
     if result.returncode:

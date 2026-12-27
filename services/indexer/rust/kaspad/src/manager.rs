@@ -581,6 +581,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn qualification_requires_its_complete_identity_even_before_bootstrap() {
+        let trust = TrustedProfile::from_name("pq-testnet-3").unwrap();
+        let fresh = Index { anchor: Ok(None), stored: HashSet::new() };
+        let mut node = Fake::good();
+        let check = async |node: Fake| classify(&node, &trust, &fresh).await.map_err(|e| e.state);
+        assert_eq!(check(node.clone()).await, Err(SourceState::WrongChain));
+        node.server.network_id = "testnet-3".parse().unwrap();
+        node.server.pq_chain_id = Some(trust.chain);
+        node.server.genesis_hash = Some(trust.genesis);
+        assert_eq!(check(node.clone()).await, Err(SourceState::WrongChain));
+        node.server.pq_payment_version = Some(3);
+        assert_eq!(check(node.clone()).await, Ok(()));
+        for field in 0..3 {
+            let mut partial = node.clone();
+            match field {
+                0 => partial.server.pq_chain_id = None,
+                1 => partial.server.genesis_hash = None,
+                _ => partial.server.pq_payment_version = None,
+            }
+            assert_eq!(check(partial).await, Err(SourceState::UnknownIdentity));
+        }
+        assert_eq!(check(Fake::good()).await, Err(SourceState::WrongChain));
+    }
+
+    #[tokio::test]
     async fn test_correct_chain_complete_range_is_used() {
         assert_eq!(state(Fake::good(), Index::at(h(5), Some(50))).await, Ok(()));
         // the cursor is served: admission rests on it, not on is_synced (true at a partial body set in I0.4)

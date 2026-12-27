@@ -23,7 +23,7 @@ pub trait ConsensusCtl: Sync + Send {
     fn stop(&self);
 
     /// Set as current active consensus
-    fn make_active(&self);
+    fn make_active(&self) -> ConsensusResetResult;
 }
 
 pub type DynConsensusCtl = Arc<dyn ConsensusCtl>;
@@ -34,6 +34,14 @@ pub trait ConsensusFactory: Sync + Send {
 
     /// Create a new empty staging consensus
     fn new_staging_consensus(&self) -> (ConsensusInstance, DynConsensusCtl);
+
+    fn try_new_active_consensus(&self) -> Result<(ConsensusInstance, DynConsensusCtl), String> {
+        Ok(self.new_active_consensus())
+    }
+
+    fn try_new_staging_consensus(&self) -> Result<(ConsensusInstance, DynConsensusCtl), String> {
+        Ok(self.new_staging_consensus())
+    }
 
     /// Close the factory and cleanup any shared resources used by it
     fn close(&self);
@@ -71,11 +79,13 @@ impl ConsensusFactory for MockFactory {
     }
 }
 
+pub type ConsensusResetResult = Result<(), String>;
+
 /// Defines a trait which handles consensus resets for external parts of the system. We avoid using
 /// the generic notification system since the reset needs to be handled synchronously in order to
 /// retain state consistency
 pub trait ConsensusResetHandler: Send + Sync {
-    fn handle_consensus_reset(&self);
+    fn handle_consensus_reset(&self) -> ConsensusResetResult;
 }
 
 /// Wraps all needed structures required for interacting and controlling a consensus instance
@@ -120,8 +130,12 @@ impl ConsensusManager {
     pub const IDENT: &'static str = "consensus manager";
 
     pub fn new(factory: Arc<dyn ConsensusFactory>) -> Self {
-        let (consensus, ctl) = factory.new_active_consensus();
-        Self { factory, inner: RwLock::new(ManagerInner::new(consensus, ctl)) }
+        Self::try_new(factory).expect("cannot load active consensus")
+    }
+
+    pub fn try_new(factory: Arc<dyn ConsensusFactory>) -> Result<Self, String> {
+        let (consensus, ctl) = factory.try_new_active_consensus()?;
+        Ok(Self { factory, inner: RwLock::new(ManagerInner::new(consensus, ctl)) })
     }
 
     /// Creates a consensus manager with a fixed consensus. Will panic if staging API is used. To be
@@ -139,8 +153,12 @@ impl ConsensusManager {
     }
 
     pub fn new_staging_consensus(self: &Arc<Self>) -> StagingConsensus {
-        let (consensus, ctl) = self.factory.new_staging_consensus();
-        StagingConsensus::new(self.clone(), ConsensusInner::new(consensus, ctl))
+        self.try_new_staging_consensus().expect("cannot load staging consensus")
+    }
+
+    pub fn try_new_staging_consensus(self: &Arc<Self>) -> Result<StagingConsensus, String> {
+        let (consensus, ctl) = self.factory.try_new_staging_consensus()?;
+        Ok(StagingConsensus::new(self.clone(), ConsensusInner::new(consensus, ctl)))
     }
 
     pub fn register_consensus_reset_handler(&self, handler: Arc<dyn ConsensusResetHandler>) {
@@ -178,11 +196,27 @@ impl ConsensusManager {
     /// has been explicitly reset. Handlers are invoked synchronously (rather than
     /// via the generic notification system) to ensure state consistency across
     /// components before normal operation resumes.
-    pub fn invoke_consensus_reset_handlers(&self) {
+    pub fn invoke_consensus_reset_handlers(&self) -> ConsensusResetResult {
         let handlers = self.inner.read().consensus_reset_handlers.iter().cloned().collect_vec();
         for handler in handlers {
-            handler.handle_consensus_reset();
+            handler.handle_consensus_reset()?;
         }
+        Ok(())
+    }
+
+    /// A session can outlive its promotion or retirement. Reset only the installed
+    /// generation and reject a concurrent swap before publishing stability.
+    pub fn reset_consensus_generation(&self, expected: u64) -> ConsensusResetResult {
+        let ensure_current = || {
+            let current = self.consensus().unguarded_session_blocking().utxo_set_generation();
+            if current != expected {
+                return Err(format!("consensus reset expected generation {expected}, got {current}"));
+            }
+            Ok(())
+        };
+        ensure_current()?;
+        self.invoke_consensus_reset_handlers()?;
+        ensure_current()
     }
 }
 
@@ -212,24 +246,32 @@ impl StagingConsensus {
         Self { manager, staging, handles }
     }
 
-    pub fn commit(self) {
+    pub fn commit(self) -> ConsensusResetResult {
         let mut g = self.manager.inner.write();
+        // Commit the exact directory before swapping references. On a failed
+        // management write the old current instance must keep serving and the
+        // staged database must remain available for diagnosis or recovery.
+        if let Err(err) = self.staging.ctl.make_active() {
+            drop(g);
+            self.stop_workers();
+            return Err(err);
+        }
         let prev = std::mem::replace(&mut g.current, self.staging);
         g.handles.extend(self.handles);
         prev.ctl.stop();
-        g.current.ctl.make_active();
         drop(g);
-        self.manager.invoke_consensus_reset_handlers();
+        self.manager.invoke_consensus_reset_handlers()?;
         // Drop `prev` so that deletion below succeeds
         drop(prev);
         // Staging was committed and is now the active consensus so we can delete
         // any previous, now inactive, consensus entries
         self.manager.delete_inactive_consensus_entries();
+        Ok(())
     }
 
-    pub fn cancel(self) {
+    fn stop_workers(mut self) -> Arc<ConsensusManager> {
         self.staging.ctl.stop();
-        for handle in self.handles {
+        for handle in self.handles.drain(..) {
             if let Err(err) = handle.join() {
                 let msg = if let Some(s) = err.as_ref().downcast_ref::<&str>() {
                     (*s).to_string()
@@ -238,13 +280,16 @@ impl StagingConsensus {
                 } else {
                     "unknown panic payload".to_string()
                 };
-                warn!("[Consensus manager] staging consensus thread panicked during cancel: {msg}");
+                warn!("[Consensus manager] staging consensus thread panicked during shutdown: {msg}");
             }
         }
         // Drop staging (and DB refs therein) so that the delete operation below succeeds
         drop(self.staging);
-        // Delete the canceled staging consensus
-        self.manager.delete_staging_entry();
+        self.manager
+    }
+
+    pub fn cancel(self) {
+        self.stop_workers().delete_staging_entry();
     }
 }
 

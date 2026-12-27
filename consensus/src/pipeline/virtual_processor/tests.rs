@@ -5,7 +5,7 @@ use crate::{
         stores::{
             utxo_multisets::{UtxoMultisetsStore, UtxoMultisetsStoreReader},
             utxo_set::UtxoSetStore,
-            virtual_state::{VirtualStateStore, VirtualStateStoreReader},
+            virtual_state::{UtxoCommitment, VirtualStateStore, VirtualStateStoreReader},
         },
     },
 };
@@ -26,6 +26,7 @@ use kaspa_hashes::Hash;
 use std::{collections::VecDeque, sync::Arc, thread::JoinHandle};
 
 mod emission;
+mod quhash;
 
 struct OnetimeTxSelector {
     txs: Option<Vec<Transaction>>,
@@ -599,7 +600,7 @@ fn seed_test_utxos(consensus: &TestConsensus, utxos: &[(TransactionOutpoint, Utx
         let mut stores = stores.write();
         stores.utxo_set.write_many(utxos).unwrap();
         let mut virtual_state = (*stores.state.get().unwrap()).clone();
-        virtual_state.multiset = multiset.clone();
+        virtual_state.utxo_commitment = UtxoCommitment::MuHash(multiset.clone());
         stores.state.set(Arc::new(virtual_state)).unwrap();
     }
 

@@ -4,4 +4,5 @@ pub mod hub;
 mod outgoing_route;
 pub mod payload_type;
 pub mod peer;
+pub mod quhash;
 pub mod router;

@@ -1,0 +1,38 @@
+name: qaspa-pq-testnet-3
+services:
+  node:
+    image: qaspa/pq-testnet-3-kaspad:${QASPA_SOURCE_SHA:?missing source commit}
+    pull_policy: never
+    network_mode: none
+    command: ["/app/kaspad", "--configfile=/etc/qaspa/kaspad.toml"]
+    volumes:
+      - type: bind
+        source: ${QASPA_DATA_DIR:?missing private data directory}
+        target: /app/data
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./kaspad.toml
+        target: /etc/qaspa/kaspad.toml
+        read_only: true
+        bind: {create_host_path: false}
+    ulimits:
+      nofile: {soft: 65536, hard: 65536}
+    stop_grace_period: 3m
+    logging:
+      options: {max-size: "100m", max-file: "5"}
+  miner:
+    profiles: ["mining"]
+    image: qaspa/pq-testnet-3-miner-agent:${QASPA_SOURCE_SHA:?missing source commit}
+    pull_policy: never
+    network_mode: service:node
+    init: true
+    environment:
+      MINING_MODE: solo
+      NODE_GRPC_URL: grpc://127.0.0.1:26213
+      PAYOUT_ADDRESS: ${PAYOUT_ADDRESS:-}
+      THREADS: ${MINER_THREADS:-2}
+      STATS_HOST: 127.0.0.1
+      STATS_PORT: "9090"
+    depends_on: [node]
+    logging:
+      options: {max-size: "50m", max-file: "5"}

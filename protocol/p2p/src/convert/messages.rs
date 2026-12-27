@@ -168,6 +168,30 @@ impl TryFrom<protowire::RequestPruningPointUtxoSetMessage> for Hash {
     }
 }
 
+impl TryFrom<protowire::QuHashRange> for (Hash, u64, u64) {
+    type Error = ConversionError;
+
+    fn try_from(msg: protowire::QuHashRange) -> Result<Self, Self::Error> {
+        if msg.end_frame != 0 && msg.end_frame <= msg.start_frame {
+            return Err(ConversionError::InvalidPruningRange);
+        }
+        Ok((msg.pruning_point_hash.try_into_ex()?, msg.start_frame, msg.end_frame))
+    }
+}
+
+impl TryFrom<protowire::RequestPruningPointUtxoRangeMessage> for (Hash, Hash, Option<Hash>) {
+    type Error = ConversionError;
+
+    fn try_from(msg: protowire::RequestPruningPointUtxoRangeMessage) -> Result<Self, Self::Error> {
+        let start: Hash = msg.start_outpoint_prefix.try_into_ex()?;
+        let end: Option<Hash> = msg.end_outpoint_prefix.map(TryInto::try_into).transpose()?;
+        if end.is_some_and(|end| start.as_bytes() >= end.as_bytes()) {
+            return Err(ConversionError::InvalidPruningRange);
+        }
+        Ok((msg.pruning_point_hash.try_into_ex()?, start, end))
+    }
+}
+
 impl TryFrom<protowire::InvRelayBlockMessage> for Hash {
     type Error = ConversionError;
 
@@ -266,5 +290,95 @@ mod version_tests {
 
         let over_limit = protowire::VersionMessage { user_agent: within_limit + "x", ..version };
         assert!(matches!(Version::try_from(over_limit), Err(ConversionError::UserAgentTooLong(MAX_USER_AGENT_LEN))));
+    }
+}
+
+#[cfg(test)]
+mod quhash_tests {
+    use super::*;
+    use crate::{
+        KaspadMessagePayloadType as Route,
+        pb::{KaspadMessage, kaspad_message::Payload},
+    };
+    use prost::Message;
+
+    // Independently framed protobuf corpus. The two-byte keys encode (oneof tag << 3) | 2.
+    #[test]
+    fn combined_wire_vectors_and_routes() {
+        let point = Some(Hash::from_bytes([0xaa; 32]).into());
+        let cases = [
+            (
+                Payload::RequestPruningPointQuHash(protowire::QuHashRange {
+                    pruning_point_hash: point.clone(),
+                    start_frame: 128,
+                    end_frame: 129,
+                }),
+                Route::RequestPruningPointQuHash,
+                format!("a2042a0a220a20{}108001188101", "aa".repeat(32)),
+            ),
+            (
+                Payload::QuHashMetadata(protowire::QuHashMetadataMessage { data: vec![0; 120] }),
+                Route::QuHashMetadata,
+                format!("ba047a0a78{}", "00".repeat(120)),
+            ),
+            (
+                Payload::QuHashChunk(protowire::QuHashChunkMessage { data: vec![1, 2, 3] }),
+                Route::QuHashChunk,
+                "c204050a03010203".into(),
+            ),
+            (
+                Payload::RequestNextPruningPointQuHashChunk(Default::default()),
+                Route::RequestNextPruningPointQuHashChunk,
+                "ca0400".into(),
+            ),
+            (
+                Payload::RequestPruningPointUtxoRange(protowire::RequestPruningPointUtxoRangeMessage {
+                    pruning_point_hash: point,
+                    start_outpoint_prefix: Some(Hash::default().into()),
+                    end_outpoint_prefix: Some(Hash::from_bytes([0xff; 32]).into()),
+                }),
+                Route::RequestPruningPointUtxoRange,
+                format!("d2046c0a220a20{}12220a20{}1a220a20{}", "aa".repeat(32), "00".repeat(32), "ff".repeat(32)),
+            ),
+        ];
+        for (payload, route, hex) in cases {
+            let expected = hex::decode(hex).unwrap();
+            let msg = KaspadMessage { payload: Some(payload), ..Default::default() };
+            assert_eq!(msg.encode_to_vec(), expected);
+            let decoded = KaspadMessage::decode(expected.as_slice()).unwrap();
+            assert_eq!(msg, decoded);
+            assert_eq!(Route::from(decoded.payload.as_ref().unwrap()), route);
+        }
+        let large = crate::make_message!(Payload::QuHashChunk, protowire::QuHashChunkMessage { data: vec![0; 1 << 20] });
+        assert_eq!(large.encoded_len(), 1_048_585);
+    }
+
+    #[test]
+    fn ranges_require_exact_hashes_and_increasing_bounds() {
+        let point = Hash::from_bytes([1; 32]);
+        let start = Hash::from_bytes([2; 32]);
+        let mut msg = protowire::RequestPruningPointUtxoRangeMessage { pruning_point_hash: Some(point.into()), ..Default::default() };
+        let decode = <(Hash, Hash, Option<Hash>)>::try_from;
+        assert!(decode(msg.clone()).is_err());
+        msg.start_outpoint_prefix = Some(start.into());
+        assert_eq!(decode(msg.clone()).unwrap(), (point, start, None));
+        for end in [start, point] {
+            msg.end_outpoint_prefix = Some(end.into());
+            assert!(matches!(decode(msg.clone()), Err(ConversionError::InvalidPruningRange)));
+        }
+        for len in [31, 33] {
+            msg.end_outpoint_prefix = Some(protowire::Hash { bytes: vec![0xff; len] });
+            assert!(decode(msg.clone()).is_err());
+        }
+        msg.end_outpoint_prefix = Some(Hash::from_bytes([3; 32]).into());
+        assert!(decode(msg.clone()).is_ok());
+        msg.pruning_point_hash = None;
+        assert!(decode(msg).is_err());
+        let queue = <(Hash, u64, u64)>::try_from;
+        assert!(queue(protowire::QuHashRange::default()).is_err());
+        for end_frame in [0, 1, 2, 3] {
+            let range = protowire::QuHashRange { pruning_point_hash: Some(point.into()), start_frame: 2, end_frame };
+            assert_eq!(queue(range).is_ok(), matches!(end_frame, 0 | 3));
+        }
     }
 }

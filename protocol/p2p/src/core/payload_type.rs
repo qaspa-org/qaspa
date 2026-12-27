@@ -48,6 +48,11 @@ pub enum KaspadMessagePayloadType {
     RequestNextPruningPointAndItsAnticoneBlocks,
     BlockBody,
     RequestBlockBodies,
+    RequestPruningPointQuHash,
+    QuHashMetadata,
+    QuHashChunk,
+    RequestNextPruningPointQuHashChunk,
+    RequestPruningPointUtxoRange,
 }
 
 impl From<&KaspadMessagePayload> for KaspadMessagePayloadType {
@@ -104,6 +109,13 @@ impl From<&KaspadMessagePayload> for KaspadMessagePayloadType {
             }
             KaspadMessagePayload::BlockBody(_) => KaspadMessagePayloadType::BlockBody,
             KaspadMessagePayload::RequestBlockBodies(_) => KaspadMessagePayloadType::RequestBlockBodies,
+            KaspadMessagePayload::RequestPruningPointQuHash(_) => KaspadMessagePayloadType::RequestPruningPointQuHash,
+            KaspadMessagePayload::QuHashMetadata(_) => KaspadMessagePayloadType::QuHashMetadata,
+            KaspadMessagePayload::QuHashChunk(_) => KaspadMessagePayloadType::QuHashChunk,
+            KaspadMessagePayload::RequestNextPruningPointQuHashChunk(_) => {
+                KaspadMessagePayloadType::RequestNextPruningPointQuHashChunk
+            }
+            KaspadMessagePayload::RequestPruningPointUtxoRange(_) => KaspadMessagePayloadType::RequestPruningPointUtxoRange,
         }
     }
 }

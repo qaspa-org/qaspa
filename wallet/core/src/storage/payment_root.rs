@@ -95,7 +95,7 @@ impl PaymentRoot {
         Self {
             derivation_version: kaspa_wallet_keys::pq_payment_derivation::PQ_ROOT_DERIVATION_VERSION,
             chain: *context.chain_id(),
-            suite: kaspa_mldsa::PAYMENT_SUITE,
+            suite: context.suite(),
             entropy,
             mode,
             coverage: None,

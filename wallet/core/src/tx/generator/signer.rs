@@ -136,7 +136,6 @@ pub(super) fn reject_pq_classical_fallback(transaction: &SignableTransaction) ->
 /// prevout commitments and owned keys. The caller must obtain current prevouts
 /// from its selected node and establish node identity/readiness before calling.
 pub struct PqPaymentSigner {
-    chain_id: [u8; 32],
     profile: kaspa_consensus_core::config::params::PqProfile,
     keys: HashMap<[u8; 32], kaspa_mldsa::PaymentKey>,
 }
@@ -147,19 +146,24 @@ impl PqPaymentSigner {
             .ok_or_else(|| Error::Custom("unsupported PQ signing profile".into()))?;
         let mut owned = HashMap::new();
         for key in keys {
-            let commitment = kaspa_mldsa::payment_commitment(key.public_key().as_bytes()).map_err(|e| Error::Custom(e.to_string()))?;
+            if key.suite() != profile.payment_suite() {
+                return Err(Error::Custom("payment key suite does not match the signing profile".into()));
+            }
+            let commitment = kaspa_mldsa::payment_commitment_for_suite(profile.payment_suite(), key.public_key().as_bytes())
+                .map_err(|e| Error::Custom(e.to_string()))?;
             if owned.insert(commitment, key).is_some() {
                 return Err(Error::Custom("duplicate PQ payment key".into()));
             }
         }
-        Ok(Self { chain_id, profile, keys: owned })
+        Ok(Self { profile, keys: owned })
     }
 }
 
 impl SignerT for PqPaymentSigner {
     fn try_sign(&self, mut transaction: SignableTransaction, addresses: &[Address]) -> Result<SignableTransaction> {
-        use kaspa_consensus_core::hashing::sighash::{SigHashReusedValuesUnsync, pq_payment_signing_message};
-        use kaspa_txscript::{TxScriptEngine, caches::Cache, extract_pq_commitment, pq_signature_script};
+        use kaspa_consensus_core::hashing::sighash::{SigHashReusedValuesUnsync, pq_payment_signing_message_with_context};
+        use kaspa_txscript::{TxScriptEngine, caches::Cache, extract_pq_commitment, pq_signature_script_for_suite};
+        let context = kaspa_consensus_core::pq_payment::PqPaymentContext::from_profile(self.profile);
 
         if transaction.entries.len() != transaction.tx.inputs.len()
             || transaction.entries.iter().any(Option::is_none)
@@ -181,16 +185,17 @@ impl SignerT for PqPaymentSigner {
         // Qualify the exact full-witness resource shape before signing payload
         // bytes. These placeholders are overwritten below and never returned.
         for input in &mut transaction.tx.inputs {
-            input.signature_script = vec![0; kaspa_consensus_core::constants::PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE];
+            input.signature_script = vec![0; context.suite().witness_len()];
         }
         calculator.assess_pq_transaction(&transaction.as_verifiable())?;
         for (index, commitment) in commitments.iter().enumerate() {
-            let message = pq_payment_signing_message(&transaction.as_verifiable(), index, self.chain_id)
+            let message = pq_payment_signing_message_with_context(&transaction.as_verifiable(), index, context)
                 .map_err(|e| Error::Custom(e.to_string()))?;
             let key = &self.keys[commitment];
             let signature = key.sign(&message).map_err(|e| Error::Custom(e.to_string()))?;
             transaction.tx.inputs[index].signature_script =
-                pq_signature_script(signature.as_bytes(), key.public_key().as_bytes()).map_err(|e| Error::Custom(e.to_string()))?;
+                pq_signature_script_for_suite(context.suite(), signature.as_bytes(), key.public_key().as_bytes())
+                    .map_err(|e| Error::Custom(e.to_string()))?;
         }
         transaction.tx.finalize();
         let assessment = calculator.assess_pq_transaction(&transaction.as_verifiable())?;
@@ -204,7 +209,7 @@ impl SignerT for PqPaymentSigner {
             for (index, input) in transaction.tx.inputs.iter().enumerate() {
                 let entry = transaction.entries[index].as_ref().expect("checked above");
                 TxScriptEngine::from_transaction_input(&populated, input, index, entry, &reused, &cache)
-                    .with_pq_chain_id(Some(self.chain_id))
+                    .with_pq_payment_context(Some(context))
                     .execute()
                     .map_err(|e| Error::Custom(e.to_string()))?;
             }

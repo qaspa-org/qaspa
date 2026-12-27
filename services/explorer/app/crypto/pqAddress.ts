@@ -1,13 +1,18 @@
 /**
  * Fixed independent compact PQ address profiles (docs/protocol/PQ_PAYMENT_V1.md):
- * Bech32m, "qaspa-dev1" (70 chars), "qaspa-test2" (71 chars), data 0x03 || commitment[32]. Rejects wrong HRP/version/length, mixed case,
+ * Bech32m, "qaspa-dev1" (70 chars), "qaspa-test2" or "qaspa-qual3" (71 chars), data 0x03 || commitment[32]. Rejects wrong HRP/version/length, mixed case,
  * a Bech32 (non-m) checksum, nonzero padding and text over 90 characters; uniform uppercase normalizes.
  * Same rules as the API (services/api/internal/shared/types/pqaddress.go).
  */
 export const PQ_DEVNET_HRP = "qaspa-dev1";
 export const PQ_TESTNET_HRP = "qaspa-test2";
 
-const isKnownPQHrp = (hrp: string) => hrp === PQ_DEVNET_HRP || hrp === PQ_TESTNET_HRP;
+const profileByHrp = new Map([
+  [PQ_DEVNET_HRP, "pq-devnet-1"],
+  [PQ_TESTNET_HRP, "pq-testnet-2"],
+  ["qaspa-qual3", "pq-testnet-3"],
+]);
+const pqHrps = Array.from(profileByHrp.keys());
 
 const ALPHABET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 const BECH32M_CONST = 0x2bc830a3;
@@ -32,17 +37,18 @@ const hrpExpand = (hrp: string) => [
 /** Address text claims the PQ profile, so it must decode strictly (never fall back to legacy prefixes). */
 export const isPQAddressCandidate = (s: string) => {
   const lower = s.toLowerCase();
-  return lower.startsWith(PQ_DEVNET_HRP + "1") || lower.startsWith(PQ_TESTNET_HRP + "1");
+  return pqHrps.some((hrp) => lower.startsWith(hrp + "1"));
 };
 
-/** Decodes a known profile's address. Expected-network identity is checked separately by its consumer. */
-export function parsePQAddress(s: string): { address: string; commitmentHex: string } | null {
-  if (s.length !== 70 && s.length !== 71) return null;
+/** Decodes a known profile's address. If supplied, the expected profile must match the decoded HRP. */
+export function parsePQAddress(s: string, expectedProfile?: string): { address: string; commitmentHex: string } | null {
+  if (s.length > 90) return null;
   const lower = s.toLowerCase();
   if (s !== lower && s !== s.toUpperCase()) return null;
   const sep = lower.lastIndexOf("1");
   const hrp = lower.slice(0, sep);
-  if (!isKnownPQHrp(hrp) || s.length !== hrp.length + 60) return null;
+  if (!pqHrps.includes(hrp) || s.length !== hrp.length + 60) return null;
+  if (expectedProfile !== undefined && profileByHrp.get(hrp) !== expectedProfile) return null;
   const symbols: number[] = [];
   for (const c of lower.slice(sep + 1)) {
     const v = ALPHABET.indexOf(c);

@@ -43,6 +43,11 @@ faster-hex.workspace = true
 kaspa-testing-integration.workspace = true
 
 
+[dev-dependencies]
+kaspa-consensus-core = { workspace = true, features = ["quhash-test-fixture"] }
+kaspa-mldsa.workspace = true
+kaspa-txscript.workspace = true
+
 [features]
 heap = ["dhat", "kaspa-alloc/heap"]
 semaphore-trace = ["kaspa-utils/semaphore-trace"]

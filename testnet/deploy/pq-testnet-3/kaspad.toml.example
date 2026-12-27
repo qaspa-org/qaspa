@@ -1,0 +1,13 @@
+# Private instance. Listeners exist only inside the shared loopback namespace.
+pq-testnet-3 = true
+archival = true
+utxoindex = true
+appdir = "/app/data"
+nologfiles = true
+listen = "127.0.0.1:26413"
+rpclisten = "127.0.0.1:26213"
+rpclisten-borsh = "127.0.0.1:27213"
+rpclisten-json = "127.0.0.1:28213"
+nodnsseed = true
+disable-upnp = true
+enable-unsynced-mining = true

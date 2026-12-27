@@ -1000,7 +1000,8 @@ class DatabaseUrlsAreWrittenLiterally(unittest.TestCase):
         self.home = Path(tempfile.mkdtemp())
         installed = self.home / "bundle" / "services" / "release-bundle"
         installed.mkdir(parents=True)
-        for name in ("ops.sh", "pgconn.py", "services.env.example", "preflight.py"):
+        (self.home / "bundle/genesis.json").write_text('{"profile":"pq-devnet-1"}')
+        for name in ("ops.sh", "pgconn.py", "services.env.example", "qualification.env.example", "preflight.py"):
             shutil.copy(HERE / name, installed / name)
         (self.home / "backups").mkdir()
         (self.home / "backups" / "latest-identity.txt").write_text("")
@@ -1050,6 +1051,17 @@ class DatabaseUrlsAreWrittenLiterally(unittest.TestCase):
         # everything else is the configured file, unchanged
         strip = lambda f: [l for l in f.read_text().splitlines() if not l.startswith(("DATABASE_URL=", "SQL_URI="))]
         self.assertEqual(strip(restored), strip(self.home / "services.env"))
+
+    def test_configure_uses_the_sealed_qualification_profile(self):
+        (self.home / "bundle/genesis.json").write_text('{"profile":"pq-testnet-3"}')
+        result = self.run_step("configure")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        env = (self.home / "services.env").read_text()
+        self.assertIn("ADDRESS_PROFILE=pq-testnet-3", env)
+        self.assertIn("EXPECTED_NETWORK_NAME=kaspa-testnet-3", env)
+        self.assertIn("EXPECTED_GENESIS_HASH=af0a478802aa948613d3037749d34f143d0304bd5143fac4be950469de1007c5", env)
+        self.assertIn("KASPAD_HOST_1=127.0.0.1:26213", env)
+        self.assertIn("--pq-testnet-3", (self.home / "preflight.args").read_text())
 
     def test_configure_refuses_a_url_that_double_quotes_would_change(self):
         for bad in ('postgresql://q:pa"ss@h/q', "postgresql://q:pa$HOME@h/q", "postgresql://q:pa`id`@h/q",

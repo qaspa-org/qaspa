@@ -11,10 +11,22 @@ on:
       - 'services/e2e-tests/live-chain/**'
       - 'services/e2e-tests/explorer/**'
       - 'testing/integration/examples/pq_pay.rs'
+      - 'testing/fixtures/pq_address_profiles_v1.json'
+      - 'testing/fixtures/pq_testnet3.json'
+      - 'testing/fixtures/pq_payment_87.json'
+      - 'crypto/addresses/src/payment_contract.rs'
+      - 'kaspad/src/profile_report.rs'
+      - 'kaspad/src/profile_report/**'
       - '.github/workflows/services-live-chain.yml'
       - '.github/workflows/cancel-stale-workflow-runs.yml'
   # the single indexer writer under test is the Rust one (services/indexer/rust); the Python writer is retired here (I6.5)
   workflow_dispatch:
+    inputs:
+      profile:
+        description: Isolated service rehearsal profile (no publication)
+        type: choice
+        default: pq-devnet-1
+        options: [pq-devnet-1, pq-testnet-3]
   push:
     branches: [master, mvp/services]
     paths:
@@ -65,6 +77,10 @@ permissions:
 concurrency:
   group: services-live-chain-${{ github.event.pull_request.number || github.ref_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && github.run_id || 'auto' }}
   cancel-in-progress: true
+
+env:
+  LIVE_PROFILE: ${{ inputs.profile || 'pq-devnet-1' }}
+  SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
   live:
@@ -117,7 +133,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p services-evidence
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git rev-parse HEAD | tee services-evidence/source.txt
+          git rev-parse 'HEAD^{tree}' > services-evidence/source-tree.txt
+          bash -n services/e2e-tests/live-chain/h5.sh
+          python3 -B -m unittest discover -s services/e2e-tests/live-chain -p 'test_verify_qualification.py' -v
           bash -n services/e2e-tests/live-chain/run.sh
           python -m pip install -r services/indexer/requirements.txt -r services/e2e-tests/explorer/requirements.txt
           python -m compileall -q services/indexer
@@ -125,6 +145,7 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
       - name: Prepare the existing landing export for live DAG qualification
+        if: env.LIVE_PROFILE == 'pq-devnet-1'
         shell: bash
         run: |
           set -euo pipefail
@@ -147,7 +168,7 @@ jobs:
           (cd services/api && go test ./internal/features/info/adapters/postgres -count=1 -v \
             -run '^TestCoinSupplySQLRange_Integration$') | tee services-evidence/money-sql-range.log
           grep -F -- '--- PASS: TestCoinSupplySQLRange_Integration' services-evidence/money-sql-range.log
-      - name: Build the exact devnet node, miner and Core-signed test payment
+      - name: Build the exact selected node, miner and Core-signed test payment
         shell: bash
         run: |
           set -euo pipefail
@@ -173,11 +194,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [ "$LIVE_PROFILE" = pq-testnet-3 ]; then
+            python3 -B services/e2e-tests/live-chain/verify_qualification.py live > services-evidence/compiled.json
+            # Initial sample only. run.sh waits separately for mature funding before paying.
+            export MINE_SECONDS=240
+          fi
           services/e2e-tests/live-chain/run.sh 2>&1 | tee services-evidence/rehearsal.log
+          grep -F "== node: $LIVE_PROFILE, rpc " services-evidence/rehearsal.log
+          grep -Fx 'PQ_API_PROFILE_GENESIS_REFUSAL=PASS' services-evidence/rehearsal.log
+          grep -Fx '== money: indexer crash (SIGKILL) and restart, same result' services-evidence/rehearsal.log
+          grep -Fx 'Browser qualification: 10 passed, 0 skipped, 0 failed, 0 flaky' services-evidence/rehearsal.log
+          if [ "$LIVE_PROFILE" = pq-testnet-3 ]; then
+            grep -Fx 'PQ_CORPUS_FUNDING=PASS' services-evidence/rehearsal.log
+            grep -Fx 'PQ_CORPUS_BRANCH_LEAD=PASS' services-evidence/rehearsal.log
+          fi
           grep -Fx '== PASS' services-evidence/rehearsal.log
-          grep -E 'Browser qualification: [7-9][0-9]* passed|Browser qualification: [1-9][0-9]+ passed' services-evidence/rehearsal.log
-          printf -- '- Independent Services rehearsal (this checkout): PASS\n' >> "$GITHUB_STEP_SUMMARY"
-      - name: Consume current genuine H4 if available
+          printf -- '- Independent Services rehearsal (%s, %s): PASS\n' "$LIVE_PROFILE" "$SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Record the separate private H5 requirement
+        if: env.LIVE_PROFILE == 'pq-testnet-3'
+        run: |
+          echo 'H5_JOIN=NOT_RUN (private H4 stays on the operator host, run services/e2e-tests/live-chain/h5.sh there)' \
+            | tee services-evidence/h5-status.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Consume current genuine pilot H4 if available
+        if: env.LIVE_PROFILE == 'pq-devnet-1'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -260,7 +299,7 @@ jobs:
           fi
           # A retained H4 node of another admission contract cannot be resumed by this checkout's miner and writer
           # (PR 93: contracts 1 and 2 refuse each other); that is a producer mismatch, not an H5 result.
-          contract="$(sed -nE 's/^pub const PQ_PAYMENT_CONTRACT_VERSION: u16 = ([0-9]+);$/\1/p' consensus/core/src/constants.rs)"
+          contract=$("$KASPAD_BIN" --pq-devnet --print-pq-profile | jq -er '.identity.admission_contract_version')
           marker="$(find "$artifact/appdir" -name pq-profile -type f | head -1)"
           node_contract="$(sed -nE 's/^payment-version=([0-9]+)$/\1/p' "$marker" 2>/dev/null)"
           if [ -z "$contract" ] || [ "$node_contract" != "$contract" ]; then
@@ -292,12 +331,26 @@ jobs:
             mkdir -p services-evidence/landing-dag
             cp -a ladning/visual-qa/. services-evidence/landing-dag/
           fi
+      - name: Redact disposable connection strings from service logs
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for log in services-evidence/*.log; do
+            sed -E 's|://[^/@ ]+@|://<credentials>@|g; /test_only_seed_hex|--seed /d' "$log" > "${log%.log}.sanitized"
+          done
       - name: Preserve actual qualification output
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: services-live-chain-${{ github.event.pull_request.head.sha || github.sha }}
-          path: services-evidence/
+          name: services-live-chain${{ inputs.profile == 'pq-testnet-3' && '-testnet3' || '' }}-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            services-evidence/*.txt
+            services-evidence/compiled.json
+            services-evidence/h4-receipt.json
+            services-evidence/landing-dag/
+            services-evidence/*.sanitized
           if-no-files-found: error
   integrated:
     # G7.5 + G8: the integrated Stage B scenario (services/e2e-tests/live-chain/integrated.sh). It consumes no H3/H4
@@ -307,7 +360,8 @@ jobs:
     name: Integrated Stage B E2E (3 nodes, wallet CLI, SQL/REST/socket/browser, recovery)
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    # Testnet3 also budgets up to one hour for real PoW to 1,000 DAA maturity.
+    timeout-minutes: ${{ inputs.profile == 'pq-testnet-3' && 210 || 150 }}
     services:
       postgres:
         image: postgres:15-alpine
@@ -323,7 +377,6 @@ jobs:
       DATABASE_URL: postgresql://test:test@127.0.0.1:5432/qaspa_integrated_test
       CARGO_PROFILE_RELEASE_DEBUG: 0
       CARGO_INCREMENTAL: '0'
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -333,13 +386,17 @@ jobs:
         id: wallet
         shell: bash
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           if [ -f cli/src/modules/pq.rs ] && [ -f wallet/e2e/lib.sh ]; then
             echo "mode=combined" >> "$GITHUB_OUTPUT"
             echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          elif [ "$LIVE_PROFILE" = pq-testnet-3 ]; then
+            echo "qualification requires same-checkout wallet" >&2; exit 1
           elif [ "$EVENT_NAME" != pull_request ] && [ "$REF" = refs/heads/master ]; then
             # master qualifies its own combined checkout; a Wallet CLI from another PR would not qualify it
             echo "master lacks cli/src/modules/pq.rs or wallet/e2e/lib.sh: no sibling Wallet fallback on master" >&2
@@ -420,8 +477,7 @@ jobs:
           WALLET_SOURCE_SHA: ${{ steps.wallet.outputs.sha }}
         run: |
           set -euo pipefail
-          SOURCE_SHA="$(git rev-parse HEAD)"
-          export SOURCE_SHA
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           mkdir -p integrated-log
           services/e2e-tests/live-chain/integrated.sh 2>&1 | tee integrated-log/run.log
           grep -Fx '== INTEGRATED PASS' integrated-log/run.log
@@ -429,15 +485,20 @@ jobs:
           import json, sys
           s = json.load(open(sys.argv[1]))
           t = s["tests"]
-          assert s["status"] == "PASS" and t["executed"] > 0, s
+          assert s["status"] == "PASS" and s["exit_code"] == 0 and t["executed"] == t["passed"] > 0, s
           assert t["failed"] == 0 and t["skipped"] == 0, s
           print("steps", s["steps_passed"], "tests executed", t["executed"], "passed", t["passed"], "failed", t["failed"],
                 "skipped", t["skipped"])
           PY
           )"
           (cd integrated-evidence && sha256sum -c --quiet MANIFEST.sha256)
+          if [ "$LIVE_PROFILE" = pq-testnet-3 ]; then
+            python3 -B services/e2e-tests/live-chain/verify_qualification.py integrated integrated-evidence > integrated-log/compiled.json
+          fi
           printf -- '- Integrated Stage B E2E (%s wallet CLI %s): PASS; %s\n' "${{ steps.wallet.outputs.mode }}" "$WALLET_SOURCE_SHA" "$summary" >> "$GITHUB_STEP_SUMMARY"
       - name: Wallet CLI source still current
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         if: steps.wallet.outputs.mode == 'sibling'
         shell: bash
         run: |
@@ -446,19 +507,34 @@ jobs:
           if [ "$now" != "${{ steps.wallet.outputs.sha }}" ]; then
             printf -- '- Wallet PR head moved during the run (%s -> %s): the integrated result is historical for that pair\n' "${{ steps.wallet.outputs.sha }}" "$now" >> "$GITHUB_STEP_SUMMARY"
           fi
+      # Keep the reviewed receipts. Raw wallet transcripts, scratch files and process logs stay on the runner.
+      - name: Select integrated receipts and seal that subset
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir -p integrated-receipts
+          for file in integrated-evidence/{summary.json,provenance.json,steps.tsv,durations.tsv,nodes-*.json,plan.jsonl,restored-before-start.json} \
+                      integrated-evidence/junit/*.xml integrated-evidence/logs/{indexer,nodeA,nodeB,nodeC,checkpoint-*}.log \
+                      integrated-evidence/logs/browser-*.json integrated-log/compiled.json; do
+            if [[ -f "$file" ]]; then cp --parents "$file" integrated-receipts/; fi
+          done
+          cd integrated-receipts
+          find . -type f -print0 | sort -z | xargs -0 -r sha256sum > "$RUNNER_TEMP/receipts.sha256"
+          mv "$RUNNER_TEMP/receipts.sha256" MANIFEST.sha256
+          test -s MANIFEST.sha256
       - name: Preserve integrated evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: services-integrated-${{ github.event.pull_request.head.sha || github.sha }}
-          path: |
-            integrated-evidence/
-            integrated-log/
+          name: services-integrated${{ inputs.profile == 'pq-testnet-3' && '-testnet3' || '' }}-${{ github.event.pull_request.head.sha || github.sha }}
+          path: integrated-receipts/
           if-no-files-found: error
       - name: Preserve explorer screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: explorer-screenshots
+          name: explorer-screenshots${{ inputs.profile == 'pq-testnet-3' && '-testnet3' || '' }}
           path: explorer-screenshots/
           if-no-files-found: warn

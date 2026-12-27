@@ -22,9 +22,9 @@ use kaspa_p2p_lib::{
 use std::sync::Arc;
 use tokio::time::{Instant, timeout, timeout_at};
 
-pub const IBD_BATCH_SIZE: usize = 99;
+pub const IBD_BATCH_SIZE: usize = kaspa_p2p_lib::quhash::ROW_WINDOW;
 
-async fn receive_before(
+pub(super) async fn receive_before(
     receive: impl Future<Output = Option<KaspadMessage>>,
     deadline: Instant,
 ) -> Result<Option<KaspadMessage>, ProtocolError> {

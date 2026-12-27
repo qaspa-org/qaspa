@@ -76,8 +76,8 @@ impl NetworkParams {
         match value.network_type {
             NetworkType::Mainnet => &MAINNET_NETWORK_PARAMS,
             NetworkType::Testnet => match value.suffix {
-                // pq-testnet-2 has the same 10 BPS and 1,000 DAA coinbase maturity
-                Some(2 | 10) => &TESTNET10_NETWORK_PARAMS,
+                // pq-testnet-2 and pq-testnet-3 have the same 10 BPS and 1,000 DAA coinbase maturity
+                Some(2 | 3 | 10) => &TESTNET10_NETWORK_PARAMS,
                 Some(x) => {
                     log_warn!("Testnet suffix {x} is not explicitly supported; using testnet-10 network params");
                     &TESTNET10_NETWORK_PARAMS

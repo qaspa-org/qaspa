@@ -4,6 +4,7 @@
 
 use crate::error::Error;
 use crate::result::Result;
+use kaspa_addresses::PaymentSuite;
 use kaspa_consensus_client as kcc;
 use kaspa_consensus_client::UtxoEntryReference;
 use kaspa_consensus_core::mass::{
@@ -26,26 +27,12 @@ pub(crate) const MINIMUM_RELAY_TRANSACTION_FEE: u64 = 1000;
 
 /// MAXIMUM_STANDARD_TRANSACTION_MASS is the maximum mass allowed for transactions that
 /// are considered standard and will therefore be relayed and considered for mining.
-pub const MAXIMUM_STANDARD_TRANSACTION_MASS: u64 = 100_000;
+pub use consensus_mass::MAXIMUM_STANDARD_TRANSACTION_MASS;
 
 /// minimum_required_transaction_relay_fee returns the minimum transaction fee required
 /// for a transaction with the passed mass to be accepted into the mempool and relayed.
 pub fn calc_minimum_required_transaction_relay_fee(mass: u64) -> u64 {
-    // Calculate the minimum fee for a transaction to be allowed into the
-    // mempool and relayed by scaling the base fee. MinimumRelayTransactionFee is in
-    // sompi/kg so multiply by mass (which is in grams) and divide by 1000 to get
-    // minimum sompis.
-    let mut minimum_fee = (mass * MINIMUM_RELAY_TRANSACTION_FEE) / 1000;
-
-    if minimum_fee == 0 {
-        minimum_fee = MINIMUM_RELAY_TRANSACTION_FEE;
-    }
-
-    // Set the minimum fee to the maximum possible value if the calculated
-    // fee is not in the valid range for monetary amounts.
-    minimum_fee = minimum_fee.min(MAX_SOMPI);
-
-    minimum_fee
+    consensus_mass::minimum_relay_fee(mass, MINIMUM_RELAY_TRANSACTION_FEE)
 }
 
 /// is_transaction_output_dust returns whether or not the passed transaction output
@@ -57,6 +44,8 @@ pub fn calc_minimum_required_transaction_relay_fee(mass: u64) -> u64 {
 /// transaction relay fee, it is considered dust.
 ///
 /// It is exposed by `MiningManager` for use by transaction generators and wallets.
+/// Compatibility helper for classical or historical suite-44 outputs. For compact
+/// payments use the profile-aware calculator, since the script alone has no suite.
 pub fn is_transaction_output_dust(transaction_output: &TransactionOutput) -> bool {
     // Unspendable outputs are considered dust.
     //
@@ -66,7 +55,10 @@ pub fn is_transaction_output_dust(transaction_output: &TransactionOutput) -> boo
     // }
     // TODO: Remove this code when script engine is available
     let is_pq = ScriptClass::from_script(&transaction_output.script_public_key) == ScriptClass::PubKeyMLDSAHash;
-    if !is_pq && transaction_output.script_public_key.script().len() < 33 {
+    if is_pq {
+        return consensus_mass::is_pq_dust(transaction_output, PaymentSuite::Mldsa44, MINIMUM_RELAY_TRANSACTION_FEE);
+    }
+    if transaction_output.script_public_key.script().len() < 33 {
         return true;
     }
 
@@ -88,7 +80,7 @@ pub fn is_transaction_output_dust(transaction_output: &TransactionOutput) -> boo
     // breakdown, the minimum size of a p2pk input script is 148 bytes. So
     // that figure is used.
     // let output = transaction_output.clone().try_into().unwrap();
-    let input_size = if is_pq { 36 + 8 + PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE as u64 + 8 } else { 148 };
+    let input_size = 148;
     let total_serialized_size = consensus_mass::transaction_output_estimated_serialized_size(transaction_output) + input_size;
 
     // The output is considered dust if the cost to the network to spend the
@@ -237,6 +229,7 @@ pub const fn transaction_standard_output_serialized_byte_size() -> u64 {
 }
 
 pub struct MassCalculator {
+    pq_suite: std::result::Result<PaymentSuite, &'static str>,
     mass_per_tx_byte: u64,
     mass_per_script_pub_key_byte: u64,
     mass_per_sig_op: u64,
@@ -246,6 +239,9 @@ pub struct MassCalculator {
 impl MassCalculator {
     pub fn new(consensus_params: &Params) -> Self {
         Self {
+            pq_suite: consensus_params
+                .pq_payment_context()
+                .and_then(|context| context.map(|selected| selected.suite()).ok_or("PQ payment requires a validated profile")),
             mass_per_tx_byte: consensus_params.mass_per_tx_byte,
             mass_per_script_pub_key_byte: consensus_params.mass_per_script_pub_key_byte,
             mass_per_sig_op: consensus_params.mass_per_sig_op,
@@ -298,13 +294,22 @@ impl MassCalculator {
         SIGNATURE_SIZE * self.mass_per_tx_byte * minimum_signatures.max(1) as u64
     }
 
-    pub(crate) fn calc_compute_mass_for_pq_signature(&self) -> u64 {
-        PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE as u64 * self.mass_per_tx_byte
+    pub(crate) fn pq_suite(&self) -> Result<PaymentSuite> {
+        self.pq_suite.map_err(|message| Error::Custom(message.into()))
+    }
+
+    pub(crate) fn is_pq_dust(&self, output: &TransactionOutput) -> bool {
+        self.pq_suite.map_or(true, |suite| consensus_mass::is_pq_dust(output, suite, MINIMUM_RELAY_TRANSACTION_FEE))
+    }
+
+    pub(crate) fn calc_compute_mass_for_pq_signature(&self) -> Result<u64> {
+        Ok(self.pq_suite()?.witness_len() as u64 * self.mass_per_tx_byte)
     }
 
     /// Assesses the bounded ordinary B shape using the node's mass calculator.
     /// This is resource/preflight validation, not cryptographic verification.
     pub fn assess_pq_transaction(&self, populated: &impl VerifiableTransaction) -> Result<PqResourceAssessment> {
+        let suite = self.pq_suite()?;
         let tx = populated.tx();
         let invalid = || Error::Custom("unsupported or inconsistent PQ payment resource shape".into());
         if tx.version != 0
@@ -319,7 +324,7 @@ impl MassCalculator {
         let mut outpoints = std::collections::HashSet::new();
         for (index, input) in tx.inputs.iter().enumerate() {
             let entry = populated.utxo(index).ok_or_else(invalid)?;
-            if input.signature_script.len() != PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE
+            if input.signature_script.len() != suite.witness_len()
                 || input.sig_op_count != 1
                 || ScriptClass::from_script(&entry.script_public_key) != ScriptClass::PubKeyMLDSAHash
                 || !outpoints.insert(input.previous_outpoint)
@@ -331,10 +336,11 @@ impl MassCalculator {
         }
         let mut outputs = 0u64;
         for output in &tx.outputs {
-            if ScriptClass::from_script(&output.script_public_key) != ScriptClass::PubKeyMLDSAHash
-                || is_transaction_output_dust(output)
-            {
+            if ScriptClass::from_script(&output.script_public_key) != ScriptClass::PubKeyMLDSAHash {
                 return Err(invalid());
+            }
+            if self.is_pq_dust(output) {
+                return Err(Error::Custom("PQ payment or change is below the profile dust threshold".into()));
             }
             outputs = outputs.checked_add(output.value).filter(|sum| *sum <= MAX_SOMPI).ok_or_else(invalid)?;
         }
@@ -377,9 +383,10 @@ impl MassCalculator {
         {
             return Err(Error::Custom("PQ estimate requires unsigned inputs and matching prevouts".into()));
         }
+        let witness_len = self.pq_suite()?.witness_len();
         let mut shape = tx.clone();
         for input in &mut shape.inputs {
-            input.signature_script = vec![0; PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE];
+            input.signature_script = vec![0; witness_len];
         }
         self.assess_pq_transaction(&PopulatedTransaction::new(&shape, utxos.iter().map(Into::into).collect()))
     }
@@ -481,7 +488,7 @@ impl MassCalculator {
 mod pq_resource_tests {
     use super::*;
     use kaspa_consensus_core::{
-        network::NetworkType,
+        config::params::PqProfile,
         subnets::SUBNETWORK_ID_NATIVE,
         tx::{ScriptPublicKey, TransactionOutpoint, UtxoEntry},
     };
@@ -505,7 +512,7 @@ mod pq_resource_tests {
 
     #[test]
     fn pq_size_and_mass_agree_with_node_for_supported_shapes() {
-        let params: Params = NetworkType::Devnet.into();
+        let params = PqProfile::Devnet1.params();
         let wallet = MassCalculator::new(&params);
         let node = consensus_mass::MassCalculator::new_with_consensus_params(&params);
         for (inputs, outputs, size, compute, transient) in
@@ -524,8 +531,43 @@ mod pq_resource_tests {
     }
 
     #[test]
+    fn candidate_estimates_exact_witness_payload_and_relay_boundaries() {
+        let calculator = MassCalculator::new(&PqProfile::Testnet3.params());
+        let mut crossed = PqProfile::Testnet3.params();
+        crossed.pq_chain_id = Some(PqProfile::Testnet2.chain_id());
+        assert!(MassCalculator::new(&crossed).pq_suite().is_err());
+        let script = ScriptPublicKey::from_vec(PQ_PAYMENT_SCRIPT_VERSION, vec![0x6a; 32]);
+        assert!(calculator.is_pq_dust(&TransactionOutput::new(21_983, script.clone())));
+        assert!(!calculator.is_pq_dust(&TransactionOutput::new(21_984, script)));
+        for (inputs, outputs, payload, expected) in [
+            (1, 1, 0, Some((7422, 8290, 29688))),
+            (3, 2, 0, Some((22028, 24564, 88112))),
+            (3, 2, 2972, Some((25000, 27536, 100000))),
+            (3, 2, 2973, None),
+            (4, 1, 0, None),
+            (6, 2, 0, None),
+        ] {
+            let (mut tx, entries) = shape(inputs, outputs);
+            assert!(calculator.assess_pq_transaction(&PopulatedTransaction::new(&tx, entries.clone())).is_err());
+            tx.payload = vec![0x5a; payload];
+            for input in &mut tx.inputs {
+                input.signature_script = vec![0; 7226];
+            }
+            let result = calculator.assess_pq_transaction(&PopulatedTransaction::new(&tx, entries));
+            if let Some((size, compute, transient)) = expected {
+                let assessment = result.unwrap();
+                assert_eq!(assessment.estimated_serialized_size, size);
+                assert_eq!(assessment.non_contextual_masses, NonContextualMasses::new(compute, transient));
+                assert_eq!(assessment.minimum_relay_fee, compute);
+            } else {
+                assert!(matches!(result, Err(Error::GeneratorTransactionIsTooHeavy)));
+            }
+        }
+    }
+
+    #[test]
     fn pq_preflight_rejects_invalid_resources_without_guessing() {
-        let calc = MassCalculator::new(&NetworkType::Devnet.into());
+        let calc = MassCalculator::new(&PqProfile::Devnet1.params());
         for (inputs, outputs) in [(0, 1), (7, 1), (1, 0), (1, 3)] {
             let (tx, entries) = shape(inputs, outputs);
             assert!(calc.assess_pq_transaction(&PopulatedTransaction::new(&tx, entries)).is_err());

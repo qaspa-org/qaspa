@@ -4,14 +4,11 @@
 use kaspa_consensus_core::{
     config::params::{ForkActivation, Params, PqProfile, SubsidySchedule},
     constants::{
-        BLOCK_VERSION, MAX_SOMPI, PQ_PAYMENT_COMMITMENT_SIZE, PQ_PAYMENT_CONTRACT_VERSION, PQ_PAYMENT_MAX_INPUTS,
-        PQ_PAYMENT_MAX_OUTPUTS, PQ_PAYMENT_SCRIPT_VERSION, PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE, SOMPI_PER_KASPA,
-        TRANSIENT_BYTE_TO_MASS_FACTOR,
+        BLOCK_VERSION, MAX_SOMPI, PQ_PAYMENT_MAX_INPUTS, PQ_PAYMENT_MAX_OUTPUTS, SOMPI_PER_KASPA, TRANSIENT_BYTE_TO_MASS_FACTOR,
     },
     hashing::pq_payment::PQ_PAYMENT_MESSAGE_DOMAIN,
 };
 use kaspa_hashes::Hash;
-use kaspa_mldsa::{PAYMENT_CONTEXT, PAYMENT_SUITE};
 use kaspa_utils::hex::ToHex;
 use serde_json::{Value, json};
 
@@ -63,13 +60,14 @@ pub fn effective_profile(params: &Params) -> Value {
     } = params;
     let chain = pq_chain_id.expect("PQ qualification must use an explicit profile");
     let profile = PqProfile::from_chain_id(&chain).expect("PQ qualification must use a known profile");
+    let suite = profile.payment_suite();
     let history = params.bps_history();
     let identity = json!({
         "profile_name": profile.name(),
         "release_class": if profile.is_public() { "public-testnet-candidate" } else { "local-qualification" },
         "network_id": net.to_string(), "p2p_network_name": params.network_name(),
         "chain_id": Hash::from_bytes(chain).to_string(), "address_hrp": params.prefix().to_string(),
-        "admission_contract_version": PQ_PAYMENT_CONTRACT_VERSION,
+        "admission_contract_version": profile.admission_version(),
         "dns_seeders": dns_seeders, "default_p2p_port": params.default_p2p_port(),
         "default_rpc_port": params.default_rpc_port(),
         "genesis": {
@@ -117,6 +115,34 @@ pub fn effective_profile(params: &Params) -> Value {
         "dimensions": ["compute_mass", "transient_mass", "contextual_storage_mass"],
         "estimated_serialized_size_is_transport_bytes": false
     });
+    let mut fields = vec![
+        "txid32",
+        "index_le32",
+        "accepting_daa_le64",
+        "amount_le64",
+        "coinbase_u8",
+        "script_version_le16",
+        "script_length_le64",
+        "script_bytes",
+    ];
+    let state_commitment = if profile.uses_quhash() {
+        fields.push("absent_id_u8");
+        json!({
+            "scheme": "quhash-v1", "serialized_version": 1,
+            "root_bytes": genesis.utxo_commitment.as_bytes().len(),
+            "digest_bytes": 48, "record_codec": "quhash-v1",
+            "codec": "consensus/core/src/quhash.rs::write_record", "codec_fields": fields,
+            "selection": "fixed QuHash commitment from genesis"
+        })
+    } else {
+        json!({
+            "scheme": "muhash3072-blake2b256", "serialized_version": Value::Null,
+            "root_bytes": genesis.utxo_commitment.as_bytes().len(),
+            "digest_bytes": 32, "record_codec": "outpoint-daa-amount-coinbase-script-v1",
+            "codec": "consensus/core/src/muhash.rs::write_utxo", "codec_fields": fields,
+            "selection": "fixed MuHash commitment"
+        })
+    };
     let mut report = json!({
         "schema": "qaspa.pq-effective-profile.v1", "scope": "compiled Params; not live-node attestation or public-launch approval",
         "identity": identity, "timing_and_consensus": timing, "resource_rules": resource_rules,
@@ -129,25 +155,17 @@ pub fn effective_profile(params: &Params) -> Value {
         },
         "authorization": {
             "block_version": BLOCK_VERSION, "ordinary_transaction_version": 0,
-            "script_version": PQ_PAYMENT_SCRIPT_VERSION, "suite": PAYMENT_SUITE,
-            "signing_context_utf8": std::str::from_utf8(PAYMENT_CONTEXT).unwrap(),
+            "script_version": suite.script_version(), "suite": suite.suite_byte(),
+            "signing_context_utf8": std::str::from_utf8(suite.signing_context()).unwrap(),
             "message_domain_utf8": std::str::from_utf8(PQ_PAYMENT_MESSAGE_DOMAIN).unwrap(),
-            "output_commitment_bytes": PQ_PAYMENT_COMMITMENT_SIZE,
-            "signature_script_bytes": PQ_PAYMENT_SIGNATURE_SCRIPT_SIZE,
+            "output_commitment_bytes": suite.commitment_len(),
+            "signature_script_bytes": suite.witness_len(),
             "max_payment_inputs": PQ_PAYMENT_MAX_INPUTS, "max_payment_outputs": PQ_PAYMENT_MAX_OUTPUTS,
             "ordinary_payload": "opaque signed bytes within the standard transaction mass and fee rules (transient_byte_to_mass_factor)",
             "signing_platform": "linux-x86_64",
             "source": "consensus/core/src/hashing/pq_payment.rs and crypto/mldsa/src/payment.rs"
         },
-        "state_commitment": {
-            "scheme": "muhash3072-blake2b256", "serialized_version": Value::Null,
-            "root_bytes": genesis.utxo_commitment.as_bytes().len(),
-            "digest_bytes": 32, "record_codec": "outpoint-daa-amount-coinbase-script-v1",
-            "codec": "consensus/core/src/muhash.rs::write_utxo",
-            "codec_fields": ["txid32", "index_le32", "accepting_daa_le64", "amount_le64", "coinbase_u8",
-                "script_version_le16", "script_length_le64", "script_bytes"],
-            "selection": "fixed MuHash commitment"
-        },
+        "state_commitment": state_commitment,
         "hash_widths": {"header_id_bytes": Hash::default().as_bytes().len(), "transaction_id_bytes": Hash::default().as_bytes().len()},
         "integer_encoding": "atomic amounts, DAA/depth scores and nonces are decimal strings; limits/counts are JSON integers"
     });

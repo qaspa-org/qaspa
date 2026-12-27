@@ -1,5 +1,7 @@
 use crate::constants::{MAX_SOMPI, TX_VERSION};
+use kaspa_addresses::PaymentSuite;
 use kaspa_consensus_core::tx::Transaction;
+use kaspa_txscript_errors::TxScriptError;
 use std::collections::HashSet;
 
 use super::{
@@ -14,7 +16,7 @@ impl TransactionValidator {
     /// on checks here to be truly independent and avoid calling it multiple times wherever possible
     /// (e.g., BBT relies on mempool in isolation checks even though virtual daa score might have changed)   
     pub fn validate_tx_in_isolation(&self, tx: &Transaction) -> TxResult<()> {
-        if self.pq_chain_id.is_some() && !tx.is_coinbase() {
+        if self.pq_payment_context.is_some() && !tx.is_coinbase() {
             use kaspa_consensus_core::constants::{PQ_PAYMENT_MAX_INPUTS, PQ_PAYMENT_MAX_OUTPUTS};
             if tx.inputs.is_empty()
                 || tx.inputs.len() > PQ_PAYMENT_MAX_INPUTS
@@ -105,12 +107,22 @@ impl TransactionValidator {
             return Err(TxRuleError::TooBigSignatureScript(i, self.max_signature_script_len));
         }
 
+        // The QuHash history bound assumes the full witness cost for every
+        // ordinary input, even in trusted bodies and before script reuse.
+        // Preserve historical profiles' validation order.
+        if self.pq_payment_context.is_some_and(|context| context.suite() == PaymentSuite::Mldsa87)
+            && !tx.is_coinbase()
+            && tx.inputs.iter().any(|input| input.signature_script.len() != PaymentSuite::Mldsa87.witness_len())
+        {
+            return Err(TxRuleError::SignatureInvalid(TxScriptError::PqPayment("noncanonical payment witness length".into())));
+        }
+
         Ok(())
     }
 
     // The main purpose of this check is to avoid overflows when calculating transaction mass later.
     fn check_transaction_script_public_keys(&self, tx: &Transaction) -> TxResult<()> {
-        if self.pq_chain_id.is_some() {
+        if self.pq_payment_context.is_some() {
             use kaspa_txscript::script_class::ScriptClass;
             if let Some(index) = tx
                 .outputs

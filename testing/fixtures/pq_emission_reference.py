@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Independent integer reference for the pq-devnet-1 deflationary schedule.
+"""Independent integer reference for the PQ deflationary schedule.
 
 Reads only the literal monthly subsidy table and the selected profile's
 parameter declarations. It deliberately does not call calc_block_subsidy().
 This computes a nominal schedule, not accepted or spendable chain supply.
 """
+import argparse
 import json
 from pathlib import Path
 import re
@@ -39,12 +40,23 @@ assert re.search(r"\bblockrate:\s*BlockrateParams::new::<10>\(\)", devnet)
 assert re.search(r"\bpre_crescendo_target_time_per_block:\s*1000\s*,", devnet)
 assert re.search(r"\bcrescendo_activation:\s*ForkActivation::always\(\)", devnet)
 
-profile = require(r"pub fn pq_devnet_params\(\) -> Params \{(.*?)\n\}", PARAMS, "pq_devnet_params")
+parser = argparse.ArgumentParser()
+parser.add_argument("--profile", choices=("pq-devnet-1", "pq-testnet-3"), default="pq-devnet-1")
+selected = parser.parse_args().profile
+if selected == "pq-devnet-1":
+    profile = require(r"pub fn pq_devnet_params\(\) -> Params \{(.*?)\n\}", PARAMS, "pq_devnet_params")
+    assert "params.genesis = super::genesis::pq_devnet_genesis();" in profile
+    assert "params.pq_chain_id = Some(super::genesis::PQ_DEVNET_CHAIN_ID);" in profile
+    assert "params.blockrate.coinbase_maturity = 10;" in profile
+else:
+    constructor = require(r"pub fn pq_testnet3_params\(\) -> Params \{(.*?)\n\}", PARAMS, "pq_testnet3_params")
+    assert "pq_testnet_rules(PqProfile::Testnet3, super::genesis::pq_testnet3_genesis())" in constructor
+    profile = require(r"fn pq_testnet_rules\(.*?\) -> Params \{(.*?)\n\}", PARAMS, "pq_testnet_rules")
+    assert "params.blockrate = BlockrateParams::new::<10>();" in profile
+    assert "params.crescendo_activation = ForkActivation::always();" in profile
+    assert "coinbase_maturity =" not in profile and "deflationary_phase_daa_score =" not in profile
 assert "let mut params = DEVNET_PARAMS;" in profile
-assert "params.genesis = super::genesis::pq_devnet_genesis();" in profile
-assert "params.pq_chain_id = Some(super::genesis::PQ_DEVNET_CHAIN_ID);" in profile
 assert "params.skip_proof_of_work = false;" in profile
-assert "params.blockrate.coinbase_maturity = 10;" in profile
 assert "params.mldsa_master_activation = ForkActivation::never();" in profile
 
 # Confirm the runtime calculation path that this independent reference models.
@@ -99,7 +111,7 @@ assert boundary_samples[-4:] == [
 assert 0 <= total <= (1 << 64) - 1, "nominal sum must fit the declared atomic representation"
 
 print(json.dumps({
-    "profile": "pq-devnet-1",
+    "profile": selected,
     "source": "literal SUBSIDY_BY_MONTH_TABLE; independent integer arithmetic",
     "bps": bps,
     "seconds_per_month": seconds_per_month,

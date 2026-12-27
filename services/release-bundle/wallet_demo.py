@@ -29,17 +29,20 @@ from tests.live_check import dag_state, rpc_at, selected_chain, utxos_at
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-Za-z]|\r")
 PASSWORD = re.compile(r"(?:Enter|Re-enter) wallet password:")
 ID = r"[0-9a-f]{16}-[0-9]+"
-ADDRESS = r"(qaspa-dev1[0-9a-z]+)"
+NETWORK, PREFIX, COINBASE_MATURITY = {
+    "pq-devnet-1": ("devnet", "qaspa-dev1", 10),
+    "pq-testnet-3": ("testnet-3", "qaspa-qual3", 1000),
+}[os.environ.get("ADDRESS_PROFILE", "pq-devnet-1")]
+ADDRESS = rf"({PREFIX}[0-9a-z]+)"
 PW = "disposable-rehearsal-password"
 FEE_LIMIT = 1000000  # third `pq send` argument, as integrated.sh passes it; the wallet reports the actual fee
-COINBASE_MATURITY = 10  # pq-devnet-1 coinbase maturity in DAA score (as integrated.sh)
 STATE = Path(sys.argv[1])
 NODE = os.environ["NODE_RPC"]
 
 
 def session(home, *steps):
     """One kaspa-cli process: network/connect, then (command, expect) pairs; returns the whole transcript."""
-    steps = [("network devnet", "Setting network id"), (f"connect ws://{os.environ['NODE_BORSH']}", "Connected to"),
+    steps = [(f"network {NETWORK}", "Setting network id"), (f"connect ws://{os.environ['NODE_BORSH']}", "Connected to"),
              *steps]
     (STATE / home).mkdir(parents=True, exist_ok=True)
     pid, fd = pty.fork()

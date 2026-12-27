@@ -1,4 +1,5 @@
 import { config } from "../config";
+import { parsePQAddress } from "../crypto/pqAddress";
 
 /** The coin symbol shown next to every amount. */
 export const COIN = "QASPA";
@@ -32,7 +33,14 @@ const PROFILES: Record<string, { profile: string; coinbaseMaturityDaa: number }>
     profile: "pq-testnet-2",
     coinbaseMaturityDaa: 1000,
   },
+  "af0a478802aa948613d3037749d34f143d0304bd5143fac4be950469de1007c5": {
+    profile: "pq-testnet-3",
+    coinbaseMaturityDaa: 1000,
+  },
 };
+
+export const paymentSuiteLabel = (profile: ReturnType<typeof knownProfile>) =>
+  profile ? (profile.profile === "pq-testnet-3" ? " · ML-DSA-87" : " · ML-DSA-44") : "";
 
 /** The profile of the indexed chain: known only when the index starts at a known genesis (GET /ready coverage). */
 export const knownProfile = (coverage: { history_start_hash?: string; history_from_genesis?: boolean } | undefined) =>
@@ -50,7 +58,7 @@ export type OutputKind = "pq" | "stealth" | "unsupported" | "unknown";
 
 /**
  * A PQ output is exactly the supported compact payment contract output: script version 1, class pubkey_mldsa_hash (a
- * commitment to an ML-DSA-44 key, docs/protocol/PQ_PAYMENT_V1.md). Other known classes are not part of the Stage B
+ * commitment to a profile-specific ML-DSA key, docs/protocol/PQ_PAYMENT_V1.md). Other known classes are not part of the Stage B
  * profile; anything else, including an output without an address, is unknown, never assumed private.
  */
 export function outputKind(o: ScriptLike): OutputKind {
@@ -59,6 +67,19 @@ export function outputKind(o: ScriptLike): OutputKind {
   if (STAGE_A_PRIVACY && o.stealth_data) return "stealth";
   if (["pubkey", "pubkey_ecdsa", "pubkey_mldsa", "script_hash"].includes(type)) return "unsupported";
   return "unknown";
+}
+
+export interface OutputScript extends ScriptLike {
+  script_public_key_address: string | null | undefined;
+  script_public_key: string | undefined;
+}
+
+/** A script class alone cannot identify the suite. Bind the indexed profile to this output's address and bytes. */
+export function outputSuiteLabel(profile: ReturnType<typeof knownProfile>, output: OutputScript) {
+  const address = output.script_public_key_address;
+  if (!profile?.profile || outputKind(output) !== "pq" || typeof address !== "string") return "";
+  const decoded = parsePQAddress(address, profile.profile);
+  return decoded?.address === address && decoded.commitmentHex === output.script_public_key ? paymentSuiteLabel(profile) : "";
 }
 
 export interface TxLike {

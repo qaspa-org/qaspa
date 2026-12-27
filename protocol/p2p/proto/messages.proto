@@ -54,6 +54,12 @@ message KaspadMessage {
     RequestNextPruningPointAndItsAnticoneBlocksMessage requestNextPruningPointAndItsAnticoneBlocks = 56;
     BlockBodyMessage blockBody = 57;
     RequestBlockBodiesMessage requestBlockBodies = 58;
+    // Qaspa private v10, combined stream only. Split requests are unsupported.
+    QuHashRange requestPruningPointQuHash = 68;
+    QuHashMetadataMessage quHashMetadata = 71;
+    QuHashChunkMessage quHashChunk = 72;
+    RequestNextPruningPointQuHashChunkMessage requestNextPruningPointQuHashChunk = 73;
+    RequestPruningPointUtxoRangeMessage requestPruningPointUtxoRange = 74;
   }
 }
 

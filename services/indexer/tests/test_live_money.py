@@ -1,5 +1,5 @@
 """
-Money check on a real pq-devnet-1 chain (services/e2e-tests/live-chain/run.sh, money phase).
+Money check on the selected live chain (services/e2e-tests/live-chain/run.sh, money phase).
 
 pay1: corpus key 0 (miner payout) -> key 1, amount A, change to key 0, signed by the Core PQ signer.
 pay2: key 1 spends the received output -> key 2, amount B, change to key 1.
@@ -20,7 +20,7 @@ from sqlalchemy import select  # noqa: E402
 from dbsession import session_maker  # noqa: E402
 from models import Transaction  # noqa: E402
 from tests.live_check import rpc  # noqa: E402
-from tests.test_live_api import get  # noqa: E402
+from tests.test_live_api import address_page, get  # noqa: E402
 from tests.test_live_node import db_utxos, node_utxos  # noqa: E402
 
 pay1, pay2 = [json.loads(line) for line in open(os.environ["LIVE_MONEY"]).read().split()][:2]
@@ -91,7 +91,7 @@ def test_rest_history_shows_received_and_spent_per_transaction():
     rows = {t["transactionId"]: (t["received"], t["spent"]) for t in page["transactions"]}
     a, b = int(pay1["amount"]), int(pay2["amount"])
     assert rows == {pay1["txid"]: (str(a), "0"), pay2["txid"]: (str(a - b - FEE), str(a))}
-    status, page = get(f"/addresses/{K0}/full-transactions?limit=500")
-    row = next(t for t in page["transactions"] if t["transactionId"] == pay1["txid"])
+    history = address_page(f"/addresses/{K0}/full-transactions", "transactions")
+    row = next(t for t in history if t["transactionId"] == pay1["txid"])
     assert (row["received"], row["spent"]) == (pay1["change"], pay1["inputs_total"])
     print(f"money pay1={pay1['txid']} A={a} pay2={pay2['txid']} B={b} fee={FEE} change1={pay1['change']}")

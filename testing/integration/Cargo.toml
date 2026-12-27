@@ -72,8 +72,11 @@ workflow-perf-monitor.workspace = true
 workflow-core.workspace = true
 
 [dev-dependencies]
+sha2.workspace = true
 criterion.workspace = true
 kaspa-p2p-lib.workspace = true
+kaspa-p2p-flows.workspace = true
+kaspa-quhash.workspace = true
 rand = { workspace = true, features = ["small_rng"] }
 tokio = { workspace = true, features = ["rt", "macros", "process"] }
 tokio-stream.workspace = true
@@ -82,6 +85,7 @@ kaspa-txscript-errors.workspace = true
 kaspa-wrpc-client.workspace = true
 
 [features]
+quhash-test-fixture = ["kaspad/quhash-test-fixture", "kaspa-p2p-flows/quhash-test-fixture"]
 heap = ["dhat"]
 html_reports = []
 devnet-prealloc = ["kaspad/devnet-prealloc"]

@@ -20,13 +20,15 @@ out="$(cd "${1:?usage: h4_supplement.sh <h4 output dir> <h4 work dir>}" && pwd)"
 h4work="$(cd "${2:?usage}" && pwd)"
 here="$(cd "$(dirname "$0")" && pwd)"
 RPC_PORT=${RPC_PORT:-26130}; BORSH_PORT=${BORSH_PORT:-27130}; P2P_PORT=${P2P_PORT:-26131}; PROXY_PORT=${PROXY_PORT:-27199}
-PW=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$here"'/h2/wallet_h2_payout.json"))["backup"]["password"])')
+source "$here/lib.sh"
+wallet_select_handoff
+PW=$("$OBSERVER_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["backup"]["password"])' "$H2_DIR/wallet_h2_payout.json")
 work="$(mktemp -d)"
 ctr="qaspa-wallet-h4s-$$"
 pids=()
 held=""
 cleanup() {
-    docker rm -f "$ctr" >/dev/null 2>&1 || true
+    stop_cli_container
     for p in ${pids[@]+"${pids[@]}"}; do
         kill -TERM "$p" 2>/dev/null || true
         kill -CONT "$p" 2>/dev/null || true
@@ -36,20 +38,18 @@ cleanup() {
 }
 trap cleanup EXIT
 NODE_GRPC="127.0.0.1:$RPC_PORT"
-# shellcheck source=lib.sh
-source "$here/lib.sh"
 
 cp -a "$out/appdir" "$work/appdir"
 cp -a "$h4work/alice2" "$work/alice2"
 BOB=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$h4work"'/h4-receipt.json"))["spend_recovered"]["to"])')
-"$KASPAD_BIN" --pq-devnet --appdir="$work/appdir" --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp \
+"$KASPAD_BIN" "$WALLET_NODE_FLAG" --appdir="$work/appdir" --utxoindex --enable-unsynced-mining --nologfiles --disable-upnp \
     --nodnsseed --rpclisten=127.0.0.1:$RPC_PORT --rpclisten-borsh=127.0.0.1:$BORSH_PORT --listen=127.0.0.1:$P2P_PORT \
     >"$work/node.log" 2>&1 &
 pids+=($!)
+wallet_start_companion
 for _ in $(seq 60); do observe dag >/dev/null 2>&1 && break; sleep 1; done
 observe dag >/dev/null || { tail -20 "$work/node.log"; fail "resumed H4 node not ready"; }
-OTHER=$("$OBSERVER_PYTHON" -c 'import json; print(json.load(open("'"$here"'/../../testing/fixtures/pq_payment_v1.json"))["keys"][5]["address"])')
-"$MINER_BIN" --node-url "grpc://$NODE_GRPC" --payout-address "$OTHER" --threads 2 --target-bps 1 --stats-port 0 >"$work/miner.log" 2>&1 &
+"$MINER_BIN" --node-url "grpc://$NODE_GRPC" --payout-address "$OTHER" --threads "$WALLET_POW_THREADS" --target-bps 1 --stats-port 0 >"$work/miner.log" 2>&1 &
 miner=$!; pids+=($miner)
 for _ in $(seq 120); do [ "$(observe synced)" = '{"synced": true}' ] && break; sleep 1; done
 [ "$(observe synced)" = '{"synced": true}' ] || fail "resumed H4 node not synced"
@@ -72,8 +72,10 @@ wait "$held" 2>/dev/null || true
 held=""
 kill "$proxy" 2>/dev/null || true
 
+refused="unresolved payment $ID"
+if [ "$WALLET_PROFILE" = pq-devnet-1 ]; then refused="$refused|Insufficient funds"; fi
 SESSION_PW=$PW session s2 alice2 "$NODE_URL" "pq open h2-payout" "opened" "pq status" "possibly submitted" \
-    "pq send $BOB $AMOUNT 1000000" "unresolved payment $ID|Insufficient funds" "pq status" "possibly submitted"
+    "pq send $BOB $AMOUNT 1000000" "$refused" "pq status" "possibly submitted"
 OP=$(grab s2 "^operation ($ID) possibly submitted"); TX=$(grab s2 'possibly submitted [^:]*: txid=(\w+)')
 HASH=$(grab s2 'possibly submitted .*full_hash=(\w+)'); WIT=$(grab s2 'possibly submitted .*witness_sha256=(\w+)')
 [ "$(observe mempool "$TX" | "$OBSERVER_PYTHON" -c 'import json,sys; print(json.load(sys.stdin)["found"])')" = False ] \
@@ -106,6 +108,20 @@ m = json.load(sys.stdin)
 assert m["found"], "not in the mempool"
 assert hashlib.sha256(b"".join(bytes.fromhex(s) for s in m["signature_scripts"])).hexdigest() == sys.argv[1]' "$WIT" \
     || fail "the node holds other witnesses than the saved bytes"
+observe mempool-all | "$OBSERVER_PYTHON" -c '
+import json,sys
+tx, = json.load(sys.stdin)
+assert (tx["txid"], tx["full_hash"], tx["witness_sha256"]) == tuple(sys.argv[1:4])
+assert tx["outputs"][0] == int(sys.argv[4]) and len(tx["outputs"]) == 2 and tx["fee"] > 0
+' "$TX" "$HASH" "$WIT" "$AMOUNT" || fail "resumed mempool payment differs"
+if [ "$WALLET_PROFILE" = pq-testnet-3 ]; then
+    read -r change_tx change_amount < <("$OBSERVER_PYTHON" -c '
+import json,sys
+payment=json.load(open(sys.argv[1]))["spend_recovered"]
+print(payment["txid"],payment["change"])' "$out/h4-receipt.json")
+    "$OBSERVER_PYTHON" -B "$here/h4_payment.py" "$NODE_GRPC" "$TX" "$HASH" "$WIT" \
+        "$change_tx:1" "$change_amount" "$BOB" "$AMOUNT" >"$work/resumed.json"
+fi
 kill -CONT "$miner"
 for i in $(seq 40); do
     SESSION_PW=$PW session "s4-$i" alice2 "$NODE_URL" "pq open h2-payout" "opened" "pq status $OP" "^operation $ID [a-z]"
@@ -115,6 +131,18 @@ done
 [ "$(op_state "s4-$i" "$OP")" = accepted ] || fail "$OP not accepted"
 observe utxos "$BOB" | "$OBSERVER_PYTHON" -c 'import json,sys; u=json.load(sys.stdin)
 assert u.get(sys.argv[1]+":0", [0])[0] == int(sys.argv[2]), u' "$TX" "$AMOUNT" || fail "bob's output on the node"
+if [ "$WALLET_PROFILE" = pq-testnet-3 ]; then
+    fee=$(grab "s4-$i" 'accepted .*: .* fee=([0-9]+)')
+    change=$(grab "s4-$i" 'accepted .*: .* change=([0-9]+)')
+    destination=$("$OBSERVER_PYTHON" -c '
+import json,sys
+payment=json.load(open(sys.argv[1]))
+assert payment["fee"]==int(sys.argv[2]) and payment["outputs"][1]==int(sys.argv[3])
+print(payment["destinations"][1])' "$work/resumed.json" "$fee" "$change")
+    observe utxos "$destination" | "$OBSERVER_PYTHON" -c '
+import json,sys
+assert json.load(sys.stdin)[sys.argv[1]+":1"][0] == int(sys.argv[2])' "$TX" "$change"
+fi
 echo "   resumed with the same txid, full hash and witnesses; accepted; bob holds $AMOUNT on the node"
 cat "$work"/*.out >"$work/transcript.jsonl"
 # The public supplement receipt, bound to the exact H4 receipt and its H3 source. Like H4's own receipt it carries no
@@ -138,6 +166,7 @@ target.write_text(json.dumps({
     "wallet_commit": commit,
     "lost_acknowledgement": {
         "operation": op, "txid": tx, "full_hash": full_hash, "witness_sha256": witness, "to": to, "amount": int(amount),
+        **({"original": json.loads(transcript.with_name("resumed.json").read_text())} if "maturity_boundary" in h4 else {}),
         "submission_held_before_node": True, "second_payment_refused": True, "resumed_same_bytes": True,
         "node_mempool_witnesses_match": True, "accepted": True,
     },

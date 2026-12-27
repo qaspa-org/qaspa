@@ -196,12 +196,18 @@ def static_checks(manifest, env, node, bundle, bridge_config, allowed):
     # 1. explicit network/profile selection
     if env.get("ADDRESS_PROFILE") != profile["name"]:
         errors.append(f"1: ADDRESS_PROFILE must explicitly select {profile['name']}")
-    if profile["node_flag"] not in node or any(f in node for f in OTHER_NETWORKS + ("-C", "--configfile")):
+    selectors = {key for key in node if key.startswith("--pq-")}
+    if (selectors != {profile["node_flag"]} or node.get(profile["node_flag"]) != [""]
+            or any(f in node for f in OTHER_NETWORKS + ("-C", "--configfile"))):
         errors.append(f"1: kaspad must run with {profile['node_flag']} only, configured on the command line")
     # 2. one immutable identity for every component
     if env.get("EXPECTED_GENESIS_HASH", "").lower() != profile["genesis_hash"]:
         errors.append(f"2: EXPECTED_GENESIS_HASH must be the bundle Genesis {profile['genesis_hash']}")
+    if env.get("EXPECTED_NETWORK_NAME", "kaspa-devnet") != profile["network"]:
+        errors.append(f"2: EXPECTED_NETWORK_NAME must be {profile['network']}")
     sources = [env[k] for k in sorted(env) if re.fullmatch(r"KASPAD_HOST_\d+", k)]
+    if any(not env.get(f"KASPAD_HOST_{i}") for i in range(1, len(sources) + 1)):
+        errors.append("2: configure contiguous KASPAD_HOST_1..N")
     if not sources or env.get("KASPAD_ENABLED", "").lower() != "true" or env.get("KASPAD_RPC_ADDRESS") not in sources:
         errors.append("2: KASPAD_RPC_ADDRESS (with KASPAD_ENABLED=true) must be one of the indexer KASPAD_HOST_n")
     # the API reads only DATABASE_URL (services/api/cmd/api/main.go); the indexer prefers SQL_URI when it is set
@@ -221,7 +227,21 @@ def static_checks(manifest, env, node, bundle, bridge_config, allowed):
             errors.append(f"6: --appdir {path} already holds other data {foreign}; use a {profile['data_dir']}-only dir")
         if path == Path(bundle).resolve() or Path(bundle).resolve() in path.parents:
             errors.append("6: --appdir must not be inside the release bundle")
-    # 7. documented topology: RPC and Stratum stay on loopback/private interfaces; P2P and the API may be public
+    # 7. Private qualification confines node binds, selected peers and the API to loopback.
+    if profile["name"] == release.QUALIFICATION:
+        listeners = ("--listen", "--rpclisten", "--rpclisten-borsh", "--rpclisten-json", "--connect", "--addpeer", "--externalip")
+        endpoints = [v for flag in listeners for v in node.get(flag, []) if v not in ("", "default")]
+        for address in sources + endpoints + [env.get("HOST", "")]:
+            try:
+                loopback = ipaddress.ip_address(host_of(address)).is_loopback
+            except ValueError:
+                loopback = False
+            if not loopback:
+                errors.append("7: qualification requires explicit loopback addresses")
+                break
+        if "--reset-db" in node or "--resetdb" in node:
+            errors.append("6: qualification refuses database reset")
+    # Common RPC and Stratum restrictions also apply to the pilot.
     for flag in ("--rpclisten", "--rpclisten-borsh", "--rpclisten-json"):
         for value in node.get(flag, []):
             if value in ("", "default"):
@@ -253,12 +273,16 @@ def check_node_identity(manifest, dag, server):
     profile = manifest["profile"]
     if server.get("error") or not all(server.get(k) for k in ("pqChainId", "genesisHash", "pqPaymentVersion")):
         raise Failed("3: node reports no PQ chain identity")
+    if (server.get("hasStealthSupport") or server.get("hasMldsaMaster") or server.get("mldsaMasterEnabled")
+            or server.get("mldsaMasterActivationDaa") is not None):
+        raise Failed("3: PQ node advertises an incompatible legacy capability")
     theirs = (str(server["pqChainId"]).lower(), str(server["genesisHash"]).lower(), int(server["pqPaymentVersion"]))
     if theirs != (profile["chain_id"], profile["genesis_hash"], profile["admission_contract"]):
         raise Failed(f"3: node serves chain {theirs[0]} Genesis {theirs[1]} contract {theirs[2]}, not the bundle chain "
                      f"{profile['chain_id']} Genesis {profile['genesis_hash']} contract {profile['admission_contract']}")
-    if dag.get("error") or not dag.get("networkName"):
-        raise Failed("3: node did not report its network")
+    if (dag.get("error") or dag.get("networkName") != profile["network"]
+            or server.get("networkId") != profile["network"].removeprefix("kaspa-")):
+        raise Failed("3: node did not report the bundle network")
     return dag["networkName"]
 
 

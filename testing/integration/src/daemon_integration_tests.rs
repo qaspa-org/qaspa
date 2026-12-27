@@ -914,3 +914,6 @@ async fn daemon_block_reward_info_test() {
     kaspad.shutdown();
     let _ = std::fs::remove_file(override_path);
 }
+
+#[cfg(all(feature = "quhash-test-fixture", target_os = "linux", target_arch = "x86_64"))]
+mod quhash;

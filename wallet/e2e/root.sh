@@ -34,7 +34,7 @@ cleanup() {
         tail -n 80 "$work/node.log" || true
     fi
     for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
-    docker rm -f "$ctr" >/dev/null 2>&1 || true
+    stop_cli_container
     exit "$status"
 }
 trap cleanup EXIT
@@ -58,7 +58,7 @@ mine() { # seconds to the given payout address [on the node with this RPC port]
     sleep 2
 }
 export SESSION_WORDS_FILE=/work/root-words.txt   # the container path of "$work/root-words.txt"
-ADDR="$WALLET_ADDRESS_PREFIX[0-9a-z]+"
+ADDR="${WALLET_ADDRESS_PREFIX}[0-9a-z]+"
 
 echo "== alice: an empty wallet gets a root; no address exists before confirmation"
 session r1 alice "$NODE_URL" \
@@ -249,7 +249,7 @@ steps = json.load(open(sys.argv[1]))[:2]   # the same network and node as every 
 rest = sys.argv[3:]
 json.dump(steps + [[rest[i], rest[i + 1]] for i in range(0, len(rest), 2)], open(sys.argv[2], "w"))
 PY
-        docker exec "$ctr" python3 /drv/reader_resources.py /work/cli/old-kaspa-cli "/work/$home" "$PW" "/work/$name.json" \
+        wallet_cli_driver reader_resources.py /work/cli/old-kaspa-cli "/work/$home" "$PW" "/work/$name.json" \
             "/work/$name-resources.json" 2 "$scope" "$QASPA_OLD_CLI_SOURCE" 0 \
             >"$work/$name.out" 2>&1 || { cat "$work/$name.out"; fail "older CLI session $name"; }
         echo "   session $name ok"

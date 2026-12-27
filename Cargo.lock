@@ -3193,9 +3193,12 @@ dependencies = [
  "kaspa-hashes",
  "kaspa-math",
  "kaspa-merkle",
+ "kaspa-mldsa",
  "kaspa-muhash",
  "kaspa-notify",
  "kaspa-pow",
+ "kaspa-quhash",
+ "kaspa-quhash-store",
  "kaspa-txscript",
  "kaspa-txscript-errors",
  "kaspa-utils",
@@ -3210,6 +3213,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "tempfile",
  "thiserror 1.0.69",
  "tokio",
 ]
@@ -3656,6 +3660,7 @@ dependencies = [
  "rand 0.8.5",
  "secp256k1",
  "serde",
+ "serde_json",
  "smallvec",
  "sweep-bptree",
  "thiserror 1.0.69",
@@ -3768,10 +3773,12 @@ dependencies = [
  "kaspa-notify",
  "kaspa-p2p-lib",
  "kaspa-p2p-mining",
+ "kaspa-quhash",
  "kaspa-utils",
  "kaspa-utils-tower",
  "log",
  "parking_lot",
+ "prost",
  "rand 0.8.5",
  "thiserror 1.0.69",
  "tokio",
@@ -3868,6 +3875,20 @@ dependencies = [
  "rayon",
  "serde",
  "serde_with",
+ "zerocopy",
+]
+
+[[package]]
+name = "kaspa-quhash-store"
+version = "1.1.0"
+dependencies = [
+ "kaspa-database",
+ "kaspa-hashes",
+ "kaspa-quhash",
+ "kaspa-utils",
+ "parking_lot",
+ "rocksdb",
+ "serde",
  "zerocopy",
 ]
 
@@ -4082,8 +4103,10 @@ dependencies = [
  "kaspa-mldsa",
  "kaspa-muhash",
  "kaspa-notify",
+ "kaspa-p2p-flows",
  "kaspa-p2p-lib",
  "kaspa-pow",
+ "kaspa-quhash",
  "kaspa-rpc-core",
  "kaspa-rpc-service",
  "kaspa-stealth",
@@ -4105,6 +4128,7 @@ dependencies = [
  "secp256k1",
  "serde",
  "serde_json",
+ "sha2",
  "smallvec",
  "tempfile",
  "thiserror 1.0.69",
@@ -4211,6 +4235,7 @@ dependencies = [
 name = "kaspa-utxoindex"
 version = "1.1.0"
 dependencies = [
+ "async-channel 2.5.0",
  "futures",
  "kaspa-consensus",
  "kaspa-consensus-core",
@@ -7461,8 +7486,10 @@ dependencies = [
  "kaspa-core",
  "kaspa-database",
  "kaspa-hashes",
+ "kaspa-mldsa",
  "kaspa-perf-monitor",
  "kaspa-testing-integration",
+ "kaspa-txscript",
  "kaspa-utils",
  "log",
  "num_cpus",

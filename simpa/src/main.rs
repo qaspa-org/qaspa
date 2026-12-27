@@ -5,7 +5,7 @@ use itertools::Itertools;
 use kaspa_alloc::init_allocator_with_default_settings;
 use kaspa_consensus::{
     config::ConfigBuilder,
-    consensus::Consensus,
+    consensus::{Consensus, factory::configure_consensus_db},
     constants::perf::PerfParams,
     model::stores::{
         block_transactions::BlockTransactionsStoreReader,
@@ -164,10 +164,11 @@ fn main() {
     // Print package name and version
     info!("{} v{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
 
-    main_impl(args);
+    let params = if args.testnet11 { SIMNET_PARAMS } else { DEVNET_PARAMS };
+    main_impl(args, params);
 }
 
-fn main_impl(mut args: Args) {
+fn main_impl(mut args: Args, mut params: Params) {
     let rt = tokio::runtime::Runtime::new().unwrap();
 
     let stop_perf_monitor = args.perf_metrics.then(|| {
@@ -199,10 +200,13 @@ fn main_impl(mut args: Args) {
         );
     }
     args.bps = if args.testnet11 { TenBps::bps() as f64 } else { args.bps };
-    let mut params = if args.testnet11 { SIMNET_PARAMS } else { DEVNET_PARAMS };
-    params.crescendo_activation = ForkActivation::always();
-    params.coinbase_maturity = 200;
-    params.storage_mass_parameter = 10_000;
+    // The CLI retains its original simulation settings. The QuHash test
+    // uses the short fixture's maturity and depth, preserving storage mass and genesis.
+    if !params.uses_quhash() {
+        params.crescendo_activation = ForkActivation::always();
+        params.coinbase_maturity = 200;
+        params.storage_mass_parameter = 10_000;
+    }
     let mut builder = ConfigBuilder::new(params)
         .apply_args(|config| apply_args_to_consensus_params(&args, &mut config.params))
         .apply_args(|config| apply_args_to_perf_params(&args, &mut config.perf))
@@ -237,6 +241,7 @@ fn main_impl(mut args: Args) {
         let mut config = (*config).clone();
         config.process_genesis = false;
         let config = Arc::new(config);
+        let conn_builder = configure_consensus_db(conn_builder, &config.params, false);
         let (lifetime, db) = match (args.rocksdb_stats, args.rocksdb_stats_period_sec) {
             (true, Some(rocksdb_stats_period_sec)) => {
                 load_existing_db!(input_dir, conn_builder.enable_stats().with_stats_period(rocksdb_stats_period_sec))
@@ -271,6 +276,10 @@ fn main_impl(mut args: Args) {
                 args.long_payload,
             )
             .run(until);
+        #[cfg(test)]
+        if args.test_pruning {
+            tests::wait_for_pruning(&consensus, config.genesis.hash);
+        }
         consensus.shutdown(handles);
         (consensus, lifetime)
     };
@@ -325,7 +334,11 @@ fn main_impl(mut args: Args) {
     }
 
     // Benchmark the DAG validation time
-    let (_lifetime2, db2) = create_temp_db!(ConnBuilder::default().with_parallelism(num_cpus::get()).with_files_limit(default_fd));
+    let (_lifetime2, db2) = create_temp_db!(configure_consensus_db(
+        ConnBuilder::default().with_parallelism(num_cpus::get()).with_files_limit(default_fd),
+        &config.params,
+        true
+    ));
     let (dummy_notification_sender, _) = unbounded();
     let notification_root = Arc::new(ConsensusNotificationRoot::new(dummy_notification_sender));
     let consensus2 = Arc::new(Consensus::new(
@@ -355,7 +368,11 @@ fn apply_args_to_consensus_params(args: &Args, params: &mut Params) {
     // however we avoid the actual max since it is reserved for the DB prefix scheme
     params.max_block_level = BlockLevel::MAX - 1;
     // params.genesis.timestamp = 0;
-    if args.testnet11 {
+    if params.uses_quhash() {
+        // Isolated reward-only simulation. Avoid the legacy GHOSTDAG/DAA retuning.
+        assert!(args.test_pruning && args.tpb == 0 && !args.daa_legacy);
+        return;
+    } else if args.testnet11 {
         info!(
             "Using kaspa-testnet-11 configuration (GHOSTDAG K={}, DAA window size={}, Median time window size={})",
             params.ghostdag_k(),
@@ -527,6 +544,40 @@ mod tests {
         kaspa_core::log::try_init_logger(&args.log_level);
         // As we log the panic, we want to set it up after the logger
         kaspa_core::panic::configure_panic();
-        main_impl(args);
+        main_impl(args, DEVNET_PARAMS);
+    }
+
+    pub(super) fn wait_for_pruning(consensus: &Consensus, genesis: Hash) {
+        use kaspa_consensus::model::stores::pruning::PruningStoreReader;
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let point = consensus.pruning_point();
+            let stable = consensus.is_pruning_utxoset_stable();
+            let position = consensus.pruning_meta_stores.read().utxoset_position().unwrap();
+            // A committed position alone can still be undergoing verification.
+            // This fixture has no extra retention period. The pruning processor
+            // only publishes its checkpoint after checking the boundary.
+            let checkpoint = consensus.pruning_point_store.read().retention_checkpoint().unwrap();
+            if point != genesis && stable && position == point && checkpoint == point {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "simulation finished but pruning not committed: point={point}, position={position}, checkpoint={checkpoint}, sink={}, stable={stable}",
+                consensus.get_sink()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    #[test]
+    fn test_quhash_pruning_via_simpa() {
+        let mut args = Args::parse_from(std::iter::empty::<&str>());
+        args.bps = 10.0;
+        args.delay = 0.02;
+        args.target_blocks = Some(5000);
+        args.tpb = 0;
+        args.test_pruning = true;
+        main_impl(args, kaspa_consensus_core::config::params::pq_short_quhash_fixture_params());
     }
 }

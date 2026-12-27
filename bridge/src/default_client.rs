@@ -364,7 +364,10 @@ fn clean_pq_wallet(input: &str, profile: PqProfile) -> Result<String, Box<dyn st
 /// Clean and validate wallet address
 fn clean_wallet(input: &str) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     // Try to decode as Kaspa address (supports kaspa:, kaspatest:, kaspadev:)
-    if Address::try_from(input).is_ok() {
+    if let Ok(address) = Address::try_from(input) {
+        if address.prefix == PqProfile::Testnet3.prefix() {
+            return Err("qualification payout requires a verified PQ endpoint".into());
+        }
         return Ok(input.to_string());
     }
 
@@ -457,12 +460,17 @@ mod pq_authorize_tests {
 
     #[test]
     fn canonical_payout_is_bound_to_the_locally_selected_profile() {
-        for profile in [PqProfile::Devnet1, PqProfile::Testnet2] {
+        for profile in PqProfile::ALL {
             let address = Address::try_new(profile.prefix(), Version::PubKeyMLDSAHash, &[7; 32]).unwrap().to_string();
+            if profile == PqProfile::Testnet3 {
+                assert!(clean_wallet(&address).is_err());
+                assert!(clean_wallet(&address.to_ascii_uppercase()).is_err());
+            }
             assert_eq!(clean_pq_wallet(&address, profile).unwrap(), address);
             assert_eq!(clean_pq_wallet(&address.to_ascii_uppercase(), profile).unwrap(), address);
-            let other = if profile == PqProfile::Devnet1 { PqProfile::Testnet2 } else { PqProfile::Devnet1 };
-            assert!(clean_pq_wallet(&address, other).is_err());
+            for other in PqProfile::ALL.into_iter().filter(|other| *other != profile) {
+                assert!(clean_pq_wallet(&address, other).is_err());
+            }
         }
     }
 }

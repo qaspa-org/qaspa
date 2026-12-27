@@ -12,6 +12,8 @@ transactions. The checkpoint is the last chain block of the complete prefix (the
 accepts observed); a view is only compared at that checkpoint.
 """
 
+import hashlib
+
 STEALTH_SCRIPT_VERSION = 16
 
 
@@ -53,6 +55,25 @@ class Oracle:
             if t in self.removed and self.accepted.get(t) != block_hash:
                 self.reaccepted.add(t)
         self.accepted, self.checkpoint, self.chain_blocks = accepted, checkpoint, chain_blocks
+
+    def verify_transaction(self, txid, sql, rest, witness_bytes):
+        """Compare node observations with stored and served bytes, including signatures excluded from txid."""
+        tx = self.txs[txid]
+        assert rest["transaction_id"] == txid
+        assert tx["verboseData"]["hash"] == sql["hashes"][txid] == rest["hash"]
+        assert rest["payload_available"] is True
+        assert tx["payload"] == sql["payloads"][txid] == rest["payload"]
+        assert self.accepted.get(txid) == sql["accepted"].get(txid) == rest["accepting_block_hash"]
+        witnesses = [bytes.fromhex(i["signatureScript"]) for i in tx.get("inputs", [])]
+        assert all(len(w) == witness_bytes for w in witnesses)
+        assert [w.hex() for w in witnesses] == [i["signature_script"] for i in rest["inputs"] or []]
+        assert dict(enumerate(witnesses)) == sql["witnesses"].get(txid, {})
+        return {"txid": txid, "full_hash": rest["hash"], "accepting_block_hash": rest["accepting_block_hash"],
+                "witness_sha256": hashlib.sha256(b"".join(witnesses)).hexdigest(),
+                "witness_lengths": list(map(len, witnesses)), "payload_bytes": len(rest["payload"]) // 2,
+                "outputs": [{"outpoint": f"{txid}:{i}", "sompi": o["amount"],
+                             "address": o.get("script_public_key_address")} for i, o in enumerate(rest["outputs"])],
+                "payload_sha256": hashlib.sha256(bytes.fromhex(rest["payload"])).hexdigest()}
 
     def created(self):
         """Outputs of accepted transactions: outpoint -> (address, amount, script version)."""

@@ -1,5 +1,5 @@
 """
-Compares PostgreSQL with a real pq-devnet-1 node at a paused checkpoint. Run by services/e2e-tests/live-chain/run.sh,
+Compares PostgreSQL with the selected live node at a paused checkpoint. Run by services/e2e-tests/live-chain/run.sh,
 which mines with real PoW, stops the miner, runs `api migrate` and the indexer until its cursor reaches the sink.
 Skipped unless INDEXER_LIVE_RPC is set (a skip is not a pass).
 """

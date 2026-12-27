@@ -72,9 +72,24 @@ class StaticTest(PreflightFixture):
         self.assertIn("PREFLIGHT=STATIC_OK", result.stdout)
         self.assertNotIn("PASS", result.stdout)
 
+    def test_private_profile_needs_its_selector_and_loopback_endpoints(self):
+        anchor = release.genesis_from_source(self.repo, release.QUALIFICATION)
+        self.manifest["profile"].update(name=anchor["profile"], genesis_hash=anchor["genesis_hash"],
+                                        node_flag=anchor["selector"], network="kaspa-testnet-3", data_dir=anchor["directory"])
+        self.env.update(ADDRESS_PROFILE=anchor["profile"], EXPECTED_NETWORK_NAME="kaspa-testnet-3",
+                        EXPECTED_GENESIS_HASH=anchor["genesis_hash"], HOST="127.0.0.1")
+        self.node = [anchor["selector"], "--utxoindex", f"--appdir={self.appdir}", "--listen=127.0.0.1:26413"]
+        self.assertEqual(self.errors(), [])
+        self.assertRejects(1, anchor["selector"], node=self.node + ["--pq-devnet"])
+        self.assertRejects(2, "EXPECTED_NETWORK_NAME", env={**self.env, "EXPECTED_NETWORK_NAME": "kaspa-devnet"})
+        self.assertRejects(6, "reset", node=self.node + ["--reset-db"])
+        self.assertRejects(7, "loopback", node=self.node + ["--connect=192.0.2.1:26413"])
+        self.assertRejects(7, "loopback", env={**self.env, "HOST": "0.0.0.0"})
+
     def test_1_profile_must_be_explicit(self):
         self.assertRejects(1, "ADDRESS_PROFILE", env={**self.env, "ADDRESS_PROFILE": ""})
         self.assertRejects(1, "--pq-devnet", node=self.node[1:])
+        self.assertRejects(1, "--pq-devnet", node=self.node + ["--pq-testnet-3"])
         self.assertRejects(1, "--pq-devnet", node=self.node + ["--testnet"])
         self.assertRejects(1, "command line", node=self.node + ["--configfile=/etc/kaspad.toml"])
 
@@ -195,12 +210,16 @@ class LiveTest(PreflightFixture):
         Genesis block is fetched. Another chain id, Genesis or contract, or no identity at all, is refused."""
         profile = self.manifest["profile"]
         self.assertEqual(profile["admission_contract"], 2)
-        server = {"pqChainId": profile["chain_id"], "genesisHash": GENESIS, "pqPaymentVersion": 2}
+        server = {"networkId": "devnet", "pqChainId": profile["chain_id"], "genesisHash": GENESIS, "pqPaymentVersion": 2}
         dag = {"networkName": "kaspa-devnet"}
         self.assertEqual(preflight.check_node_identity(self.manifest, dag, server), "kaspa-devnet")
         self.assertEqual(preflight.check_node_identity(self.manifest, dag, {**server, "genesisHash": GENESIS.upper()}),
                          "kaspa-devnet")
         refused = [
+            ({"networkName": "kaspa-testnet-3"}, server),
+            (dag, {**server, "networkId": "testnet-3"}),
+            (dag, {**server, "hasStealthSupport": True}),
+            (dag, {**server, "mldsaMasterActivationDaa": "0"}),
             (dag, {**server, "pqChainId": "ab" * 32}),
             (dag, {**server, "genesisHash": "cd" * 32}),
             (dag, {**server, "pqPaymentVersion": 1}),

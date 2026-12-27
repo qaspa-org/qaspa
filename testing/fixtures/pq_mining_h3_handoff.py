@@ -36,10 +36,39 @@ def load(path):
     return json.loads(path.read_bytes())
 
 
+def qualification_h2(h2, source):
+    """Only this closed, public set may be sent from the private wallet to mining."""
+    require(set(h2) == {"schema", "network", "suite", "payout_address", "batch", "backup", "wallet_handoff"}
+            and h2["schema"] == "qaspa.mining.h2-payout.v1" and h2["network"] == "pq-testnet-3"
+            and type(h2["suite"]) is int and h2["suite"] == 2, "unexpected public H2 fields or profile")
+    batch, backup, wallet = h2["batch"], h2["backup"], h2["wallet_handoff"]
+    require(set(batch) == {"id", "digest", "keys"} and type(batch["id"]) is int and batch["id"] == 0
+            and batch["keys"] == {"receive": 4, "change": 4, "payout": 1}
+            and all(type(n) is int for n in batch["keys"].values())
+            and hex_string(batch["digest"], 32), "wrong covered H2 batch")
+    require(set(backup) == {"sha256", "bytes"} and hex_string(backup["sha256"], 32)
+            and type(backup["bytes"]) is int and backup["bytes"] > 0, "invalid public H2 backup digest or size")
+    require(set(wallet) == {"source_commit", "transcript_sha256", "cli_sha256"}
+            and hex_string(source, 20) and wallet["source_commit"] == source
+            and hex_string(wallet["transcript_sha256"], 32) and hex_string(wallet["cli_sha256"], 32),
+            "wrong H2 source or producer evidence")
+    require(isinstance(h2["payout_address"], str) and re.fullmatch(r"qaspa-qual31[0-9a-z]{59}", h2["payout_address"]),
+            "wrong H2 address profile")
+
+
 def validate(receipt, h2, genesis, source):
     require(receipt["schema"] == "qaspa.mining.h3-node.v1", "wrong H3 schema")
     require(h2["schema"] == "qaspa.mining.h2-payout.v1", "wrong H2 schema")
-    require(receipt["network"] == h2["network"] == genesis["profile"] == "pq-devnet-1", "wrong network")
+    profile = receipt["network"]
+    require(profile == h2["network"] == genesis["profile"] and profile in ("pq-devnet-1", "pq-testnet-3"), "wrong network")
+    hrp, expected_maturity = "qaspa-dev1", 10
+    if profile == "pq-testnet-3":
+        qualification_h2(h2, source)
+        expected = load(Path(__file__).with_name("pq_testnet3.json"))
+        require(genesis == expected and expected["profile"] == profile, "wrong qualification genesis")
+        require(receipt.get("admission_version") == expected["admission_version"] == 3
+                and receipt.get("suite") == expected["suite_byte"] == 2, "wrong admission or suite")
+        hrp, expected_maturity = expected["hrp"], 1000
     require(hex_string(source, 20), "invalid source commit")
     for name in ("chain_id", "genesis_hash"):
         require(hex_string(receipt[name], 32) and receipt[name] == genesis[name], "wrong " + name)
@@ -54,7 +83,7 @@ def validate(receipt, h2, genesis, source):
     reward = receipt["reward"]
     for key in ("source_block_hash", "coinbase_producing_block_hash", "accepting_block_hash", "transaction_id", "script_hex"):
         require(hex_string(reward[key], 32), "invalid reward " + key)
-    require(bech32m(b"\x03" + bytes.fromhex(reward["script_hex"])) == wallet["payout_address"],
+    require(bech32m(b"\x03" + bytes.fromhex(reward["script_hex"]), hrp=hrp) == wallet["payout_address"],
             "reward script does not match H2 payout")
     require(len({reward[k] for k in ("source_block_hash", "coinbase_producing_block_hash", "accepting_block_hash")}) == 3,
             "reward block checkpoints must be distinct")
@@ -64,7 +93,7 @@ def validate(receipt, h2, genesis, source):
     amount = decimal(reward["amount_sompi"])
     entry = decimal(reward["entry_daa_score"])
     maturity = decimal(reward["coinbase_maturity_daa_blocks"])
-    require(amount > 0 and maturity == 10, "wrong reward amount or pq-devnet-1 maturity")
+    require(amount == 4_400_000_000 and maturity == expected_maturity, "wrong reward amount or profile maturity")
     require(decimal(reward["containing_header_daa_score"]) < entry == decimal(reward["initial_virtual_daa_score"])
             < decimal(reward["accepting_virtual_daa_score"]), "inconsistent DAA checkpoints")
     require(entry + maturity == decimal(reward["maturity_daa_score"]), "wrong maturity threshold")
@@ -79,6 +108,7 @@ def validate(receipt, h2, genesis, source):
 
 
 def sha256_manifest(path):
+    require(path.is_file() and not path.is_symlink(), f"invalid manifest {path.name}")
     entries = {}
     for line in path.read_text().splitlines():
         match = re.fullmatch(r"([0-9a-f]{64})  (\S.*)", line)
@@ -107,8 +137,12 @@ def verify_snapshot(h3, data, receipt):
                 "node-data file does not match node-data.sha256: " + name)
     markers = [path for name, path in files.items() if path.name == "pq-profile"]
     require(len(markers) == 1, "node-data must hold exactly one pq-profile marker")
+    admission = 3 if receipt["network"] == "pq-testnet-3" else PQ_PAYMENT_CONTRACT_VERSION
     expected = (f"chain-id={receipt['chain_id']}\ngenesis-hash={receipt['genesis_hash']}\n"
-                f"payment-version={PQ_PAYMENT_CONTRACT_VERSION}\n")
+                f"payment-version={admission}\n")
+    if receipt["network"] == "pq-testnet-3":
+        expected += "state-commitment=quhash-v1\ndb-version=6\n"
+        require(markers[0] == node_data / "qaspa-pq-testnet-3/datadir/pq-profile", "wrong profile marker path")
     require(markers[0].read_bytes() == expected.encode(),
             "node-data profile marker does not match the receipt identity and current admission contract")
 
@@ -130,6 +164,7 @@ def main():
     args = parser.parse_args()
     try:
         root = args.receipt.parent.parent
+        require(not args.receipt.is_symlink(), "receipt must not be a symlink")
         data = args.receipt.read_bytes()
         receipt = json.loads(data)
         converted = validate(receipt, load(root / "corpus/pq_mining_h2_payout.json"),

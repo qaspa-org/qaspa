@@ -638,8 +638,8 @@ def cleanup_locked(home, op, directory, no_rollback):
         if path.exists() or path.is_symlink():
             upgrade.remove_tree(path) if path.is_dir() else path.unlink()
             removed.append(name.format(op=op))
-    dump = Path(record.get("dump", {}).get("path") or "/nonexistent")
-    if dump.exists():
+    dump_path = record.get("dump", {}).get("path")
+    if dump_path and (dump := Path(dump_path)).exists():
         if time.time() - dump.stat().st_mtime > DUMP_DAYS * 86400:
             dump.unlink()
             removed.append(str(dump))

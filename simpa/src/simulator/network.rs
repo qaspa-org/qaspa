@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 use super::miner::Miner;
 
 use kaspa_consensus::config::Config;
-use kaspa_consensus::consensus::Consensus;
+use kaspa_consensus::consensus::{Consensus, factory::configure_consensus_db};
 use kaspa_consensus_core::block::Block;
 use kaspa_database::prelude::ConnBuilder;
 use kaspa_database::utils::DbLifetime;
@@ -63,6 +63,7 @@ impl KaspaNetworkSimulator {
             if let Some(rocksdb_mem_budget) = rocksdb_mem_budget {
                 builder = builder.with_mem_budget(rocksdb_mem_budget);
             }
+            let builder = configure_consensus_db(builder, &self.config.params, true);
             let (lifetime, db) = match (i == 0, &self.output_dir, rocksdb_stats, rocksdb_stats_period_sec) {
                 (true, Some(dir), true, Some(rocksdb_stats_period_sec)) => {
                     create_permanent_db!(dir, builder.enable_stats().with_stats_period(rocksdb_stats_period_sec))
@@ -77,6 +78,8 @@ impl KaspaNetworkSimulator {
                 (_, _, false, _) => create_temp_db!(builder),
             };
 
+            #[cfg(test)]
+            kaspa_consensus::consensus::factory::bind_test_instance(&db, &self.config.params);
             let (dummy_notification_sender, _) = unbounded();
             let notification_root = Arc::new(ConsensusNotificationRoot::new(dummy_notification_sender));
             let consensus = Arc::new(Consensus::new(

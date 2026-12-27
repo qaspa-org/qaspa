@@ -236,7 +236,7 @@ mod tests {
             index.read().get_utxo_index_tips().unwrap(),
         );
         consensus.set_pruning_utxoset_stable_flag(false);
-        manager.invoke_consensus_reset_handlers();
+        manager.invoke_consensus_reset_handlers().unwrap();
         let current = consensus.utxo_set_generation();
         assert_ne!(previous, current);
         consensus.set_pruning_utxoset_stable_flag(true);

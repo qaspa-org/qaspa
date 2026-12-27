@@ -14,6 +14,17 @@ pub fn corpus() -> Value {
     serde_json::from_str(JSON).unwrap()
 }
 
+pub const JSON_87: &str = include_str!("pq_payment_87.json");
+
+pub fn corpus_87() -> Value {
+    let corpus: Value = serde_json::from_str(JSON_87).unwrap();
+    assert_eq!(corpus["revision"], "pq-payment-87-r1");
+    assert_eq!(corpus["profile"], "pq-testnet-3");
+    assert_eq!(corpus["suite"], 2);
+    assert_eq!(corpus["cases"].as_array().unwrap().len(), 20);
+    corpus
+}
+
 pub fn bytes(value: &Value) -> Vec<u8> {
     let text = value.as_str().unwrap();
     assert!(text.len().is_multiple_of(2));
