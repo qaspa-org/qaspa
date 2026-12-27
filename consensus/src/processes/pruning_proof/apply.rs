@@ -40,6 +40,23 @@ use crate::{
 
 use super::PruningProofManager;
 
+struct DagEntry {
+    header: Arc<Header>,
+    parents: BlockHashSet,
+}
+
+fn validate_reachability_parent_order(dag: &BlockHashMap<DagEntry>) -> PruningImportResult<()> {
+    for (hash, entry) in dag {
+        for parent in &entry.parents {
+            // Parents outside the retained proof are intentionally omitted during reconstruction.
+            if dag.get(parent).is_some_and(|parent_entry| parent_entry.header.blue_work >= entry.header.blue_work) {
+                return Err(PruningImportError::InvalidPruningProofParentOrder(*hash, *parent));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_trusted_ghostdag_data(headers: &[Arc<Header>], trusted_gd_map: &BlockHashMap<GhostdagData>) -> PruningImportResult<()> {
     // ORIGIN marks a selected parent outside the retained history. Every other link
     // must point to a retained direct parent with strictly less header blue work.
@@ -97,7 +114,7 @@ impl PruningProofManager {
         });
 
         validate_trusted_ghostdag_data(&expanded_proof[0], &trusted_gd_map)?;
-        self.populate_reachability_and_headers(&expanded_proof);
+        self.populate_reachability_and_headers(&expanded_proof)?;
 
         // sanity check
         {
@@ -211,16 +228,12 @@ impl PruningProofManager {
         Ok(())
     }
 
-    pub fn populate_reachability_and_headers(&self, proof: &PruningPointProof) {
+    fn populate_reachability_and_headers(&self, proof: &PruningPointProof) -> PruningImportResult<()> {
         let capacity_estimate = self.estimate_proof_unique_size(proof);
         let mut dag = BlockHashMap::with_capacity(capacity_estimate);
         let mut up_heap = BinaryHeap::with_capacity(capacity_estimate);
         for header in proof.iter().flatten().cloned() {
             if let Vacant(e) = dag.entry(header.hash) {
-                // pow passing has already been checked during validation
-                let block_level = calc_block_level(&header, self.max_block_level);
-                self.headers_store.insert(header.hash, header.clone(), block_level).unwrap();
-
                 let mut parents = BlockHashSet::with_capacity(header.direct_parents().len() * 2);
                 // We collect all available parent relations in order to maximize reachability information.
                 // By taking into account parents from all levels we ensure that the induced DAG has valid
@@ -232,14 +245,17 @@ impl PruningProofManager {
                     }
                 }
 
-                struct DagEntry {
-                    header: Arc<Header>,
-                    parents: Arc<BlockHashSet>,
-                }
-
                 up_heap.push(Reverse(SortableBlock { hash: header.hash, blue_work: header.blue_work }));
-                e.insert(DagEntry { header, parents: Arc::new(parents) });
+                e.insert(DagEntry { header, parents });
             }
+        }
+
+        // The expanded proof includes peer headers and edges that were not checked by proof validation.
+        // Strictly increasing work on every retained edge makes the work ordering topological.
+        validate_reachability_parent_order(&dag)?;
+        for entry in dag.values() {
+            let block_level = calc_block_level(&entry.header, self.max_block_level);
+            self.headers_store.insert(entry.header.hash, entry.header.clone(), block_level).unwrap();
         }
 
         debug!("Estimated proof size: {}, actual size: {}", capacity_estimate, dag.len());
@@ -288,7 +304,8 @@ impl PruningProofManager {
                 selected_parent,
                 &reachability_parents_hashes,
             );
-            reachability::add_block(&mut staging_reachability, hash, selected_parent, &mut mergeset.iter().copied()).unwrap();
+            reachability::add_block(&mut staging_reachability, hash, selected_parent, &mut mergeset.iter().copied())
+                .map_err(|err| PruningImportError::PruningProofReachability(hash, err.to_string()))?;
 
             // Commit
             let reachability_write = staging_reachability.commit(&mut batch).unwrap();
@@ -301,6 +318,7 @@ impl PruningProofManager {
             drop(reachability_write);
             drop(reachability_relations_write);
         }
+        Ok(())
     }
 }
 
@@ -313,6 +331,30 @@ mod tests {
         block::Block,
         config::{Config, params::MAINNET_PARAMS},
     };
+
+    #[test]
+    fn reachability_order_checks_all_retained_parents() {
+        let parent = Hash::from_u64_word(1);
+        let child = Hash::from_u64_word(2);
+        let pruned = Hash::from_u64_word(3);
+        let mut dag = BlockHashMap::new();
+        let mut parent_header = Header::from_precomputed_hash(parent, vec![]);
+        parent_header.blue_work = 2u64.into();
+        dag.insert(parent, DagEntry { header: Arc::new(parent_header), parents: BlockHashSet::new() });
+
+        for (work, valid) in [(1u64, false), (2, false), (3, true)] {
+            let mut child_header = Header::from_precomputed_hash(child, vec![pruned]);
+            child_header.blue_work = work.into();
+            // The parent set includes edges from higher levels, beyond the direct parents.
+            dag.insert(child, DagEntry { header: Arc::new(child_header), parents: BlockHashSet::from_iter([pruned, parent]) });
+            let result = validate_reachability_parent_order(&dag);
+            if valid {
+                result.unwrap();
+            } else {
+                assert!(matches!(result, Err(PruningImportError::InvalidPruningProofParentOrder(h, p)) if h == child && p == parent));
+            }
+        }
+    }
 
     #[test]
     fn trusted_selected_parent_must_be_a_retained_direct_parent() {
