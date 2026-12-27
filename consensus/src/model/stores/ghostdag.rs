@@ -39,8 +39,9 @@ pub struct CompactGhostdagData {
 impl MemSizeEstimator for GhostdagData {
     fn estimate_mem_bytes(&self) -> usize {
         let mut bytes = size_of::<Self>();
-        bytes += (self.mergeset_blues.len() + self.mergeset_reds.len()) * size_of::<Hash>();
-        bytes += self.blues_anticone_sizes.len() * size_of::<(Hash, KType)>();
+        // Capacity and not length: the reserved part takes memory as well
+        bytes += (self.mergeset_blues.capacity() + self.mergeset_reds.capacity()) * size_of::<Hash>();
+        bytes += self.blues_anticone_sizes.capacity() * size_of::<(Hash, KType)>();
         bytes
     }
 }
@@ -220,8 +221,18 @@ impl GhostdagData {
     pub fn finalize_score_and_work(&mut self, blue_score: u64, blue_work: BlueWorkType) {
         self.blue_score = blue_score;
         self.blue_work = blue_work;
+        self.shrink_to_fit();
+    }
+
+    /// Releases the capacity reserved for K entries. Most mergesets hold one or two blocks, and the store cache keeps
+    /// this data for hundreds of thousands of blocks.
+    fn shrink_to_fit(&mut self) {
+        BlockHashes::make_mut(&mut self.mergeset_blues).shrink_to_fit();
+        BlockHashes::make_mut(&mut self.mergeset_reds).shrink_to_fit();
+        HashKTypeMap::make_mut(&mut self.blues_anticone_sizes).shrink_to_fit();
     }
 }
+
 pub trait GhostdagStoreReader {
     fn get_blue_score(&self, hash: Hash) -> Result<u64, StoreError>;
     fn get_blue_work(&self, hash: Hash) -> Result<BlueWorkType, StoreError>;
@@ -566,5 +577,27 @@ mod tests {
 
         let expected = BlockHashSet::from_iter([1.into(), 4.into(), 2.into(), 5.into(), 3.into(), 6.into()]);
         assert_eq!(expected, data.unordered_mergeset().collect::<BlockHashSet>());
+    }
+
+    #[test]
+    fn finalized_data_does_not_keep_the_capacity_reserved_for_k() {
+        const K: KType = 124;
+        let mut data = GhostdagData::new_with_selected_parent(1.into(), K);
+        data.add_blue(2.into(), 1, &BlockHashMap::from_iter([(1.into(), 0)]));
+        data.add_red(3.into());
+        assert!(data.blues_anticone_sizes.capacity() >= K as usize);
+        // The cache budget sees what is reserved, not only what is filled
+        assert!(data.estimate_mem_bytes() > K as usize * (size_of::<Hash>() + size_of::<(Hash, KType)>()));
+
+        data.finalize_score_and_work(7, 9.into());
+
+        assert_eq!((data.blue_score, data.blue_work), (7, 9.into()));
+        assert_eq!(*data.mergeset_blues, vec![1.into(), 2.into()]);
+        assert_eq!(*data.mergeset_reds, vec![3.into()]);
+        assert_eq!(*data.blues_anticone_sizes, BlockHashMap::from_iter([(1.into(), 1), (2.into(), 1)]));
+        assert!(data.mergeset_blues.capacity() < 8);
+        assert!(data.mergeset_reds.capacity() < 8);
+        assert!(data.blues_anticone_sizes.capacity() < 8);
+        assert!(data.estimate_mem_bytes() < 1000);
     }
 }
