@@ -21,15 +21,25 @@ const Unavailable = ({ why }: { why: string }) => (
     Unavailable
   </span>
 );
-const count = (n: number | undefined, why: string) =>
-  n === undefined ? <Unavailable why={why} /> : numeral(n).format("0,0");
+const Loading = () => <span className="text-gray-500 dark:text-gray-400">Loading…</span>;
+/** Until the first answer a value is loading, not unavailable. */
+const Missing = ({ loading, why }: { loading: boolean; why: string }) => (loading ? <Loading /> : <Unavailable why={why} />);
+const count = (n: number | undefined, loading: boolean, why: string) =>
+  n === undefined ? <Missing loading={loading} why={why} /> : numeral(n).format("0,0");
+const FEED_CONNECT_MS = 5_000;
 
 /** Every number here comes from the API or the node (via /ready); what is not reported is shown as unavailable. */
 const Dashboard = () => {
   const { state, ready, current } = useIndexState();
-  const { data: blocks } = useBlocks(8);
-  const { data: hashrate } = useHashrate();
+  const { data: blocks, isPending: blocksLoading } = useBlocks(8);
+  const { data: hashrate, isPending: hashrateLoading } = useHashrate();
   const { blockRate } = useIncomingBlocks();
+  const loading = state === "loading";
+  const [feedConnecting, setFeedConnecting] = useState(true);
+  useEffect(() => {
+    const timer = setTimeout(() => setFeedConnecting(false), FEED_CONNECT_MS);
+    return () => clearTimeout(timer);
+  }, []);
   const coverage = ready?.coverage;
   const name = coverage?.network_name;
   const profile = knownProfile(coverage);
@@ -40,7 +50,7 @@ const Dashboard = () => {
   const fundsClaim = !!identity && state === "ready" && balanceLabel(state, ready, 1n, true) === null;
   const allowRetained = fundsClaim || (!!identity && (state === "stale" || state === "node_unavailable" || state === "unavailable"));
   const supply = useRetainedSupply(identity, fundsClaim, allowRetained, current);
-  const dag = useExplorerDag(identity && profile ? coverage?.history_start_hash : undefined);
+  const dag = useExplorerDag(identity && profile ? coverage?.history_start_hash : undefined, loading);
   const payoutRows = dag.snapshot?.transactions;
   const [lastPayout, setLastPayout] = useState<RetainedPayout | null>(null);
   useEffect(() => {
@@ -77,24 +87,24 @@ const Dashboard = () => {
       <div className="grid w-full grid-cols-1 gap-2 p-4 sm:grid-cols-2 sm:p-8 lg:grid-cols-4">
         <Card
           title="Node DAA score"
-          value={count(coverage?.node_virtual_daa_score, "The API has no verified node connection.")}
+          value={count(coverage?.node_virtual_daa_score, loading, "The API has no verified node connection.")}
           subtext="virtual, reported by the node"
         />
         <Card
           title="Indexed DAA score"
-          value={count(coverage?.cursor_daa_score, "The index has no stored cursor.")}
+          value={count(coverage?.cursor_daa_score, loading, "The index has no stored cursor.")}
           subtext="selected-chain cursor of the index"
         />
         <Card
           title="Blue score"
-          value={count(blocks?.[0]?.blueScore, "No indexed blocks.")}
+          value={count(blocks?.[0]?.blueScore, blocksLoading, "No indexed blocks.")}
           subtext="newest indexed block"
         />
         <Card
           title={BLOCK_RATE_TITLE}
           value={
             blockRate.kind === "unavailable" ? (
-              <Unavailable why="The live block feed is not connected." />
+              <Missing loading={feedConnecting} why="The live block feed is not connected." />
             ) : (
               blockRateText(blockRate)
             )
@@ -104,18 +114,18 @@ const Dashboard = () => {
         <Card
           title="Hashrate"
           value={
-            hashrate?.available ? hashrate.hashrate_formatted : <Unavailable why="The API has no node estimate." />
+            hashrate?.available ? hashrate.hashrate_formatted : <Missing loading={hashrateLoading} why="The API has no node estimate." />
           }
           subtext="node estimate"
         />
         <Card
           title="Coinbase maturity"
-          value={profile ? `${profile.coinbaseMaturityDaa} DAA` : <Unavailable why="Unknown network profile." />}
-          subtext={profile ? `${profile.profile} consensus parameter` : "unknown profile"}
+          value={profile ? `${profile.coinbaseMaturityDaa} DAA` : <Missing loading={loading} why="Unknown network profile." />}
+          subtext={profile ? `${profile.profile} consensus parameter` : loading ? "consensus parameter" : "unknown profile"}
         />
         <Card
           title="Latest mining payout"
-          value={payout != null ? <Amount sompi={BigInt(payout)} /> : <Unavailable why="No accepted indexed mining payout observed yet." />}
+          value={payout != null ? <Amount sompi={BigInt(payout)} /> : <Missing loading={dag.status === "loading"} why="No accepted indexed mining payout observed yet." />}
           subtext="last accepted coinbase payout; may include merged rewards and fees"
         />
         <Card
@@ -129,7 +139,7 @@ const Dashboard = () => {
                 </span>
               </>
             ) : (
-              <Unavailable why="Shown only after the index verifies current funds." />
+              <Missing loading={loading || supply.loading} why="Shown only after the index verifies current funds." />
             )
           }
           subtext="sum of indexed unspent outputs"
