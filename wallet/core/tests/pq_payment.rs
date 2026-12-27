@@ -10,6 +10,7 @@ use kaspa_consensus_core::{
     config::{genesis::PQ_DEVNET_CHAIN_ID, params::pq_devnet_params},
     constants::TRANSIENT_BYTE_TO_MASS_FACTOR,
     hashing::{sighash::SigHashReusedValuesUnsync, tx::hash},
+    pq_payment::PqPaymentContext,
     subnets::SUBNETWORK_ID_NATIVE,
     tx::{ScriptPublicKey, SignableTransaction, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput, UtxoEntry},
 };
@@ -59,12 +60,16 @@ fn draft(inputs: usize, outputs: usize) -> SignableTransaction {
 }
 
 fn verify(transaction: &SignableTransaction, chain: [u8; 32]) -> bool {
+    verify_in(transaction, PqPaymentContext::legacy_44(chain))
+}
+
+fn verify_in(transaction: &SignableTransaction, context: PqPaymentContext) -> bool {
     let populated = transaction.as_verifiable();
     let reused = SigHashReusedValuesUnsync::new();
     let cache = Cache::new(0);
     transaction.tx.inputs.iter().enumerate().all(|(index, input)| {
         TxScriptEngine::from_transaction_input(&populated, input, index, transaction.entries[index].as_ref().unwrap(), &reused, &cache)
-            .with_pq_chain_id(Some(chain))
+            .with_pq_payment_context(Some(context))
             .execute()
             .is_ok()
     })
@@ -135,17 +140,23 @@ fn known_profile_signatures_and_address_hints_stay_in_their_own_domain() {
     use kaspa_consensus_core::config::params::PqProfile;
     for (profile, other) in [(PqProfile::Testnet2, PqProfile::Devnet1), (PqProfile::Devnet1, PqProfile::Testnet2)] {
         let chain = profile.params().pq_chain_id.unwrap();
-        let foreign = other.params().pq_chain_id.unwrap();
         let suite = profile.payment_suite();
         let key = PaymentKey::from_seed_for_suite(suite, &[7; 32]).unwrap();
         let commitment = kaspa_mldsa::payment_commitment_for_suite(suite, key.public_key().as_bytes()).unwrap();
         let signer = PqPaymentSigner::new(chain, vec![key]).unwrap();
         let own = Address::new(profile.prefix(), Version::PubKeyMLDSAHash, &commitment);
-        let signed = signer.try_sign(draft(1, 2), &[own]).unwrap();
-        assert!(verify(&signed, chain));
-        assert!(!verify(&signed, foreign));
+        let draft = || {
+            let mut unsigned = draft(1, 2);
+            unsigned.entries[0] = Some(UtxoEntry::new(100_000_000, pay_to_pq_commitment(&commitment), 0, false));
+            unsigned
+        };
+        let signed = signer.try_sign(draft(), &[own]).unwrap();
+        assert!(verify_in(&signed, PqPaymentContext::from_profile(profile)));
+        for foreign in PqProfile::ALL.into_iter().filter(|foreign| *foreign != profile) {
+            assert!(!verify_in(&signed, PqPaymentContext::from_profile(foreign)));
+        }
         let foreign_hint = Address::new(other.prefix(), Version::PubKeyMLDSAHash, &commitment);
-        assert!(signer.try_sign(draft(1, 2), &[foreign_hint]).is_err());
+        assert!(signer.try_sign(draft(), &[foreign_hint]).is_err());
         let assessment = MassCalculator::new(&profile.params()).assess_pq_transaction(&signed.as_verifiable()).unwrap();
         assert_eq!(signed.tx.mass(), assessment.contextual_masses.storage_mass);
     }
