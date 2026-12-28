@@ -54,6 +54,7 @@ test("saved analytics history hydrates and is restored", async ({ page }) => {
     localStorage.setItem("analytics-fee-history-observed-v2", JSON.stringify([{ timestamp, low: 1, normal: 2, high: 3 }]));
   });
   await page.route("**/mempool/**", (route) => route.abort());
+  await page.route("**/info/fee-estimate", (route) => route.abort());
   await page.goto("/analytics");
   await expect(page.getByText("Collecting data... (1/2 points)")).toHaveCount(2);
   expect(errors.filter((message) => /hydrat/i.test(message))).toEqual([]);
