@@ -1,3 +1,4 @@
+import { withSocialMeta } from "../utils/seo";
 import ErrorMessage from "../ErrorMessage";
 import KasLink from "../KasLink";
 import LoadingMessage from "../LoadingMessage";
@@ -26,10 +27,10 @@ export async function loader({ params }: Route.LoaderArgs) {
 }
 
 export function meta({ params }: Route.LoaderArgs) {
-  return [
+  return withSocialMeta([
     { title: `Block ${params.blockId} | Qaspa Explorer` },
     { name: "description", content: "Qaspa block: time, scores, BlockDAG links and transactions." },
-  ];
+  ]);
 }
 
 const BlockList = ({ hashes, empty }: { hashes?: string[]; empty: string }) =>

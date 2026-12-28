@@ -1,3 +1,4 @@
+import { withSocialMeta } from "../utils/seo";
 import { STAGE_A_PRIVACY } from "../utils/qaspa";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
@@ -16,14 +17,14 @@ export async function loader({ params }: Route.LoaderArgs) {
 }
 
 export function meta({ params }: Route.MetaArgs) {
-  return [
+  return withSocialMeta([
     { title: `Stealth Outputs in Block ${params.blockId?.slice(0, 8)}... | Qaspa Explorer` },
     {
       name: "description",
       content: "View stealth outputs in a Qaspa block. Privacy-preserving outputs with view tags.",
     },
     { name: "keywords", content: "Qaspa, stealth, privacy, view tag, block explorer" },
-  ];
+  ]);
 }
 
 export default function BlockStealthRoute({ loaderData }: Route.ComponentProps) {

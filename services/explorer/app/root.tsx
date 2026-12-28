@@ -8,6 +8,7 @@ import Info from "./assets/info.svg";
 import Footer from "./footer/Footer";
 import Header from "./header/Header";
 import MainBox from "./layout/MainBox";
+import { withSocialMeta } from "./utils/seo";
 import { QUERY_DEFAULTS } from "./utils/indexState";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { useState } from "react";
@@ -26,6 +27,11 @@ export const links: Route.LinksFunction = () => [
   },
 ];
 
+export const meta: Route.MetaFunction = () => withSocialMeta([
+  { title: "Qaspa Explorer" },
+  { name: "description", content: "Explore Qaspa blocks, transactions and network statistics." },
+]);
+
 export function Layout({ children }: { children: React.ReactNode }) {
   const [expanded, setExpanded] = useState(false);
   const fullDag = /^\/dag\/?$/.test(useLocation().pathname);
@@ -33,7 +39,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
       <head>
-        <title>Qaspa Explorer</title>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700&display=swap" rel="stylesheet" />
@@ -41,6 +46,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
           href="https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@400;500;700&display=swap"
           rel="stylesheet"
         />
+        <link rel="icon" href="/favicon.ico?v=qaspa" sizes="any" />
+        <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+        <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+        <meta property="og:site_name" content="Qaspa Explorer" />
+        <meta property="og:type" content="website" />
+        <meta name="theme-color" content="#0b1a24" />
         <Meta />
         <Links />
       </head>

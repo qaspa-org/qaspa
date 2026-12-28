@@ -1,3 +1,4 @@
+import { withSocialMeta } from "../utils/seo";
 import KasLink from "../KasLink";
 import PageTable from "../PageTable";
 import Transaction from "../assets/transaction.svg";
@@ -14,7 +15,7 @@ import { formatOutputTotal } from "../utils/sompi";
 import numeral from "numeral";
 
 export function meta() {
-  return [
+  return withSocialMeta([
     { title: "Qaspa Transactions List | Qaspa Explorer" },
     {
       name: "description",
@@ -22,7 +23,7 @@ export function meta() {
         "Track the latest Qaspa transactions. View transaction ID, sender, recipient, fees, and block confirmations.",
     },
     { name: "keywords", content: "Qaspa transactions, blockchain transfers, transaction ID, sender, receiver, fees" },
-  ];
+  ]);
 }
 
 export default function Transactions() {

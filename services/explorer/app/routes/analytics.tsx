@@ -1,3 +1,4 @@
+import { withSocialMeta } from "../utils/seo";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { Link } from "react-router";
@@ -19,21 +20,22 @@ import { TransactionVolumeChart } from "../components/charts/TransactionVolumeCh
 import { useAnalyticsHistory, useFeeHistory } from "../hooks/useAnalyticsHistory";
 import { useCoinSupply } from "../hooks/useCoinSupply";
 import { useHashrate } from "../hooks/useHashrate";
+import { STAGE_A_PRIVACY } from "../utils/qaspa";
 import { SOMPI_PER_KAS, formatSompi, parseSompi, sompiToApproxKas } from "../utils/sompi";
 
 export function meta() {
-  return [
+  return withSocialMeta([
     { title: "Analytics - Network Stats | Qaspa Explorer" },
     {
       name: "description",
       content:
-        "Analyze the Qaspa blockchain with real-time charts and statistics. Track stealth outputs, privacy metrics, and network growth.",
+        "Explore Qaspa network statistics, transaction activity, mempool and fee history.",
     },
     {
       name: "keywords",
-      content: "Qaspa analytics, blockchain stats, stealth outputs, privacy metrics",
+      content: "Qaspa analytics, network statistics, transactions, mempool, fees",
     },
-  ];
+  ]);
 }
 
 // value / divisor rounded to 2 decimals, using exact BigInt arithmetic
@@ -65,17 +67,17 @@ function StatCard({
   color?: "purple" | "green" | "blue" | "orange";
 }) {
   const colorClasses = {
-    purple: "from-purple-500 to-purple-600",
-    green: "from-green-500 to-green-600",
-    blue: "from-blue-500 to-blue-600",
-    orange: "from-orange-500 to-orange-600",
+    purple: "text-purple-700 dark:text-purple-300",
+    green: "text-green-700 dark:text-green-300",
+    blue: "text-blue-700 dark:text-blue-300",
+    orange: "text-orange-700 dark:text-orange-300",
   };
 
   return (
     <div className="bg-white dark:bg-slate-800 rounded-xl shadow-md p-6">
       <div className="text-sm text-gray-500 dark:text-gray-400 mb-1">{title}</div>
       <div
-        className={`text-3xl font-bold bg-gradient-to-r ${colorClasses[color]} bg-clip-text text-transparent`}
+        className={`text-3xl font-bold ${colorClasses[color]}`}
       >
         {value}
       </div>
@@ -87,9 +89,13 @@ function StatCard({
 function NetworkStatsSection({
   hashrate,
   circulatingSompi,
+  loadingHashrate,
+  loadingSupply,
 }: {
   hashrate?: { hashrate_formatted?: string; difficulty?: number };
   circulatingSompi?: string;
+  loadingHashrate: boolean;
+  loadingSupply: boolean;
 }) {
   return (
     <div className="bg-white dark:bg-slate-800 rounded-xl shadow-md p-6 mb-6">
@@ -97,17 +103,17 @@ function NetworkStatsSection({
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
         <StatCard
           title="Network Hashrate"
-          value={hashrate?.hashrate_formatted || "N/A"}
+          value={hashrate?.hashrate_formatted || (loadingHashrate ? "Loading…" : "Unavailable")}
           color="blue"
         />
         <StatCard
           title="Network Difficulty"
-          value={hashrate?.difficulty?.toExponential(2) || "N/A"}
+          value={hashrate?.difficulty?.toExponential(2) || (loadingHashrate ? "Loading…" : "Unavailable")}
           color="purple"
         />
         <StatCard
           title="Indexed Unspent Supply"
-          value={circulatingSompi === undefined ? "Unavailable" : `${formatSompi(parseSompi(circulatingSompi), { group: true })} QAS`}
+          value={circulatingSompi === undefined ? (loadingSupply ? "Loading…" : "Unavailable") : `${formatSompi(parseSompi(circulatingSompi), { group: true })} QAS`}
           subtitle="Indexed UTXOs; total emission and remaining supply are unavailable"
           color="green"
         />
@@ -378,60 +384,31 @@ function HistoricalChartsSection() {
   );
 }
 
-export default function Analytics() {
-  const {
-    data: stealthStats,
-    isLoading: isLoadingStealth,
-    error: stealthError,
-  } = useQuery({
-    queryKey: ["stealth-stats"],
-    queryFn: getStealthStats,
-    staleTime: 60_000,
+function PrivacyAnalytics() {
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["stealth-stats"], queryFn: getStealthStats, staleTime: 60_000, retry: 1,
   });
+  return <>
+    {isLoading && <LoadingMessage>Loading privacy statistics</LoadingMessage>}
+    {error && <ErrorMessage>Failed to load stealth statistics</ErrorMessage>}
+    {data && <StealthStatsSection stats={data} />}
+  </>;
+}
 
+export default function Analytics() {
   const { data: coinSupply, isLoading: isLoadingSupply } = useCoinSupply();
   const { data: hashrate, isLoading: isLoadingHashrate } = useHashrate();
-
-  const isLoading = isLoadingStealth || isLoadingSupply || isLoadingHashrate;
 
   return (
     <div className="w-full flex flex-col pt-4">
       <div className="mb-6">
         <h1 className="text-2xl font-bold mb-2 dark:text-gray-100">Network Analytics</h1>
-        <p className="text-gray-600 dark:text-gray-400">
-          Real-time statistics and insights about the Qaspa network.
-        </p>
+        <p className="text-gray-600 dark:text-gray-400">Real-time statistics and insights about the Qaspa network.</p>
       </div>
-
-      {isLoading && <LoadingMessage>Loading analytics</LoadingMessage>}
-
-      {!isLoading && (
-        <>
-          <NetworkStatsSection
-            hashrate={hashrate}
-            circulatingSompi={coinSupply?.circulatingSompi}
-          />
-
-          <HistoricalChartsSection />
-
-          {stealthError && (
-            <ErrorMessage>
-              Failed to load stealth statistics
-            </ErrorMessage>
-          )}
-
-          {stealthStats && <StealthStatsSection stats={stealthStats} />}
-
-          <div className="bg-purple-50 dark:bg-purple-900/30 rounded-lg border border-purple-200 dark:border-purple-800 p-4">
-            <h3 className="font-semibold text-purple-800 dark:text-purple-300 mb-2">About Privacy Analytics</h3>
-            <p className="text-sm text-purple-700 dark:text-purple-400">
-              These statistics provide insights into the usage of Qaspa's privacy features.
-              Stealth outputs enable private transactions where only the recipient can identify
-              incoming payments using their scan key.
-            </p>
-          </div>
-        </>
-      )}
+      <NetworkStatsSection hashrate={hashrate} circulatingSompi={coinSupply?.circulatingSompi}
+        loadingHashrate={isLoadingHashrate} loadingSupply={isLoadingSupply} />
+      <HistoricalChartsSection />
+      {STAGE_A_PRIVACY && <PrivacyAnalytics />}
     </div>
   );
 }

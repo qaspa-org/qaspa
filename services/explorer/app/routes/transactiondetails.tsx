@@ -1,3 +1,4 @@
+import { withSocialMeta } from "../utils/seo";
 import ErrorMessage from "../ErrorMessage";
 import KasLink from "../KasLink";
 import LoadingMessage from "../LoadingMessage";
@@ -24,10 +25,10 @@ export async function loader({ params }: Route.LoaderArgs) {
 }
 
 export function meta({ params }: Route.LoaderArgs) {
-  return [
+  return withSocialMeta([
     { title: `Transaction ${params.transactionId} | Qaspa Explorer` },
     { name: "description", content: "Qaspa transaction: type, acceptance, amounts, fee, inputs and outputs." },
-  ];
+  ]);
 }
 
 export default function TransactionDetails({ loaderData }: Route.ComponentProps) {
