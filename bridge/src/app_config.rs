@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use crate::net_utils::normalize_port;
+use crate::stratum_listener::DEFAULT_STRATUM_CONNECTIONS;
 use kaspa_rpc_core::RpcHash;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -53,6 +54,8 @@ pub struct GlobalConfig {
     pub pow2_clamp: bool,
     #[serde(deserialize_with = "deserialize_coinbase_tag_suffix")]
     pub coinbase_tag_suffix: Option<String>,
+    /// Live Stratum connections allowed on all ports together (1 to 1024)
+    pub max_stratum_connections: usize,
 }
 
 /// Bridge configuration (supports both single and multi-instance modes)
@@ -211,6 +214,7 @@ impl Default for GlobalConfig {
             extranonce_size: 0,
             pow2_clamp: false,
             coinbase_tag_suffix: None,
+            max_stratum_connections: DEFAULT_STRATUM_CONNECTIONS,
         }
     }
 }

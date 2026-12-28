@@ -1,12 +1,15 @@
 use crate::jsonrpc_event::JsonRpcEvent;
 use crate::log_colors::LogColors;
+use crate::mining_state::MiningState;
 use crate::net_utils::bind_addr_from_port;
 use crate::stratum_context::StratumContext;
 use hex;
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::io::AsyncReadExt;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
 use tracing::{debug, error, info, warn};
@@ -15,6 +18,16 @@ use tracing::{debug, error, info, warn};
 /// Legitimate JSON-RPC Stratum messages are well below this; the cap prevents unbounded
 /// memory growth when a client sends data without a newline.
 pub const MAX_STRATUM_LINE_BYTES: usize = 64 * 1024;
+
+/// Live Stratum connections allowed by default, on all ports of the process together.
+pub const DEFAULT_STRATUM_CONNECTIONS: usize = 128;
+/// The highest limit an operator can set.
+pub const MAX_STRATUM_CONNECTIONS: usize = 1024;
+
+/// The connection slots of the process, kept within `1..=MAX_STRATUM_CONNECTIONS`. Every listener shares them.
+pub fn connection_slots(limit: usize) -> Arc<Semaphore> {
+    Arc::new(Semaphore::new(limit.clamp(1, MAX_STRATUM_CONNECTIONS)))
+}
 
 /// Append received data to the line buffer. Returns `false` if the append would exceed
 /// [`MAX_STRATUM_LINE_BYTES`], leaving the buffer unchanged.
@@ -58,6 +71,7 @@ pub struct StratumListenerConfig {
     pub on_connect: Arc<dyn Fn(Arc<StratumContext>) + Send + Sync>,
     pub on_disconnect: Arc<dyn Fn(Arc<StratumContext>) + Send + Sync>,
     pub port: String,
+    pub connection_slots: Arc<Semaphore>,
 }
 
 /// Stratum TCP listener
@@ -104,7 +118,6 @@ impl StratumListener {
         debug!("Stratum listener started on {}", self.config.port);
 
         let (disconnect_tx, mut disconnect_rx) = mpsc::unbounded_channel::<Arc<StratumContext>>();
-        let disconnect_tx_clone = disconnect_tx.clone();
         let on_disconnect = Arc::clone(&self.config.on_disconnect);
         let stats = self.stats.clone();
 
@@ -151,50 +164,7 @@ impl StratumListener {
                     }
                     result = listener.accept() => {
                         match result {
-                            Ok((stream, addr)) => {
-                            let remote_addr = addr.ip().to_string();
-                            let remote_port = addr.port();
-
-                            debug!("[CONNECTION] new client connecting - {}:{}", remote_addr, remote_port);
-                            debug!("[CONNECTION] ===== TCP CONNECTION ESTABLISHED =====");
-                            debug!("[CONNECTION] Remote address: {}:{}", remote_addr, remote_port);
-                            debug!("[CONNECTION] Local address: {:?}", stream.local_addr());
-                            debug!("[CONNECTION] Connection accepted successfully");
-
-                            // Create new MiningState for each client
-                            // Each client gets its own isolated state, just like in Go
-                            use crate::mining_state::MiningState;
-                            let state = Arc::new(MiningState::new());
-
-                            // Clone for logging after move
-                            let remote_addr_for_log = remote_addr.clone();
-                            let remote_port_for_log = remote_port;
-
-                            debug!("[CONNECTION] Creating StratumContext for {}:{}", remote_addr_for_log, remote_port_for_log);
-                            let ctx = StratumContext::new(
-                                remote_addr,
-                                remote_port,
-                                stream,
-                                state,
-                                disconnect_tx_clone.clone(),
-                            );
-                            debug!("[CONNECTION] StratumContext created successfully");
-
-                            debug!("[CONNECTION] Calling on_connect handler");
-                            (self.config.on_connect)(ctx.clone());
-                            debug!("[CONNECTION] on_connect handler completed");
-
-                            // Spawn client handler
-                            debug!("[CONNECTION] Spawning client listener task for {}:{}", remote_addr_for_log, remote_port_for_log);
-                            let ctx_clone = ctx.clone();
-                            let handler_map = self.config.handler_map.clone();
-                            tokio::spawn(async move {
-                                debug!("[CONNECTION] Client listener task started for {}:{}", ctx_clone.remote_addr, ctx_clone.remote_port);
-                                Self::spawn_client_listener(ctx_clone, &handler_map).await;
-                                debug!("[CONNECTION] Client listener task ended");
-                            });
-                            debug!("[CONNECTION] ===== CONNECTION SETUP COMPLETE FOR {}:{} =====", remote_addr_for_log, remote_port_for_log);
-                        }
+                            Ok((stream, addr)) => self.accept_client(stream, addr, &disconnect_tx),
                             Err(e) => {
                             if self.shutting_down.load(std::sync::atomic::Ordering::Acquire) {
                                 info!("stopping listening due to server shutdown");
@@ -210,46 +180,7 @@ impl StratumListener {
                 }
             } else {
                 match listener.accept().await {
-                    Ok((stream, addr)) => {
-                        let remote_addr = addr.ip().to_string();
-                        let remote_port = addr.port();
-
-                        debug!("[CONNECTION] new client connecting - {}:{}", remote_addr, remote_port);
-                        debug!("[CONNECTION] ===== TCP CONNECTION ESTABLISHED =====");
-                        debug!("[CONNECTION] Remote address: {}:{}", remote_addr, remote_port);
-                        debug!("[CONNECTION] Local address: {:?}", stream.local_addr());
-                        debug!("[CONNECTION] Connection accepted successfully");
-
-                        use crate::mining_state::MiningState;
-                        let state = Arc::new(MiningState::new());
-
-                        let remote_addr_for_log = remote_addr.clone();
-                        let remote_port_for_log = remote_port;
-
-                        debug!("[CONNECTION] Creating StratumContext for {}:{}", remote_addr_for_log, remote_port_for_log);
-                        let ctx = StratumContext::new(remote_addr, remote_port, stream, state, disconnect_tx_clone.clone());
-                        debug!("[CONNECTION] StratumContext created successfully");
-
-                        debug!("[CONNECTION] Calling on_connect handler");
-                        (self.config.on_connect)(ctx.clone());
-                        debug!("[CONNECTION] on_connect handler completed");
-
-                        debug!("[CONNECTION] Spawning client listener task for {}:{}", remote_addr_for_log, remote_port_for_log);
-                        let ctx_clone = ctx.clone();
-                        let handler_map = self.config.handler_map.clone();
-                        tokio::spawn(async move {
-                            debug!(
-                                "[CONNECTION] Client listener task started for {}:{}",
-                                ctx_clone.remote_addr, ctx_clone.remote_port
-                            );
-                            Self::spawn_client_listener(ctx_clone, &handler_map).await;
-                            debug!("[CONNECTION] Client listener task ended");
-                        });
-                        debug!(
-                            "[CONNECTION] ===== CONNECTION SETUP COMPLETE FOR {}:{} =====",
-                            remote_addr_for_log, remote_port_for_log
-                        );
-                    }
+                    Ok((stream, addr)) => self.accept_client(stream, addr, &disconnect_tx),
                     Err(e) => {
                         if self.shutting_down.load(std::sync::atomic::Ordering::Acquire) {
                             info!("stopping listening due to server shutdown");
@@ -265,6 +196,29 @@ impl StratumListener {
         }
 
         Ok(())
+    }
+
+    /// Set up one accepted connection, or close it at once if every slot is taken. The slot is taken before any
+    /// per-client state exists and belongs to the client's task, so every way the task ends releases it.
+    fn accept_client(&self, stream: TcpStream, addr: SocketAddr, disconnect_tx: &mpsc::UnboundedSender<Arc<StratumContext>>) {
+        let Ok(slot) = Arc::clone(&self.config.connection_slots).try_acquire_owned() else {
+            crate::prom::record_connection_rejected();
+            debug!("[CONNECTION] every connection slot is taken, closing {}", addr);
+            return;
+        };
+        debug!("[CONNECTION] new client connecting - {}", addr);
+
+        // Each client gets its own isolated state
+        let state = Arc::new(MiningState::new());
+        let ctx = StratumContext::new(addr.ip().to_string(), addr.port(), stream, state, disconnect_tx.clone());
+        (self.config.on_connect)(ctx.clone());
+
+        let handler_map = self.config.handler_map.clone();
+        tokio::spawn(async move {
+            let _slot = slot;
+            Self::spawn_client_listener(ctx, &handler_map).await;
+            debug!("[CONNECTION] Client listener task ended for {}", addr);
+        });
     }
 
     /// Spawn a client listener task
@@ -973,5 +927,92 @@ mod disconnect_read_tests {
         assert!(!ctx.connected());
         assert!(ctx.get_read_half().is_none(), "disconnected read half must not be restored");
         assert_eq!(calls.load(Ordering::Relaxed), 0, "disconnected requests must not reach a handler");
+    }
+}
+
+#[cfg(test)]
+mod connection_limit_tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::time::{sleep, timeout};
+
+    /// A running listener and a counter of the clients it set up.
+    async fn listener(slots: &Arc<Semaphore>) -> (String, watch::Sender<bool>, Arc<parking_lot::Mutex<Vec<Arc<StratumContext>>>>) {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let address = format!("127.0.0.1:{port}");
+        let clients = Arc::new(parking_lot::Mutex::new(vec![]));
+        let connected = clients.clone();
+        let listener = StratumListener::new(StratumListenerConfig {
+            handler_map: Arc::new(HashMap::new()),
+            on_connect: Arc::new(move |ctx| connected.lock().push(ctx)),
+            on_disconnect: Arc::new(|_| {}),
+            port: address.clone(),
+            connection_slots: slots.clone(),
+        });
+        let (stop, stopped) = watch::channel(false);
+        tokio::spawn(async move { listener.listen_with_shutdown(stopped).await });
+        (address, stop, clients)
+    }
+
+    async fn connect(address: &str) -> TcpStream {
+        for _ in 0..100 {
+            if let Ok(stream) = TcpStream::connect(address).await {
+                return stream;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the listener on {address} did not start");
+    }
+
+    async fn free(slots: &Semaphore, expected: usize) {
+        timeout(Duration::from_secs(10), async {
+            while slots.available_permits() != expected {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{} free slots, expected {expected}", slots.available_permits()));
+    }
+
+    /// The bridge closed the connection: end of stream, or a reset.
+    async fn closed(stream: &mut TcpStream) {
+        let read = timeout(Duration::from_secs(5), stream.read(&mut [0u8; 1])).await.expect("still open");
+        assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+    }
+
+    #[test]
+    fn the_limit_stays_within_its_bounds() {
+        for (limit, slots) in [(0, 1), (1, 1), (128, 128), (1024, 1024), (usize::MAX, 1024)] {
+            assert_eq!(connection_slots(limit).available_permits(), slots);
+        }
+    }
+
+    #[tokio::test]
+    async fn two_ports_share_one_limit_and_every_ended_client_frees_its_slot() {
+        let slots = connection_slots(2);
+        let (first, _stop_first, on_first) = listener(&slots).await;
+        let (second, stop_second, on_second) = listener(&slots).await;
+
+        let miner = connect(&first).await;
+        free(&slots, 1).await;
+        let _other = connect(&second).await;
+        free(&slots, 0).await;
+
+        // one above the limit, on either port: closed, and nothing was set up for it
+        for address in [&first, &second] {
+            closed(&mut connect(address).await).await;
+        }
+        assert_eq!((on_first.lock().len(), on_second.lock().len()), (1, 1));
+
+        drop(miner); // the miner leaves
+        free(&slots, 1).await;
+        let _next = connect(&first).await;
+        free(&slots, 0).await;
+        assert_eq!(on_first.lock().len(), 2);
+
+        // the bridge stops a port: `disconnect_all` disconnects its clients
+        stop_second.send(true).unwrap();
+        on_second.lock().iter().for_each(|ctx| ctx.disconnect());
+        free(&slots, 1).await;
     }
 }

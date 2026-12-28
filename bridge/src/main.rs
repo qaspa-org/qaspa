@@ -387,6 +387,8 @@ async fn main() -> Result<(), anyhow::Error> {
         }
     }
 
+    let connection_slots = kaspa_stratum_bridge::stratum_listener::connection_slots(config.global.max_stratum_connections);
+    tracing::info!("Stratum connection limit on all ports together: {}", connection_slots.available_permits());
     let mut instance_handles = Vec::new();
     for (idx, instance_config) in config.instances.iter().enumerate() {
         let instance_num = idx + 1;
@@ -394,6 +396,7 @@ async fn main() -> Result<(), anyhow::Error> {
         let global = config.global.clone();
         let kaspa_api_clone = Arc::clone(&kaspa_api);
         let instance_shutdown_rx = shutdown_rx.clone();
+        let connection_slots = Arc::clone(&connection_slots);
 
         let is_first_instance = idx == 0;
 
@@ -432,6 +435,7 @@ async fn main() -> Result<(), anyhow::Error> {
                 extranonce_size: instance.extranonce_size.unwrap_or(global.extranonce_size),
                 pow2_clamp: instance.pow2_clamp.unwrap_or(global.pow2_clamp),
                 coinbase_tag_suffix: global.coinbase_tag_suffix.clone(),
+                connection_slots,
             };
 
             listen_and_serve_with_shutdown(
