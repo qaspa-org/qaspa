@@ -14,26 +14,29 @@ function direction(site: GlobeSite): Vector {
 }
 
 const feed = demoGlobeFeed;
-const tilt = 0.28;
-const cosTilt = Math.cos(tilt);
-const sinTilt = Math.sin(tilt);
+const arrowMovement = new Map([
+  ["ArrowLeft", [-1, 0]], ["ArrowRight", [1, 0]],
+  ["ArrowUp", [0, -1]], ["ArrowDown", [0, 1]],
+]);
 
 export function HomeNetworkGlobe() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [ready, setReady] = useState(false);
   const [totals, setTotals] = useState<{ nodes: number; miners: number }>();
-  const [paused, setPaused] = useState(false);
-  const pausedRef = useRef(false);
 
   useEffect(() => {
     const element = canvas.current;
     const ctx = element?.getContext("2d");
     if (!element || !ctx) return;
 
+    const surface = element;
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
     let sites = new Map<string, GlobeSite & { position: Vector }>();
     let events: (GlobeEvent & { start: number })[] = [];
     let phi = 0;
+    let tilt = .28;
+    let paused = false;
+    let drag: { id: number; x: number; y: number } | undefined;
     let last = 0;
     let elapsed = 0;
     let width = 0;
@@ -44,11 +47,12 @@ export function HomeNetworkGlobe() {
 
     function draw(time: number) {
       if (!ctx || !width || !height) return;
-      const moving = !pausedRef.current && !motion.matches;
-      const delta = last ? Math.min(56, time - last) : 0;
+      const moving = !paused && !motion.matches;
+      const delta = last ? Math.max(0, Math.min(56, time - last)) : 0;
       last = time;
       if (moving) elapsed += delta;
-      phi = elapsed / 16000;
+      if (moving && !drag) phi += delta / 16000;
+      const cosTilt = Math.cos(tilt), sinTilt = Math.sin(tilt);
       const cosPhi = Math.cos(phi), sinPhi = Math.sin(phi);
       const cx = width / 2, cy = height / 2;
       const radius = width * 0.335;
@@ -93,8 +97,11 @@ export function HomeNetworkGlobe() {
         const to = sites.get(event.to)?.position;
         if (!from || !to) continue;
         const block = event.kind === "block";
-        const progress = (elapsed - event.start) / (block ? 2100 : 1600);
-        if (progress < 0 || progress > 1) continue;
+        const age = elapsed - event.start;
+        const flight = block ? 2100 : 1600;
+        const fade = 650;
+        if (age < 0 || age >= flight + fade) continue;
+        const progress = Math.min(1, age / flight);
         const arcPoint = (t: number) => {
           const x = from[0] * (1 - t) + to[0] * t;
           const y = from[1] * (1 - t) + to[1] * t;
@@ -106,7 +113,8 @@ export function HomeNetworkGlobe() {
         const color = block ? "#cdff8b" : "#8ee9ff";
         ctx.strokeStyle = color;
         ctx.lineWidth = block ? 2 : 1;
-        ctx.globalAlpha = .28;
+        const opacity = 1 - Math.max(0, age - flight) / fade;
+        ctx.globalAlpha = .28 * opacity;
         ctx.setLineDash(block ? [] : [2, 4]);
         ctx.beginPath();
         let previousVisible = false;
@@ -120,7 +128,7 @@ export function HomeNetworkGlobe() {
         }
         ctx.stroke();
         ctx.setLineDash([]);
-        ctx.globalAlpha = 1;
+        ctx.globalAlpha = opacity;
         const pulse = arcPoint(progress);
         if (!pulse?.visible) continue;
         ctx.fillStyle = color;
@@ -140,6 +148,7 @@ export function HomeNetworkGlobe() {
         ctx.shadowBlur = 0;
       }
 
+      ctx.globalAlpha = 1;
       let index = 0;
       for (const site of sites.values()) {
         index++;
@@ -178,7 +187,7 @@ export function HomeNetworkGlobe() {
     }
 
     function schedule() {
-      if (!animation && visible && !document.hidden && !motion.matches && !pausedRef.current) {
+      if (!animation && visible && !document.hidden && !motion.matches && !paused) {
         animation = requestAnimationFrame(tick);
       }
     }
@@ -189,6 +198,40 @@ export function HomeNetworkGlobe() {
       last = 0;
       draw(performance.now());
       schedule();
+    }
+
+    function rotate(horizontal: number, vertical: number) {
+      phi += horizontal;
+      tilt = Math.max(-1.25, Math.min(1.25, tilt + vertical));
+      draw(performance.now());
+    }
+
+    function pointerDown(event: PointerEvent) {
+      if (drag || !event.isPrimary || event.button !== 0) return;
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+      surface.setPointerCapture(event.pointerId);
+    }
+
+    function pointerMove(event: PointerEvent) {
+      if (!drag || drag.id !== event.pointerId) return;
+      rotate((event.clientX - drag.x) * .008, (event.clientY - drag.y) * .008);
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    }
+
+    function endDrag(event: PointerEvent) {
+      if (drag?.id === event.pointerId) drag = undefined;
+    }
+
+    function keyDown(event: KeyboardEvent) {
+      const direction = arrowMovement.get(event.key);
+      if (direction) {
+        event.preventDefault();
+        rotate(direction[0] * .2, direction[1] * .2);
+      } else if (event.key === " " && !event.repeat) {
+        event.preventDefault();
+        paused = !paused;
+        updatePlayback();
+      }
     }
 
     const resize = new ResizeObserver(() => {
@@ -212,7 +255,7 @@ export function HomeNetworkGlobe() {
       setTotals(counts);
       draw(performance.now());
     }, (event) => {
-      if (visible && !document.hidden && !pausedRef.current && !motion.matches) {
+      if (visible && !document.hidden && !paused && !motion.matches) {
         events.push({ ...event, start: elapsed });
         if (events.length > 24) events.shift();
       }
@@ -221,14 +264,21 @@ export function HomeNetworkGlobe() {
     intersection.observe(element);
     motion.addEventListener("change", updatePlayback);
     document.addEventListener("visibilitychange", updatePlayback);
-    element.addEventListener("globe-playback", updatePlayback);
+    const controls = new AbortController();
+    const options = { signal: controls.signal };
+    element.addEventListener("pointerdown", pointerDown, options);
+    element.addEventListener("pointermove", pointerMove, options);
+    element.addEventListener("pointerup", endDrag, options);
+    element.addEventListener("pointercancel", endDrag, options);
+    element.addEventListener("lostpointercapture", endDrag, options);
+    element.addEventListener("keydown", keyDown, options);
     return () => {
       unsubscribe();
       resize.disconnect();
       intersection.disconnect();
       motion.removeEventListener("change", updatePlayback);
       document.removeEventListener("visibilitychange", updatePlayback);
-      element.removeEventListener("globe-playback", updatePlayback);
+      controls.abort();
       cancelAnimationFrame(animation);
     };
   }, []);
@@ -236,13 +286,8 @@ export function HomeNetworkGlobe() {
   return (
     <figure className="rr-network-globe" aria-label="Qaspa network activity">
       <div className="rr-network-globe__stage" data-ready={ready}>
-        <canvas ref={canvas} aria-hidden="true" />
-        <span className="rr-network-globe__status">{feed.label}</span>
-        {ready && <button className="rr-network-globe__pause" type="button" onClick={() => {
-          pausedRef.current = !pausedRef.current;
-          setPaused(pausedRef.current);
-          canvas.current?.dispatchEvent(new Event("globe-playback"));
-        }}>{paused ? "Resume motion" : "Pause motion"}</button>}
+        <canvas ref={canvas} tabIndex={ready ? 0 : undefined}
+          aria-label={`${feed.label}. Drag or use arrow keys to rotate. Space toggles automatic motion.`} />
       </div>
       <figcaption className="rr-network-globe__caption">
         <dl>
