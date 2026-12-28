@@ -65,4 +65,5 @@ test("social previews describe the current Qaspa page", async ({ page }) => {
   await expect(page.locator('meta[property="og:title"]')).toHaveAttribute("content", "Block example-block | Qaspa Explorer");
   await expect(page.locator('meta[property="og:description"]')).toHaveAttribute("content", /Qaspa block/);
   await expect(page.locator('link[rel="icon"][type="image/svg+xml"]')).toHaveAttribute("href", "/icon.svg");
+  await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute("href", "/apple-touch-icon.png");
 });
