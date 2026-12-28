@@ -51,7 +51,7 @@ export function createBlocksRouteV2(blocksService: BlocksApiService): Router {
   });
 
   // Get block by hash
-  router.get('/blocks/:hash', (req: Request, res: Response) => {
+  router.get('/blocks/:hash', (req: Request<{ hash: string }>, res: Response) => {
     void (async (): Promise<void> => {
       try {
         const { hash } = req.params;

@@ -75,7 +75,7 @@ export function createMinersRouteV2(minersService: MinersApiService): Router {
   });
 
   // Get miner by ID
-  router.get('/miners/:id', (req: Request, res: Response) => {
+  router.get('/miners/:id', (req: Request<{ id: string }>, res: Response) => {
     void (async (): Promise<void> => {
       try {
         const { id } = req.params;
