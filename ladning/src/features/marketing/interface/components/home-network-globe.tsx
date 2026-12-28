@@ -7,11 +7,20 @@ import "./home-network-globe.css";
 
 type Vector = readonly [number, number, number];
 
-function direction(site: GlobeSite): Vector {
+function direction(site: Pick<GlobeSite, "latitude" | "longitude">): Vector {
   const lat = site.latitude * Math.PI / 180;
   const lon = site.longitude * Math.PI / 180;
   return [Math.cos(lat) * Math.sin(lon), Math.sin(lat), Math.cos(lat) * Math.cos(lon)];
 }
+
+const regions = [
+  { name: "North America", latitude: 44, longitude: -103 },
+  { name: "South America", latitude: -12, longitude: -60 },
+  { name: "Europe", latitude: 50, longitude: 22 },
+  { name: "Africa", latitude: 5, longitude: 19 },
+  { name: "Asia", latitude: 40, longitude: 88 },
+  { name: "Oceania", latitude: -26, longitude: 139 },
+].map((region) => ({ name: region.name, position: direction(region) }));
 
 const feed = demoGlobeFeed;
 const arrowMovement = new Map([
@@ -149,6 +158,30 @@ export function HomeNetworkGlobe() {
       }
 
       ctx.globalAlpha = 1;
+      const labels = regions.map(({ name, position }) => ({ name, ...project(position) }))
+        .filter(({ depth }) => depth > .3)
+        .sort((left, right) => right.depth - left.depth);
+      const occupied: { x: number; y: number; halfWidth: number }[] = [];
+      const fontSize = Math.max(10, Math.min(13, width * .023));
+      ctx.font = `600 ${fontSize}px system-ui, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.lineJoin = "round";
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "#10241e";
+      ctx.fillStyle = "#e3f6ed";
+      for (const { name, x, y, depth } of labels) {
+        const halfWidth = ctx.measureText(name).width / 2;
+        if (occupied.some((label) => Math.abs(y - label.y) < fontSize * 1.4
+          && Math.abs(x - label.x) < halfWidth + label.halfWidth + 8)) continue;
+        occupied.push({ x, y, halfWidth });
+        ctx.globalAlpha = Math.min(.9, (depth - .3) * 2);
+        ctx.strokeText(name, x, y);
+        ctx.fillText(name, x, y);
+      }
+      ctx.lineJoin = "miter";
+      ctx.globalAlpha = 1;
+
       const towers = Array.from(sites.values(), (site, index) => ({
         site,
         index,
