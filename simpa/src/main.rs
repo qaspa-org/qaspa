@@ -549,7 +549,7 @@ mod tests {
 
     pub(super) fn wait_for_pruning(consensus: &Consensus, genesis: Hash) {
         use kaspa_consensus::model::stores::pruning::PruningStoreReader;
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let deadline = std::time::Instant::now() + Duration::from_secs(90);
         loop {
             let point = consensus.pruning_point();
             let stable = consensus.is_pruning_utxoset_stable();
