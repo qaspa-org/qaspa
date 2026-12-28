@@ -106,7 +106,7 @@ export default function Mempool() {
 
         {isMempoolError ? (
           <div className="py-8 text-center text-gray-500">
-            Mempool data is not available. Make sure kaspad integration is enabled.
+            Mempool data is not available. The node connection may be unavailable.
           </div>
         ) : (
           <>
