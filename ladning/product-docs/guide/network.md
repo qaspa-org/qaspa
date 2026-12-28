@@ -11,7 +11,7 @@ The [official joining instructions](https://github.com/qaspa-org/qaspa/blob/mast
 
 ## Check your network
 
-Use the joining instructions for the latest release, peer addresses and genesis hash. Release `pq-testnet-2-0.1.0` is for the retired chain: do not use its images, wallet or addresses. The new release will be linked there before the start.
+Use the joining instructions for the latest release, peer addresses and genesis hash. Release `pq-testnet-2-0.1.0` is for the retired chain: do not use its images, wallet or addresses.
 
 | Check | Expected |
 | --- | --- |
