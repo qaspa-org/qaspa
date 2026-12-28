@@ -35,14 +35,14 @@
   flex-wrap: wrap;
   align-items: end;
   justify-content: space-between;
-  gap: .65rem 1rem;
-  padding-top: .8rem;
-  border-top: 1px solid color-mix(in srgb, var(--rr-home-muted) 27%, transparent);
+  gap: .45rem .8rem;
+  margin: clamp(-2.15rem, -4vw, -1rem) auto 0;
+  width: 88%;
 }
 .rr-network-globe__caption dl,
 .rr-network-globe__caption ul {
   display: flex;
-  gap: clamp(.65rem, 2vw, 1.3rem);
+  gap: clamp(.55rem, 1.45vw, 1rem);
   margin: 0;
   padding: 0;
   color: var(--rr-home-muted);

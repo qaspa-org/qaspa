@@ -50,11 +50,14 @@ export const demoGlobeFeed: GlobeFeed = {
       { kind: "transaction", from: "nyc", to: "gru" },
       { kind: "block", from: "yvr", to: "nyc" },
       { kind: "block", from: "syd", to: "sin" },
+      { kind: "transaction", from: "gru", to: "jnb" },
+      { kind: "transaction", from: "nyc", to: "fra" },
+      { kind: "transaction", from: "jnb", to: "sin" },
     ];
     let index = 0;
     const timer = window.setInterval(() => {
       if (!document.hidden) event(routes[index++ % routes.length]);
-    }, 1150);
+    }, 265);
     return () => window.clearInterval(timer);
   },
 };

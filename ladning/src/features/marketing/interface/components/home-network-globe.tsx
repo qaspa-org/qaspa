@@ -108,7 +108,7 @@ export function HomeNetworkGlobe() {
           const z = from[2] * (1 - t) + to[2] * t;
           const length = Math.hypot(x, y, z);
           return length > 1e-6 ? project([x / length, y / length, z / length],
-            1.025 + Math.sin(Math.PI * t) * (block ? .31 : .14)) : null;
+            1 + Math.sin(Math.PI * t) * (block ? .31 : .14)) : null;
         };
         const color = block ? "#cdff8b" : "#8ee9ff";
         ctx.strokeStyle = color;
@@ -156,25 +156,45 @@ export function HomeNetworkGlobe() {
         const extension = .12 + .13 * Math.log1p(site.count);
         const tip = project(site.position, 1 + extension);
         if (!tip.visible) continue;
-        const color = site.kind === "miner" ? "#cdff8b" : "#8ee9ff";
+        const miner = site.kind === "miner";
         const offset = base.depth < 0 ? radius / Math.hypot(base.x - cx, base.y - cy) : 1;
         const x = cx + (base.x - cx) * offset, y = cy + (base.y - cy) * offset;
-        const glow = ctx.createLinearGradient(x, y, tip.x, tip.y);
-        glow.addColorStop(0, color + "40");
-        glow.addColorStop(1, color);
-        ctx.globalAlpha = moving ? .78 + .2 * Math.sin(elapsed / 1100 + index * 1.9) : 1;
+        const length = Math.hypot(tip.x - x, tip.y - y);
+        const thickness = Math.max(5, width * .015);
+        const half = thickness / 2;
+        const surface = miner ? "#96c94b" : "#5fbacb";
+        const highlight = miner ? "#e5ffa9" : "#caf8ff";
+        const shade = miner ? "#304b22" : "#234656";
+        ctx.globalAlpha = moving ? .87 + .12 * Math.sin(elapsed / 1100 + index * 1.9) : 1;
+        ctx.shadowColor = surface;
+        ctx.shadowBlur = 6;
         ctx.beginPath();
-        ctx.moveTo(x, y);
-        ctx.lineTo(tip.x, tip.y);
-        ctx.strokeStyle = glow;
-        ctx.lineWidth = 2.1;
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(tip.x, tip.y, 2.5, 0, 2 * Math.PI);
-        ctx.fillStyle = color;
-        ctx.shadowColor = color;
-        ctx.shadowBlur = 8;
-        ctx.fill();
+        if (length < 1) {
+          // A nearly head-on tower shows its rounded end.
+          const cap = ctx.createRadialGradient(tip.x - half * .3, tip.y - half * .3, 0, tip.x, tip.y, half);
+          cap.addColorStop(0, highlight);
+          cap.addColorStop(.55, surface);
+          cap.addColorStop(1, shade);
+          ctx.fillStyle = cap;
+          ctx.arc(tip.x, tip.y, half, 0, 2 * Math.PI);
+          ctx.fill();
+        } else {
+          const nx = -(tip.y - y) / length * half;
+          const ny = (tip.x - x) / length * half;
+          const body = ctx.createLinearGradient(x - nx, y - ny, x + nx, y + ny);
+          body.addColorStop(0, shade);
+          body.addColorStop(.28, surface);
+          body.addColorStop(.43, highlight);
+          body.addColorStop(.66, surface);
+          body.addColorStop(1, shade);
+          ctx.moveTo(x, y);
+          ctx.lineTo(tip.x, tip.y);
+          ctx.lineCap = "round";
+          ctx.strokeStyle = body;
+          ctx.lineWidth = thickness;
+          ctx.stroke();
+          ctx.lineCap = "butt";
+        }
         ctx.shadowBlur = 0;
       }
       ctx.globalAlpha = 1;

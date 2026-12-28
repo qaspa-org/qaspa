@@ -74,7 +74,7 @@
 .rr-home-hero__grid {
   width: min(100%, 1480px);
   margin: 0 auto;
-  padding: clamp(2.5rem, 4vw, 4.5rem) 2.5rem 4rem;
+  padding: clamp(1.75rem, 3vw, 3.35rem) 2.5rem 4rem;
   display: grid;
   grid-template-columns: minmax(0, 0.88fr) minmax(0, 1.12fr);
   gap: clamp(2.5rem, 5vw, 6rem);
@@ -923,7 +923,7 @@ html[data-theme="light"] .rr-home-video__frame {
 @media (max-width: 760px) {
   .rr-home-hero__grid {
     grid-template-columns: 1fr;
-    padding: 2.7rem 1.15rem 3rem;
+    padding: 2.35rem 1.15rem 3rem;
     gap: 2.65rem;
   }
   .rr-home-hero h1 {
