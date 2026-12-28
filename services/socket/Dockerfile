@@ -17,6 +17,9 @@ RUN groupadd -g 1000 socket && useradd -u 1000 -g socket socket
 RUN chown -R socket:socket /app
 USER socket
 
+# gunicorn opens a management socket in the home directory by default; nothing here uses it
+ENV GUNICORN_CMD_ARGS="--no-control-socket"
+
 # Expose port
 EXPOSE 8081
 

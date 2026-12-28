@@ -14,6 +14,10 @@ websockets = "*"
 fastapi-utils = "*"
 python-socketio = "*"
 psycopg2 = "*"
+# psycopg2, and psutil on ARM, are built from source; an offline upgrade (services/release-bundle/upgrade.py) needs
+# their build tools here
+setuptools = "*"
+wheel = "*"
 asyncpg = "*"
 cachetools = "*"
 # fastapi-utils imports typing-inspect but does not require it
