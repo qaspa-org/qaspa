@@ -33,9 +33,9 @@
 .rr-network-globe__caption {
   display: flex;
   flex-wrap: wrap;
-  align-items: end;
-  justify-content: space-between;
-  gap: .45rem .8rem;
+  align-items: baseline;
+  justify-content: center;
+  gap: .3rem clamp(.65rem, 1.7vw, 1rem);
   margin: clamp(-2.15rem, -4vw, -1rem) auto 0;
   width: 88%;
 }
@@ -46,14 +46,16 @@
   margin: 0;
   padding: 0;
   color: var(--rr-home-muted);
-  font-size: .75rem;
+  font-size: .6875rem;
+  white-space: nowrap;
+}
+.rr-network-globe__caption dl > div {
+  display: flex;
+  gap: .25rem;
 }
 .rr-network-globe__caption dd {
-  margin: .08rem 0 0;
-  color: var(--rr-home-text);
-  font-size: 1.38rem;
+  margin: 0;
   font-variant-numeric: tabular-nums;
-  line-height: 1.1;
 }
 .rr-network-globe__caption li {
   display: flex;
@@ -71,4 +73,15 @@
 .rr-network-globe__caption li + li::before {
   background: #63bed3;
   border-radius: 50%;
+}
+@media (max-width: 360px) {
+  .rr-network-globe__caption {
+    width: 100%;
+    column-gap: .3rem;
+  }
+  .rr-network-globe__caption dl,
+  .rr-network-globe__caption ul,
+  .rr-network-globe__caption li {
+    gap: .22rem;
+  }
 }
