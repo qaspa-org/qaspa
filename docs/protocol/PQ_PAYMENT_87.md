@@ -23,7 +23,7 @@ witness, an arbitrary header or a server response cannot select a suite.
 | Profile | Node selector | Network ID | HRP / prefix byte | Admission | Suite | State |
 |---|---|---|---|---:|---|---|
 | `pq-devnet-1` | `--pq-devnet` | `devnet` | `qaspa-dev1` / 6 | 2 | 1, ML-DSA-44 | MuHash |
-| `pq-testnet-2` | `--pq-testnet` | `testnet-2` | `qaspa-test2` / 9 | 2 | 1, ML-DSA-44 | MuHash |
+| `pq-testnet-2` | `--pq-testnet` | `testnet-2` | `qaspa-test2` / 9 | 3 | 2, ML-DSA-87 | QuHash |
 | `pq-testnet-3` | `--pq-testnet-3` | `testnet-3` | `qaspa-qual3` / 10 | 3 | 2, ML-DSA-87 | QuHash |
 
 The distinct HRP preserves rejection of `qaspa-test3`. Prefixes 7 and 8

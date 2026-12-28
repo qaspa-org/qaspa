@@ -75,7 +75,7 @@ impl PqRootContext {
         }
         use kaspa_consensus_core::config::params::PqProfile;
         match PqProfile::from_chain_id(&chain_id) {
-            Some(PqProfile::Devnet1 | PqProfile::Testnet2) => Ok(Self { chain_id, suite }),
+            Some(PqProfile::Devnet1) => Ok(Self { chain_id, suite }),
             _ => Err(PqRootError::UnsupportedChain),
         }
     }

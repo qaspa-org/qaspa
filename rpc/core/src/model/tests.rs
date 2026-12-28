@@ -1276,9 +1276,10 @@ mod mockery {
             assert!(decoded.verify_pq_identity(chain, Hash::from_bytes([0; 32])).is_err());
             // An otherwise valid identity cannot be paired with the other payment contract.
             let mut wrong_admission = decoded.clone();
-            let testnet3 = profile == PqProfile::Testnet3;
-            assert_eq!(decoded.pq_payment_version, Some(if testnet3 { 3 } else { 2 }));
-            wrong_admission.pq_payment_version = Some(if testnet3 { 2 } else { 3 });
+            let version = profile.admission_version();
+            assert_eq!(version, if profile == PqProfile::Devnet1 { 2 } else { 3 });
+            assert_eq!(decoded.pq_payment_version, Some(version));
+            wrong_admission.pq_payment_version = Some(if version == 3 { 2 } else { 3 });
             assert!(wrong_admission.verify_pq_identity(chain, genesis).is_err());
             let mut wrong_network = decoded.clone();
             wrong_network.network_id =

@@ -399,7 +399,7 @@ mod signed {
 
     #[tokio::test]
     async fn muhash_quhash_mergeset_commitments_and_acceptance_test() {
-        let legacy = run_dag(PqProfile::Testnet2, 1).await;
+        let legacy = run_dag(PqProfile::Devnet1, 1).await;
         let candidate = run_dag(PqProfile::Testnet3, 1).await;
         assert_eq!(candidate, run_dag(PqProfile::Testnet3, 8).await);
         assert_eq!(legacy.2, candidate.2);

@@ -691,15 +691,12 @@ mod tests {
         drop(db);
         let db = open("new", false).unwrap();
         assert_eq!(db.get_cf(&db.cf_handle(DbSpendSetStore::CF_NAME).unwrap(), digest).unwrap(), Some(vec![]));
-        for profile in [PqProfile::Devnet1, PqProfile::Testnet2] {
-            let name = format!("{profile:?}");
-            let old = configure_consensus_db(builder(&name), &profile.params(), true).try_build().unwrap();
-            assert!(old.cf_handle(DbSpendSetStore::CF_NAME).is_none());
-            old.put(b"k", b"v").unwrap();
-            drop(old);
-            assert!(matches!(open(&name, false), Err(DbOpenError::Open(_))));
-            assert_eq!(builder(&name).build().unwrap().get(b"k").unwrap().unwrap(), b"v");
-        }
+        let old = configure_consensus_db(builder("old"), &PqProfile::Devnet1.params(), true).try_build().unwrap();
+        assert!(old.cf_handle(DbSpendSetStore::CF_NAME).is_none());
+        old.put(b"k", b"v").unwrap();
+        drop(old);
+        assert!(matches!(open("old", false), Err(DbOpenError::Open(_))));
+        assert_eq!(builder("old").build().unwrap().get(b"k").unwrap().unwrap(), b"v");
     }
 
     #[test]

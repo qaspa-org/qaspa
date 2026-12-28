@@ -471,35 +471,45 @@ mod tests {
 
     #[test]
     fn pq_testnet_startup_target_and_sampled_daa() {
-        check_testnet_daa(kaspa_consensus_core::config::params::pq_testnet_params());
+        let params = kaspa_consensus_core::config::params::pq_testnet_params();
+        assert_eq!(params.genesis.hash.to_string(), "9e08ec30413cac116da00cce1d4eacc1c2fb27f8273efc64a1d0b887ee0646c0");
+        // 0.65 MH/s measured on the only miner of the closed network.
+        check_testnet_daa(params, 0x1f01_021c, 65_000, [0x1f01_021c, 0x1f06_0ca8, 0x1f02_0438, 0x1f00_8ccc, 0x1e19_cf99, 0x1f02_6213]);
     }
 
     #[test]
     fn pq_testnet3_startup_target_and_sampled_daa() {
         let params = kaspa_consensus_core::config::params::PqProfile::Testnet3.params();
         assert_eq!(params.genesis.hash.to_string(), "af0a478802aa948613d3037749d34f143d0304bd5143fac4be950469de1007c5");
-        check_testnet_daa(params);
+        // Six MH/s is the owner's conservative whole-host estimate, not measured throughput.
+        check_testnet_daa(
+            params,
+            0x1e1b_f647,
+            600_000,
+            [0x1e1b_f647, 0x1f00_a7c5, 0x1e37_ec8e, 0x1e0f_40d7, 0x1e02_cbd3, 0x1e42_1790],
+        );
     }
 
-    fn check_testnet_daa(params: kaspa_consensus_core::config::params::Params) {
-        assert_eq!(params.genesis.bits, 0x1e1b_f647);
+    /// `expected` holds the bits after each case, in the order of DAA_CASES in testing/fixtures/pq_startup_reference.py.
+    fn check_testnet_daa(params: kaspa_consensus_core::config::params::Params, bits: u32, work: u64, expected: [u32; 6]) {
+        assert_eq!(params.genesis.bits, bits);
         assert_eq!(params.target_time_per_block(), 100);
         assert_eq!(params.coinbase_maturity(), 1_000);
         assert!(!params.skip_proof_of_work);
         // Python's independent unbounded-integer reference fixes these cases; do not derive expectations
-        // from this manager. Six MH/s is the owner's conservative whole-host estimate, not measured throughput.
-        assert_eq!(calc_work(params.genesis.bits), BlueWorkType::from_u64(600_000));
+        // from this manager.
+        assert_eq!(calc_work(params.genesis.bits), BlueWorkType::from_u64(work));
         let base = params.genesis.bits;
         let cases = [
-            ("public-nominal", 150, base, 4_000, 0, 0x1e1b_f647),
-            ("public-one-mh-sensitivity", 150, base, 24_000, 0, 0x1f00_a7c5),
-            ("public-three-mh-sensitivity", 150, base, 8_000, 0, 0x1e37_ec8e),
-            ("public-eleven-mh-rounded-spacing", 150, base, 2_182, 0, 0x1e0f_40d7),
-            ("public-fast-full-window", 661, base, 400, 0, 0x1e02_cbd3),
-            ("public-one-hour-stall", 661, base, 4_000, 3_600_000, 0x1e42_1790),
+            ("nominal", 150, base, 4_000, 0, expected[0]),
+            ("six-times-slower", 150, base, 24_000, 0, expected[1]),
+            ("half-rate", 150, base, 8_000, 0, expected[2]),
+            ("rounded-fast-spacing", 150, base, 2_182, 0, expected[3]),
+            ("fast-full-window", 661, base, 400, 0, expected[4]),
+            ("one-hour-stall", 661, base, 4_000, 3_600_000, expected[5]),
         ];
-        qualify_sampled_daa_cases(params, 0x1e37_ec8e, &cases);
-        eprintln!("PQ_TESTNET_STARTUP_DAA PASS: bits=0x1e1bf647 cases=6 minimum_samples=150 sample_rate=40 maturity_daa=1000");
+        qualify_sampled_daa_cases(params, expected[2], &cases);
+        eprintln!("PQ_TESTNET_STARTUP_DAA PASS: bits={bits:#010x} cases=6 minimum_samples=150 sample_rate=40 maturity_daa=1000");
     }
 
     #[test]

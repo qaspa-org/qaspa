@@ -12,7 +12,7 @@
 //!
 
 use crate::imports::*;
-use kaspa_addresses::Version;
+use kaspa_addresses::{PaymentSuite, Version};
 use kaspa_consensus_core::config::params::PqProfile;
 use kaspa_mldsa::{PAYMENT_SEED_LEN, PaymentKey, payment_commitment_for_suite};
 use sha2::{Digest, Sha256};
@@ -503,7 +503,7 @@ impl PaymentKeyInventory {
         for op in self.operations.iter().filter(|op| op.holds_inputs()) {
             // A retained original may be resubmitted without signing again. Check the
             // candidate's framing and binding even for an authenticated imported copy.
-            if profile_for_chain(&op.chain)? == PqProfile::Testnet3 {
+            if profile_for_chain(&op.chain)?.payment_suite() == PaymentSuite::Mldsa87 {
                 let tx = op.transaction.as_ref().ok_or_else(|| Error::custom("signed operation without its transaction"))?;
                 op.check_original_inputs(&op.inputs, tx)?;
             }
@@ -867,7 +867,10 @@ impl PaymentKeyInventory {
     pub fn listed_destination(&self, key: &PaymentKeyRecord) -> Result<String> {
         let batch = self.batch(key.batch)?;
         let address = key.address(&batch.chain)?.to_string();
-        if key.state == KeyState::Fresh && !batch.is_covered() && profile_for_chain(&batch.chain)? == PqProfile::Testnet3 {
+        if key.state == KeyState::Fresh
+            && !batch.is_covered()
+            && profile_for_chain(&batch.chain)?.payment_suite() == PaymentSuite::Mldsa87
+        {
             return Ok(format!("hidden-{:x}", Sha256::digest(address.as_bytes())));
         }
         Ok(address)
@@ -2159,7 +2162,7 @@ impl PaymentKeyInventory {
         if fee > op.max_fee {
             return Err(Error::custom(format!("the fee {fee} exceeds the confirmed maximum {}", op.max_fee)));
         }
-        if profile_for_chain(&op.chain)? == PqProfile::Testnet3 {
+        if profile_for_chain(&op.chain)?.payment_suite() == PaymentSuite::Mldsa87 {
             op.check_original_inputs(&inputs, &transaction)?;
         }
         op.inputs = inputs;

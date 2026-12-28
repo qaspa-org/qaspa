@@ -169,10 +169,12 @@ async fn mine_payments_with_pool(
     hash
 }
 
-/// This public-profile fixture needs roughly 600,000 nonce checks per block on average.
+/// This public-profile fixture needs roughly 65,000 (pq-testnet-2) or 600,000 (Testnet3) nonce checks per block on average.
 /// The controlled pilot's one-million-nonce limit would randomly fail about 19% of blocks.
 /// Keep searching the ordinary template without changing its timestamp, target or consensus params.
 struct PublicMiningProgress {
+    /// Starting difficulty of the network under test
+    bits: u32,
     deadline: Instant,
     blocks: u64,
     nonce_checks: u64,
@@ -203,7 +205,7 @@ async fn mine_public_payment_block(
     .expect("public-profile payment did not reach an ordinary mining template");
     // This linear scenario stays below the minimum sampled DAA window. Neither
     // easier bits nor the pilot's shortened maturity may silently substitute for the public profile.
-    assert_eq!(block.header.bits, 0x1e1b_f647);
+    assert_eq!(block.header.bits, progress.bits);
     for transaction in &block.transactions {
         assert!(
             transaction
@@ -620,15 +622,17 @@ async fn run_public_payment_qualification(profile: PqProfile, deadline: Instant)
     kaspa_core::log::try_init_logger("warn");
     let started = Instant::now();
     let params = profile.params();
-    let candidate = profile == PqProfile::Testnet3;
-    if candidate {
+    if profile == PqProfile::Testnet3 {
         testnet3::verify_profile(&params);
+        assert_eq!(params.genesis.bits, 0x1e1b_f647);
     } else {
         assert_eq!(profile, PqProfile::Testnet2);
-        assert_eq!(params.genesis.hash.to_string(), "b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4");
-        assert_eq!(params.genesis.timestamp, 1_797_724_800_000);
+        assert_eq!(params.genesis.hash.to_string(), "9e08ec30413cac116da00cce1d4eacc1c2fb27f8273efc64a1d0b887ee0646c0");
+        assert_eq!(params.genesis.timestamp, 1_798_329_600_000);
+        assert_eq!(params.genesis.bits, 0x1f01_021c);
+        assert_eq!(params.pq_payment_context().unwrap().unwrap().suite(), kaspa_addresses::PaymentSuite::Mldsa87);
+        assert!(params.uses_quhash());
     }
-    assert_eq!(params.genesis.bits, 0x1e1b_f647);
     assert_eq!(params.target_time_per_block(), 100);
     assert_eq!(params.coinbase_maturity(), 1_000);
     assert!(!params.skip_proof_of_work);
@@ -644,17 +648,11 @@ async fn run_public_payment_qualification(profile: PqProfile, deadline: Instant)
     let mut peer = isolated_daemon(args);
     let client = node.start().await;
     let peer_client = peer.start().await;
-    let (backup, miner, recipient) = if candidate {
-        let (backup, miner, recipient) = testnet3::Backup::covered_keys();
-        (Some(backup), miner, recipient)
-    } else {
-        (None, PaymentKey::generate().unwrap(), PaymentKey::generate().unwrap())
-    };
+    let (backup, miner, recipient) = testnet3::Backup::covered_keys(profile);
     let miner_address = address_for_profile(profile, &miner);
     let recipient_address = address_for_profile(profile, &recipient);
     let addresses = [miner_address.clone(), recipient_address.clone()];
     let miner_signer = PqPaymentSigner::new(chain, vec![miner]).unwrap();
-    let original_recipient = (!candidate).then_some(recipient);
     for rpc in [&client, &peer_client] {
         let info = rpc.get_server_info().await.unwrap();
         info.verify_pq_identity(Hash::from_bytes(chain), params.genesis.hash).unwrap();
@@ -672,11 +670,12 @@ async fn run_public_payment_qualification(profile: PqProfile, deadline: Instant)
     )
     .await;
     let mut mining = PublicMiningProgress {
+        bits: params.genesis.bits,
         deadline,
         blocks: 0,
         nonce_checks: 0,
         search_elapsed: Duration::ZERO,
-        pool: candidate.then(load::pool),
+        pool: Some(load::pool()),
     };
     let first_block = mine_public_payment_block(&client, &peer_client, &miner_address, None, &mut mining).await;
     let reward_block = mine_public_payment_block(&client, &peer_client, &miner_address, None, &mut mining).await;
@@ -721,10 +720,8 @@ async fn run_public_payment_qualification(profile: PqProfile, deadline: Instant)
             ],
             &params,
         );
-        if candidate {
-            unsigned.tx.payload = (0..17_528).map(|i| i as u8).collect();
-            unsigned.tx.finalize();
-        }
+        unsigned.tx.payload = (0..17_528).map(|i| i as u8).collect();
+        unsigned.tx.finalize();
         miner_signer.try_sign(unsigned, std::slice::from_ref(&miner_address)).unwrap()
     };
     // Distinct output values keep rejection caching from masking the later boundary acceptance.
@@ -751,9 +748,7 @@ async fn run_public_payment_qualification(profile: PqProfile, deadline: Instant)
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(client.submit_transaction((&signed.tx).into(), false).await.unwrap(), payment_id);
     wait_for_mempool_ids(&[&client, &peer_client], &[payment_id]).await;
-    if candidate {
-        testnet3::check_relay([&client, &peer_client], &signed, FEE).await;
-    }
+    testnet3::check_relay(profile, [&client, &peer_client], &signed, FEE).await;
     // The peer mines the payment it learned through real relay, not through a copied RPC submission.
     let containing_block = mine_public_payment_block(&peer_client, &client, &miner_address, Some(payment_id), &mut mining).await;
     sink = mine_public_payment_block(&peer_client, &client, &miner_address, None, &mut mining).await;
@@ -772,15 +767,12 @@ async fn run_public_payment_qualification(profile: PqProfile, deadline: Instant)
     );
     wait_for_mempool_ids(&[&client, &peer_client], &[]).await;
 
-    let mut matrix_history = Vec::new();
-    let checkpoint = if let Some(backup) = backup.as_ref() {
-        testnet3::check_outputs([&client, &peer_client], &checkpoint, &addresses, &signed.tx).await;
-        let matrix = testnet3::Matrix { nodes: [&client, &peer_client], addresses: &addresses, signer: &miner_signer, backup };
-        (sink, matrix_history) = matrix.run(sink, change, &mut mining).await;
-        capture_payment_checkpoint(&client, sink, &addresses).await
-    } else {
-        checkpoint
-    };
+    testnet3::check_outputs([&client, &peer_client], &checkpoint, &addresses, &signed.tx).await;
+    let matrix =
+        testnet3::Matrix { profile, nodes: [&client, &peer_client], addresses: &addresses, signer: &miner_signer, backup: &backup };
+    let (matrix_sink, mut matrix_history) = matrix.run(sink, change, &mut mining).await;
+    sink = matrix_sink;
+    let checkpoint = capture_payment_checkpoint(&client, sink, &addresses).await;
 
     let directory = peer.args.read().appdir.clone();
     peer_client.disconnect().await.unwrap();
@@ -799,10 +791,7 @@ async fn run_public_payment_qualification(profile: PqProfile, deadline: Instant)
     for (tx, containing, accepting) in &matrix_history {
         assert_eq!(verify_public_payment_history(&peer_client, boundary_sink, *containing, tx).await, *accepting);
     }
-    let recipient = match backup.as_ref() {
-        Some(backup) => backup.restored_key(kaspa_wallet_core::storage::KeyRole::Receive),
-        None => original_recipient.unwrap(),
-    };
+    let recipient = backup.restored_key(kaspa_wallet_core::storage::KeyRole::Receive);
     assert_eq!(address_for_profile(profile, &recipient), recipient_address);
     let recipient_signer = PqPaymentSigner::new(chain, vec![recipient]).unwrap();
     peer_client.add_peer(format!("127.0.0.1:{}", node.p2p_port).try_into().unwrap(), false).await.unwrap();
@@ -815,7 +804,7 @@ async fn run_public_payment_qualification(profile: PqProfile, deadline: Instant)
         "reopened public-profile peer did not become connected and ready",
     )
     .await;
-    let spend_fee = if candidate { 8290 } else { FEE };
+    let spend_fee = 8290;
     let spend = recipient_signer
         .try_sign(
             unsigned_payment(
@@ -831,9 +820,7 @@ async fn run_public_payment_qualification(profile: PqProfile, deadline: Instant)
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(peer_client.submit_transaction((&spend.tx).into(), false).await.unwrap(), spend_id);
     wait_for_mempool_ids(&[&client, &peer_client], &[spend_id]).await;
-    if candidate {
-        testnet3::check_relay([&client, &peer_client], &spend, spend_fee).await;
-    }
+    testnet3::check_relay(profile, [&client, &peer_client], &spend, spend_fee).await;
     let spend_block = mine_public_payment_block(&client, &peer_client, &miner_address, Some(spend_id), &mut mining).await;
     sink = mine_public_payment_block(&client, &peer_client, &miner_address, None, &mut mining).await;
     let returned = wait_for_utxo(&client, &miner_address, spend_id).await;
@@ -843,9 +830,7 @@ async fn run_public_payment_qualification(profile: PqProfile, deadline: Instant)
     assert!(final_checkpoint.1.iter().all(|entry| entry.outpoint != received.outpoint));
     assert!(final_checkpoint.1.iter().all(|entry| entry.outpoint != funding.outpoint));
     verify_payment_checkpoint(&peer_client, sink, &addresses, &final_checkpoint).await;
-    if candidate {
-        testnet3::check_outputs([&client, &peer_client], &final_checkpoint, &addresses, &spend.tx).await;
-    }
+    testnet3::check_outputs([&client, &peer_client], &final_checkpoint, &addresses, &spend.tx).await;
     let spend_accepting_block = verify_public_payment_history(&client, boundary_sink, spend_block, &spend.tx).await;
     assert_eq!(verify_public_payment_history(&peer_client, boundary_sink, spend_block, &spend.tx).await, spend_accepting_block);
     for rpc in [&client, &peer_client] {
@@ -863,8 +848,8 @@ async fn run_public_payment_qualification(profile: PqProfile, deadline: Instant)
     let mut report = serde_json::json!({
         "schema": "qaspa.pq-testnet-payment-qualification.v1", "profile": profile.name(),
         "chain_id": Hash::from_bytes(chain).to_string(), "genesis_hash": params.genesis.hash.to_string(),
-        "genesis_timestamp_ms": params.genesis.timestamp, "startup_bits": "0x1e1bf647", "target_interval_ms": 100,
-        "state_commitment": "muhash3072-blake2b256", "maturity_daa": 1000,
+        "genesis_timestamp_ms": params.genesis.timestamp, "startup_bits": format!("{:#010x}", params.genesis.bits), "target_interval_ms": 100,
+        "state_commitment": profile_evidence::effective_profile(&params)["state_commitment"]["scheme"], "maturity_daa": 1000,
         "reopened_without_peers": true, "accepted_occurrences_per_payment": 1,
         "topology": "two loopback daemons, one host; ephemeral payment keys; ordinary RPC templates and unmodified real clock",
         "qualification_limit": "selected public consensus parameters and persisted peer payment state; no public deployment, WAN, production hashrate, durable wallet or arbitrary release-compatibility claim"
@@ -886,42 +871,40 @@ async fn run_public_payment_qualification(profile: PqProfile, deadline: Instant)
         "real_mined_blocks": mining.blocks, "observed_nonce_checks": mining.nonce_checks,
         "observed_pow_search_ms": mining.search_elapsed.as_millis(), "elapsed_ms": started.elapsed().as_millis()
     });
-    if candidate {
-        matrix_history.insert(0, (signed.tx, containing_block, payment_accepting_block));
-        matrix_history.push((spend.tx, spend_block, spend_accepting_block));
-        assert_eq!(matrix_history.len(), 4);
+    matrix_history.insert(0, (signed.tx, containing_block, payment_accepting_block));
+    matrix_history.push((spend.tx, spend_block, spend_accepting_block));
+    assert_eq!(matrix_history.len(), 4);
+    report["suite"] = serde_json::json!(2);
+    report["mining"]["pow_threads"] = serde_json::json!(mining.pool.as_ref().unwrap().current_num_threads());
+    report["mining"]["sync_threshold_ms"] = serde_json::json!(params.expected_difficulty_window_duration_in_milliseconds() / 4);
+    report["admission_version"] = serde_json::json!(3);
+    if profile == PqProfile::Testnet3 {
         report["schema"] = serde_json::json!("qaspa.pq-testnet3-payment-qualification.v1");
-        report["state_commitment"] = profile_evidence::effective_profile(&params)["state_commitment"]["scheme"].clone();
-        report["suite"] = serde_json::json!(2);
-        report["mining"]["pow_threads"] = serde_json::json!(mining.pool.as_ref().unwrap().current_num_threads());
-        report["mining"]["sync_threshold_ms"] = serde_json::json!(params.expected_difficulty_window_duration_in_milliseconds() / 4);
-        report["admission_version"] = serde_json::json!(3);
         report["qualification_limit"] = serde_json::json!(
             "private loopback Testnet3, encrypted disposable batch, no public deployment or durable CLI wallet claim"
         );
-        report["reward_and_maturity"].as_object_mut().unwrap().remove("fee_per_payment_atoms");
-        report["reward_and_maturity"]["reward_outpoint"] = serde_json::json!(funding.outpoint);
-        report["reward_and_maturity"]["originating_block"] = serde_json::json!(first_block.to_string());
-        report["reward_and_maturity"]["reward_block"] = serde_json::json!(reward_block.to_string());
-        report["accepted_payments"] = serde_json::json!(
-            matrix_history
-                .iter()
-                .map(|(tx, containing, accepting)| serde_json::json!({
-                    "id": tx.id().to_string(), "full_hash": kaspa_consensus_core::hashing::tx::hash(tx).to_string(),
-                    "inputs": tx.inputs.len(), "outputs": tx.outputs.len(), "payload_bytes": tx.payload.len(),
-                    "containing_block": containing.to_string(), "accepting_block": accepting.to_string(),
-                }))
-                .collect::<Vec<_>>()
-        );
-        eprintln!("PQ_TESTNET3_PAYMENT_REPORT {report}");
-        eprintln!(
-            "PQ_TESTNET3_PAYMENT_E2E PASS: profile=pq-testnet-3 maturity_daa=1000 payments=4 reopened=true blocks={}",
-            mining.blocks
-        );
-        return;
     }
-    eprintln!("PQ_TESTNET_PAYMENT_REPORT {report}");
-    eprintln!("PQ_TESTNET_PAYMENT_E2E PASS: profile=pq-testnet-2 maturity_daa=1000 payments=2 reopened=true blocks={}", mining.blocks);
+    report["reward_and_maturity"].as_object_mut().unwrap().remove("fee_per_payment_atoms");
+    report["reward_and_maturity"]["reward_outpoint"] = serde_json::json!(funding.outpoint);
+    report["reward_and_maturity"]["originating_block"] = serde_json::json!(first_block.to_string());
+    report["reward_and_maturity"]["reward_block"] = serde_json::json!(reward_block.to_string());
+    report["accepted_payments"] = serde_json::json!(
+        matrix_history
+            .iter()
+            .map(|(tx, containing, accepting)| serde_json::json!({
+                "id": tx.id().to_string(), "full_hash": kaspa_consensus_core::hashing::tx::hash(tx).to_string(),
+                "inputs": tx.inputs.len(), "outputs": tx.outputs.len(), "payload_bytes": tx.payload.len(),
+                "containing_block": containing.to_string(), "accepting_block": accepting.to_string(),
+            }))
+            .collect::<Vec<_>>()
+    );
+    let marker = testnet3::marker(profile);
+    eprintln!("{marker}_PAYMENT_REPORT {report}");
+    eprintln!(
+        "{marker}_PAYMENT_E2E PASS: profile={} maturity_daa=1000 payments=4 reopened=true blocks={}",
+        profile.name(),
+        mining.blocks
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

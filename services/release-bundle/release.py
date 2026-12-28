@@ -35,7 +35,7 @@ PILOT = "pq-devnet-1"
 QUALIFICATION = "pq-testnet-3"
 # Bundle entry points are deliberately narrower than the wallet's readable profiles.
 NODE_FLAGS = {PILOT: "--pq-devnet", QUALIFICATION: "--pq-testnet-3"}
-WRITE_SUITES = {PILOT: 1, "pq-testnet-2": 1, QUALIFICATION: 2}
+WRITE_SUITES = {PILOT: 1, "pq-testnet-2": 2, QUALIFICATION: 2}
 
 MIGRATIONS = "services/api/db/migrations"
 LOCKFILES = ("Cargo.lock", "services/api/go.sum", "services/explorer/package-lock.json",

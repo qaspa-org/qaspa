@@ -7,15 +7,16 @@ history as well as the live UTXOs to continue a chain.
 
 ## Activation and scope
 
-Only the private `pq-testnet-3` profile uses this format, from its fresh
-genesis. The [profile and genesis](PQ_PAYMENT_87.md#profile-and-genesis)
+The `pq-testnet-2` and private `pq-testnet-3` profiles use this format, each
+from its own fresh genesis. For `pq-testnet-2` see its [fixed values](PQ_PAYMENT_V1.md#known-profile-bindings-in-the-prelaunch-candidate).
+For `pq-testnet-3` the [profile and genesis](PQ_PAYMENT_87.md#profile-and-genesis)
 fix Network ID `testnet-3`, Chain ID, genesis, admission revision 3 and
 payment suite 2. [Params](../../consensus/core/src/config/params.rs)
 validates that tuple locally before dispatch. Neither a block version,
 transaction, peer message nor database row selects the commitment algorithm.
 Genesis has header version 0 and no spendable output. Ordinary headers keep
 version 1 and the existing `utxo_commitment` field. The other profiles,
-including `pq-devnet-1` and `pq-testnet-2`, retain MuHash.
+including `pq-devnet-1`, retain MuHash.
 
 This specification covers private qualification. There is no migration,
 fallback, public activation or Mainnet selection here. The format provides

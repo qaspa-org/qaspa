@@ -3,9 +3,7 @@
 //! never starts those networks or contacts their seeders or public peers.
 
 use crate::common::{daemon::Daemon, utils::wait_for};
-use kaspa_consensus_core::config::params::{
-    DEVNET_PARAMS, MAINNET_PARAMS, TESTNET_PARAMS, pq_devnet_params, pq_testnet_params, pq_testnet3_params,
-};
+use kaspa_consensus_core::config::params::{DEVNET_PARAMS, MAINNET_PARAMS, PqProfile, TESTNET_PARAMS};
 use kaspa_grpc_client::GrpcClient;
 use kaspa_hashes::Hash;
 use kaspa_p2p_lib::{
@@ -109,27 +107,38 @@ async fn reject_network_before_ready(node: &Daemon, expected_network: &str, adve
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pq_p2p_identity_rejects_mismatches_before_ready_and_reconnects() {
-    let mut qualification = Box::pin(run_identity_qualification(false));
+    let mut qualification = Box::pin(run_identity_qualification(PqProfile::Devnet1));
     let completed = tokio::time::timeout(Duration::from_secs(90), qualification.as_mut()).await;
     assert!(completed.is_ok(), "PQ identity qualification timed out");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pq_quhash_requires_exact_sync_before_ready_and_reconnects() {
-    tokio::time::timeout(Duration::from_secs(90), Box::pin(run_identity_qualification(true))).await.expect("QuHash handshake timeout");
+    tokio::time::timeout(Duration::from_secs(90), Box::pin(run_identity_qualification(PqProfile::Testnet3)))
+        .await
+        .expect("QuHash handshake timeout");
 }
 
-async fn run_identity_qualification(candidate: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pq_testnet_rejects_its_retired_chain_before_ready_and_reconnects() {
+    tokio::time::timeout(Duration::from_secs(90), Box::pin(run_identity_qualification(PqProfile::Testnet2)))
+        .await
+        .expect("pq-testnet-2 handshake timeout");
+}
+
+async fn run_identity_qualification(profile: PqProfile) {
     kaspa_alloc::init_allocator_with_default_settings();
     kaspa_core::log::try_init_logger("warn");
-    let params = if candidate { pq_testnet3_params() } else { pq_devnet_params() };
+    let params = profile.params();
+    let candidate = profile.uses_quhash();
     let admission = if candidate { 3 } else { 2 };
     let chain = params.pq_chain_id.expect("PQ qualification profile must have a chain ID");
     let expected_network = format!("qaspa-pq-v{admission}-{}-{}", Hash::from_bytes(chain), params.genesis.hash);
     assert_eq!(params.network_name(), expected_network);
     let args = Args {
-        pq_devnet: !candidate,
-        pq_testnet_3: candidate,
+        pq_devnet: profile == PqProfile::Devnet1,
+        pq_testnet: profile == PqProfile::Testnet2,
+        pq_testnet_3: profile == PqProfile::Testnet3,
         unsafe_rpc: true,
         disable_dns_seeding: true,
         disable_upnp: true,
@@ -180,10 +189,11 @@ async fn run_identity_qualification(candidate: bool) {
         TESTNET_PARAMS.network_name(),
     ];
     if candidate {
+        wrong_networks.extend(PqProfile::ALL.into_iter().filter(|other| *other != profile).map(|other| other.params().network_name()));
         wrong_networks.extend([
-            pq_devnet_params().network_name(),
-            pq_testnet_params().network_name(),
             format!("qaspa-pq-v2-{}-{}", Hash::from_bytes(chain), params.genesis.hash),
+            // The first pq-testnet-2 chain (ML-DSA-44, MuHash, release 0.1.0), closed on 27 December 2026.
+            "qaspa-pq-v2-d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d7-b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4".to_owned(),
         ]);
     }
     let versions: &[u32] = if candidate { &[0, 7, 8, 9, 11, 12, u32::MAX] } else { &[] };

@@ -237,7 +237,7 @@ mod tests {
         let builder = ConnBuilder::default().with_db_path(dir.path().join("consensus-001")).with_files_limit(10);
         let db = configure_consensus_db(builder, &params, true).try_build().unwrap();
         let entry = ConsensusEntry::new(1, "consensus-001".into(), 11);
-        let pilot = PqProfile::Testnet2.params();
+        let pilot = PqProfile::Devnet1.params();
         let mut wrong_network = params.clone();
         wrong_network.net = pilot.net;
         let mut wrong_genesis = params.clone();

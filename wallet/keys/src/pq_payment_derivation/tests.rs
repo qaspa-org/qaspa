@@ -2,6 +2,9 @@
 
 use super::*;
 use kaspa_consensus_core::config::genesis::{PQ_DEVNET_CHAIN_ID, PQ_TESTNET_CHAIN_ID};
+
+/// The ML-DSA-44 pq-testnet-2 instance of 2026-12-20. The frozen version 1 vectors stay bound to it.
+const RETIRED_TESTNET: &str = "d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d7";
 use serde_json::Value;
 
 const FIXTURE: &str = include_str!("../../../../testing/fixtures/pq_root_wallet_v1.json");
@@ -21,15 +24,22 @@ fn chain(fixture: &Value, name: &str) -> [u8; 32] {
     hex(&fixture["chains"][name]).try_into().unwrap()
 }
 
+/// A context for the derivation itself. `PqRootContext::new` admits only the profiles that support a root.
 fn context(chain_id: [u8; 32]) -> PqRootContext {
-    PqRootContext::new(PQ_ROOT_DERIVATION_VERSION, chain_id, PAYMENT_SUITE).unwrap()
+    PqRootContext { chain_id, suite: PAYMENT_SUITE }
+}
+
+fn retired_testnet() -> [u8; 32] {
+    hex(&Value::from(RETIRED_TESTNET)).try_into().unwrap()
 }
 
 #[test]
-fn the_fixture_chains_are_the_compiled_profile_chain_ids() {
+fn the_fixture_chains_are_the_pilot_and_the_retired_testnet() {
     let fixture = fixture();
     assert_eq!(chain(&fixture, "pq-devnet-1"), PQ_DEVNET_CHAIN_ID);
-    assert_eq!(chain(&fixture, "pq-testnet-2"), PQ_TESTNET_CHAIN_ID);
+    assert_eq!(chain(&fixture, "pq-testnet-2"), retired_testnet());
+    let pilot = PqRootContext::new(PQ_ROOT_DERIVATION_VERSION, PQ_DEVNET_CHAIN_ID, PAYMENT_SUITE).unwrap();
+    assert_eq!(pilot, context(PQ_DEVNET_CHAIN_ID));
 }
 
 #[test]
@@ -86,7 +96,7 @@ fn child_keys_are_ordinary_payment_keys_with_the_recorded_commitments() {
 fn contexts_and_slots_separate_children() {
     let root = PqRoot::from_entropy(&[7u8; 32]).unwrap();
     let devnet = root.session(context(PQ_DEVNET_CHAIN_ID)).unwrap();
-    let testnet = root.session(context(PQ_TESTNET_CHAIN_ID)).unwrap();
+    let testnet = root.session(context(retired_testnet())).unwrap();
     assert_eq!(*devnet.child_seed(5).unwrap(), *root.session(context(PQ_DEVNET_CHAIN_ID)).unwrap().child_seed(5).unwrap());
     assert_ne!(*devnet.child_seed(5).unwrap(), *testnet.child_seed(5).unwrap());
     assert_ne!(*devnet.child_seed(5).unwrap(), *devnet.child_seed(6).unwrap());
@@ -100,7 +110,7 @@ fn contexts_and_slots_separate_children() {
 #[test]
 fn unsupported_context_and_range_refuse_before_derivation() {
     let candidate = kaspa_consensus_core::config::params::PqProfile::Testnet3.params().pq_chain_id.unwrap();
-    for chain in [candidate, [0x55; 32]] {
+    for chain in [candidate, PQ_TESTNET_CHAIN_ID, retired_testnet(), [0x55; 32]] {
         assert_eq!(PqRootContext::new(1, chain, 1), Err(PqRootError::UnsupportedChain));
         assert_eq!(PqRootContext::new(1, chain, 2), Err(PqRootError::UnsupportedSuite(2)));
     }

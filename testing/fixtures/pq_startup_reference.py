@@ -2,8 +2,9 @@
 """Independent Testnet bootstrap target/DAA reference (Python standard library only).
 
 This computes arithmetic, not a measured kHeavyHash benchmark or a public performance promise.
-The owner supplied 6 MH/s as a conservative lower estimate for ONE shared CPU host; multiple
-node/miner processes on that host do not multiply it. No production Rust arithmetic is called.
+pq-testnet-2 starts at the 0.65 MH/s measured on the only miner of the closed network.
+pq-testnet-3 keeps the owner's 6 MH/s estimate for ONE shared CPU host; multiple node/miner
+processes on that host do not multiply it. No production Rust arithmetic is called.
 """
 import argparse
 from pathlib import Path
@@ -12,23 +13,32 @@ from fractions import Fraction
 import json
 
 HASH_SPACE = 1 << 256
-OWNER_HOST_HASHES_PER_SECOND = 6_000_000
 TARGET_BPS = 10
-START_BITS = 0x1E1BF647
 MAX_TARGET = (1 << 255) - 1
 SAMPLE_RATE = 40
 MINIMUM_SAMPLES = 150
 FULL_WINDOW_SAMPLES = 661
 SAMPLE_INTERVAL_MS = 4_000
-# label, samples, spacing in milliseconds, additional gap in the sampled window, expected compact bits
+# label, samples, spacing in milliseconds, additional gap in the sampled window
 DAA_CASES = (
-    ("nominal", 150, 4_000, 0, 0x1E1BF647),
-    ("one-mh-sensitivity", 150, 24_000, 0, 0x1F00A7C5),
-    ("three-mh-sensitivity", 150, 8_000, 0, 0x1E37EC8E),
-    ("eleven-mh-rounded-spacing", 150, 2_182, 0, 0x1E0F40D7),
-    ("fast-full-window", 661, 400, 0, 0x1E02CBD3),
-    ("one-hour-stall", 661, 4_000, 3_600_000, 0x1E421790),
+    ("nominal", 150, 4_000, 0),
+    ("six-times-slower", 150, 24_000, 0),
+    ("half-rate", 150, 8_000, 0),
+    ("rounded-fast-spacing", 150, 2_182, 0),
+    ("fast-full-window", 661, 400, 0),
+    ("one-hour-stall", 661, 4_000, 3_600_000),
 )
+# hashes per second, compact bits, expected hashes per block, compact bits after each DAA case
+STARTS = {
+    "pq-testnet-2": dict(rate=650_000, bits=0x1F01021C, work="65000.4131",
+                         daa=(0x1F01021C, 0x1F060CA8, 0x1F020438, 0x1F008CCC, 0x1E19CF99, 0x1F026213),
+                         status="measured on the only miner of the closed network, 27 December 2026",
+                         accounting="sum of the starting miners; measure again before replacing this genesis"),
+    "pq-testnet-3": dict(rate=6_000_000, bits=0x1E1BF647, work="600000.1243",
+                         daa=(0x1E1BF647, 0x1F00A7C5, 0x1E37EC8E, 0x1E0F40D7, 0x1E02CBD3, 0x1E421790),
+                         status="conservative owner estimate; not measured full-PoW throughput",
+                         accounting="one physical/shared CPU host; do not multiply by 2-3 processes"),
+}
 
 
 def require(condition, explanation):
@@ -62,40 +72,41 @@ def decimal(value, places=9):
         return format(result, f".{places}f")
 
 
-def daa_bits(count, spacing_ms, stall_ms=0):
+def daa_bits(start_bits, count, spacing_ms, stall_ms=0):
     # Equal input targets; the minimum-timestamp block is excluded from the average. The remaining count
     # appears in both expected duration and average target. Integer division precedes compact rounding.
     require(count >= MINIMUM_SAMPLES, "a complete minimum sampled window is required")
     measured = (count - 1) * spacing_ms + stall_ms
-    target = target_from_compact(START_BITS) * max(measured, 1) // ((count - 1) * SAMPLE_INTERVAL_MS)
+    target = target_from_compact(start_bits) * max(measured, 1) // ((count - 1) * SAMPLE_INTERVAL_MS)
     return compact_from_target(min(target, MAX_TARGET))
 
 
 def report(profile="pq-testnet-2"):
+    require(profile in STARTS, "unknown profile")
+    start = STARTS[profile]
     if profile == "pq-testnet-3":
         fixture = json.loads(Path(__file__).with_name("pq_testnet3.json").read_bytes())
-        require(fixture["profile"] == profile and fixture["bits"] == START_BITS, "wrong qualification genesis")
+        require(fixture["profile"] == profile and fixture["bits"] == start["bits"], "wrong qualification genesis")
         genesis = fixture["genesis_hash"]
     else:
-        require(profile == "pq-testnet-2", "unknown profile")
-        genesis = "b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4"
-    requested_target = HASH_SPACE * TARGET_BPS // OWNER_HOST_HASHES_PER_SECOND - 1
+        genesis = "9e08ec30413cac116da00cce1d4eacc1c2fb27f8273efc64a1d0b887ee0646c0"
+    requested_target = HASH_SPACE * TARGET_BPS // start["rate"] - 1
     bits = compact_from_target(requested_target)
-    require(bits == START_BITS, "fixed bootstrap compact vector changed")
+    require(bits == start["bits"], "fixed bootstrap compact vector changed")
     target = target_from_compact(bits)
     require(target <= requested_target, "compact encoding must round the target downward")
     require(compact_from_target(target) == bits, "compact representation is not canonical")
     expected_work = Fraction(HASH_SPACE, target + 1)
-    require(decimal(expected_work, 4) == "600000.1243", "unexpected effective work")
+    require(decimal(expected_work, 4) == start["work"], "unexpected effective work")
     cases = []
-    for label, count, spacing, stall, expected in DAA_CASES:
-        actual = daa_bits(count, spacing, stall)
+    for (label, count, spacing, stall), expected in zip(DAA_CASES, start["daa"], strict=True):
+        actual = daa_bits(bits, count, spacing, stall)
         require(actual == expected, f"{label}: {actual:#010x} != {expected:#010x}")
         cases.append(dict(label=label, samples=count, spacing_ms=spacing, stall_ms=stall,
-                          elapsed_ms=(count - 1) * spacing + stall, input_bits=f"{START_BITS:#010x}",
+                          elapsed_ms=(count - 1) * spacing + stall, input_bits=f"{bits:#010x}",
                           output_bits=f"{actual:#010x}"))
     sensitivity = []
-    for rate_mh in ("0.55", "1", "2", "3", "6", "11", "60"):
+    for rate_mh in ("0.55", "0.65", "1", "2", "3", "6", "11", "60"):
         rate = Fraction(rate_mh) * 1_000_000
         seconds_per_block = expected_work / rate
         sensitivity.append(dict(shared_host_mh_per_second=rate_mh,
@@ -106,10 +117,9 @@ def report(profile="pq-testnet-2"):
     return dict(
         schema="qaspa.pq-testnet-startup-reference.v1", profile=profile,
         genesis_hash=genesis,
-        owner_input=dict(shared_host_hashes_per_second=OWNER_HOST_HASHES_PER_SECOND, nominal_bps=TARGET_BPS,
-                        status="conservative owner estimate; not measured full-PoW throughput",
-                        accounting="one physical/shared CPU host; do not multiply by 2-3 processes"),
-        target_formula="floor(2^256 * 10 / 6000000) - 1, then standard compact downward rounding",
+        owner_input=dict(shared_host_hashes_per_second=start["rate"], nominal_bps=TARGET_BPS,
+                        status=start["status"], accounting=start["accounting"]),
+        target_formula=f"floor(2^256 * 10 / {start['rate']}) - 1, then standard compact downward rounding",
         requested_target_hex=f"{requested_target:064x}", effective_target_hex=f"{target:064x}",
         compact_bits=f"{bits:#010x}", expected_hashes_per_block=decimal(expected_work),
         compact_work_integer=HASH_SPACE // (target + 1),

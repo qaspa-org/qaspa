@@ -1358,7 +1358,7 @@ mod tests {
             let restored = GetServerInfoResponse::try_from(&decoded).unwrap();
             restored.verify_pq_identity(chain, genesis).unwrap();
             let mut invalid = proto.clone();
-            invalid.pq_payment_version = Some(if profile == PqProfile::Testnet3 { 2 } else { 3 });
+            invalid.pq_payment_version = Some(if profile == PqProfile::Devnet1 { 3 } else { 2 });
             assert!(GetServerInfoResponse::try_from(&invalid).unwrap().verify_pq_identity(chain, genesis).is_err());
             invalid.pq_payment_version = Some(65_537);
             assert!(GetServerInfoResponse::try_from(&invalid).is_err());

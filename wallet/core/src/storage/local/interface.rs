@@ -2332,11 +2332,11 @@ mod tests {
                         let mut payload = wallet.payload(&pw("b"))?;
                         let inventory = &mut payload.payment_keys;
                         if wrong_key {
-                            inventory.keys[0].suite = PqProfile::Testnet2.payment_suite().suite_byte();
+                            inventory.keys[0].suite = PqProfile::Devnet1.payment_suite().suite_byte();
                             inventory.batches[0].digest = inventory.batch_digest(batch, &profile.chain_id());
                         } else {
                             let tx = inventory.operations[0].transaction.as_mut().unwrap();
-                            tx.inputs[0].signature_script.truncate(PqProfile::Testnet2.payment_suite().witness_len());
+                            tx.inputs[0].signature_script.truncate(PqProfile::Devnet1.payment_suite().witness_len());
                         }
                         wallet.payload = payload.encrypt(&pw("b"), wallet.encryption_kind)?;
                         let incompatible = borsh::to_vec(&wallet)?;

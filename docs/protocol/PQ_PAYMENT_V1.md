@@ -1,7 +1,7 @@
 # Qaspa compact PQ payment v1
 
-**Profile scope.** The ML-DSA-44 values below apply to `pq-devnet-1` and
-`pq-testnet-2`. For the isolated `pq-testnet-3` qualification instance, apply
+**Profile scope.** The ML-DSA-44 values below apply to `pq-devnet-1`. For
+`pq-testnet-2` and the isolated `pq-testnet-3` qualification instance, apply
 the [ML-DSA-87 amendment](PQ_PAYMENT_87.md) to this contract. The signing
 format remains v1 on all three profiles.
 
@@ -141,20 +141,27 @@ original bytes and producer provenance.
 | Profile / explicit node flag | Wallet/API network | Compact HRP | State commitment | Coinbase maturity, DAA |
 |---|---|---|---|---:|
 | `pq-devnet-1` / `--pq-devnet` | `devnet` | `qaspa-dev1` | Existing MuHash | 10 |
-| `pq-testnet-2` / `--pq-testnet` | `testnet-2` | `qaspa-test2` | Existing MuHash | 1000 |
+| `pq-testnet-2` / `--pq-testnet` | `testnet-2` | `qaspa-test2` | [QuHash](QUHASH.md) | 1000 |
 
-The independent MuHash qualification instance uses SHA-256 of the exact UTF-8
-string `Qaspa/pq-testnet-2/2026-12-20` as its Chain ID.
+`pq-testnet-2` uses SHA-256 of the exact UTF-8 string
+`Qaspa/pq-testnet-2/2026-12-27` as its Chain ID. It replaces the closed MuHash and
+ML-DSA-44 instance of 20 December under the same name. That instance (Chain ID
+`d6c30240…23d7`, genesis `b6ef9560…4db4`) is retired: its data, wallets and
+coins are refused.
 
 | Field | Fixed value |
 |---|---|
-| Chain ID | `d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d7` |
-| Genesis hash | `b6ef956032fadb5190a0a02d2f22efaf5e6310f9743313656a1b940d409b4db4` |
-| Merkle root | `cda6393b39be9bf4ed09a1d2d5aa5c2eadb3bb919d4f4ecea7518a4522dd4873` |
-| Timestamp, initial bits, nonce | `1797724800000` ms, `0x1e1bf647`, `0` |
+| Chain ID | `296ab6ce3eb421780e46c6cdbab5f52eb8ded0596c345a8801ce8b4d4fa8990f` |
+| Genesis hash | `9e08ec30413cac116da00cce1d4eacc1c2fb27f8273efc64a1d0b887ee0646c0` |
+| Merkle root | `2d72c65b2717ad601fca00485c0c66a9cc18e6667175585faf36fde6dc16beed` |
+| Timestamp, initial bits, nonce | `1798329600000` ms, `0x1f01021c`, `0` |
 | Address prefix discriminant | `9` (pilot stays `6`, retired values `7` and `8` are invalid) |
 
-Both profiles start at 10 BPS, use the empty MuHash commitment, refuse
+The starting bits are difficulty 32,500: 10 BPS at the 0.65 MH/s measured on the
+only miner of the closed network. Measure the starting miners again if this genesis
+is replaced.
+
+Both profiles start at 10 BPS, use the empty commitment of their state scheme, refuse
 preallocation and have no spendable genesis outputs. The identity binds the
 existing P2P network name to both Chain ID and genesis. Keep separate directory
 markers, backup checks and consumer bindings. Reject the former experimental

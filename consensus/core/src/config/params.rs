@@ -881,22 +881,22 @@ impl PqProfile {
 
     pub const fn payment_suite(self) -> PaymentSuite {
         match self {
-            Self::Devnet1 | Self::Testnet2 => PaymentSuite::Mldsa44,
-            Self::Testnet3 => PaymentSuite::Mldsa87,
+            Self::Devnet1 => PaymentSuite::Mldsa44,
+            Self::Testnet2 | Self::Testnet3 => PaymentSuite::Mldsa87,
         }
     }
 
     pub const fn admission_version(self) -> u16 {
         match self {
-            Self::Devnet1 | Self::Testnet2 => PQ_PAYMENT_CONTRACT_VERSION,
-            Self::Testnet3 => 3,
+            Self::Devnet1 => PQ_PAYMENT_CONTRACT_VERSION,
+            Self::Testnet2 | Self::Testnet3 => 3,
         }
     }
 
     pub const fn uses_quhash(self) -> bool {
         match self {
-            Self::Devnet1 | Self::Testnet2 => false,
-            Self::Testnet3 => true,
+            Self::Devnet1 => false,
+            Self::Testnet2 | Self::Testnet3 => true,
         }
     }
 
@@ -964,7 +964,7 @@ impl PqProfile {
 }
 
 /// Owner-selected Testnet rules: 10 BPS from genesis, ordinary 1000-DAA maturity,
-/// the existing test emission, MuHash state and no inherited DNS seeds or premine.
+/// the existing test emission, ML-DSA-87 payments, QuHash state and no inherited DNS seeds or premine.
 pub fn pq_testnet_params() -> Params {
     pq_testnet_rules(PqProfile::Testnet2, super::genesis::pq_testnet_genesis())
 }
@@ -1071,6 +1071,7 @@ mod tests {
         for retired in [
             "22a8d0aeffa5030e8120b13e0acfd9eeed8b9496c91d6451eedf4085e66c5b21",
             "72be3bf4d64e0f902b93f8d5e42dbf2583147b0e2e2a82fa0a1a02d5d2b99166",
+            "d6c302407cab7919b99e4607e5c624d80362815ae7debfadb2a5cd41126923d7",
         ] {
             let chain = retired.parse::<kaspa_hashes::Hash>().unwrap().as_bytes();
             assert_eq!(PqProfile::from_chain_id(&chain), None);

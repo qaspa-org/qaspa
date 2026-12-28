@@ -40,7 +40,7 @@ pub const SEQUENCE_LOCK_TIME_DISABLED: u64 = 1 << 63;
 /// UNACCEPTED_DAA_SCORE is used to for UtxoEntries that were created by
 /// transactions in the mempool, or otherwise not-yet-accepted transactions.
 pub const UNACCEPTED_DAA_SCORE: u64 = u64::MAX;
-/// Historical admission revision for Devnet1 and Testnet2 (signed payloads).
+/// Historical admission revision for Devnet1 (signed payloads).
 /// Use PqProfile::admission_version for profile-selected peers, RPC and storage.
 pub const PQ_PAYMENT_CONTRACT_VERSION: u16 = 2;
 /// Both PQ suites use the same compact payment, change and reward script.

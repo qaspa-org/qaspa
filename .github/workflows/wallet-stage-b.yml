@@ -162,7 +162,7 @@ jobs:
           for name in bip39_codec_agrees_with_the_published_vectors child_seeds_agree_with_the_independent_reference \
               child_keys_are_ordinary_payment_keys_with_the_recorded_commitments contexts_and_slots_separate_children \
               unsupported_context_and_range_refuse_before_derivation words_refuse_without_secret_output \
-              generation_fails_closed the_fixture_chains_are_the_compiled_profile_chain_ids; do
+              generation_fails_closed the_fixture_chains_are_the_pilot_and_the_retired_testnet; do
             grep -F "pq_payment_derivation::tests::$name ... ok" wallet-evidence/pq-root.log
           done
       - name: Build exact wallet, node and software miner
@@ -208,7 +208,8 @@ jobs:
                   assert actual['state_commitment']['scheme'] == 'quhash-v1'
               else:
                   reference = json.loads(subprocess.check_output(['python', 'testing/fixtures/pq_genesis_reference.py', '--profile', profile]))
-                  assert actual['identity']['admission_contract_version'] == 2 and actual['authorization']['suite'] == 1
+                  version, suite = (2, 1) if profile == 'pq-devnet-1' else (3, 2)
+                  assert actual['identity']['admission_contract_version'] == version and actual['authorization']['suite'] == suite
               identity = actual['identity']
               assert identity['profile_name'] == reference['profile']
               assert identity['chain_id'] == reference['chain_id']
@@ -221,7 +222,7 @@ jobs:
           wallet = json.loads(Path('wallet-evidence/wallet-format.json').read_text())
           assert wallet['schema'] == 'qaspa.pq-wallet-format.v2'
           assert wallet['format']['payment_suites'] == [1, 2] and wallet['format']['root_payment_suite'] == 1
-          assert wallet['format']['write_suite_by_profile'] == {'pq-devnet-1': 1, 'pq-testnet-2': 1, 'pq-testnet-3': 2}
+          assert wallet['format']['write_suite_by_profile'] == {'pq-devnet-1': 1, 'pq-testnet-2': 2, 'pq-testnet-3': 2}
           assert wallet['format']['container_write'] == 0 and wallet['format']['payload_write'] == 4
           assert wallet['capacity']['max_inventory_keys'] == wallet['capacity']['max_payment_records'] == 2048
           PYCODE

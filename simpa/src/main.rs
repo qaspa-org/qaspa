@@ -575,7 +575,9 @@ mod tests {
         let mut args = Args::parse_from(std::iter::empty::<&str>());
         args.bps = 10.0;
         args.delay = 0.02;
-        args.target_blocks = Some(5000);
+        // Stop halfway between two finality boundaries. The fixture prunes at exactly two finality depths, so a run
+        // ending on a boundary can leave the new pruning point one block short of the pruning depth.
+        args.target_blocks = Some(5050);
         args.tpb = 0;
         args.test_pruning = true;
         main_impl(args, kaspa_consensus_core::config::params::pq_short_quhash_fixture_params());

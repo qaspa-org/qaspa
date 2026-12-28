@@ -2,6 +2,8 @@
 
 **21 December 2026 · After [#90](https://github.com/qaspa-org/qaspa/pull/90) · [Launch checklist](LAUNCH_READINESS_CHECKLIST.md#2-before-a-public-testnet)**
 
+**Update, 27 December 2026.** `pq-testnet-2` starts again from a new genesis on QuHash and ML-DSA-87. The [current rules](OPEN_DECISIONS.md#pq-testnet-2-rules-of-27-december-2026) replace the statements below about MuHash, ML-DSA-44, admission contract 2 and the starting difficulty of this network.
+
 Build the first operational Testnet on MuHash and compact ML-DSA-44, with one signature per input. Preserve the existing pilot and use a fresh disposable network for qualification. Keep T32 and both prototypes on [the research branch](https://github.com/qaspa-org/qaspa/tree/8d7650ecf602eab6934bacfbc80c46a32fe9dba2). That branch also preserves the [original six work packages, design review and experiment log](https://github.com/qaspa-org/qaspa/blob/2985c982ce27937e74a0f509d73a0b0e0cab8a5b/docs/product/PRELAUNCH_IMPLEMENTATION_PLAN.md). The earlier T32 selection, numeric identity and commands are historical.
 
 The [decision register](DECISION_REGISTER.md) and [launch checklist](LAUNCH_READINESS_CHECKLIST.md) govern release. Implementation of a profile does not authorize deployment. Record the source, built binaries, profile and actual environment for each result. Reuse valid evidence on unchanged components, but repeat exercises whose identity, state, dependencies or data paths changed.
@@ -60,7 +62,7 @@ The [merged #90 receipt](STATUS.md#testnet-evidence-from-pr-90) covers the recor
 |---|---|---|
 | Network | `--pq-testnet`, `pq-testnet-2`, `testnet-2`, `qaspa-test2` | Publish exact chain, genesis and reset policy. Test funds have no Mainnet entitlement. |
 | Rules | 10 BPS from genesis, maturity 1,000 DAA, real PoW, zero premine | Validate DAA, lower and higher hash rates, mature rewards and a subsequent spend. |
-| Startup | `0x1e1bf647` assumes **6 MH/s aggregate**. This is an arithmetic example. | Measure full PoW on permitted hardware. If the bytes must change, regenerate the identity and evidence before freezing it. |
+| Startup | `0x1f01021c`, difficulty 32,500: 10 blocks per second at the **0.65 MH/s** measured on the closed network. | Measure the confirmed starting miners once more before opening. If the bytes must change, regenerate the identity and evidence before freezing it. |
 | Nodes and discovery | Existing non-production capacity is a candidate for non-mining nodes and seeds, subject to host terms and isolation. The node ships without inherited public seeds. | Record Qaspa endpoints, loss of a seed, clean bootstrap, network paths, restore and independent operators. No infrastructure is provisioned here. |
 | Mining | Start with willing operators on permitted personal or dedicated machines. Exclude hosts whose terms prohibit mining, including test-fund mining absent an explicit exception. | Measure real aggregate work and template control separately from miner process count. |
 | Cost | Reuse equipment within a small budget. | Price incremental SSD capacity, backups, traffic and any second location only after measuring demand. No purchase is approved. |
