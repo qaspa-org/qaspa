@@ -34,7 +34,7 @@ Review of [draft #93](https://github.com/qaspa-org/qaspa/pull/93) at `07998c545`
 
 ## 3. Monetary and mining rules
 
-The test-fund schedule stays unchanged. Check independent issuance against accepted rewards, fees and balances through maturity, spends and reorgs. Use solo software mining first. Physical ASIC evidence is optional for this first Testnet launch, and remains necessary for any hardware-support claim. Mainnet pool policy remains open.
+The test-fund schedule stays unchanged. Check independent issuance against accepted rewards, fees and balances through maturity, spends and reorgs. Use solo software mining first. Before Public Testnet publication, qualify and start the physical ASIC route on the final candidate under [G5](LAUNCH_READINESS_CHECKLIST.md#2-before-a-public-testnet). Mainnet pool policy remains open.
 
 The owner-selected working Mainnet baseline and remaining review are recorded in [D07](DECISION_REGISTER.md#d07--monetary-parameters-and-all-reward-paths). The [six-month slow-start plan](execution/MAINNET_SLOW_START_PLAN.md) covers the reference calculation, accepted BlockDAG rewards, rounding, tests and effort. Use the [distribution comparison](#distribution-over-decades) to discuss the remaining parameters. This plan activates no monetary change.
 
