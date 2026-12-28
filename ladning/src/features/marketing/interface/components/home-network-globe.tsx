@@ -64,7 +64,7 @@ export function HomeNetworkGlobe() {
         return {
           x: cx + radius * sx * scale,
           y: cy - radius * sy * scale,
-          depth,
+          depth: depth * scale,
           visible: depth >= 0 || Math.hypot(sx, sy) * scale >= 1,
         };
       };
@@ -149,53 +149,64 @@ export function HomeNetworkGlobe() {
       }
 
       ctx.globalAlpha = 1;
-      let index = 0;
-      for (const site of sites.values()) {
-        index++;
-        const base = project(site.position);
-        const extension = .12 + .13 * Math.log1p(site.count);
-        const tip = project(site.position, 1 + extension);
-        if (!tip.visible) continue;
-        const miner = site.kind === "miner";
-        const offset = base.depth < 0 ? radius / Math.hypot(base.x - cx, base.y - cy) : 1;
-        const x = cx + (base.x - cx) * offset, y = cy + (base.y - cy) * offset;
-        const length = Math.hypot(tip.x - x, tip.y - y);
+      const towers = Array.from(sites.values(), (site, index) => ({
+        site,
+        index,
+        base: project(site.position),
+        tip: project(site.position, 1 + .12 + .13 * Math.log1p(site.count)),
+      })).sort((left, right) => left.tip.depth - right.tip.depth);
+
+      // Clip the entire rear silhouette, including rounded ends and glow.
+      const outsidePlanet = new Path2D();
+      outsidePlanet.rect(0, 0, width, height);
+      outsidePlanet.moveTo(cx + radius, cy);
+      outsidePlanet.arc(cx, cy, radius, 0, 2 * Math.PI);
+
+      for (const { site, index, base, tip } of towers) {
+        const dx = tip.x - base.x, dy = tip.y - base.y;
+        const length = Math.hypot(dx, dy);
         const thickness = Math.max(5, width * .015);
         const half = thickness / 2;
+        const miner = site.kind === "miner";
         const surface = miner ? "#96c94b" : "#5fbacb";
         const highlight = miner ? "#e5ffa9" : "#caf8ff";
         const shade = miner ? "#304b22" : "#234656";
-        ctx.globalAlpha = moving ? .87 + .12 * Math.sin(elapsed / 1100 + index * 1.9) : 1;
+        const glow = moving ? .87 + .12 * Math.sin(elapsed / 1100 + index * 1.9) : 1;
+
+        ctx.save();
+        if (base.depth < 0) ctx.clip(outsidePlanet, "evenodd");
+        ctx.translate(base.x, base.y);
+        ctx.rotate(Math.atan2(dy, dx));
+
+        // The projected capsule keeps the tower's diameter even end-on.
+        const silhouette = new Path2D();
+        silhouette.roundRect(-half, -half, length + thickness, thickness, half);
+        const body = ctx.createLinearGradient(0, -half, 0, half);
+        body.addColorStop(0, shade);
+        body.addColorStop(.27, surface);
+        body.addColorStop(.43, highlight);
+        body.addColorStop(.65, surface);
+        body.addColorStop(1, shade);
+        ctx.globalAlpha = glow;
+        ctx.fillStyle = body;
         ctx.shadowColor = surface;
         ctx.shadowBlur = 6;
-        ctx.beginPath();
-        if (length < 1) {
-          // A nearly head-on tower shows its rounded end.
-          const cap = ctx.createRadialGradient(tip.x - half * .3, tip.y - half * .3, 0, tip.x, tip.y, half);
-          cap.addColorStop(0, highlight);
-          cap.addColorStop(.55, surface);
-          cap.addColorStop(1, shade);
-          ctx.fillStyle = cap;
-          ctx.arc(tip.x, tip.y, half, 0, 2 * Math.PI);
-          ctx.fill();
-        } else {
-          const nx = -(tip.y - y) / length * half;
-          const ny = (tip.x - x) / length * half;
-          const body = ctx.createLinearGradient(x - nx, y - ny, x + nx, y + ny);
-          body.addColorStop(0, shade);
-          body.addColorStop(.28, surface);
-          body.addColorStop(.43, highlight);
-          body.addColorStop(.66, surface);
-          body.addColorStop(1, shade);
-          ctx.moveTo(x, y);
-          ctx.lineTo(tip.x, tip.y);
-          ctx.lineCap = "round";
-          ctx.strokeStyle = body;
-          ctx.lineWidth = thickness;
-          ctx.stroke();
-          ctx.lineCap = "butt";
-        }
+        ctx.fill(silhouette);
         ctx.shadowBlur = 0;
+
+        // Blend in rounded frontal lighting continuously as the axis
+        // aligns with the viewing direction.
+        const capLight = Math.max(0, base.depth) ** 5;
+        if (capLight > 0) {
+          const light = ctx.createRadialGradient(length, 0, 0, length, 0, half + length * .5);
+          light.addColorStop(0, highlight);
+          light.addColorStop(.52, surface);
+          light.addColorStop(1, shade);
+          ctx.globalAlpha = glow * capLight;
+          ctx.fillStyle = light;
+          ctx.fill(silhouette);
+        }
+        ctx.restore();
       }
       ctx.globalAlpha = 1;
     }
