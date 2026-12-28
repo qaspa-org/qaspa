@@ -1,0 +1,256 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { demoGlobeFeed, type GlobeEvent, type GlobeSite } from "./home-globe-feed";
+import { land } from "./home-globe-land";
+import "./home-network-globe.css";
+
+type Vector = readonly [number, number, number];
+
+function direction(site: GlobeSite): Vector {
+  const lat = site.latitude * Math.PI / 180;
+  const lon = site.longitude * Math.PI / 180;
+  return [Math.cos(lat) * Math.sin(lon), Math.sin(lat), Math.cos(lat) * Math.cos(lon)];
+}
+
+const feed = demoGlobeFeed;
+const tilt = 0.28;
+const cosTilt = Math.cos(tilt);
+const sinTilt = Math.sin(tilt);
+
+export function HomeNetworkGlobe() {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [ready, setReady] = useState(false);
+  const [totals, setTotals] = useState<{ nodes: number; miners: number }>();
+  const [paused, setPaused] = useState(false);
+  const pausedRef = useRef(false);
+
+  useEffect(() => {
+    const element = canvas.current;
+    const ctx = element?.getContext("2d");
+    if (!element || !ctx) return;
+
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let sites = new Map<string, GlobeSite & { position: Vector }>();
+    let events: (GlobeEvent & { start: number })[] = [];
+    let phi = 0;
+    let last = 0;
+    let elapsed = 0;
+    let width = 0;
+    let height = 0;
+    let ratio = 1;
+    let animation = 0;
+    let visible = true;
+
+    function draw(time: number) {
+      if (!ctx || !width || !height) return;
+      const moving = !pausedRef.current && !motion.matches;
+      const delta = last ? Math.min(56, time - last) : 0;
+      last = time;
+      if (moving) elapsed += delta;
+      phi = elapsed / 16000;
+      const cosPhi = Math.cos(phi), sinPhi = Math.sin(phi);
+      const cx = width / 2, cy = height / 2;
+      const radius = width * 0.335;
+      const project = ([x, y, z]: Vector, scale = 1) => {
+        const along = -sinPhi * x + cosPhi * z;
+        const sx = cosPhi * x + sinPhi * z;
+        const sy = cosTilt * y - sinTilt * along;
+        const depth = sinTilt * y + cosTilt * along;
+        return {
+          x: cx + radius * sx * scale,
+          y: cy - radius * sy * scale,
+          depth,
+          visible: depth >= 0 || Math.hypot(sx, sy) * scale >= 1,
+        };
+      };
+
+      ctx.clearRect(0, 0, width, height);
+      const ocean = ctx.createRadialGradient(cx - radius * .3, cy - radius * .36, 0, cx, cy, radius);
+      ocean.addColorStop(0, "#193d33");
+      ocean.addColorStop(1, "#081613");
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, 2 * Math.PI);
+      ctx.fillStyle = ocean;
+      ctx.fill();
+      ctx.strokeStyle = "#4d8f78";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = "#8fd5b4";
+      for (const dot of land) {
+        const p = project(dot);
+        if (p.depth <= 0) continue;
+        ctx.globalAlpha = .25 + .65 * p.depth;
+        const size = .9 + 1.3 * p.depth;
+        ctx.fillRect(p.x - size / 2, p.y - size / 2, size, size);
+      }
+      ctx.globalAlpha = 1;
+
+      events = events.filter((event) => elapsed - event.start < 2800);
+      for (const event of events) {
+        const from = sites.get(event.from)?.position;
+        const to = sites.get(event.to)?.position;
+        if (!from || !to) continue;
+        const block = event.kind === "block";
+        const progress = (elapsed - event.start) / (block ? 2100 : 1600);
+        if (progress < 0 || progress > 1) continue;
+        const arcPoint = (t: number) => {
+          const x = from[0] * (1 - t) + to[0] * t;
+          const y = from[1] * (1 - t) + to[1] * t;
+          const z = from[2] * (1 - t) + to[2] * t;
+          const length = Math.hypot(x, y, z);
+          return length > 1e-6 ? project([x / length, y / length, z / length],
+            1.025 + Math.sin(Math.PI * t) * (block ? .31 : .14)) : null;
+        };
+        const color = block ? "#cdff8b" : "#8ee9ff";
+        ctx.strokeStyle = color;
+        ctx.lineWidth = block ? 2 : 1;
+        ctx.globalAlpha = .28;
+        ctx.setLineDash(block ? [] : [2, 4]);
+        ctx.beginPath();
+        let previousVisible = false;
+        for (let step = 0; step <= 32; step++) {
+          const p = arcPoint(step / 32);
+          if (p?.visible) {
+            if (previousVisible) ctx.lineTo(p.x, p.y);
+            else ctx.moveTo(p.x, p.y);
+          }
+          previousVisible = p?.visible ?? false;
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+        const pulse = arcPoint(progress);
+        if (!pulse?.visible) continue;
+        ctx.fillStyle = color;
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 9;
+        if (block) {
+          ctx.save();
+          ctx.translate(pulse.x, pulse.y);
+          ctx.rotate(Math.PI / 4);
+          ctx.fillRect(-3, -3, 6, 6);
+          ctx.restore();
+        } else {
+          ctx.beginPath();
+          ctx.arc(pulse.x, pulse.y, 2.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.shadowBlur = 0;
+      }
+
+      let index = 0;
+      for (const site of sites.values()) {
+        index++;
+        const base = project(site.position);
+        const extension = .12 + .13 * Math.log1p(site.count);
+        const tip = project(site.position, 1 + extension);
+        if (!tip.visible) continue;
+        const color = site.kind === "miner" ? "#cdff8b" : "#8ee9ff";
+        const offset = base.depth < 0 ? radius / Math.hypot(base.x - cx, base.y - cy) : 1;
+        const x = cx + (base.x - cx) * offset, y = cy + (base.y - cy) * offset;
+        const glow = ctx.createLinearGradient(x, y, tip.x, tip.y);
+        glow.addColorStop(0, color + "40");
+        glow.addColorStop(1, color);
+        ctx.globalAlpha = moving ? .78 + .2 * Math.sin(elapsed / 1100 + index * 1.9) : 1;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(tip.x, tip.y);
+        ctx.strokeStyle = glow;
+        ctx.lineWidth = 2.1;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(tip.x, tip.y, 2.5, 0, 2 * Math.PI);
+        ctx.fillStyle = color;
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 8;
+        ctx.fill();
+        ctx.shadowBlur = 0;
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    function tick(time: number) {
+      animation = 0;
+      draw(time);
+      schedule();
+    }
+
+    function schedule() {
+      if (!animation && visible && !document.hidden && !motion.matches && !pausedRef.current) {
+        animation = requestAnimationFrame(tick);
+      }
+    }
+
+    function updatePlayback() {
+      cancelAnimationFrame(animation);
+      animation = 0;
+      last = 0;
+      draw(performance.now());
+      schedule();
+    }
+
+    const resize = new ResizeObserver(() => {
+      width = element.clientWidth;
+      height = element.clientHeight;
+      if (!width || !height) return;
+      ratio = Math.min(devicePixelRatio || 1, 2);
+      element.width = Math.round(width * ratio);
+      element.height = Math.round(height * ratio);
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      draw(performance.now());
+      setReady(true);
+      schedule();
+    });
+    const intersection = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      updatePlayback();
+    });
+    const unsubscribe = feed.subscribe((snapshot, counts) => {
+      sites = new Map(snapshot.map((site) => [site.id, { ...site, position: direction(site) }]));
+      setTotals(counts);
+      draw(performance.now());
+    }, (event) => {
+      if (visible && !document.hidden && !pausedRef.current && !motion.matches) {
+        events.push({ ...event, start: elapsed });
+        if (events.length > 24) events.shift();
+      }
+    });
+    resize.observe(element);
+    intersection.observe(element);
+    motion.addEventListener("change", updatePlayback);
+    document.addEventListener("visibilitychange", updatePlayback);
+    element.addEventListener("globe-playback", updatePlayback);
+    return () => {
+      unsubscribe();
+      resize.disconnect();
+      intersection.disconnect();
+      motion.removeEventListener("change", updatePlayback);
+      document.removeEventListener("visibilitychange", updatePlayback);
+      element.removeEventListener("globe-playback", updatePlayback);
+      cancelAnimationFrame(animation);
+    };
+  }, []);
+
+  return (
+    <figure className="rr-network-globe" aria-label="Qaspa network activity">
+      <div className="rr-network-globe__stage" data-ready={ready}>
+        <canvas ref={canvas} aria-hidden="true" />
+        <span className="rr-network-globe__status">{feed.label}</span>
+        {ready && <button className="rr-network-globe__pause" type="button" onClick={() => {
+          pausedRef.current = !pausedRef.current;
+          setPaused(pausedRef.current);
+          canvas.current?.dispatchEvent(new Event("globe-playback"));
+        }}>{paused ? "Resume motion" : "Pause motion"}</button>}
+      </div>
+      <figcaption className="rr-network-globe__caption">
+        <dl>
+          <div><dt>Nodes</dt><dd>{totals?.nodes ?? "—"}</dd></div>
+          <div><dt>Mining workers</dt><dd>{totals?.miners ?? "—"}</dd></div>
+        </dl>
+        <ul><li>Blocks</li><li>Transactions</li></ul>
+      </figcaption>
+    </figure>
+  );
+}

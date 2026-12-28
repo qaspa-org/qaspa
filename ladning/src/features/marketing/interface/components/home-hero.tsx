@@ -4,7 +4,7 @@ import FoldText from "../../../../../vendor/react-bits/fold-text";
 import { HomeCtaCluster } from "./home-cta-cluster";
 import { HomeHeroBackdrop } from "./home-hero-backdrop";
 import { repoUrl } from "../../../site-identity/public";
-// import { HomeVisualPreview } from "./home-visual-preview";
+import { HomeNetworkGlobe } from "./home-network-globe";
 
 export function HomeHero(): React.ReactElement {
   return (
@@ -37,6 +37,7 @@ export function HomeHero(): React.ReactElement {
             </a>
           </div>
         </div>
+        <HomeNetworkGlobe />
       </div>
       <div className="rr-home-hero__bottom">
         <a

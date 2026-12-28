@@ -393,23 +393,6 @@
   60%, 100% { transform: scale(2.2); opacity: 0; }
 }
 
-/* Hero is a single centred column now that the placeholder video is gone. */
-.rr-home-hero__grid {
-  grid-template-columns: minmax(0, 1fr);
-  justify-items: center;
-  text-align: center;
-}
-.rr-home-hero__intro {
-  max-width: 52rem;
-}
-.rr-home-hero__lead {
-  margin-inline: auto;
-}
-.rr-home-hero__actions,
-.rr-home-hero__install {
-  justify-content: center;
-}
-
 /* Legibility floor (11px) and body copy wrapping. */
 .rr-landing p {
   text-wrap: pretty;
