@@ -98,6 +98,19 @@ static BLOCK_GAUGE_LABEL_HISTORY: OnceLock<parking_lot::Mutex<VecDeque<Vec<Strin
 /// Disconnect counter - number of disconnects by worker
 static DISCONNECT_COUNTER: OnceLock<CounterVec> = OnceLock::new();
 
+/// Stratum connections closed because every connection slot was taken
+static REJECTED_CONNECTIONS: OnceLock<prometheus::IntCounter> = OnceLock::new();
+
+fn rejected_connections() -> &'static prometheus::IntCounter {
+    REJECTED_CONNECTIONS.get_or_init(|| {
+        prometheus::register_int_counter!(
+            "ks_stratum_connections_rejected_total",
+            "Stratum connections closed at the connection limit"
+        )
+        .unwrap()
+    })
+}
+
 /// Job counter - number of jobs sent to miner
 static JOB_COUNTER: OnceLock<CounterVec> = OnceLock::new();
 
@@ -156,6 +169,7 @@ const INTERNAL_CPU_RECENT_BLOCKS_LIMIT: usize = 256;
 pub fn init_metrics() {
     // Record bridge start time for uptime calculation
     BRIDGE_START_TIME.get_or_init(Instant::now);
+    rejected_connections();
     SHARE_COUNTER.get_or_init(|| {
         register_counter_vec!("ks_valid_share_counter", "Number of shares found by worker over time", WORKER_LABELS).unwrap()
     });
@@ -798,6 +812,11 @@ pub fn record_block_found(worker: &WorkerContext, nonce: u64, bluescore: u64, ha
         gauge.with_label_values(&label_refs).set(1.0);
         remember_block_gauge_labels(gauge, labels);
     }
+}
+
+/// Record a connection closed at the connection limit. No labels: the peer chooses its address.
+pub(crate) fn record_connection_rejected() {
+    rejected_connections().inc();
 }
 
 /// Record a disconnect

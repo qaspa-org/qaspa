@@ -265,6 +265,14 @@ coinbase_tag_suffix: ""
 
 #[cfg(test)]
 #[test]
+fn test_config_max_stratum_connections() {
+    let default = BridgeConfig::from_yaml("stratum_port: ':5555'\n").unwrap();
+    assert_eq!(default.global.max_stratum_connections, 128);
+    let set = BridgeConfig::from_yaml("stratum_port: ':5555'\nmax_stratum_connections: 300\n").unwrap();
+    assert_eq!(set.global.max_stratum_connections, 300);
+}
+
+#[test]
 fn test_config_coinbase_tag_suffix_with_value() {
     let yaml = r#"
 kaspad_address: "127.0.0.1:16110"
@@ -1126,6 +1134,7 @@ mod integration {
             extranonce_size: 4,
             pow2_clamp: false,
             coinbase_tag_suffix: None,
+            connection_slots: kaspa_stratum_bridge::stratum_listener::connection_slots(8),
         };
 
         // Start the bridge server (with a timeout to prevent hanging)
@@ -1211,6 +1220,7 @@ mod integration {
             extranonce_size: 4,
             pow2_clamp: false,
             coinbase_tag_suffix: None,
+            connection_slots: kaspa_stratum_bridge::stratum_listener::connection_slots(8),
         };
 
         // Start the bridge server

@@ -9,7 +9,7 @@ use crate::{
 };
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use tracing::{debug, info, warn};
 
 pub struct BridgeConfig {
@@ -28,6 +28,8 @@ pub struct BridgeConfig {
     pub extranonce_size: u8,
     pub pow2_clamp: bool,
     pub coinbase_tag_suffix: Option<String>,
+    /// Shared by every instance of the process, see `stratum_listener::connection_slots`
+    pub connection_slots: Arc<Semaphore>,
 }
 
 /// Start block template listener with concrete KaspaApi
@@ -171,6 +173,7 @@ async fn listen_and_serve_impl<T: KaspaApiTrait + Send + Sync + 'static>(
     // Each client gets its own isolated state
     let listener_config = StratumListenerConfig {
         port: config.stratum_port.clone(),
+        connection_slots: Arc::clone(&config.connection_slots),
         handler_map: Arc::new(handlers),
         on_connect: Arc::new({
             let client_handler = Arc::clone(&client_handler);

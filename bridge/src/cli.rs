@@ -158,6 +158,10 @@ pub struct Cli {
     #[arg(long)]
     pub coinbase_tag_suffix: Option<String>,
 
+    /// Live Stratum connections allowed on all ports together (1 to 1024)
+    #[arg(long)]
+    pub max_stratum_connections: Option<usize>,
+
     #[arg(long)]
     pub stratum_port: Option<String>,
 
@@ -253,6 +257,9 @@ pub fn apply_cli_overrides(config: &mut BridgeConfig, cli: &Cli) -> Result<(), a
     }
     if let Some(v) = cli.pow2_clamp {
         config.global.pow2_clamp = v;
+    }
+    if let Some(v) = cli.max_stratum_connections {
+        config.global.max_stratum_connections = v;
     }
     if let Some(s) = cli.coinbase_tag_suffix.as_deref() {
         let s = s.trim();

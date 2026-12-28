@@ -19,6 +19,7 @@ var_diff_stats: true
 pow2_clamp: true
 extranonce_size: 2
 coinbase_tag_suffix: ""
+max_stratum_connections: 128 # on all ports together, 1 to 1024
 
 instances:
   - stratum_port: ":5559"
