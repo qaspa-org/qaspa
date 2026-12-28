@@ -503,6 +503,9 @@ Stratum connections on all ports together. Above it, the bridge closes a new
 connection at once and counts it in `ks_stratum_connections_rejected_total`.
 Command-line option: `--max-stratum-connections`.
 
+A client that has not sent a wallet address within 20 seconds is disconnected at
+the next new block, which frees its slot.
+
 ### Variable Difficulty (VarDiff)
 
 The bridge supports automatic difficulty adjustment based on worker performance:
