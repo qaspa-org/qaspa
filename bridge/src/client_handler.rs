@@ -31,6 +31,7 @@ fn is_bitmain_miner(remote_app: &str) -> bool {
 
 const BALANCE_DELAY: Duration = Duration::from_secs(60);
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(20);
+const STATS_DELAY: Duration = Duration::from_secs(5);
 
 static GLOBAL_NEXT_EXTRANONCE: AtomicI32 = AtomicI32::new(0);
 
@@ -79,13 +80,15 @@ impl ClientHandler {
             self.instance_id, ctx.remote_addr, idx
         );
 
-        // Create stats after 5 seconds (give time for authorize)
+        // Create stats after 5 seconds (give time for authorize). The task holds only a weak reference, so a
+        // client that leaves earlier is freed at once and gets no stats entry.
         let share_handler = Arc::clone(&self.share_handler);
-        let ctx_clone = Arc::clone(&ctx);
+        let ctx = Arc::downgrade(&ctx);
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            if !ctx_clone.wallet_addr.lock().is_empty() {
-                share_handler.get_create_stats(&ctx_clone);
+            tokio::time::sleep(STATS_DELAY).await;
+            let Some(ctx) = ctx.upgrade() else { return };
+            if ctx.connected() && !ctx.wallet_addr.lock().is_empty() {
+                share_handler.get_create_stats(&ctx);
             }
         });
     }
@@ -871,6 +874,26 @@ mod difficulty_order_tests {
         let event = rx.try_recv().expect("the listener must receive disconnect");
         handler.on_disconnect(&event);
         assert!(handler.clients.lock().is_empty(), "first client must be removed");
+    }
+
+    #[tokio::test]
+    async fn delayed_stats_task_does_not_keep_a_disconnected_client_alive() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _miner = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let ctx = StratumContext::new("127.0.0.1".into(), 1, stream, Arc::new(MiningState::new()), tx);
+        let handler = ClientHandler::new(Arc::new(ShareHandler::new("test".into())), 8192.0, 2, "test".into());
+
+        handler.on_connect(Arc::clone(&ctx));
+        // Let the stats task start and reach its sleep, well before STATS_DELAY ends.
+        tokio::task::yield_now().await;
+
+        ctx.disconnect();
+        handler.on_disconnect(&rx.try_recv().expect("the listener must receive disconnect"));
+        let freed = Arc::downgrade(&ctx);
+        drop(ctx);
+        assert!(freed.upgrade().is_none(), "nothing may keep the client after it disconnected");
     }
 
     #[tokio::test]
