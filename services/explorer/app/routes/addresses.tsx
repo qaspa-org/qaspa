@@ -1,3 +1,4 @@
+import { withSocialMeta } from "../utils/seo";
 import KasLink from "../KasLink";
 import LoadingMessage from "../LoadingMessage";
 import PageTable from "../PageTable";
@@ -14,14 +15,14 @@ import { formatSompi, parseSompi, sompiToApproxKas } from "../utils/sompi";
 import numeral from "numeral";
 
 export function meta() {
-  return [
+  return withSocialMeta([
     { title: "Qaspa Addresses List | Qaspa Explorer" },
     {
       name: "description",
       content: "Browse Qaspa addresses. Track balances, transaction history, and recent activity on the network.",
     },
     { name: "keywords", content: "Qaspa addresses, blockchain explorer, wallet, transaction history, balances" },
-  ];
+  ]);
 }
 
 export default function Addresses() {

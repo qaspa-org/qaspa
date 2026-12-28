@@ -1,3 +1,4 @@
+import { withSocialMeta } from "../utils/seo";
 import KasLink from "../KasLink";
 import PageTable from "../PageTable";
 import Box from "../assets/box.svg";
@@ -18,14 +19,14 @@ import { SOMPI_PER_KAS, formatSompi, parseSompi } from "../utils/sompi";
 dayjs.extend(relativeTime);
 
 export function meta() {
-  return [
+  return withSocialMeta([
     { title: "Mempool | Qaspa Explorer" },
     {
       name: "description",
       content: "View pending transactions in the Qaspa mempool. Monitor fee rates, transaction sizes, and estimated confirmation times.",
     },
     { name: "keywords", content: "Qaspa mempool, pending transactions, fee rates, confirmation time" },
-  ];
+  ]);
 }
 
 type SortField = "fee_rate" | "fee" | "amount";

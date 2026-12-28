@@ -1,3 +1,4 @@
+import { withSocialMeta } from "../utils/seo";
 import ErrorMessage from "../ErrorMessage";
 import IconMessageBox from "../IconMessageBox";
 import KasLink from "../KasLink";
@@ -51,10 +52,10 @@ export async function loader({ params }: Route.LoaderArgs) {
 }
 
 export function meta({ params }: Route.LoaderArgs) {
-  return [
+  return withSocialMeta([
     { title: `Address ${params.address} | Qaspa Explorer` },
     { name: "description", content: "Qaspa address: balance, accepted transactions and unspent outputs." },
-  ];
+  ]);
 }
 
 export default function Addressdetails(props: Route.ComponentProps) {

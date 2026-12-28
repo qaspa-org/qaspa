@@ -45,7 +45,7 @@ export function useAnalyticsHistory(
   fetcher: () => Promise<number>,
   intervalMs: number
 ): { data: HistoryPoint[]; isLoading: boolean; latestValue: number | null } {
-  const [data, setData] = useState<HistoryPoint[]>(() => loadHistory<HistoryPoint>(key));
+  const [data, setData] = useState<HistoryPoint[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [latestValue, setLatestValue] = useState<number | null>(null);
 
@@ -69,10 +69,11 @@ export function useAnalyticsHistory(
   }, [key, fetcher]);
 
   useEffect(() => {
+    setData(loadHistory<HistoryPoint>(key));
     fetchAndStore();
     const interval = setInterval(fetchAndStore, intervalMs);
     return () => clearInterval(interval);
-  }, [fetchAndStore, intervalMs]);
+  }, [fetchAndStore, intervalMs, key]);
 
   return { data, isLoading, latestValue };
 }
@@ -82,7 +83,7 @@ export function useFeeHistory(
   fetcher: () => Promise<{ low: number; normal: number; high: number }>,
   intervalMs: number
 ): { data: FeeHistoryPoint[]; isLoading: boolean } {
-  const [data, setData] = useState<FeeHistoryPoint[]>(() => loadHistory<FeeHistoryPoint>(key));
+  const [data, setData] = useState<FeeHistoryPoint[]>([]);
   const [isLoading, setIsLoading] = useState(false);
 
   const fetchAndStore = useCallback(async () => {
@@ -104,10 +105,11 @@ export function useFeeHistory(
   }, [key, fetcher]);
 
   useEffect(() => {
+    setData(loadHistory<FeeHistoryPoint>(key));
     fetchAndStore();
     const interval = setInterval(fetchAndStore, intervalMs);
     return () => clearInterval(interval);
-  }, [fetchAndStore, intervalMs]);
+  }, [fetchAndStore, intervalMs, key]);
 
   return { data, isLoading };
 }

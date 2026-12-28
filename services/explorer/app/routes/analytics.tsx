@@ -1,3 +1,4 @@
+import { withSocialMeta } from "../utils/seo";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { Link } from "react-router";
@@ -23,7 +24,7 @@ import { STAGE_A_PRIVACY } from "../utils/qaspa";
 import { SOMPI_PER_KAS, formatSompi, parseSompi, sompiToApproxKas } from "../utils/sompi";
 
 export function meta() {
-  return [
+  return withSocialMeta([
     { title: "Analytics - Network Stats | Qaspa Explorer" },
     {
       name: "description",
@@ -34,7 +35,7 @@ export function meta() {
       name: "keywords",
       content: "Qaspa analytics, network statistics, transactions, mempool, fees",
     },
-  ];
+  ]);
 }
 
 // value / divisor rounded to 2 decimals, using exact BigInt arithmetic

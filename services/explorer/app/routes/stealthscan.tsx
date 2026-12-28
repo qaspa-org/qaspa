@@ -1,3 +1,4 @@
+import { withSocialMeta } from "../utils/seo";
 import { STAGE_A_PRIVACY } from "../utils/qaspa";
 import { useState, useCallback, useRef, useEffect } from "react";
 import { Link } from "react-router";
@@ -11,7 +12,7 @@ import FooterHelper from "../layout/FooterHelper";
 import { formatSompi, parseSompi } from "../utils/sompi";
 
 export function meta() {
-  return [
+  return withSocialMeta([
     { title: "Secure Stealth Scanner | Qaspa Explorer" },
     {
       name: "description",
@@ -22,7 +23,7 @@ export function meta() {
       name: "keywords",
       content: "Qaspa, stealth, scan, privacy, blockchain, secure, client-side",
     },
-  ];
+  ]);
 }
 
 interface FoundOutput extends StealthOutput {

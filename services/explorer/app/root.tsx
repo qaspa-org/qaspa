@@ -8,6 +8,7 @@ import Info from "./assets/info.svg";
 import Footer from "./footer/Footer";
 import Header from "./header/Header";
 import MainBox from "./layout/MainBox";
+import { withSocialMeta } from "./utils/seo";
 import { QUERY_DEFAULTS } from "./utils/indexState";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { useState } from "react";
@@ -26,10 +27,10 @@ export const links: Route.LinksFunction = () => [
   },
 ];
 
-export const meta: Route.MetaFunction = () => [
+export const meta: Route.MetaFunction = () => withSocialMeta([
   { title: "Qaspa Explorer" },
   { name: "description", content: "Explore Qaspa blocks, transactions and network statistics." },
-];
+]);
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const [expanded, setExpanded] = useState(false);
@@ -47,8 +48,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
         />
         <link rel="icon" href="/icon.svg" type="image/svg+xml" />
         <link rel="icon" href="/favicon.ico" sizes="any" />
-        <meta property="og:title" content="Qaspa Explorer" />
-        <meta property="og:description" content="Explore Qaspa blocks, transactions and network statistics." />
         <meta property="og:site_name" content="Qaspa Explorer" />
         <meta property="og:type" content="website" />
         <meta name="theme-color" content="#0b1a24" />

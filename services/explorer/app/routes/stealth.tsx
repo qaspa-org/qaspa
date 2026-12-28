@@ -1,3 +1,4 @@
+import { withSocialMeta } from "../utils/seo";
 import { STAGE_A_PRIVACY } from "../utils/qaspa";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -11,14 +12,14 @@ import FooterHelper from "../layout/FooterHelper";
 import type { Route } from "./+types/stealth";
 
 export function meta() {
-  return [
+  return withSocialMeta([
     { title: "Stealth Outputs | Qaspa Explorer" },
     {
       name: "description",
       content: "Browse all stealth outputs on the Qaspa network. Privacy-preserving payments with view tags.",
     },
     { name: "keywords", content: "Qaspa, stealth, privacy, view tag, outputs, blockchain" },
-  ];
+  ]);
 }
 
 /** Stage A only: a direct link answers 404 in the Stage B profile. */

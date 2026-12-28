@@ -1,3 +1,4 @@
+import { withSocialMeta } from "../utils/seo";
 import KasLink from "../KasLink";
 import PageTable from "../PageTable";
 import Box from "../assets/box.svg";
@@ -24,10 +25,10 @@ dayjs.extend(localeData);
 dayjs.extend(localizedFormat);
 
 export function meta() {
-  return [
+  return withSocialMeta([
     { title: "Blocks | Qaspa Explorer" },
     { name: "description", content: "Recent Qaspa blocks." },
-  ];
+  ]);
 }
 
 export default function Blocks() {
