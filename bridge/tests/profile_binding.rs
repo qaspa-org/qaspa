@@ -483,6 +483,7 @@ async fn run_pq_stratum_wire(profile: PqProfile) {
         extranonce_size: 0,
         pow2_clamp: false,
         coinbase_tag_suffix: None,
+        connection_slots: kaspa_stratum_bridge::stratum_listener::connection_slots(8),
     };
     let fault = Arc::new(LostAck { api: api.clone(), submits: AtomicUsize::new(0), observations: AtomicUsize::new(0) });
     let server = tokio::spawn(listen_and_serve_with_shutdown(config, fault.clone(), Some(api.clone()), rx));

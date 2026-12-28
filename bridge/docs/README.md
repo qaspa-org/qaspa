@@ -496,6 +496,13 @@ The bridge exposes Prometheus metrics at `/metrics` for integration with monitor
 - Worker connection status and uptime
 - Internal CPU miner metrics (when feature enabled)
 
+### Connection Limit
+
+`max_stratum_connections` (default 128, from 1 to 1024) is the number of live
+Stratum connections on all ports together. Above it, the bridge closes a new
+connection at once and counts it in `ks_stratum_connections_rejected_total`.
+Command-line option: `--max-stratum-connections`.
+
 ### Variable Difficulty (VarDiff)
 
 The bridge supports automatic difficulty adjustment based on worker performance:
