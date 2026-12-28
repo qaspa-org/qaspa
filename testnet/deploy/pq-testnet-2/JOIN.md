@@ -16,7 +16,7 @@ You need Linux x86_64 and Docker. Nothing has to be compiled.
 |---|---|
 | Network | `pq-testnet-2`, `testnet-2` in the wallet |
 | Our nodes | `<NODE1_IP>:16411`, `<NODE2_IP>:16411` |
-| Release | [`pq-testnet-2-0.1.0`](https://github.com/qaspa-org/qaspa/releases/tag/pq-testnet-2-0.1.0), source commit `c9f0f63add818db71ecd50e753da66155cf7bc91`. It is for the retired genesis; a new release for the genesis below will be linked here before the start |
+| Release | [`pq-testnet-2-0.1.2`](https://github.com/qaspa-org/qaspa/releases/tag/pq-testnet-2-0.1.2), source commit `82d16cd7e0b10b3718d165179e3f0e8038a3c753` |
 | Genesis | `9e08ec30413cac116da00cce1d4eacc1c2fb27f8273efc64a1d0b887ee0646c0` |
 | Addresses | `qaspa-test2...` |
 | Block rate | 10 per second |

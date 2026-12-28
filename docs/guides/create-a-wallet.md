@@ -17,10 +17,10 @@ This guide uses the random-key wallet. Its encrypted backup files protect the ke
 
 ## 1. Download
 
-Replace `VERSION` with the release linked in JOIN.md. Do not use `0.1.0`.
+The commands use release `0.1.2`. Check in JOIN.md that it is still the current one.
 
 ```sh
-URL=https://github.com/qaspa-org/qaspa/releases/download/pq-testnet-2-VERSION
+URL=https://github.com/qaspa-org/qaspa/releases/download/pq-testnet-2-0.1.2
 FILE=qaspa-pq-testnet-2-programs-linux-x86_64.tar.gz
 mkdir -p ~/qaspa ~/qaspa-backups && cd ~/qaspa &&
   curl -fLO "$URL/$FILE" && curl -fLO "$URL/SHA256SUMS" &&

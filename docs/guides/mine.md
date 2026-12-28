@@ -22,7 +22,7 @@ Check your hosting provider's terms before mining; many forbid it. There is no f
 
 Run this in the Linux shell on the node's host. It expects the node container to be called `qaspa-node` on the Docker network `qaspa`, as in the node guide.
 
-Replace `VERSION` with the release linked in JOIN.md, and `YOUR_PAYOUT_ADDRESS` with the full address from `pq payout` of a wallet created with that release. `THREADS=2` starts two mining threads; lower it if the host needs more CPU for the node or other work.
+Replace `YOUR_PAYOUT_ADDRESS` with the full address from `pq payout` of a wallet created with release `0.1.2`. Check in JOIN.md that this release is still the current one. `THREADS=2` starts two mining threads; lower it if the host needs more CPU for the node or other work.
 
 ```sh
 docker run -d --init --name qaspa-miner --network qaspa \
@@ -31,7 +31,7 @@ docker run -d --init --name qaspa-miner --network qaspa \
   -e NODE_GRPC_URL=grpc://qaspa-node:16210 \
   -e PAYOUT_ADDRESS=YOUR_PAYOUT_ADDRESS \
   -e THREADS=2 \
-  ghcr.io/qaspa-org/miner-agent:pq-testnet-2-VERSION
+  ghcr.io/qaspa-org/miner-agent:pq-testnet-2-0.1.2
 ```
 
 ## 2. Check that it works
