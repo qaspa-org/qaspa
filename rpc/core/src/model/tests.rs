@@ -1838,6 +1838,24 @@ mod mockery {
     }
 
     #[test]
+    fn optional_block_header_round_trips_in_every_form() {
+        let partial = RpcOptionalHeader { hash: mock(), ..Default::default() };
+        for header in [None, Some(partial), Some(RpcOptionalHeader::default()), mock()] {
+            let block = RpcOptionalBlock { header, transactions: mock(), verbose_data: mock() };
+            let mut bytes = Vec::new();
+            serialize!(RpcOptionalBlock, &block, &mut bytes).unwrap();
+            let reader = &mut bytes.as_slice();
+            let decoded = deserialize!(RpcOptionalBlock, reader).unwrap();
+            assert!(reader.is_empty());
+            assert_eq!(serde_json::to_value(&decoded).unwrap(), serde_json::to_value(&block).unwrap());
+
+            let mut again = Vec::new();
+            serialize!(RpcOptionalBlock, &decoded, &mut again).unwrap();
+            assert_eq!(again, bytes);
+        }
+    }
+
+    #[test]
     fn test_misalignment() {
         test::<Misalign>("Misalign");
     }
