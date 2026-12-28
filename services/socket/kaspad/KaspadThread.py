@@ -63,6 +63,8 @@ class KaspadThread(object):
             options.extend([
                 ('grpc.keepalive_time_ms', KEEPALIVE_TIME_MS),
                 ('grpc.keepalive_timeout_ms', KEEPALIVE_TIMEOUT_MS),
+                # Newer gRPC waits for a ping answer on a separate timer, 60 s by default.
+                ('grpc.http2.ping_timeout_ms', KEEPALIVE_TIMEOUT_MS),
                 # The client sends nothing after subscribing: keep pinging.
                 ('grpc.http2.max_pings_without_data', 0),
             ])

@@ -13,9 +13,13 @@ requests = "*"
 websockets = "*"
 fastapi-utils = "*"
 python-socketio = "*"
-psycopg2 = {extras = ["async"], version = "*"}
+psycopg2 = "*"
 asyncpg = "*"
 cachetools = "*"
+# fastapi-utils imports typing-inspect but does not require it
+typing-inspect = "*"
+# dbsession.py uses the 1.4 API
+sqlalchemy = {extras = ["asyncio"], version = "~=1.4.54"}
 
 [requires]
 python_version = "3.10"

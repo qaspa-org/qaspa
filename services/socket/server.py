@@ -14,7 +14,8 @@ from starlette.responses import JSONResponse
 from kaspad.KaspadMultiClient import KaspadMultiClient
 
 sio = socketio.AsyncServer(async_mode="asgi", cors_allowed_origins=[])
-socket_app = socketio.ASGIApp(sio)
+# mounted at /ws below: the mounted app sees the full path
+socket_app = socketio.ASGIApp(sio, socketio_path="/ws/socket.io")
 
 app = FastAPI(
     title="Kaspa REST-API server",
