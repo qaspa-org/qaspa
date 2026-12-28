@@ -100,7 +100,7 @@ pub trait BodyIndex {
 /// How a walked page ends.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PageEnd {
-    /// More may follow: the next page starts at this hash (the last of the node's page order).
+    /// More may follow: the next page starts at this hash (the page's last selected chain block, `continuation`).
     Next(RpcHash),
     /// Nothing new: the caller may store a partial cluster (Python yields `(None, None)`).
     Idle,
@@ -128,6 +128,16 @@ pub fn topological(page: &GetBlocksResponse) -> Vec<usize> {
     let mut order: Vec<usize> = (0..page.blocks.len()).collect();
     order.sort_by_key(|&i| page.blocks[i].header.blue_work);
     order
+}
+
+/// Where the next page starts: the last selected chain block in the node's page order, or the last block if the page
+/// names none. A page that reaches the sink ends with the sink's anticone. The tip of a side branch stays there until
+/// it is merged, and a page from it starts at the branching point: the walk would read every later block again, one
+/// paused page at a time, before it reached new ones. From a chain block, a later page serves everything not in its
+/// past, so a side block is never missed.
+fn continuation(page: &GetBlocksResponse) -> Option<RpcHash> {
+    let on_chain = |b: &&RpcBlock| b.verbose_data.as_ref().is_some_and(|v| v.is_chain_block);
+    page.blocks.iter().rev().find(on_chain).or(page.blocks.last()).map(|b| b.header.hash)
 }
 
 /// One page of the walk from `low` (Python `blockiter`'s body). `start` is the walk's first low hash, `anchor` the
@@ -165,7 +175,7 @@ pub fn walk_page(
         let hash = page.block_hashes[i];
         reached_tip |= tip == Some(hash);
         if hash == low && hash != start {
-            continue; // the previous page's last block, already handed out
+            continue; // the previous page's continuation, already handed out
         }
         let block = &page.blocks[i];
         if body_unavailable(block) {
@@ -181,9 +191,9 @@ pub fn walk_page(
         }
         blocks.push(block.clone());
     }
-    let end = match (gap, page.block_hashes.last()) {
+    let end = match (gap, continuation(page)) {
         (Some(hash), _) => PageEnd::Gap(hash),
-        (None, Some(last)) if page.block_hashes.len() > 1 => PageEnd::Next(*last),
+        (None, Some(next)) if page.block_hashes.len() > 1 => PageEnd::Next(next),
         _ => PageEnd::Idle,
     };
     Ok((WalkedPage { blocks, end }, reached_tip))
@@ -214,9 +224,8 @@ impl Recent {
 
 /// The walk's in-memory continuation; never persisted (implementation-and-sync §4.5: only the durable cursor is).
 ///
-/// It also remembers the blocks it stored itself. The RPC continuation (the last hash of a page, Python `blockiter`)
-/// alternates between the sink and a block of the sink's anticone, and each of those pages serves blocks already
-/// stored (`past(sink) \ past(low)` plus the anticone): Python and I2 re-staged and re-stored them at every poll. A
+/// It also remembers the blocks it stored itself. Pages at the tip serve blocks already stored (`past(sink) \ past(low)`
+/// plus the sink's anticone): Python and I2 re-staged and re-stored them at every poll. A
 /// block is immutable by hash and its whole observation was committed with it, so storing it again in the same walk
 /// writes nothing new: it is not staged again. Blocks stored by an earlier process, before a lost source or in an
 /// earlier writer epoch are not remembered, so each walk still re-observes them once (payload fill of a stored NULL,

@@ -167,6 +167,33 @@ async fn test_anticone_order_and_rpc_continuation_are_kept_apart() {
     assert_eq!(s.lows, vec![h(START), h(13)]);
 }
 
+/// The node appends the sink's anticone to a page that reaches the sink. A tip of an old side branch stays there, and
+/// pages that start from it serve again every block after its branching point. The walk stays on the selected chain.
+#[tokio::test]
+async fn a_side_block_after_the_sink_is_stored_but_never_the_continuation() {
+    let chain = |n: u8| {
+        let mut b = full(n);
+        b.verbose_data.as_mut().unwrap().is_chain_block = true;
+        b
+    };
+    let side = block(40, &[1], vec![tx(40, true, b"cb", &[])]);
+    let mut s = script(vec![
+        Ok(page(vec![chain(START), chain(MID), chain(AFTER), side.clone()])),
+        Ok(page(vec![chain(AFTER), side.clone()])),
+        Ok(page(vec![chain(AFTER), chain(13), side])),
+    ]);
+    let mut walk = RawWalk::new(h(START), None);
+    let p = walk.next(&mut s, &none()).await.unwrap();
+    assert_eq!(hashes(&p).into_iter().collect::<HashSet<_>>(), HashSet::from([h(START), h(MID), h(AFTER), h(40)]));
+    assert_eq!(p.end, PageEnd::Next(h(AFTER)));
+    walk.remember(hashes(&p).iter().map(|h| h.to_string()).collect::<Vec<_>>().iter().map(String::as_str));
+    let p = walk.next(&mut s, &none()).await.unwrap();
+    assert_eq!((hashes(&p), p.end), (vec![], PageEnd::Next(h(AFTER))));
+    let p = walk.next(&mut s, &none()).await.unwrap();
+    assert_eq!((hashes(&p), p.end), (vec![h(13)], PageEnd::Next(h(13))));
+    assert_eq!(s.lows, vec![h(START), h(AFTER), h(AFTER)]);
+}
+
 #[tokio::test]
 async fn an_inconsistent_page_is_a_lost_source_never_stored() {
     let mut swapped = page(vec![full(START), full(MID)]);
