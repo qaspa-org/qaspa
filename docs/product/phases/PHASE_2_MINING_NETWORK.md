@@ -12,7 +12,7 @@
 
 **Network bootstrap and identity research (RQ-19 v6):** [source dossier and source audit](../research/NETWORK_BOOTSTRAP_AND_ROUTING_RESILIENCE_2026-12-08.md) found inherited Kaspa genesis/seed/network defaults, no immutable Chain ID/genesis field in the current P2P version message, peer-address provenance gaps and unqualified public-profile address admission. These are existing P0-03/G1 and P2-01 obligations, not a new discovery service or a new phase.
 
-**Non-blocking state-root research:** [C/N, RQ-01 and H2→H3 decision timing](../research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md). Keep independent accepted-UTXO/reward/reorg/pruning fixtures and trust/provenance checks in existing tests, **not** a speculative hash-queue, extra Stratum field or second root store. Only a selected consensus change requalifies affected header/state/genesis/IBD tests. Continue #34 bridge, software PoW and reward evidence; H3 requires the actual W H2 backup-covered payout key, while physical ASIC remains a separate public-release gate.
+**Non-blocking state-root research:** [C/N, RQ-01 and H2→H3 decision timing](../research/MVP_DECISION_IMPACT_AND_HANDOFFS_2026-12-07.md). Keep independent accepted-UTXO/reward/reorg/pruning fixtures and trust/provenance checks in existing tests, **not** a speculative hash-queue, extra Stratum field or second root store. Only a selected consensus change requalifies affected header/state/genesis/IBD tests. Continue #34 bridge, software PoW and reward evidence; H3 requires the actual W H2 backup-covered payout key, while physical ASIC remains a separate hardware qualification.
 
 ## 1. Result and scope
 
@@ -47,7 +47,7 @@ This phase owns G1, mining/network qualification for G3, G5 and G7. The canonica
 5. P2-05–P2-08 qualify the candidate mining route, hardware, reward edge cases and network recovery before its public release.
 6. P2-09 preserves the B compatibility fixture consumed by Phase 4.
 
-Physical ASIC access is not a prerequisite for implementing the local chain, serializer, signer or service tests. A local software miner cannot substitute for G5's physical-ASIC result before a public B release. Do not insert spendable UTXOs directly into the database or bypass validation to obtain a green money-path result.
+Physical ASIC access is not a prerequisite for implementing the local chain, serializer, signer or service tests. Software mining can qualify the Public Testnet route. Physical model and firmware claims require a separate hardware result. Do not insert spendable UTXOs directly into the database or bypass validation to obtain a green money-path result.
 
 ### Parallel work and concrete handoffs
 
@@ -158,7 +158,7 @@ Separate three outcomes in logs and evidence: a protocol-valid share, a node-acc
 
 ### P2-06 — Physical ASIC qualification
 
-**Inputs:** P2-05, exact release-candidate node/bridge/wallet artifacts, authorized hardware access and intended controlled network profile. Qualification precedes publication; the public release uses the qualified artifact set.
+**Inputs:** P2-05, exact release-candidate node/bridge/wallet artifacts, authorized hardware access and intended controlled network profile. Qualify the exact software and configuration before making hardware compatibility claims. Public Testnet may open with a qualified software route while this work remains pending.
 
 1. Record model, firmware, relevant settings, bridge configuration, node build and genesis/Chain ID.
 2. Mine a node-accepted block through that candidate bridge route; obtain reward outpoints from the authoritative node state.

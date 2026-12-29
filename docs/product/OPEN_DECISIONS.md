@@ -38,7 +38,7 @@ This owner update takes precedence over the 13 December alternatives below and t
 
 ### Decisions still requiring the owner
 
-- **Before public testing** — confirm operators, Qaspa bootstrap endpoints, independent archive locations, deployment target and budget. Approve the final manifest and date after the [physical ASIC release blocker](LAUNCH_READINESS_CHECKLIST.md#mining-rewards-and-network--g1g5g7-p2-01p2-08) has passed. Record the device, firmware, exact candidate and who operates the live Stratum route.
+- **Before public testing** — confirm operators, Qaspa bootstrap endpoints, independent archive locations, deployment target and budget. Approve the final manifest and date after the remaining [Public Testnet checks](LAUNCH_READINESS_CHECKLIST.md#2-before-a-public-testnet) have passed. Record the software miner, exact candidate and who operates the live Stratum route. Track physical model and firmware qualification separately.
 - **Before monetary genesis** — settle the commitment and its assurance claim, review and freeze the working monetary baseline under D07, rate, startup/slow-start policy and starting difficulty, maturity, fee and reward policy, hardware and throughput targets, confirmation guidance and launch mining participation including pools. Use the [existing decision register](DECISION_REGISTER.md) and [remaining work ledger](REMAINING_WORK_LEDGER.md). Recovery from 24 words is already required before Mainnet.
 
 ## Owner directions of 18 December 2026 retained
