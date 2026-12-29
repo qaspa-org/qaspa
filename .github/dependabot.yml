@@ -1,0 +1,61 @@
+# Pull requests for known vulnerabilities only. A limit of 0 turns off the ones for ordinary new versions, it does not
+# apply to security updates. One grouped pull request for each program, nothing is merged automatically.
+version: 2
+updates:
+  # Both lock files must have the same versions of the shared crates, .github/workflows/mldsa-tests.yml checks it
+  - package-ecosystem: cargo
+    directories: ["/", "/wallet/core/fuzz"]
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 0
+    groups:
+      workspace-security: { applies-to: security-updates, patterns: ["*"] }
+
+  - package-ecosystem: cargo
+    directory: /services/indexer/rust
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 0
+    groups:
+      indexer-security: { applies-to: security-updates, patterns: ["*"] }
+
+  - package-ecosystem: cargo
+    directory: /services/faucet
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 0
+    groups:
+      faucet-security: { applies-to: security-updates, patterns: ["*"] }
+
+  - package-ecosystem: gomod
+    directory: /services/api
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 0
+    groups:
+      api-security: { applies-to: security-updates, patterns: ["*"] }
+
+  # requirements.txt is exported from Pipfile.lock: check that a pull request changes both
+  - package-ecosystem: pip
+    directory: /services/socket
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 0
+    groups:
+      socket-security: { applies-to: security-updates, patterns: ["*"] }
+
+  - package-ecosystem: npm
+    directories: ["/services/explorer", "/services/explorer/shared/live-ui/kgi"]
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 0
+    groups:
+      explorer-security: { applies-to: security-updates, patterns: ["*"] }
+
+  - package-ecosystem: npm
+    directory: /services/pool
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 0
+    groups:
+      pool-security: { applies-to: security-updates, patterns: ["*"] }
+
+  - package-ecosystem: npm
+    directories: ["/ladning", "/ladning/product-docs"]
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 0
+    groups:
+      landing-security: { applies-to: security-updates, patterns: ["*"] }
