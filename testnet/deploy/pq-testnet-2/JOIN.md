@@ -2,7 +2,7 @@
 
 **Test coins have no value. The network can be reset at any time, and balances are then lost. Nothing carries over to Mainnet.**
 
-**The network has not started yet.** The addresses of the first nodes will replace the placeholders below.
+**The testnet is running in a closed rehearsal.** The initial 0.1.3 run is for the project team. The plan is to keep the existing chain and genesis, including the blocks and test rewards from the closed rehearsal. The published peer addresses and verified 0.1.3 artifacts will be listed here when public access opens.
 
 1. [Run a node](../../../docs/guides/run-a-node.md)
 2. [Create a wallet](../../../docs/guides/create-a-wallet.md)
@@ -21,6 +21,12 @@ You need Linux x86_64 and Docker. Nothing has to be compiled.
 | Addresses | `qaspa-test2...` |
 | Block rate | 10 per second |
 | Reward maturity | 1,000 DAA, about 100 seconds at full rate |
+
+## Team rehearsal
+
+Use a clean node data directory and the exact release candidate. Ask the team for the authorized peer addresses or private route. Verify the genesis and Chain ID before beginning initial sync. Confirm that the node reaches the live chain, then disconnect only its first peer route and verify that it continues to receive blocks through the other peer without restarting. Keep RPC and the administrative interfaces private.
+
+Record the platform, candidate version and observed result. Have a teammate who did not write the instructions follow them from scratch. This rehearsal covers the instructions and private connectivity. The public discovery route and independently operated nodes are tracked separately in the [launch checklist](../../../docs/product/LAUNCH_READINESS_CHECKLIST.md#2-before-a-public-testnet).
 
 If the network is reset, we announce a new release and genesis here. Old blocks and coins do not carry over.
 
