@@ -2,9 +2,9 @@
 
 The wallet holds the keys that control your test coins. Use it to receive and send payments, or to create a payout address for mining. A wallet is optional if you only want to run a node.
 
-> **Do not create keys yet.** `pq-testnet-2` starts again with new rules and a new genesis, and its release is not out. Wait until [JOIN.md](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) links it.
+> **The testnet is in a closed rehearsal.** You can create a wallet now. To see a balance or pay, you need a node connected to the network: wait until [JOIN.md](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) publishes real peer addresses.
 
-> **Keys and addresses made with release `pq-testnet-2-0.1.0` do not work on the new network.** Its addresses look the same and a miner accepts them, but coins sent to them can never be spent. Create a new wallet with the new release.
+> **Keys and addresses made with release `pq-testnet-2-0.1.0` do not work on this network.** Its addresses look the same and a miner accepts them, but coins sent to them can never be spent. Create a new wallet with the current release.
 
 > **Test coins have no value.** The network can reset, and nothing carries over to Mainnet. Use a new password for this wallet.
 
@@ -17,10 +17,10 @@ This guide uses the random-key wallet. Its encrypted backup files protect the ke
 
 ## 1. Download
 
-The commands use release `0.1.2`. Check in JOIN.md that it is still the current one.
+The commands use release `0.1.3`. Check in JOIN.md that it is still the current one.
 
 ```sh
-URL=https://github.com/qaspa-org/qaspa/releases/download/pq-testnet-2-0.1.2
+URL=https://github.com/qaspa-org/qaspa/releases/download/pq-testnet-2-0.1.3
 FILE=qaspa-pq-testnet-2-programs-linux-x86_64.tar.gz
 mkdir -p ~/qaspa ~/qaspa-backups && cd ~/qaspa &&
   curl -fLO "$URL/$FILE" && curl -fLO "$URL/SHA256SUMS" &&

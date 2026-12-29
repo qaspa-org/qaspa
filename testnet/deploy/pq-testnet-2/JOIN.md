@@ -2,7 +2,7 @@
 
 **Test coins have no value. The network can be reset at any time, and balances are then lost. Nothing carries over to Mainnet.**
 
-**The testnet is running in a closed rehearsal.** The initial 0.1.3 run is for the project team. The plan is to keep the existing chain and genesis, including the blocks and test rewards from the closed rehearsal. The published peer addresses and verified 0.1.3 artifacts will be listed here when public access opens.
+**The testnet is running in a closed rehearsal.** The initial 0.1.3 run is for the project team. Release 0.1.3 keeps the existing chain and genesis, including the blocks and test rewards from the closed rehearsal. The peer addresses will be listed here when public access opens.
 
 1. [Run a node](../../../docs/guides/run-a-node.md)
 2. [Create a wallet](../../../docs/guides/create-a-wallet.md)
@@ -16,7 +16,7 @@ You need Linux x86_64 and Docker. Nothing has to be compiled.
 |---|---|
 | Network | `pq-testnet-2`, `testnet-2` in the wallet |
 | Our nodes | `<NODE1_IP>:16411`, `<NODE2_IP>:16411` |
-| Release | [`pq-testnet-2-0.1.2`](https://github.com/qaspa-org/qaspa/releases/tag/pq-testnet-2-0.1.2), source commit `82d16cd7e0b10b3718d165179e3f0e8038a3c753` |
+| Release | [`pq-testnet-2-0.1.3`](https://github.com/qaspa-org/qaspa/releases/tag/pq-testnet-2-0.1.3), source commit `bee8bfc2b2c0b3e78496acad6e7db74ec333256f` |
 | Genesis | `9e08ec30413cac116da00cce1d4eacc1c2fb27f8273efc64a1d0b887ee0646c0` |
 | Addresses | `qaspa-test2...` |
 | Block rate | 10 per second |
@@ -24,9 +24,9 @@ You need Linux x86_64 and Docker. Nothing has to be compiled.
 
 ## Team rehearsal
 
-Use a clean node data directory and the exact release candidate. Ask the team for the authorized peer addresses or private route. Verify the genesis and Chain ID before beginning initial sync. Confirm that the node reaches the live chain, then disconnect only its first peer route and verify that it continues to receive blocks through the other peer without restarting. Keep RPC and the administrative interfaces private.
+Use a clean node data directory and the release from the table above. Ask the team for the authorized peer addresses or private route. Verify the genesis and Chain ID before beginning initial sync. Confirm that the node reaches the live chain, then disconnect only its first peer route and verify that it continues to receive blocks through the other peer without restarting. Keep RPC and the administrative interfaces private.
 
-Record the platform, candidate version and observed result. Have a teammate who did not write the instructions follow them from scratch. This rehearsal covers the instructions and private connectivity. The public discovery route and independently operated nodes are tracked separately in the [launch checklist](../../../docs/product/LAUNCH_READINESS_CHECKLIST.md#2-before-a-public-testnet).
+Record the platform, release and observed result. Have a teammate who did not write the instructions follow them from scratch. This rehearsal covers the instructions and private connectivity. The public discovery route and independently operated nodes are tracked separately in the [launch checklist](../../../docs/product/LAUNCH_READINESS_CHECKLIST.md#2-before-a-public-testnet).
 
 If the network is reset, we announce a new release and genesis here. Old blocks and coins do not carry over.
 
