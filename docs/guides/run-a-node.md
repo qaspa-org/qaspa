@@ -8,7 +8,7 @@ This guide prepares a node for `pq-testnet-2` using Docker, without compiling so
 
 > **The testnet is in a closed rehearsal.** For public access, wait until [JOIN.md](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) publishes real peer addresses before starting step 1. The placeholders below cannot connect you to the network.
 
-> **Do not use release `pq-testnet-2-0.1.0`.** It is for the retired chain with another genesis. The commands below use release `0.1.2`. Check in JOIN.md that it is still the current one.
+> **Do not use release `pq-testnet-2-0.1.0`.** It is for the retired chain with another genesis. The commands below use release `0.1.3`. Check in JOIN.md that it is still the current one.
 
 ## What you need
 
@@ -36,7 +36,7 @@ docker run -d --name qaspa-node --network qaspa \
   --restart unless-stopped --stop-timeout 180 \
   -p 16411:16411 -p 127.0.0.1:17210:17210 \
   -v qaspa-data:/app/data \
-  ghcr.io/qaspa-org/kaspad:pq-testnet-2-0.1.2 \
+  ghcr.io/qaspa-org/kaspad:pq-testnet-2-0.1.3 \
   /app/kaspad --pq-testnet --utxoindex --appdir=/app/data --nologfiles \
   --listen=0.0.0.0:16411 --rpclisten=0.0.0.0:16210 \
   --rpclisten-borsh=0.0.0.0:17210 \
@@ -75,7 +75,7 @@ The path must contain `qaspa-pq-testnet-2`. A matching path alone does not prove
 **Optional image check.** Print the profile built into the image. This starts a separate short-lived container; it checks the image rather than your running node:
 
 ```sh
-docker run --rm ghcr.io/qaspa-org/kaspad:pq-testnet-2-0.1.2 \
+docker run --rm ghcr.io/qaspa-org/kaspad:pq-testnet-2-0.1.3 \
   /app/kaspad --pq-testnet --print-pq-profile
 ```
 
