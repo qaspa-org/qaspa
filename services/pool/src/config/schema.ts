@@ -181,11 +181,11 @@ export const configSchema = z.object({
   }),
 
   // New configuration sections
-  rewards: rewardsConfigSchema.default({}),
-  wallet: walletConfigSchema.default({}),
-  payout: payoutConfigSchema.default({}),
-  blocks: blocksConfigSchema.default({}),
-  multiInstance: multiInstanceConfigSchema.default({}),
+  rewards: rewardsConfigSchema.prefault({}),
+  wallet: walletConfigSchema.prefault({}),
+  payout: payoutConfigSchema.prefault({}),
+  blocks: blocksConfigSchema.prefault({}),
+  multiInstance: multiInstanceConfigSchema.prefault({}),
 });
 
 export type Config = z.infer<typeof configSchema>;

@@ -31,11 +31,7 @@ export default defineConfig({
 
     // Run tests sequentially (they share database)
     pool: 'forks',
-    poolOptions: {
-      forks: {
-        singleFork: true,
-      },
-    },
+    maxWorkers: 1,
 
     // Reporter configuration
     reporters: ['verbose'],
