@@ -6,7 +6,7 @@ This guide prepares a node for `pq-testnet-2` using Docker, without compiling so
 
 > **This is a test network.** Its coins have no value. The network can be reset at any time, and balances are then lost. Nothing carries over to Mainnet.
 
-> **The network has not started yet.** Wait until [JOIN.md](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) publishes real peer addresses before starting step 1. The placeholders below cannot connect you to the network.
+> **The testnet is in a closed rehearsal.** For public access, wait until [JOIN.md](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) publishes real peer addresses before starting step 1. The placeholders below cannot connect you to the network.
 
 > **Do not use release `pq-testnet-2-0.1.0`.** It is for the retired chain with another genesis. The commands below use release `0.1.2`. Check in JOIN.md that it is still the current one.
 
