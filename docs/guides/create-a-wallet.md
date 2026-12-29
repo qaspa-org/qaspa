@@ -4,7 +4,7 @@ The wallet holds the keys that control your test coins. Use it to receive and se
 
 > **The testnet is in a closed rehearsal.** You can create a wallet now. To see a balance or pay, you need a node connected to the network: wait until [JOIN.md](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) publishes real peer addresses.
 
-> **Keys and addresses made with release `pq-testnet-2-0.1.0` do not work on this network.** Its addresses look the same and a miner accepts them, but coins sent to them can never be spent. Create a new wallet with the current release.
+> **Keys and addresses made with release `pq-testnet-2-0.1.0` do not work on this network.** Its addresses look the same and a miner accepts them, but coins sent to them can never be spent. Create a new wallet with the current release. Wallets created with release `0.1.2` remain valid on `0.1.3`.
 
 > **Test coins have no value.** The network can reset, and nothing carries over to Mainnet. Use a new password for this wallet.
 

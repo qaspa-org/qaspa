@@ -8,7 +8,9 @@
 2. [Create a wallet](../../../docs/guides/create-a-wallet.md)
 3. [Mine](../../../docs/guides/mine.md)
 
-**Create a new wallet and payout address for this genesis.** Addresses from release 0.1.0 look the same and a miner accepts them, but coins sent to them can never be spent.
+**Do not use a wallet or payout address from release 0.1.0.** Its addresses look the same and a miner accepts them, but coins sent to them can never be spent. Create new ones for this genesis.
+
+Existing wallets and payout addresses created with release 0.1.2 remain valid on 0.1.3. You do not need to recreate them.
 
 You need Linux x86_64 and Docker. Nothing has to be compiled.
 
