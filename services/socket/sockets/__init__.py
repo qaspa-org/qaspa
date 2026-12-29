@@ -18,7 +18,7 @@ async def join_room(sid, room_name):
         if sid in sio.manager.rooms.get("/", {}).get(room_name, ()):
             return
         _logger.debug(f"{sid} joining {room_name}")
-        sio.enter_room(sid, room_name)
+        await sio.enter_room(sid, room_name)
 
         try:
             await send_snapshot(room_name, sid)
@@ -29,4 +29,4 @@ async def join_room(sid, room_name):
 @sio.on("leave-room")
 async def leave_room(sid, room_name):
     if room_name in VALID_ROOMS:
-        sio.leave_room(sid, room_name)
+        await sio.leave_room(sid, room_name)

@@ -1,3 +1,4 @@
+import json
 import os
 import unittest
 from unittest import mock
@@ -10,8 +11,16 @@ from server import sio  # noqa: E402
 from sockets import blockdag, bluescore, coinsupply, join_room, leave_room, mempool, snapshots  # noqa: E402
 
 
+def _sent(send):
+    """The (client, event, data) of every message handed to the transport, and forget them."""
+    # a Socket.IO event packet is "2" and a JSON array
+    messages = [(call.args[0], *json.loads(call.args[1].data[1:])) for call in send.await_args_list]
+    send.reset_mock()
+    return sorted(messages, key=lambda m: m[0])
+
+
 class RoomSnapshotTest(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
+    async def asyncSetUp(self):
         manager = AsyncManager()
         manager.set_server(sio)
         for patch in (mock.patch.object(sio, "manager", manager),
@@ -19,8 +28,8 @@ class RoomSnapshotTest(unittest.IsolatedAsyncioTestCase):
                       mock.patch.object(mempool, "mempool", None)):
             patch.start()
             self.addCleanup(patch.stop)
-        self.first = manager.connect("first", "/")
-        self.second = manager.connect("second", "/")
+        self.first = await manager.connect("first", "/")
+        self.second = await manager.connect("second", "/")
 
     async def test_initial_snapshots_are_private_and_only_scheduled_updates_read_the_node(self):
         cases = (
@@ -34,32 +43,25 @@ class RoomSnapshotTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(room=room):
                 response = {"mempoolSize": data} if room == "mempool" else data
                 with mock.patch.object(module, reader, mock.AsyncMock(return_value=response)) as read, \
-                        mock.patch.object(sio, "_emit_internal", mock.AsyncMock()) as send:
+                        mock.patch.object(sio, "_send_eio_packet", mock.AsyncMock()) as send:
                     await join_room(self.first, room)
                     read.assert_not_awaited()
                     send.assert_not_awaited()
 
                     await refresh()
-                    send.assert_awaited_once_with("first", room, data, "/", None)
-                    send.reset_mock()
+                    self.assertEqual(_sent(send), [("first", room, data)])
 
                     await join_room(self.second, room)
-                    send.assert_awaited_once_with("second", room, data, "/", None)
-                    send.reset_mock()
+                    self.assertEqual(_sent(send), [("second", room, data)])
 
                     await join_room(self.second, room)
                     send.assert_not_awaited()
                     await leave_room(self.second, room)
                     await join_room(self.second, room)
-                    send.assert_awaited_once_with("second", room, data, "/", None)
+                    self.assertEqual(_sent(send), [("second", room, data)])
                     read.assert_awaited_once()
 
-                    send.reset_mock()
                     next_data = 1 if room == "mempool" else {"updated": True}
                     read.return_value = {"mempoolSize": next_data} if room == "mempool" else next_data
                     await refresh()
-                    send.assert_has_awaits([
-                        mock.call("first", room, next_data, "/", None),
-                        mock.call("second", room, next_data, "/", None),
-                    ], any_order=True)
-                    self.assertEqual(send.await_count, 2)
+                    self.assertEqual(_sent(send), [("first", room, next_data), ("second", room, next_data)])

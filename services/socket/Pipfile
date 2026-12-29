@@ -13,9 +13,17 @@ requests = "*"
 websockets = "*"
 fastapi-utils = "*"
 python-socketio = "*"
-psycopg2 = {extras = ["async"], version = "*"}
+psycopg2 = "*"
+# psycopg2, and psutil on ARM, are built from source; an offline upgrade (services/release-bundle/upgrade.py) needs
+# their build tools here
+setuptools = "*"
+wheel = "*"
 asyncpg = "*"
 cachetools = "*"
+# fastapi-utils imports typing-inspect but does not require it
+typing-inspect = "*"
+# dbsession.py uses the 1.4 API
+sqlalchemy = {extras = ["asyncio"], version = "~=1.4.54"}
 
 [requires]
 python_version = "3.10"
