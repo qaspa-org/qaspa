@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type RefObject } from "react";
 import { snapshotLifetime, type DagGraph, type DagSnapshot, type DagSource } from "../domain/snapshot";
 import { LiveBlocks } from "../domain/live-blocks";
 import { LiveTransactions } from "../domain/live-transactions";
@@ -19,11 +19,15 @@ function acceptSnapshot(previous: DagState, snapshot: DagSnapshot): DagState {
   return { snapshot, status: "live", ...(lastSupply ? { lastSupply } : {}) };
 }
 
-export function useDag(source: DagSource, subscribe?: SubscribeDagHints): DagState {
+export function useDag(source: DagSource, subscribe?: SubscribeDagHints, viewport?: RefObject<HTMLElement | null>): DagState {
   const [state,setState]=useState<DagState>({snapshot:null,status:"loading"});
   useEffect(()=>{
     setState({snapshot:null,status:"loading"});
+    const target=viewport?.current;
+    const observeViewport=target && typeof IntersectionObserver!=="undefined";
+    let onScreen=!observeViewport, running=false;
     let disposed=false, lastStart=-Infinity, queued=false;
+    const active=()=>!disposed && onScreen && !document.hidden;
     let timer:ReturnType<typeof setTimeout>|undefined;
     let expiry:ReturnType<typeof setTimeout>|undefined;
     let overlayExpiry:ReturnType<typeof setTimeout>|undefined;
@@ -35,7 +39,7 @@ export function useDag(source: DagSource, subscribe?: SubscribeDagHints): DagSta
     const scheduleOverlayExpiry=()=>{
       clearTimeout(overlayExpiry);
       const next=liveBlocks.nextExpiry;
-      if(!disposed&&!document.hidden&&next!==undefined)overlayExpiry=setTimeout(showGraph,Math.max(1,next-performance.now()));
+      if(active()&&next!==undefined)overlayExpiry=setTimeout(showGraph,Math.max(1,next-performance.now()));
     };
     const showGraph=()=>{
       const graph=liveBlocks.graph(performance.now());
@@ -54,11 +58,11 @@ export function useDag(source: DagSource, subscribe?: SubscribeDagHints): DagSta
     };
     const schedule=(delay:number)=>{
       clearTimeout(timer);
-      if(disposed||document.hidden||controller)return;
+      if(!active()||controller)return;
       timer=setTimeout(poll,Math.max(delay,DAG_MIN_REFRESH_MS-(performance.now()-lastStart)));
     };
     const wake=(event?:unknown)=>{
-      if(disposed||document.hidden)return;
+      if(!active())return;
       if(event===undefined){liveBlocks.resetStream();showGraph();}
       else if(liveBlocks.observe(event,performance.now())) {
         liveTransactions.observe(event,performance.now());
@@ -75,13 +79,13 @@ export function useDag(source: DagSource, subscribe?: SubscribeDagHints): DagSta
       schedule(0);
     };
     async function poll(){
-      if(disposed||document.hidden||controller)return;
+      if(!active()||controller)return;
       queued=false;lastStart=performance.now();
       const request=new AbortController();controller=request;
       const deadline=setTimeout(()=>request.abort(),8000);
       try{
         const snapshot=await source(request.signal);
-        if(!disposed&&controller===request&&!request.signal.aborted&&!document.hidden){
+        if(active()&&controller===request&&!request.signal.aborted){
           const lifetime=snapshotLifetime(snapshot,Date.now());
           if(!lifetime)throw new Error("Expired DAG observation");
           if(previousGenesis && previousGenesis!==snapshot.genesis)liveTransactions.reset();
@@ -95,9 +99,9 @@ export function useDag(source: DagSource, subscribe?: SubscribeDagHints): DagSta
           setState(previous=>({...acceptSnapshot(previous,snapshot),graph, transactions, indexedTransactions:liveTransactions.indexed()}));
 
           expiry=setTimeout(delayed,lifetime);
-        }else if(!disposed&&controller===request&&!document.hidden)delayed();
+        }else if(active()&&controller===request)delayed();
       }catch{
-        if(!disposed&&controller===request&&!document.hidden){showGraph();delayed();}
+        if(active()&&controller===request){showGraph();delayed();}
       }finally{
         clearTimeout(deadline);
         if(controller===request){
@@ -109,16 +113,25 @@ export function useDag(source: DagSource, subscribe?: SubscribeDagHints): DagSta
       }
     }
     function visibility(){
-      stop();
-      if(document.hidden)setState(s=>({...s,graph:s.snapshot??undefined,status:s.snapshot?"delayed":"loading"}));
-      else {
+      const next=active();
+      if(next===running)return;
+      running=next;
+      if(!next) {
+        stop();
+        setState(s=>({...s,graph:s.snapshot??undefined,status:s.snapshot?"delayed":"loading"}));
+      } else {
         unsubscribe=subscribe?.(wake);
         void poll();
       }
     }
+    const observer=observeViewport ? new IntersectionObserver(([entry])=>{
+      onScreen=entry.isIntersecting;
+      visibility();
+    }, {rootMargin:"240px 0px"}) : undefined;
+    if(observer&&target)observer.observe(target);
     document.addEventListener("visibilitychange",visibility);
     visibility();
-    return()=>{disposed=true;stop();document.removeEventListener("visibilitychange",visibility);};
-  },[source,subscribe]);
+    return()=>{disposed=true;observer?.disconnect();stop();document.removeEventListener("visibilitychange",visibility);};
+  },[source,subscribe,viewport]);
   return state;
 }

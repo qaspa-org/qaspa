@@ -207,7 +207,7 @@ export class KgiRenderer {
             Ticker.reset();
         }
         this.reportMotion();
-        if (this.active) this.app.render();
+        if (this.active && this.reducedMotion) this.app.render();
     }
 
     private apply() {
