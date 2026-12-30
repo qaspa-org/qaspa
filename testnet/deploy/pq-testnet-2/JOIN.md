@@ -2,7 +2,7 @@
 
 **Test coins have no value. The network can be reset at any time, and balances are then lost. Nothing carries over to Mainnet.**
 
-**The testnet is running in a closed rehearsal.** The initial 0.1.3 run is for the project team. Release 0.1.3 keeps the existing chain and genesis, including the blocks and test rewards from the closed rehearsal. The peer addresses will be listed here when public access opens.
+**Public connection endpoints for 0.1.3 are available below.** This release keeps the existing chain and genesis, including blocks and test rewards from the closed rehearsal.
 
 1. [Run a node](../../../docs/guides/run-a-node.md)
 2. [Create a wallet](../../../docs/guides/create-a-wallet.md)
@@ -17,12 +17,15 @@ You need Linux x86_64 and Docker. Nothing has to be compiled.
 | | |
 |---|---|
 | Network | `pq-testnet-2`, `testnet-2` in the wallet |
-| Our nodes | `<NODE1_IP>:16411`, `<NODE2_IP>:16411` |
+| P2P peers | `testnet.qaspa.tech:16411`, `testnet-02.qaspa.tech:16411` |
+| Wallet wRPC | `wss://testnet-rpc.qaspa.tech` |
 | Release | [`pq-testnet-2-0.1.3`](https://github.com/qaspa-org/qaspa/releases/tag/pq-testnet-2-0.1.3), source commit `bee8bfc2b2c0b3e78496acad6e7db74ec333256f` |
 | Genesis | `9e08ec30413cac116da00cce1d4eacc1c2fb27f8273efc64a1d0b887ee0646c0` |
 | Addresses | `qaspa-test2...` |
 | Block rate | 10 per second |
 | Reward maturity | 1,000 DAA, about 100 seconds at full rate |
+
+Version 0.1.3 accepts IPv4 literals in `--addpeer`. The node guide resolves both DNS names before passing their addresses to kaspad. The public wallet endpoint works without a local node.
 
 ## Team rehearsal
 

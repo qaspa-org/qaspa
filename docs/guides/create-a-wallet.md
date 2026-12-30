@@ -2,7 +2,6 @@
 
 The wallet holds the keys that control your test coins. Use it to receive and send payments, or to create a payout address for mining. A wallet is optional if you only want to run a node.
 
-> **The testnet is in a closed rehearsal.** You can create a wallet now. To see a balance or pay, you need a node connected to the network: wait until [JOIN.md](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) publishes real peer addresses.
 
 > **Keys and addresses made with release `pq-testnet-2-0.1.0` do not work on this network.** Its addresses look the same and a miner accepts them, but coins sent to them can never be spent. Create a new wallet with the current release. Wallets created with release `0.1.2` remain valid on `0.1.3`.
 
@@ -11,7 +10,7 @@ The wallet holds the keys that control your test coins. Use it to receive and se
 ## What you need
 
 - **Linux x86_64** with glibc 2.39 or newer, for example Ubuntu 24.04. The wallet does not create keys on macOS or Windows; use a Linux server or virtual machine.
-- Your own node on the same computer for balances and payments: [Run a node](run-a-node.md). Mining is optional.
+- Access to the public wallet RPC or [your own synchronized node](run-a-node.md). Mining is optional.
 
 This guide uses the random-key wallet. Its encrypted backup files protect the keys; recovery words are not part of this flow.
 
@@ -32,16 +31,16 @@ You must see `qaspa-pq-testnet-2-programs-linux-x86_64.tar.gz: OK`. If a downloa
 
 The last command opens the wallet's own command line. Type the `network`, `connect` and `pq` commands there, not in the Linux shell. To leave it, type `exit`.
 
-## 2. Connect to your node
+## 2. Connect to the testnet
 
 Enter wallet commands **one at a time**: wait for the `$` prompt before the next one. If you paste several lines together, the wallet can join them into one wrong command.
 
 ```text
 network testnet-2
-connect ws://127.0.0.1:17210
+connect wss://testnet-rpc.qaspa.tech
 ```
 
-`testnet-2` selects Qaspa's `pq-testnet-2` profile in this release. If your node is not available yet, prepare steps 3–5 and return here once it is running.
+`testnet-2` selects Qaspa's `pq-testnet-2` profile in this release. If you run your own local node, you can use `connect ws://127.0.0.1:17210` instead.
 
 ## 3. Create the wallet and its keys
 
@@ -109,7 +108,7 @@ cd ~/qaspa && ./kaspa-cli
 It remembers the network, but not the node. Inside the wallet, reconnect and open it (`me` is the name from step 3):
 
 ```text
-connect ws://127.0.0.1:17210
+connect wss://testnet-rpc.qaspa.tech
 pq open me
 pq balance
 ```
@@ -150,7 +149,7 @@ A backup contains the keys and operations saved when it was made. It cannot reco
 | What you see | What to do |
 |---|---|
 | `GLIBC_2.39 not found` | Your Linux is too old. Use Ubuntu 24.04 or newer |
-| Cannot connect | Check that the node runs: `docker ps`. Use the full address `ws://127.0.0.1:17210` |
+| Cannot connect | Check the endpoint in JOIN.md. For a local node, check `docker ps` and use `ws://127.0.0.1:17210`. |
 | `Insufficient funds` after mining | A reward can be spent only after 1,000 DAA, about 100 seconds at full speed. Wait and try again |
 | No covered key available | Finish step 4 for the new batch; after a restore, generate and back up a fresh batch |
 
