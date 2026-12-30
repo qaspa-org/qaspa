@@ -209,7 +209,7 @@ def test_landing_activity_matches_index_at_paused_checkpoint():
     assert status == 200, ready
     status, dag = get("/api/landing-dag")
     assert status == 200, dag
-    hashes = [b["hash"] for b in dag["blocks"][:4]]
+    hashes = [b["hash"] for b in dag["blocks"][:8]]
     with session_maker() as s:
         appearances = s.execute(text("""
             SELECT tb.transaction_id, b.timestamp FROM transaction_blocks tb
