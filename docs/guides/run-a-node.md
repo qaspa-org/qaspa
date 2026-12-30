@@ -6,7 +6,7 @@ This guide prepares a node for `pq-testnet-2` using Docker, without compiling so
 
 > **This is a test network.** Its coins have no value. The network can be reset at any time, and balances are then lost. Nothing carries over to Mainnet.
 
-The commands below use release `0.1.3`. Check [JOIN](../../testnet/deploy/pq-testnet-2/JOIN.md) for the current release before starting.
+The commands below use release `0.1.4`. Check [JOIN](../../testnet/deploy/pq-testnet-2/JOIN.md) for the current release before starting.
 
 ## What you need
 
@@ -39,7 +39,7 @@ docker run -d --name qaspa-node --network qaspa \
   --restart unless-stopped --stop-timeout 180 \
   -p 16411:16411 -p 127.0.0.1:17210:17210 \
   -v qaspa-data:/app/data \
-  ghcr.io/qaspa-org/kaspad:pq-testnet-2-0.1.3 \
+  ghcr.io/qaspa-org/kaspad:pq-testnet-2-0.1.4 \
   /app/kaspad --pq-testnet --utxoindex --appdir=/app/data --nologfiles \
   --listen=0.0.0.0:16411 --rpclisten=0.0.0.0:16210 \
   --rpclisten-borsh=0.0.0.0:17210 \
@@ -85,7 +85,7 @@ The path must contain `qaspa-pq-testnet-2`. A matching path alone does not prove
 **Optional image check.** Print the profile built into the image. This starts a separate short-lived container; it checks the image rather than your running node:
 
 ```sh
-docker run --rm ghcr.io/qaspa-org/kaspad:pq-testnet-2-0.1.3 \
+docker run --rm ghcr.io/qaspa-org/kaspad:pq-testnet-2-0.1.4 \
   /app/kaspad --pq-testnet --print-pq-profile
 ```
 

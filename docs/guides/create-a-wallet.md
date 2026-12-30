@@ -13,10 +13,10 @@ This guide uses the random-key wallet. Its encrypted backup files protect the ke
 
 ## 1. Download
 
-These commands use release `0.1.3`. Check [JOIN](../../testnet/deploy/pq-testnet-2/JOIN.md) for the current release before downloading.
+These commands use release `0.1.4`. Check [JOIN](../../testnet/deploy/pq-testnet-2/JOIN.md) for the current release before downloading.
 
 ```sh
-URL=https://github.com/qaspa-org/qaspa/releases/download/pq-testnet-2-0.1.3
+URL=https://github.com/qaspa-org/qaspa/releases/download/pq-testnet-2-0.1.4
 FILE=qaspa-pq-testnet-2-programs-linux-x86_64.tar.gz
 mkdir -p ~/qaspa ~/qaspa-backups && cd ~/qaspa &&
   curl -fLO "$URL/$FILE" && curl -fLO "$URL/SHA256SUMS" &&
@@ -28,6 +28,8 @@ You must see `qaspa-pq-testnet-2-programs-linux-x86_64.tar.gz: OK`. If a downloa
 
 The last command opens the wallet's own command line. Type the `network`, `connect` and `pq` commands there, not in the Linux shell. To leave it, type `exit`.
 
+**To update from an older release,** leave the wallet with `exit` and run the same block again. Your wallet file in `~/.kaspa` and your backups stay as they are. Then connect and open the wallet as before.
+
 ## 2. Connect to the testnet
 
 Enter wallet commands **one at a time**: wait for the `$` prompt before the next one. If you paste several lines together, the wallet can join them into one wrong command.
@@ -38,6 +40,8 @@ connect wss://testnet-rpc.qaspa.tech
 ```
 
 `testnet-2` selects Qaspa's `pq-testnet-2` profile in this release. If you run your own local node, you can use `connect ws://127.0.0.1:17210` instead.
+
+If the connection is lost, the wallet connects again by itself, with pauses of up to 30 seconds. `disconnect` stops that. After a change of the network with `network`, type `connect` again.
 
 ## 3. Create the wallet and its keys
 
