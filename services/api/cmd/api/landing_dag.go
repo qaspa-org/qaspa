@@ -27,6 +27,7 @@ const (
 	landingRefresh = 200 * time.Millisecond
 	landingCountRefresh = 3 * time.Second
 	landingMetricsRefresh = 5 * time.Second
+	landingSupplyKept = 30 * time.Second
 )
 
 var dagHashPattern = regexp.MustCompile("^[a-f0-9]{64}$")
@@ -170,6 +171,19 @@ func metricBudgetAvailable(ctx context.Context) bool {
 	return !ok || time.Until(deadline) > 2500*time.Millisecond
 }
 
+// keepSupply puts the last supply into a snapshot that could not read it: the
+// index often applies the next blocks between the readiness check and the read.
+// It keeps its checkpoint and its age, so the next refresh tries again at once.
+func keepSupply(snapshot, previous *landingSnapshot) {
+	if snapshot.IndexedSupplySompi != nil || previous == nil || previous.IndexedSupplySompi == nil ||
+		previous.MetricsObservedAt == nil || snapshot.ObservedAt.Sub(*previous.MetricsObservedAt) > landingSupplyKept {
+		return
+	}
+	snapshot.IndexedSupplySompi = previous.IndexedSupplySompi
+	snapshot.SupplyCheckpoint = previous.SupplyCheckpoint
+	snapshot.MetricsObservedAt = previous.MetricsObservedAt
+}
+
 func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessProbe, epoch func() uint64, hashrate landingMetricReader, logger *zap.Logger) http.HandlerFunc {
 	var rate indexedRate
 	cache := &landingCache{now: time.Now, epoch: epoch, load: func(ctx context.Context, previous *landingSnapshot) (*landingSnapshot, error) {
@@ -209,6 +223,7 @@ func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessPro
 			}
 			// Observation start, never a fabricated timestamp for an old result.
 			snapshot.MetricsObservedAt = &snapshot.ObservedAt
+			if verifiedFunds(observation) { keepSupply(snapshot, previous) }
 		}
 		after, status := ready(ctx)
 		if status != http.StatusOK || boundNetwork(after) != network || epoch() != connection {

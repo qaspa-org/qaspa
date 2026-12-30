@@ -179,3 +179,31 @@ func TestLandingSupplyMatchesVerifiedCheckpoint_Integration(t *testing.T) {
     if _,err:=db.Pool.Exec(ctx,"UPDATE vars SET value=$1 WHERE key='history_capabilities'",`{"current_funds":"indexed","history_from_genesis":false}`);err!=nil{t.Fatal(err)}
     if _,err:=readVerifiedLandingSupply(ctx,db.Pool,genesis,observation);err==nil{t.Fatal("changed capability accepted")}
 }
+
+func TestKeepSupplyBridgesAFailedReadForAShortTime(t *testing.T) {
+	at := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	old, fresh := "100", "200"
+	previous := &landingSnapshot{IndexedSupplySompi: &old, SupplyCheckpoint: "a", MetricsObservedAt: &at}
+	next := func(after time.Duration) *landingSnapshot {
+		now := at.Add(after)
+		return &landingSnapshot{ObservedAt: now, MetricsObservedAt: &now}
+	}
+
+	kept := next(5 * time.Second)
+	keepSupply(kept, previous)
+	if kept.IndexedSupplySompi != &old || kept.SupplyCheckpoint != "a" || !kept.MetricsObservedAt.Equal(at) {
+		t.Fatalf("the last supply must stay with its checkpoint and age: %+v", kept)
+	}
+	read := next(5 * time.Second)
+	read.IndexedSupplySompi, read.SupplyCheckpoint = &fresh, "b"
+	keepSupply(read, previous)
+	if read.IndexedSupplySompi != &fresh || read.SupplyCheckpoint != "b" || read.MetricsObservedAt.Equal(at) {
+		t.Fatalf("a new supply must not be replaced: %+v", read)
+	}
+	for name, snapshot := range map[string]*landingSnapshot{"too old": next(31 * time.Second), "nothing before": next(time.Second)} {
+		before := previous
+		if name == "nothing before" { before = nil }
+		keepSupply(snapshot, before)
+		if snapshot.IndexedSupplySompi != nil { t.Fatalf("%s: supply must stay unknown", name) }
+	}
+}
