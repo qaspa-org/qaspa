@@ -1,7 +1,9 @@
 import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
+import Script from "next/script";
 import { themeInitScript } from "../src/features/site-chrome/application/theme-init-script";
 import { homeSeoDescription } from "../src/features/marketing/interface/components/home-page";
+import { googleAnalyticsScript } from "../src/features/site-analytics/google-analytics";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -31,6 +33,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
       <body>
         <a href="#content" className="sr-only rounded-lg border border-cyan-300/40 bg-slate-950 px-3 py-2 text-cyan-50 focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50">Skip to content</a>
         {children}
+        <Script id="qaspa-google-analytics" strategy="afterInteractive">{googleAnalyticsScript}</Script>
       </body>
     </html>
   );

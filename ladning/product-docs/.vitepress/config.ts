@@ -3,6 +3,7 @@ import path from "node:path";
 import { renderMermaidSVG } from "beautiful-mermaid";
 import { defineConfig } from "vitepress";
 import { guides, nav, network, origin, references, sidebar } from "../scripts/pages";
+import { googleAnalyticsScript } from "../../src/features/site-analytics/google-analytics";
 
 export default defineConfig({
   title: "Qaspa Docs",
@@ -10,7 +11,7 @@ export default defineConfig({
   lang: "en-US",
   cleanUrls: true,
   srcExclude: ["README.md"],
-  head: [["link", { rel: "icon", href: "/icon.svg" }]],
+  head: [["link", { rel: "icon", href: "/icon.svg" }], ["script", { id: "qaspa-google-analytics" }, googleAnalyticsScript]],
   sitemap: { hostname: origin },
   rewrites: Object.fromEntries(guides.map(({ generated, link }) => [generated, link.slice(1) + ".md"])),
   transformPageData(page) {

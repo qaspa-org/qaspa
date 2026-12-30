@@ -5,6 +5,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'ladning/product-docs/**'
+      - 'ladning/src/features/site-analytics/**'
       - 'operator/README.md'
       - 'operator/RUNBOOK.md'
       - 'bridge/docs/README.md'

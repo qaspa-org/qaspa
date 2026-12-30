@@ -100,6 +100,7 @@ export function SiteFooter(): React.ReactElement {
         </div>
         <div className="site-footer__bottom mx-auto flex w-full max-w-6xl flex-col gap-3 border-t border-cyan-200/10 px-4 py-5 text-xs text-slate-400 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <p>© 2026 Qaspa contributors · Open-source project</p>
+          <p>We use Google Analytics to measure visits and interactions using cookies and device data. <a className="text-cyan-100 underline" href="https://policies.google.com/technologies/partner-sites">How Google uses data</a>.</p>
           <a
             className="inline-flex min-h-11 items-center gap-2 rounded-lg px-2 text-cyan-100 transition hover:bg-cyan-300/[0.07] hover:text-white"
             href={`${repoUrl}/blob/master/CONTRIBUTING.md`}

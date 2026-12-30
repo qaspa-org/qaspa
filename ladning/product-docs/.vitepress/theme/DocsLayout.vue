@@ -85,5 +85,13 @@ onUnmounted(() => {
     <template #home-hero-image>
       <DocsHeroVisual />
     </template>
+    <template #layout-bottom>
+      <p class="analytics-notice">We use Google Analytics to measure visits and interactions using cookies and device data. <a href="https://policies.google.com/technologies/partner-sites">How Google uses data</a>.</p>
+    </template>
   </Layout>
 </template>
+
+<style scoped>
+.analytics-notice { padding: 16px 24px; text-align: center; color: var(--vp-c-text-2); font-size: 12px; }
+.analytics-notice a { text-decoration: underline; }
+</style>
