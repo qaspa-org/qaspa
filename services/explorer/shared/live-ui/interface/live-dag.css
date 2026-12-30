@@ -61,6 +61,7 @@
 .qaspa-dag__details dt { color:var(--rr-home-muted); }
 .qaspa-dag__details dd { margin:0 0 .75rem; overflow-wrap:anywhere; }
 .qaspa-dag__details code { display:block; white-space:normal; font-size:.75rem; }
+.qaspa-dag__details a { display:block; text-decoration:underline; text-underline-offset:.18em; }
 .qaspa-dag-full__attribution { position:absolute; bottom:.4rem; left:.6rem; color:var(--rr-home-muted); font-size:.65rem; text-decoration:underline; }
 @media(max-width:640px) {
   /* Explicit inline size prevents min-height from transferring a wider
