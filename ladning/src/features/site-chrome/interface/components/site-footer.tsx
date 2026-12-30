@@ -1,6 +1,6 @@
 import { ArrowUpRight, BookOpen } from "lucide-react";
 import { GithubMark } from "../../../site-identity/interface/components/github-mark";
-import { repoUrl, docsUrl, researchUrl } from "../../../site-identity/public";
+import { repoUrl, docsUrl, docsSiteUrl, researchUrl } from "../../../site-identity/public";
 import { LogoMark } from "../../../site-identity/interface/components/logo-mark";
 
 const footerResourceLinks = [
@@ -9,8 +9,18 @@ const footerResourceLinks = [
   { href: "#faq", label: "FAQ" },
 ] as const;
 
+const footerDocsLinks = [
+  { href: docsSiteUrl, label: "Overview" },
+  { href: `${docsSiteUrl}guide/network`, label: "Join the Testnet" },
+  { href: `${docsSiteUrl}guide/node-operations`, label: "Run a node" },
+  { href: `${docsSiteUrl}guide/post-quantum-payments`, label: "Wallet and payments" },
+  { href: `${docsSiteUrl}guide/mining-rewards`, label: "Mining and rewards" },
+  { href: researchUrl, label: "Research library" },
+] as const;
+
 const footerLegalLinks = [
   { href: `${docsUrl}/STATUS.md`, label: "Engineering status" },
+  { href: `${docsUrl}/DECISION_REGISTER.md`, label: "Decision register" },
   { href: `${docsUrl}/LAUNCH_READINESS_CHECKLIST.md`, label: "Release readiness" },
   { href: `${repoUrl}/blob/master/LICENSE`, label: "License" },
 ] as const;
@@ -26,7 +36,7 @@ export function SiteFooter(): React.ReactElement {
           aria-hidden="true"
           className="absolute inset-0 -z-10 bg-[linear-gradient(var(--rr-page-grid)_1px,transparent_1px),linear-gradient(90deg,var(--rr-page-grid)_1px,transparent_1px),linear-gradient(180deg,var(--rr-surface-panel-muted),var(--rr-surface-card-strong))] bg-[size:56px_56px,56px_56px,auto]"
         />
-        <div className="site-footer__main mx-auto grid w-full max-w-6xl gap-8 px-4 py-10 text-sm text-slate-400 sm:px-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(360px,0.9fr)] lg:items-start">
+        <div className="site-footer__main mx-auto grid w-full max-w-6xl gap-8 px-4 py-10 text-sm text-slate-400 sm:px-6 lg:grid-cols-[minmax(0,1fr)_minmax(540px,1.4fr)] lg:items-start">
           <div className="max-w-2xl">
             <a href="/" className="inline-flex min-w-0 items-center gap-3">
               <LogoMark size="sm" />
@@ -61,7 +71,7 @@ export function SiteFooter(): React.ReactElement {
               </a>
             </div>
           </div>
-          <div className="grid gap-6 sm:grid-cols-2 lg:justify-self-end">
+          <div className="grid grid-cols-2 gap-6 sm:grid-cols-3 lg:justify-self-end">
             <nav aria-label="Footer resources">
               <h2 className="font-mono text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">
                 Product
@@ -73,6 +83,20 @@ export function SiteFooter(): React.ReactElement {
                       className="inline-flex min-h-11 items-center rounded-lg px-2 text-cyan-100 transition hover:bg-cyan-300/[0.07] hover:text-white"
                       href={link.href}
                     >
+                      {link.label}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </nav>
+            <nav aria-label="Footer documentation">
+              <h2 className="font-mono text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">
+                Documentation
+              </h2>
+              <ul className="mt-3 grid gap-1">
+                {footerDocsLinks.map((link) => (
+                  <li key={link.href}>
+                    <a className="inline-flex min-h-11 items-center rounded-lg px-2 text-cyan-100 transition hover:bg-cyan-300/[0.07] hover:text-white" href={link.href}>
                       {link.label}
                     </a>
                   </li>

@@ -285,6 +285,21 @@ test("dashboard indexed supply follows real rewards from socket hints without a 
   await expect(full.locator('canvas[data-engine="kaspa-graph-inspector"][data-rendered-graph]')).toBeVisible({timeout:60_000});
   await expect(full.getByRole("dialog")).toHaveCount(0);
   await expect(full.locator(".qaspa-dag__metrics")).toHaveCount(0);
+  const inspect = full.getByLabel("Inspect block");
+  await full.getByLabel("Choose a block").click();
+  const options = inspect.locator("option");
+  await expect.poll(() => options.count()).toBeGreaterThan(1);
+  const selectedHash = (await options.nth(1).getAttribute("value"))!;
+  await inspect.selectOption(selectedHash);
+  const details = full.getByTestId("dag-details");
+  const blockLink = details.getByRole("link", {name:selectedHash, exact:true});
+  await expect(blockLink).toHaveAttribute("href", `/blocks/${selectedHash}`);
+  const links = details.getByRole("link");
+  for (const link of await links.all()) {
+    const hash = await link.textContent();
+    expect(hash).toMatch(/^[a-f0-9]{64}$/);
+    await expect(link).toHaveAttribute("href", `/blocks/${hash}`);
+  }
   const canvas=await full.locator('canvas[data-engine="kaspa-graph-inspector"]').boundingBox();
   const viewport=full.viewportSize();
   expect(canvas&&viewport&&canvas.height>=viewport.height*.95).toBeTruthy();

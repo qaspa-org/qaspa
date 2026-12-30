@@ -8,18 +8,19 @@ import { QaspaLogo } from "./qaspa-logo";
 
 // Canvas + right-hand floating controls, based on the upstream KGI App,
 // Sidebar, ScaleButtons and TrackButton at 85da9f7. No dashboard chrome.
-function BlockDetails({block}:{block:DagBlock}) {
+function BlockDetails({block,blockHref}:{block:DagBlock;blockHref?:(hash:string)=>string}) {
+  const hashValue=(hash:string)=>blockHref?<a href={blockHref(hash)}><code>{hash}</code></a>:<code>{hash}</code>;
   return <div className="qaspa-dag__details" data-testid="dag-details">
     <h2>Selected block</h2><dl>
-      <dt>Hash</dt><dd><code>{block.hash}</code></dd>
+      <dt>Hash</dt><dd>{hashValue(block.hash)}</dd>
       <dt>DAA score</dt><dd>{formatUnsigned(block.daaScore)}</dd>
       <dt>Timestamp</dt><dd>{new Date(Number(block.timestampMs)).toISOString()}</dd>
-      <dt>Direct parents</dt><dd>{block.parents.length===0?"None":block.parents.map(p=><code key={p}>{p}</code>)}</dd>
+      <dt>Direct parents</dt><dd>{block.parents.length===0?"None":block.parents.map(p=><span key={p}>{hashValue(p)}</span>)}</dd>
     </dl>
   </div>;
 }
 
-export function LiveDagFull({state,Graph,themeControl,homeHref="/"}:{state:DagState;Graph:ComponentType<KgiGraphProps>;themeControl:ReactNode;homeHref?:string}) {
+export function LiveDagFull({state,Graph,themeControl,homeHref="/",blockHref}:{state:DagState;Graph:ComponentType<KgiGraphProps>;themeControl:ReactNode;homeHref?:string;blockHref?:(hash:string)=>string}) {
   const [scale,setScale]=useState(.4);
   const [offset,setOffset]=useState(0);
   const [frozen,setFrozen]=useState<DagGraph|null>(null);
@@ -73,7 +74,7 @@ export function LiveDagFull({state,Graph,themeControl,homeHref="/"}:{state:DagSt
     </aside>
     {selected&&<aside className="qaspa-dag-full__details">
       <button type="button" onClick={()=>setSelection(null)} aria-label="Close block details">×</button>
-      <BlockDetails block={selected}/>
+      <BlockDetails block={selected} blockHref={blockHref}/>
     </aside>}
     <a className="qaspa-dag-full__attribution" href="https://github.com/kaspa-live/kaspa-graph-inspector" rel="noopener noreferrer" target="_blank">KGI · ISC</a>
   </main>;

@@ -315,8 +315,9 @@ func readLandingSnapshot(ctx context.Context, pool *pgxpool.Pool, genesis, netwo
 	}
 	// Read bounded recent transaction appearances in the same index snapshot.
 	// Distinct IDs preserve one row per transaction even when several blocks include it.
-	blockHashes := make([]string, 0, 4)
-	for i, block := range blocks { if i == 4 { break }; blockHashes = append(blockHashes, block.Hash) }
+	const transactionBlockWindow = 8
+	blockHashes := make([]string, 0, transactionBlockWindow)
+	for i, block := range blocks { if i == transactionBlockWindow { break }; blockHashes = append(blockHashes, block.Hash) }
 	txRows, err := tx.Query(ctx, `WITH recent_ids AS (
         SELECT tb.transaction_id, max(b.timestamp) AS observed_time
         FROM transaction_blocks tb JOIN blocks b ON b.hash=tb.block_hash

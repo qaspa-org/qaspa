@@ -4,8 +4,6 @@ Mining uses computing power to create new blocks and earn test-coin rewards. Thi
 
 This is **solo mining**: your miner works with your own node and uses your wallet's payout address. No pool or registration is needed for this path.
 
-> **Do not use a payout address from release `0.1.0`.** Addresses made with release `pq-testnet-2-0.1.0` belong to the retired chain. The miner cannot tell them apart and accepts them, but rewards paid to them can never be spent.
-
 > **Test coins have no value.** The network may reset, and nothing carries over to Mainnet. Do not rent hardware to mine them.
 
 ## What you need
@@ -20,7 +18,7 @@ Check your hosting provider's terms before mining; many forbid it. There is no f
 
 Run this in the Linux shell on the node's host. It expects the node container to be called `qaspa-node` on the Docker network `qaspa`, as in the node guide.
 
-Replace `YOUR_PAYOUT_ADDRESS` with the full address from `pq payout` of a wallet created with release `0.1.2` or `0.1.3`. The command uses release `0.1.3`; check in JOIN.md that it is still the current one. `THREADS=2` starts two mining threads; lower it if the host needs more CPU for the node or other work.
+Replace `YOUR_PAYOUT_ADDRESS` with the full address from `pq payout` of a wallet created with release `0.1.2` or `0.1.3`. The command uses release `0.1.3`; check [JOIN](../../testnet/deploy/pq-testnet-2/JOIN.md) for the current release. `THREADS=2` starts two mining threads; lower it if the host needs more CPU for the node or other work.
 
 ```sh
 docker run -d --init --name qaspa-miner --network qaspa \
