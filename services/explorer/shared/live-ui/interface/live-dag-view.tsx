@@ -23,16 +23,18 @@ function LiveMetric({label,value,detail,testId,children}:{label:string;value:str
 function IndexedCounter({count, live}: {count: string; live: boolean}) {
   const target = BigInt(count);
   const [displayed, setDisplayed] = useState(target);
-  const animate = live && target > displayed && target - displayed <= 40n;
+  const remaining = target - displayed;
+  const animate = live && remaining > 0n && remaining <= 256n;
+  const delay = animate ? Math.max(16, Math.min(80, 900 / Number(remaining))) : 0;
   useEffect(() => {
     if (target === displayed) return;
     if (!animate || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       setDisplayed(target);
       return;
     }
-    const timer = window.setTimeout(() => setDisplayed(displayed + 1n), 80);
+    const timer = window.setTimeout(() => setDisplayed(displayed + 1n), delay);
     return () => window.clearTimeout(timer);
-  }, [animate, displayed, target]);
+  }, [animate, delay, displayed, target]);
   return <RollingValue value={formatUnsigned((animate ? displayed : target).toString())}/>;
 }
 export function DagMetrics({snapshot,status,lastSupply}:DagState) {
