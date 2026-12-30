@@ -103,6 +103,14 @@ class CheckTest(unittest.TestCase):
         self.refused("not every site", ("socket", "environment", "CORS_ORIGINS", "*"))
         self.refused("is not an origin", ("api", "environment", "CORS_ALLOWED_ORIGINS", "http://127.0.0.1:3000/"))
 
+    def test_same_origin_browser_addresses(self):
+        def proxied(services):
+            services["explorer"]["build"]["args"].update(VITE_API_BASE="/api", VITE_SOCKET_URL="/")
+        self.assertEqual(self.errors(proxied), [])
+
+        self.refused("not an http(s) address", ("explorer", "args", "VITE_API_BASE", "//other.example/api"))
+        self.refused("not an http(s) address", ("explorer", "args", "VITE_SOCKET_URL", "//other.example"))
+
     def test_public_ports(self):
         self.refused("every interface", ("explorer", "ports", 0, {"published": "3000", "target": 3000}))
         self.refused("HOST must be", ("api", "environment", "HOST", "0.0.0.0"))

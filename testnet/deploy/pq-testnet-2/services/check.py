@@ -153,7 +153,10 @@ def check(config):
     if origins["api"] != origins["socket"]:
         fail("api and socket allow different Explorer addresses")
     for key in ("VITE_API_BASE", "VITE_SOCKET_URL"):
-        url = urlsplit(args.get(key) or "")
+        address = args.get(key) or ""
+        if (key, address) in (("VITE_API_BASE", "/api"), ("VITE_SOCKET_URL", "/")):
+            continue
+        url = urlsplit(address)
         if url.scheme not in ("http", "https") or not url.hostname:
             fail(f"explorer: {key} is not an http(s) address")
             continue

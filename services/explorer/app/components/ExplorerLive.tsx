@@ -11,6 +11,7 @@ import { LiveDagFull } from "../../shared/live-ui/interface/live-dag-full";
 import { LatestTransactions } from "../../shared/live-ui/interface/latest-transactions";
 import type { KgiGraphProps } from "../../shared/live-ui/interface/kgi-graph";
 import { config } from "../config";
+import { landingDagUrl } from "../api/landing-dag-url";
 import { socket } from "../api/socket";
 import { acquireSocketRoom } from "../hooks/useSocketRoom";
 import KasLink from "../KasLink";
@@ -37,7 +38,7 @@ const subscribe:SubscribeDagHints = wake=>{
 /** `pending`: the network is not known yet, so the graph is loading and not unavailable. */
 export function useExplorerDag(genesis: string | undefined, pending = false): DagState {
   const source = useMemo(() => {
-    const load = createDagSource(config.api.baseUrl.replace(/\/+$/, "") + "/api/landing-dag");
+    const load = createDagSource(landingDagUrl(config.api.baseUrl));
     return async (signal: AbortSignal) => {
       if (!genesis) throw new Error("Unverified development network");
       const snapshot = await load(signal);
