@@ -51,7 +51,34 @@ The wallet asks its node for a sign of life every 15 seconds and gives up on it 
 
 `pq watch` during a silent loss of 50 s: it subscribed again when the entry was back and reported the payment sent after that.
 
-**The entry is still a single point of failure.** While it is away, no wallet without a node of its own can work. The fixed wallet only returns by itself afterwards. A second entry is not built.
+## Wallet: the reserve entry
+
+A second entry now runs next to wallet node 2, with the same name, the same limits and the same two wallet nodes behind it. It has its own certificate, nginx, HAProxy and tunnel to node 1, and needs nothing from the main entry. The switch between the two is a change of the DNS record by hand.
+
+Two open wallets, one paying and one in `pq watch`. For the test the name was changed only on the test computer, and the entry in use was closed for that computer only, silently.
+
+| Direction | Name changed after the loss | Connected again after the change | Then |
+|---|---|---|---|
+| Main to reserve | 18 s | both after 18 s | balance right, payment accepted and reported by `pq watch` |
+| Reserve to main | 14 s | 9 s and 30 s | payment submitted and reported by `pq watch` |
+
+- With the real record the time until every resolver forgets the old address comes on top: up to 300 s now, about 60 s after its TTL is lowered.
+- A payment started 1 s after the loss ended with an error before anything was sent: the wallet could not read its coins. No operation was left behind, and a new payment worked.
+- An open wallet stays on the entry it is connected to. After the record is changed back it moves only when that connection ends.
+- A payment that arrived just before the loss was in the balance but `pq watch` printed no line for it. Fixed in this change and tried again: a payment made 9 s after the receiver had lost its entry was reported once, right after it was connected through the other entry. The balance was the exact sum of all payments.
+
+Load on the server of the reserve entry, which also has an archival node, wallet node 2 and the Services. Simulated wallets, each with a subscription to the DAA score and one request every 2 seconds, through nginx, TLS and HAProxy of the reserve. One wallet node takes at most 200.
+
+| | No wallets | 60 wallets | 180 wallets |
+|---|---|---|---|
+| Archival node, cores | 0.37 | 0.33 | 0.39 |
+| Wallet node 2, cores | 0.27 | 0.30 | 0.46 |
+| nginx, HAProxy and filter, cores | 0.03 | 0.43 | 1.10 |
+| Idle processor time of 6 cores, the test program included | 71 % | 65 % | 42 % |
+| Answer to a wallet, median and 99 % | | 8 and 55 ms | 35 and 650 ms |
+| Newest block in the Explorer, at most | 5 s old | 6 s old | 7 s old |
+
+Memory of both nodes stayed the same within 0.03 GB, and no connection failed.
 
 ## Services: a node that answers but stands still
 
@@ -88,7 +115,8 @@ After the rollout of #376 (`e4c9acc8e`) the Services of the public testnet use t
 ## Not run
 
 - Power-off of a whole server. Only links and single programs were stopped.
-- Loss of the entry's server for all wallets.
+- Loss of the entry's server for all wallets, and a switch of the real DNS record.
+- Large lists of coins under load: the simulated wallets asked for the state of the node only.
 - Loss of the server with the database: the Explorer has no replica.
 - A node that answers but stands still, with the Services of the public network. There only a node that does not answer was tried.
 - More than three wallets at once during a failure.
