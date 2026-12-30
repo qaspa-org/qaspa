@@ -4,8 +4,6 @@ Mining uses computing power to create new blocks and earn test-coin rewards. Thi
 
 This is **solo mining**: your miner works with your own node and uses your wallet's payout address. No pool or registration is needed for this path.
 
-> **The testnet is in a closed rehearsal.** For public access, wait until [JOIN.md](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) publishes real peer addresses.
-
 > **Do not use a payout address from release `0.1.0`.** Addresses made with release `pq-testnet-2-0.1.0` belong to the retired chain. The miner cannot tell them apart and accepts them, but rewards paid to them can never be spent.
 
 > **Test coins have no value.** The network may reset, and nothing carries over to Mainnet. Do not rent hardware to mine them.

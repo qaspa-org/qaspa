@@ -5,8 +5,8 @@ description: Check pq-testnet-2 availability, find the release and peer list, an
 
 # Network and launch
 
-::: warning Waiting for public peers
-The [official joining instructions](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) still list placeholders. Until real peers are published, a node can start but cannot sync from those addresses. Mining and transfers need a synced node.
+::: tip The testnet is open
+The [official joining instructions](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) list the current release, the peers and the public wallet endpoint. The network can be reset at any time, and test coins have no value.
 :::
 
 ## Check your network
@@ -20,6 +20,7 @@ Use the joining instructions for the latest release, peer addresses and genesis 
 | Wallet command | `network testnet-2` |
 | Receive and payout addresses | Start with `qaspa-test2` |
 | Peer connections | TCP `16411` |
+| Public wallet endpoint | `wss://testnet-rpc.qaspa.tech` |
 
 If a value differs, stop and [verify your node and image](/pq-testnet-2/run-a-node#_2-check-that-it-works). Keep wallet and miner connections private. Use only peers published for this network.
 

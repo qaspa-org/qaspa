@@ -7,8 +7,8 @@ description: Learn why Qaspa starts with post-quantum signatures and a fresh led
 
 Qaspa is building digital cash that you can hold in your own wallet and verify on your own computer. A **wallet** holds your keys, a **node** checks the rules and a **miner** proposes new blocks. You can run a node without doing either of the other jobs.
 
-::: warning Testnet preparation
-The first public peer addresses are still pending. You can review the requirements and prepare your wallet. Check [network status](/guide/network) before connecting. Test coins have no monetary value.
+::: tip The testnet is open
+You can run a node, use a wallet and mine on `pq-testnet-2`. [Network settings](/guide/network) lists what to check before connecting. The network can be reset at any time, and test coins have no monetary value.
 :::
 
 ## Choose a starting point

@@ -2,11 +2,11 @@
 layout: home
 title: Qaspa documentation
 titleTemplate: false
-description: Discover Qaspa's approach to post-quantum digital cash. Prepare a testnet node, create a wallet or set up solo CPU mining on pq-testnet-2.
+description: Discover Qaspa's approach to post-quantum digital cash. Run a testnet node, create a wallet or set up solo CPU mining on pq-testnet-2.
 hero:
   name: Qaspa Docs
   text: Digital cash you control
-  tagline: Qaspa is building an independent payment network with post-quantum signatures from the first block. Learn how it works or prepare for the testnet.
+  tagline: Qaspa is building an independent payment network with post-quantum signatures from the first block. Learn how it works or join the testnet.
   actions:
     - theme: brand
       text: Start here
@@ -49,6 +49,6 @@ features:
 
 ## Before you connect
 
-**Public peers for `pq-testnet-2` are pending.** Wait for [published peer addresses](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) before connecting. Test coins have no value and will never carry over to Mainnet.
+**`pq-testnet-2` is open.** The [joining instructions](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) list the release and the peers. The network can be reset at any time. Test coins have no value and will never carry over to Mainnet.
 
 [Glossary](/guide/glossary) · [Node troubleshooting](/guide/node-operations) · [Mining rewards](/guide/mining-rewards) · [Developer reference](/guide/development) · [Roadmap](/guide/roadmap)
