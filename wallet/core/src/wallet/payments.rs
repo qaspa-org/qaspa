@@ -744,13 +744,23 @@ impl Wallet {
     }
 
     /// A UTXO query that ends the subscription as `Disconnected` when the connection is (about to be reported) lost:
-    /// the wallet's connection flag is updated asynchronously, so a transport error waits briefly for it.
+    /// the wallet's connection flag is updated asynchronously, so a transport error waits briefly for it. The client may
+    /// be connected again before the flag is looked at, so its disconnect events count as well. No answer at all is a
+    /// lost connection too: when the node's server is gone without closing it, the transport notices much later.
     async fn pq_watch_scan(&self, owned: &AHashMap<Address, [u8; 32]>) -> Result<Option<UtxoView>> {
-        match bounded(self.pq_scan_owned(owned), u64::MAX, "UTXO query").await {
+        let transport = self.try_wrpc_client().map(|client| WatchTransport::new(&client));
+        let mut answered = false;
+        let scan = async {
+            let result = self.pq_scan_owned(owned).await;
+            answered = true;
+            result
+        };
+        match bounded(scan, u64::MAX, "UTXO query").await {
             Ok(balance) => Ok(Some(balance.utxos.iter().map(|u| ((u.transaction_id, u.index), u.amount)).collect())),
+            Err(_) if !answered => Ok(None),
             Err(err) => {
                 for _ in 0..8 {
-                    if !self.is_connected() {
+                    if !self.is_connected() || transport.as_ref().is_some_and(|transport| transport.lost()) {
                         return Ok(None);
                     }
                     workflow_core::task::sleep(std::time::Duration::from_millis(250)).await;
@@ -1758,6 +1768,8 @@ mod tests {
             pub on_subscribe: Mutex<Vec<String>>,
             /// drop the socket this long after the reply to `subscribe`
             pub drop_after_subscribe_ms: Option<u64>,
+            /// drop the socket instead of answering this method
+            pub drop_on: Option<&'static str>,
         }
 
         #[derive(Default)]
@@ -1847,6 +1859,12 @@ mod tests {
                         let method = request["method"].to_string().trim_matches('"').to_string();
                         log.lock().unwrap().methods.push(method.clone());
                         log.lock().unwrap().requests.push((method.clone(), request["params"].clone()));
+                        if let Answer::Node(node) = &answer
+                            && node.drop_on == Some(method.as_str())
+                        {
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
+                            return;
+                        }
                         let params = match (&answer, method.to_ascii_lowercase().contains("serverinfo")) {
                             (Answer::StallRpc, _) => continue,
                             (Answer::Node(node), _) => node
@@ -2737,6 +2755,42 @@ mod tests {
             assert_eq!(wallet.pq_read_operation_chain(txid, anchored).await.unwrap(), Some(ChainAcceptance::AcceptedBy([0x99; 32])));
             assert_eq!(chain_reads(&peer)[1], h(5).to_string(), "from its anchor");
             assert_eq!(dag_reads(), before, "an anchored record needs no retention root");
+            client.disconnect().await.unwrap();
+        });
+    }
+
+    /// A node that is gone without closing the connection: the query gets no answer, and the watch has to subscribe
+    /// again instead of ending with an error.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_query_without_an_answer_is_a_lost_connection() {
+        let peer = peer::start(vec![peer::Answer::StallRpc]);
+        let dir = tempfile::tempdir().unwrap();
+        watch_runtime().block_on(async {
+            let (wallet, secret, client) = wallet_on_node(dir.path(), &peer.url).await;
+            let inventory = wallet.pq_inventory(&secret).await.unwrap();
+            let owned = inventory.addresses().unwrap().into_iter().map(|(address, key)| (address, key.commitment)).collect();
+            assert!(wallet.is_connected());
+            assert!(matches!(wallet.pq_watch_scan(&owned).await, Ok(None)));
+            client.disconnect().await.unwrap();
+        });
+    }
+
+    /// The connection drops under a query and the client is connected again before the flag shows it (here it never
+    /// does): still a lost connection, not an error that ends the watch.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_query_cut_off_by_a_quick_reconnect_is_a_lost_connection() {
+        let dropping =
+            Arc::new(peer::Node { replies: node_replies(vec![]), drop_on: Some("getUtxosByAddresses"), ..Default::default() });
+        let peer = peer::start(vec![peer::Answer::Node(dropping), node(vec![])]);
+        let dir = tempfile::tempdir().unwrap();
+        watch_runtime().block_on(async {
+            let (wallet, secret, client) = wallet_on_node(dir.path(), &peer.url).await;
+            let inventory = wallet.pq_inventory(&secret).await.unwrap();
+            let owned = inventory.addresses().unwrap().into_iter().map(|(address, key)| (address, key.commitment)).collect();
+            assert!(matches!(wallet.pq_watch_scan(&owned).await, Ok(None)));
+            assert!(wallet.is_connected());
             client.disconnect().await.unwrap();
         });
     }
