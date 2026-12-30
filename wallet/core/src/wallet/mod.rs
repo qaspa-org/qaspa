@@ -11,6 +11,7 @@
 
 pub mod api;
 pub mod args;
+mod connection;
 pub mod maps;
 pub mod payments;
 pub use args::*;
@@ -140,6 +141,7 @@ struct Inner {
     // Mutex used to protect concurrent access to accounts at the wallet api level
     guard: Arc<AsyncMutex<()>>,
     account_guard: Arc<AsyncMutex<()>>,
+    node_connection: connection::NodeConnection,
 }
 
 ///
@@ -208,6 +210,7 @@ impl Wallet {
                 delegation_watcher: Mutex::new(None),
                 guard: Arc::new(AsyncMutex::new(())),
                 account_guard: Arc::new(AsyncMutex::new(())),
+                node_connection: Default::default(),
             }),
         };
 
@@ -1356,6 +1359,9 @@ impl Wallet {
     pub fn set_network_id(&self, network_id: &NetworkId) -> Result<()> {
         if self.is_connected() {
             return Err(Error::NetworkTypeConnected);
+        }
+        if self.network_id().ok().as_ref() != Some(network_id) {
+            self.forget_node();
         }
         self.utxo_processor().set_network_id(network_id);
 

@@ -1,6 +1,5 @@
 use crate::imports::*;
 use kaspa_daemon::KaspadConfig;
-use workflow_core::task::sleep;
 use workflow_node::process;
 pub use workflow_node::process::Event;
 use workflow_store::fs;
@@ -116,20 +115,8 @@ impl Node {
                 {
                     // log_info!("connecting to url: {}", url);
                     if url.contains("127.0.0.1") || url.contains("localhost") {
-                        spawn(async move {
-                            let options = ConnectOptions {
-                                block_async_connect: true,
-                                strategy: ConnectStrategy::Fallback,
-                                url: Some(url),
-                                ..Default::default()
-                            };
-                            for _ in 0..5 {
-                                sleep(Duration::from_millis(1000)).await;
-                                if wrpc_client.connect(Some(options.clone())).await.is_ok() {
-                                    break;
-                                }
-                            }
-                        });
+                        // ends as soon as the user connects elsewhere, disconnects or changes the network
+                        ctx.wallet().connect_starting_node(url);
                     }
                 }
             }
