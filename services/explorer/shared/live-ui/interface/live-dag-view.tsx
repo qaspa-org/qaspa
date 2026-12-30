@@ -44,7 +44,7 @@ export function DagMetrics({snapshot,status,lastSupply}:DagState) {
   const retainedSupply = snapshot && lastSupply?.genesis === snapshot.genesis ? lastSupply : undefined;
   const supplyValue = snapshot?.indexedSupplySompi ?? retainedSupply?.sompi;
   const supplyDetail = snapshot?.indexedSupplySompi !== undefined
-    ? prefix + "Sampled UTXO sum · " + metricTime
+    ? prefix + "Sampled UTXO sum" + (snapshot.supplyObservedAt ? " · " + timeLabel(snapshot.supplyObservedAt) : "")
     : retainedSupply ? "Last verified · updating · " + timeLabel(retainedSupply.observedAt) : "Verified funds sample unavailable";
   return <dl className="qaspa-dag__metrics">
     <LiveMetric label="Hashrate" value={snapshot?.hashrateHps === undefined ? "—" : formatHashrate(snapshot.hashrateHps)}

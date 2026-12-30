@@ -27,6 +27,8 @@ const (
 	landingRefresh = 200 * time.Millisecond
 	landingCountRefresh = 3 * time.Second
 	landingMetricsRefresh = 5 * time.Second
+	landingSupplyRetry = time.Second
+	landingSupplyKept = 30 * time.Second
 )
 
 var dagHashPattern = regexp.MustCompile("^[a-f0-9]{64}$")
@@ -61,6 +63,8 @@ type landingSnapshot struct {
 	IndexedSupplySompi *string `json:"indexedSupplySompi,omitempty"`
 	SupplyCheckpoint string `json:"supplyCheckpoint,omitempty"`
 	MetricsObservedAt *time.Time `json:"metricsObservedAt,omitempty"`
+	SupplyObservedAt *time.Time `json:"supplyObservedAt,omitempty"`
+	supplyTriedAt time.Time
 }
 
 // A snapshot is replaced in full, never assembled from partial streaming updates.
@@ -170,6 +174,38 @@ func metricBudgetAvailable(ctx context.Context) bool {
 	return !ok || time.Until(deadline) > 2500*time.Millisecond
 }
 
+// refreshMetrics takes the hashrate and the supply from the previous snapshot or
+// reads them again. Each has its own time: an old supply never makes the hashrate
+// look old or be read more often, and the other way round. The readers return nil
+// when there is no value.
+func refreshMetrics(snapshot, previous *landingSnapshot, readHashrate func() *string, readSupply func() (*string, string)) {
+	now := snapshot.ObservedAt
+	if previous != nil && previous.MetricsObservedAt != nil && now.Sub(*previous.MetricsObservedAt) < landingMetricsRefresh {
+		snapshot.HashrateHPS, snapshot.MetricsObservedAt = previous.HashrateHPS, previous.MetricsObservedAt
+	} else {
+		// Observation start, never a fabricated timestamp for an old result.
+		snapshot.HashrateHPS, snapshot.MetricsObservedAt = readHashrate(), &now
+	}
+
+	keep := previous != nil && previous.SupplyObservedAt != nil && now.Sub(*previous.SupplyObservedAt) <= landingSupplyKept
+	if keep {
+		snapshot.IndexedSupplySompi, snapshot.SupplyCheckpoint = previous.IndexedSupplySompi, previous.SupplyCheckpoint
+		snapshot.SupplyObservedAt = previous.SupplyObservedAt
+	}
+	if previous != nil {
+		snapshot.supplyTriedAt = previous.supplyTriedAt
+	}
+	if keep && now.Sub(*previous.SupplyObservedAt) < landingMetricsRefresh || now.Sub(snapshot.supplyTriedAt) < landingSupplyRetry {
+		return
+	}
+	// The index often applies the next blocks between the readiness check and
+	// this read, which then fails: the last supply stays, and the next try is soon.
+	snapshot.supplyTriedAt = now
+	if amount, checkpoint := readSupply(); amount != nil {
+		snapshot.IndexedSupplySompi, snapshot.SupplyCheckpoint, snapshot.SupplyObservedAt = amount, checkpoint, &now
+	}
+}
+
 func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessProbe, epoch func() uint64, hashrate landingMetricReader, logger *zap.Logger) http.HandlerFunc {
 	var rate indexedRate
 	cache := &landingCache{now: time.Now, epoch: epoch, load: func(ctx context.Context, previous *landingSnapshot) (*landingSnapshot, error) {
@@ -187,29 +223,24 @@ func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessPro
 		// Sample monetary and node metrics independently of the faster block count.
 		// Reserve time for the final identity/readiness check; optional metrics
 		// must not consume the entire graph request budget.
-		if previous != nil && previous.MetricsObservedAt != nil &&
-            snapshot.ObservedAt.Sub(*previous.MetricsObservedAt) < landingMetricsRefresh {
-			snapshot.HashrateHPS = previous.HashrateHPS
-			snapshot.IndexedSupplySompi = previous.IndexedSupplySompi
-			snapshot.SupplyCheckpoint = previous.SupplyCheckpoint
-			snapshot.MetricsObservedAt = previous.MetricsObservedAt
-		} else {
-			if hashrate != nil && metricBudgetAvailable(ctx) {
-				metricCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
-				rate, err := hashrate(metricCtx, network)
-				cancel()
-				if err == nil { value := strconv.FormatUint(rate, 10); snapshot.HashrateHPS = &value }
-			}
-			if verifiedFunds(observation) && metricBudgetAvailable(ctx) {
-				metricCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
-				cursor, _ := observation.Coverage["cursor"].(string)
-				amount, err := readVerifiedLandingSupply(metricCtx, pool, genesis, observation)
-				cancel()
-				if err == nil { value := strconv.FormatUint(amount, 10); snapshot.IndexedSupplySompi = &value; snapshot.SupplyCheckpoint = cursor }
-			}
-			// Observation start, never a fabricated timestamp for an old result.
-			snapshot.MetricsObservedAt = &snapshot.ObservedAt
-		}
+		refreshMetrics(snapshot, previous, func() *string {
+			if hashrate == nil || !metricBudgetAvailable(ctx) { return nil }
+			metricCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+			defer cancel()
+			rate, err := hashrate(metricCtx, network)
+			if err != nil { return nil }
+			value := strconv.FormatUint(rate, 10)
+			return &value
+		}, func() (*string, string) {
+			if !verifiedFunds(observation) || !metricBudgetAvailable(ctx) { return nil, "" }
+			metricCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+			defer cancel()
+			cursor, _ := observation.Coverage["cursor"].(string)
+			amount, err := readVerifiedLandingSupply(metricCtx, pool, genesis, observation)
+			if err != nil { return nil, "" }
+			value := strconv.FormatUint(amount, 10)
+			return &value, cursor
+		})
 		after, status := ready(ctx)
 		if status != http.StatusOK || boundNetwork(after) != network || epoch() != connection {
 			return nil, errors.New("index no longer ready")
@@ -220,6 +251,7 @@ func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessPro
 		if !verifiedFunds(after) || !verifiedFunds(observation) {
 			snapshot.IndexedSupplySompi = nil
 			snapshot.SupplyCheckpoint = ""
+			snapshot.SupplyObservedAt = nil
 		}
         if previous == nil { rate.reset() }
         count, err := strconv.ParseUint(snapshot.IndexedBlocks, 10, 64)

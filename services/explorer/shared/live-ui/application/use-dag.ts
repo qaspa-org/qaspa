@@ -13,8 +13,8 @@ const FALLBACK_MS = 3000;
 const HINT_TTL_MS = 3000;
 
 function acceptSnapshot(previous: DagState, snapshot: DagSnapshot): DagState {
-  const lastSupply = snapshot.indexedSupplySompi !== undefined && snapshot.metricsObservedAt
-    ? { genesis: snapshot.genesis, sompi: snapshot.indexedSupplySompi, observedAt: snapshot.metricsObservedAt }
+  const lastSupply = snapshot.indexedSupplySompi !== undefined && snapshot.supplyObservedAt
+    ? { genesis: snapshot.genesis, sompi: snapshot.indexedSupplySompi, observedAt: snapshot.supplyObservedAt }
     : previous.lastSupply?.genesis === snapshot.genesis ? previous.lastSupply : undefined;
   return { snapshot, status: "live", ...(lastSupply ? { lastSupply } : {}) };
 }

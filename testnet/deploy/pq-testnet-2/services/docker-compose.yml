@@ -60,7 +60,7 @@ services:
     container_name: qaspa-pq-testnet-indexer
     environment:
       <<: [*chain, *database]
-      KASPAD_HOST_1: 127.0.0.1:16210
+      KASPAD_HOST_1: ${NODE_RPC:-127.0.0.1:16210}
       ENABLE_STEALTH_INDEXING: "false"
     depends_on:
       migrate: { condition: service_completed_successfully }
@@ -72,7 +72,7 @@ services:
     environment:
       <<: [*chain, *database]
       KASPAD_ENABLED: "true"
-      KASPAD_RPC_ADDRESS: 127.0.0.1:16210
+      KASPAD_RPC_ADDRESS: ${NODE_RPC:-127.0.0.1:16210}
       HOST: 127.0.0.1
       PORT: "8080"
       CORS_ALLOWED_ORIGINS: ${EXPLORER_ORIGIN:-http://127.0.0.1:3000}
@@ -91,7 +91,7 @@ services:
     environment:
       <<: *chain
       EXPECTED_NETWORK_NAME: kaspa-testnet-2
-      KASPAD_HOST_1: 127.0.0.1:16210
+      KASPAD_HOST_1: ${NODE_RPC:-127.0.0.1:16210}
       CORS_ORIGINS: ${EXPLORER_ORIGIN:-http://127.0.0.1:3000}
 
   explorer:
