@@ -70,10 +70,25 @@ A private stand with its own chain from the pq-testnet-2 genesis, about 9 blocks
 - Below the limit nothing switches: with fake nodes a lag of 500 blocks caused no switch.
 - A node that does not answer at all (process paused): on node 2 after 30 s, index level again after 34 s.
 
+## Services of the public network: a node that does not answer
+
+After the rollout of #376 (`e4c9acc8e`) the Services of the public testnet use the node switch. For 60 s the switch could not reach the node of its own server, node 2. A client outside of the servers read the public Explorer every 3 seconds and listened to its live feed.
+
+| Time | Event |
+|---|---|
+| 14:55:52 | node 2 is out of reach for the switch |
+| 14:56:19 | the switch moves the Services to node 1, 27 s after the failure |
+| 14:56:30 | the public Explorer shows fresh blocks, 38 s after the failure; until then its API gave 503 or no answer in time |
+| 14:56:52 | node 2 is within reach again |
+| 15:01:57 | the Services are back on node 2; the client got no error |
+
+- No Service was restarted.
+- After both switches the last 12000 blocks in the index had no missing parent and no duplicate, and the block counter equalled the real count.
+
 ## Not run
 
 - Power-off of a whole server. Only links and single programs were stopped.
 - Loss of the entry's server for all wallets.
 - Loss of the server with the database: the Explorer has no replica.
-- The node switch with the Services of the public network, at the time of these tests.
+- A node that answers but stands still, with the Services of the public network. There only a node that does not answer was tried.
 - More than three wallets at once during a failure.
