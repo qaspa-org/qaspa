@@ -78,7 +78,14 @@ export async function startServer({ port = 0, dagSource, liveSocket } = {}) {
     observedHeaders:()=>[...observedHeaders.values()],
     joinedCount: ()=>joined.size,
     socketEvents: ()=>socketEvents,
-    close: () => { for(const client of sockets.clients)client.terminate();sockets.close();return new Promise((done, reject) => server.close(error => error ? reject(error) : done())); },
+    close: () => {
+      for (const client of sockets.clients) client.terminate();
+      sockets.close();
+      return new Promise((done, reject) => {
+        server.close(error => error ? reject(error) : done());
+        server.closeAllConnections();
+      });
+    },
   };
 }
 
