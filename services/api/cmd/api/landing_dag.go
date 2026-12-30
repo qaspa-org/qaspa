@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.uber.org/zap"
 
+	"github.com/qaspa-org/qaspa/services/api/internal/db/blockcount"
 	sqlcdb "github.com/qaspa-org/qaspa/services/api/internal/db/sqlc"
 	"github.com/qaspa-org/qaspa/services/api/internal/platform/httpserver"
 )
@@ -296,17 +297,7 @@ func readLandingSnapshot(ctx context.Context, pool *pgxpool.Pool, genesis, netwo
 		}
 	}
 	if snapshot.IndexedBlocks == "" {
-		var hasCounter bool
-		if err := tx.QueryRow(ctx, "SELECT to_regclass('indexed_block_count') IS NOT NULL").Scan(&hasCounter); err != nil {
-			return nil, err
-		}
-		var count int64
-		var err error
-		if hasCounter {
-			err = tx.QueryRow(ctx, "SELECT total FROM indexed_block_count WHERE singleton").Scan(&count)
-		} else {
-			count, err = sqlcdb.New(tx).GetBlockCount(ctx)
-		}
+		count, err := blockcount.Read(ctx, tx)
 		if err != nil { return nil, err }
 		if count < int64(len(blocks)) { return nil, errors.New("inconsistent index count") }
 		snapshot.IndexedBlocks = strconv.FormatInt(count, 10)
