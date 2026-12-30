@@ -17,7 +17,6 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/qaspa-org/qaspa/services/api/internal/db/blockcount"
-	sqlcdb "github.com/qaspa-org/qaspa/services/api/internal/db/sqlc"
 	"github.com/qaspa-org/qaspa/services/api/internal/db/supply"
 	"github.com/qaspa-org/qaspa/services/api/internal/platform/httpserver"
 )
