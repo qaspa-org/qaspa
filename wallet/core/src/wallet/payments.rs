@@ -1530,7 +1530,7 @@ impl Wallet {
         if !matches!(stored.state, OperationState::Submitting | OperationState::Submitted | OperationState::Accepted) {
             return Ok(PqPaymentStatus { operation: stored, accepted_now: false });
         }
-        let chain = match (stored.txid(), inventory.operation_chain(operation)) {
+        let chain = match (stored.txid(), inventory.operation_chain(operation).cloned()) {
             (Some(txid), Some(chain)) => self.pq_read_operation_chain(txid, chain).await?,
             _ => None,
         };
