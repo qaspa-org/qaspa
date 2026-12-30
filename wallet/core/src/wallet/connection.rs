@@ -35,8 +35,8 @@ const START_PAUSE: Duration = Duration::from_secs(1);
 pub(super) struct NodeConnection {
     /// The number of the last request, times two, plus one while that request wants a connection
     state: AtomicU64,
-    /// One request or attempt at a time
-    guard: AsyncMutex<()>,
+    /// One request or attempt at a time. The number is of the newest request that has closed the connection it found.
+    guard: AsyncMutex<u64>,
 }
 
 impl NodeConnection {
@@ -98,8 +98,10 @@ impl Wallet {
     async fn first_attempt(&self, url: &str, request: u64) -> Result<()> {
         let client = self.try_wrpc_client().ok_or(Error::NotWrpcClient)?;
         let connection = &self.inner.node_connection;
-        let _guard = connection.guard.lock().await;
+        let mut closed = connection.guard.lock().await;
         if connection.is_last(request) {
+            // `connect` begins with a disconnect
+            *closed = request;
             client.connect(Some(options(url))).await.map_err(|err| Error::custom(err.to_string()))?;
         }
         // whoever replaced this request waits for the guard, and disconnects or connects anew
@@ -111,33 +113,34 @@ impl Wallet {
 
     /// Disconnects, and ends the attempts to connect again.
     pub async fn disconnect_node(&self) -> Result<()> {
-        let client = self.try_wrpc_client().ok_or(Error::NotWrpcClient)?;
-        let connection = &self.inner.node_connection;
-        connection.begin(false);
-        let _guard = connection.guard.lock().await;
-        client.disconnect().await?;
-        Ok(())
+        let (request, _) = self.inner.node_connection.begin(false);
+        self.close_connection_before(request).await
     }
 
     /// The address of the node belongs to the network that was selected: after a change nothing may connect to it any
     /// more, and an attempt that is under way must not leave a connection behind.
     pub(super) fn forget_node(&self) {
-        let (_, wanted) = self.inner.node_connection.begin(false);
+        let (request, wanted) = self.inner.node_connection.begin(false);
         if wanted {
             let wallet = self.clone();
             spawn(async move {
-                let connection = &wallet.inner.node_connection;
-                let _guard = connection.guard.lock().await;
-                // Not only for the last request: a second change right after this one starts no task of its own. A newer
-                // request to connect replaces the connection itself.
-                if !wallet.keeps_connection()
-                    && let Some(client) = wallet.try_wrpc_client()
-                    && let Err(err) = client.disconnect().await
-                {
+                if let Err(err) = wallet.close_connection_before(request).await {
                     log_error!("Unable to disconnect from the node of the previous network: {err}");
                 }
             });
         }
+    }
+
+    /// Closes the connection that `request` found. However late it comes: when a newer request has closed that one, the
+    /// present connection is none of its business.
+    async fn close_connection_before(&self, request: u64) -> Result<()> {
+        let client = self.try_wrpc_client().ok_or(Error::NotWrpcClient)?;
+        let mut closed = self.inner.node_connection.guard.lock().await;
+        if *closed < request {
+            *closed = request;
+            client.disconnect().await?;
+        }
+        Ok(())
     }
 
     /// Whether the wallet makes a lost connection again without anyone asking.
@@ -201,6 +204,7 @@ async fn keep(inner: Weak<super::Inner>, url: String, request: u64) {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use crate::api::{ConnectRequest, WalletApi};
     use crate::rpc::{DynRpcApi, Rpc};
     use kaspa_wrpc_client::WrpcEncoding;
     use std::net::TcpListener;
@@ -399,6 +403,43 @@ mod tests {
             assert_eq!(client.rpc_client().is_connected(), connect_after);
             assert_eq!((old.accepted(), new.accepted()), (1, connect_after as usize));
             wallet.disconnect_node().await.unwrap();
+        }
+    }
+
+    /// `connect_call` of the wallet API connects the client itself. A task left over from a change of the network just
+    /// before must not close that connection.
+    #[tokio::test]
+    async fn a_connection_of_the_api_survives_the_changes_of_the_network_before_it() {
+        for changes in [1, 2] {
+            let (old, new) = (server(), server());
+            let (wallet, client) = wallet();
+            let wallet = wallet.to_arc();
+            let network = |suffix| NetworkId::with_suffix(NetworkType::Testnet, suffix);
+            wallet.set_network_id(&network(2)).unwrap();
+            wallet.connect_node(old.url.clone()).await.unwrap();
+            let changed = wallet.inner.node_connection.state.load(Ordering::SeqCst) / 2 + 1;
+            for suffix in 3..3 + changes {
+                wallet.set_network_id(&network(suffix)).unwrap();
+            }
+            let request = ConnectRequest {
+                url: Some(new.url.clone()),
+                network_id: network(5),
+                retry_on_error: false,
+                block_async_connect: true,
+                require_sync: false,
+            };
+            // connected, and then it waits for the node's answer to the handshake, which this server never gives
+            select! {
+                result = wallet.clone().connect_call(request).fuse() => panic!("{result:?}"),
+                _ = sleep(Duration::from_secs(3)).fuse() => {}
+            }
+            assert!(client.rpc_client().is_connected(), "after {changes} changes");
+            // the same when the task of the first change gets its turn only now
+            wallet.close_connection_before(changed).await.unwrap();
+            assert!(client.rpc_client().is_connected(), "after a late task, {changes} changes");
+            assert_eq!((old.accepted(), new.accepted()), (1, 1));
+            wallet.disconnect_node().await.unwrap();
+            assert!(!client.rpc_client().is_connected());
         }
     }
 
