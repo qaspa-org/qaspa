@@ -21,10 +21,10 @@ const legacyChains = [
 ] as const;
 
 const advantages = [
-  { icon: ShieldCheck, title: "Quantum-ready", tone: "cyan", text: "Post-quantum ownership from genesis, designed for the centuries ahead." },
-  { icon: Pickaxe, title: "Fair launch", tone: "lime", text: "Anyone can mine. No premine by design." },
-  { icon: Layers, title: "Parallel blocks", tone: "lime", text: "Built for fast settlement, with a target of about 10 blocks per second." },
-  { icon: KeyRound, title: "Your keys", tone: "cyan", text: "Only your keys can authorize payments. Testnet uses ML-DSA-87, a NIST category 5 post-quantum signature scheme." },
+  { icon: ShieldCheck, title: "Quantum-ready", tone: "cyan", text: "Digital cash built for the quantum era from block one. Designed to protect ownership for generations." },
+  { icon: Pickaxe, title: "Fair launch", tone: "lime", text: "Open mining from day one, with zero premine. Everyone can compete for newly mined coins under the same rules." },
+  { icon: Layers, title: "Parallel blocks", tone: "lime", text: "A blockDAG makes room for blocks to arrive in parallel, targeting around 10 per second so payments can move fast." },
+  { icon: KeyRound, title: "Future Protection", tone: "cyan", text: "Your keys alone authorize spending. Testnet payments use ML-DSA-87, a NIST category 5 post-quantum signature scheme." },
 ] as const;
 
 export function HomeFeatures(): React.ReactElement {

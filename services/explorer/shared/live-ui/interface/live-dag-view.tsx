@@ -25,7 +25,7 @@ function IndexedCounter({count, live}: {count: string; live: boolean}) {
   const [displayed, setDisplayed] = useState(target);
   const remaining = target - displayed;
   const animate = live && remaining > 0n && remaining <= 256n;
-  const delay = animate ? Math.max(16, Math.min(80, 900 / Number(remaining))) : 0;
+  const delay = animate ? Math.max(16, Math.min(220, 2600 / Number(remaining))) : 0;
   useEffect(() => {
     if (target === displayed) return;
     if (!animate || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
