@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { evidenceDirectory } from "./evidence-dir.mjs";
 import { chromium } from "playwright-core";
+import { closeBrowserFixture } from "./browser-cleanup.mjs";
 import { startServer } from "./serve-export.mjs";
 import { dagFixture } from "./dag-fixture.mjs";
 
@@ -372,6 +373,5 @@ try {
   assert.equal(maxInFlight,1,"one non-overlapping poller in a single document");
   await writeFile(new URL(live?"dag-live-result.json":"dag-result.json",output),JSON.stringify({result:"PASS",evidence,requests,maxInFlight,socketEvents:socketEvents()},null,2));
 } finally {
-  await browser?.close();
-  await close();
+  await closeBrowserFixture(browser, close);
 }

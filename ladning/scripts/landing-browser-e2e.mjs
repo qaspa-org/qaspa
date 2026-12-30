@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { evidenceDirectory } from "./evidence-dir.mjs";
 import { chromium } from "playwright-core";
+import { closeBrowserFixture } from "./browser-cleanup.mjs";
 import { startServer } from "./serve-export.mjs";
 import { dagFixture } from "./dag-fixture.mjs";
 
@@ -186,6 +187,5 @@ try {
   await writeFile(new URL("result.json", out), JSON.stringify({ result: "PASS", captures: evidence, checks: ["anchors", "video disabled", "headings", "donor copy", "responsive overflow", "images", "FAQ", "theme persistence and system", "reduced motion", "browser console", "no external requests"] }, null, 2));
   console.log("Landing browser E2E PASS", evidence);
 } finally {
-  await browser.close();
-  await close();
+  await closeBrowserFixture(browser, close);
 }
