@@ -24,6 +24,18 @@ use tokio::{
     time::{MissedTickBehavior, interval},
 };
 
+/// How often the event loop wakes up by itself.
+const LOOP_INTERVAL: Duration = Duration::from_secs(30);
+/// The longest time between two attempts to connect to a permanent peer.
+const MAX_PERMANENT_RETRY_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Time from the wakeup of a failed attempt to the next attempt: 30 seconds, then a minute. The operator chose this peer, and
+/// a node with few peers stands still until it is back.
+fn permanent_retry_interval(attempts: u32) -> Duration {
+    // Due a second early: otherwise the wakeup that comes exactly at that time would miss it, and wait for the next one
+    min(LOOP_INTERVAL * 2u32.pow(min(attempts, 4)), MAX_PERMANENT_RETRY_INTERVAL) - Duration::from_secs(1)
+}
+
 pub struct ConnectionManager {
     p2p_adaptor: Arc<kaspa_p2p_lib::Adaptor>,
     outbound_target: usize,
@@ -78,7 +90,7 @@ impl ConnectionManager {
     }
 
     fn start_event_loop(self: Arc<Self>, mut rx: UnboundedReceiver<()>) {
-        let mut ticker = interval(Duration::from_secs(30));
+        let mut ticker = interval(LOOP_INTERVAL);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         tokio::spawn(async move {
             loop {
@@ -121,6 +133,8 @@ impl ConnectionManager {
 
     async fn handle_connection_requests(self: &Arc<Self>, peer_by_address: &HashMap<SocketAddr, Peer>) {
         let mut requests = self.connection_requests.lock().await;
+        // The same for all requests: a peer dialed after a slow one must not miss the wakeup it is due at
+        let now = SystemTime::now();
         let mut new_requests = HashMap::with_capacity(requests.len());
         for (address, request) in requests.iter() {
             let address = *address;
@@ -131,7 +145,7 @@ impl ConnectionManager {
                 continue;
             }
 
-            if !is_connected && request.next_attempt <= SystemTime::now() {
+            if !is_connected && request.next_attempt <= now {
                 if !request.is_permanent && self.address_manager.lock().is_banned(address.ip().into()) {
                     debug!("Skipping connection request for banned peer {}", address);
                     continue;
@@ -147,14 +161,12 @@ impl ConnectionManager {
                     Err(err) => {
                         debug!("Failed connecting to peer request: {}, {}", address, err);
                         if request.is_permanent {
-                            const MAX_ACCOUNTABLE_ATTEMPTS: u32 = 4;
-                            let retry_duration =
-                                Duration::from_secs(30u64 * 2u64.pow(min(request.attempts, MAX_ACCOUNTABLE_ATTEMPTS)));
+                            let retry_duration = permanent_retry_interval(request.attempts);
                             debug!("Will retry peer request {} in {}", address, DurationString::from(retry_duration));
                             new_requests.insert(
                                 address,
                                 ConnectionRequest {
-                                    next_attempt: SystemTime::now() + retry_duration,
+                                    next_attempt: now + retry_duration,
                                     attempts: request.attempts + 1,
                                     is_permanent: true,
                                 },
@@ -401,6 +413,37 @@ mod tests {
 
         manager.add_connection_request(address, false).await;
         assert!(manager.is_banned(&address).await);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn permanent_peer_is_dialed_at_least_every_minute() {
+        let (_db_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let mut config = Config::new(SIMNET_PARAMS);
+        config.disable_upnp = true;
+        let (address_manager, _) = AddressManager::new(Arc::new(config), db, Arc::new(TickService::default()));
+        let adaptor = Adaptor::client_only(Hub::new(), Arc::new(NoConnections), Default::default());
+        let manager = ConnectionManager::new(adaptor, 0, 0, &[], 0, address_manager);
+        manager.stop().await;
+        tokio::time::timeout(Duration::from_secs(5), manager.force_next_iteration.closed()).await.unwrap();
+
+        // A free port of this host: every attempt is refused
+        let address = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        for (attempts, seconds) in [(0, 30), (1, 60), (2, 60), (1000, 60), (u32::MAX - 1, 60)] {
+            let due = ConnectionRequest { next_attempt: SystemTime::now(), is_permanent: true, attempts };
+            manager.connection_requests.lock().await.insert(address, due);
+            let before = SystemTime::now();
+            manager.handle_connection_requests(&HashMap::new()).await;
+            let request = manager.connection_requests.lock().await[&address].clone();
+            assert_eq!(request.attempts, attempts + 1);
+            // Due before the wakeup at this time, and after the one before it
+            let pause = request.next_attempt.duration_since(before).unwrap();
+            assert!(pause < Duration::from_secs(seconds), "{attempts} attempts: {pause:?}");
+            assert!(pause > Duration::from_secs(seconds) - LOOP_INTERVAL, "{attempts} attempts: {pause:?}");
+
+            // Not due yet: no new attempt
+            manager.handle_connection_requests(&HashMap::new()).await;
+            assert_eq!(manager.connection_requests.lock().await[&address].attempts, attempts + 1);
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
