@@ -45,7 +45,7 @@ const BlockList = ({ hashes, empty }: { hashes?: string[]; empty: string }) =>
   );
 
 export default function Blocks({ loaderData }: Route.ComponentProps) {
-  const { data: block, isLoading, isError } = useBlockById(loaderData.blockId);
+  const { data: block, isLoading, isError } = useBlockById(loaderData.blockId, { fresh: true });
   // Stage A only: stealth outputs of this block
   const { data: stealthData } = useQuery({
     queryKey: ["block-view-tags", loaderData.blockId],

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/qaspa-org/qaspa/services/api/internal/db/blockcount"
 	sqlcdb "github.com/qaspa-org/qaspa/services/api/internal/db/sqlc"
 	dbsupply "github.com/qaspa-org/qaspa/services/api/internal/db/supply"
 	"github.com/qaspa-org/qaspa/services/api/internal/features/info/app"
@@ -52,7 +53,7 @@ func (r *Repository) GetBlockDAGInfo(ctx context.Context) (*domain.BlockDAGInfo,
 	info := &domain.BlockDAGInfo{NetworkName: network}
 
 	// Get block count
-	count, err := r.q.GetBlockCount(ctx)
+	count, err := blockcount.Read(ctx, r.db)
 	if err != nil {
 		return nil, err
 	}
