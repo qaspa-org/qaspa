@@ -49,6 +49,6 @@ features:
 
 ## Before you connect
 
-**Public peers for `pq-testnet-2` are pending.** Wait for [published peer addresses](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) before connecting. Test coins have no value and will never carry over to Mainnet.
+Use the [published connection settings](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) for `pq-testnet-2`, or browse the [Testnet Explorer](https://testnet-explorer.qaspa.tech/). Test coins have no value and will never carry over to Mainnet.
 
 [Glossary](/guide/glossary) · [Node troubleshooting](/guide/node-operations) · [Mining rewards](/guide/mining-rewards) · [Developer reference](/guide/development) · [Roadmap](/guide/roadmap)

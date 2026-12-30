@@ -5,9 +5,7 @@ description: Check pq-testnet-2 availability, find the release and peer list, an
 
 # Network and launch
 
-::: warning Waiting for public peers
-The [official joining instructions](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) still list placeholders. Until real peers are published, a node can start but cannot sync from those addresses. Mining and transfers need a synced node.
-:::
+The [joining instructions](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) list the release, public peers and genesis hash. Use the [Testnet Explorer](https://testnet-explorer.qaspa.tech/) to inspect live blocks and transactions.
 
 ## Check your network
 
@@ -19,9 +17,10 @@ Use the joining instructions for the latest release, peer addresses and genesis 
 | Node flag | `--pq-testnet` |
 | Wallet command | `network testnet-2` |
 | Receive and payout addresses | Start with `qaspa-test2` |
-| Peer connections | TCP `16411` |
+| P2P peers | `testnet.qaspa.tech:16411`, `testnet-02.qaspa.tech:16411` |
+| Public wallet wRPC | `wss://testnet-rpc.qaspa.tech` |
 
-If a value differs, stop and [verify your node and image](/pq-testnet-2/run-a-node#_2-check-that-it-works). Keep wallet and miner connections private. Use only peers published for this network.
+If a value differs, stop and [verify your node and image](/pq-testnet-2/run-a-node#_2-check-that-it-works). You can use the public wallet endpoint without running a node. For solo mining, connect the miner to your own synced node and keep its RPC private.
 
 ## Which instructions apply?
 
