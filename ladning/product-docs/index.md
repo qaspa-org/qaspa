@@ -49,6 +49,6 @@ features:
 
 ## Before you connect
 
-**`pq-testnet-2` is open.** The [joining instructions](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) list the release and the peers. The network can be reset at any time. Test coins have no value and will never carry over to Mainnet.
+**Public peers for `pq-testnet-2` are pending.** Wait for [published peer addresses](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) before connecting. Test coins have no value and will never carry over to Mainnet.
 
 [Glossary](/guide/glossary) · [Node troubleshooting](/guide/node-operations) · [Mining rewards](/guide/mining-rewards) · [Developer reference](/guide/development) · [Roadmap](/guide/roadmap)
