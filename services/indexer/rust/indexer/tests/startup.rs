@@ -4,6 +4,7 @@
 mod common;
 
 use common::{SCHEMA, TestDb, url_with_db};
+use simply_kaspa_database::client::SCHEMA_VERSIONS;
 use simply_kaspa_indexer::markers;
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
@@ -75,10 +76,11 @@ async fn an_unmigrated_database_is_refused_without_creating_anything() {
 #[tokio::test]
 #[ignore = "needs QASPA_TEST_DATABASE_URL (disposable PostgreSQL)"]
 async fn test_schema_outside_the_known_range_is_refused() {
-    let old = TestDb::new(Some(SCHEMA - 1)).await;
+    let minimum = *SCHEMA_VERSIONS.start();
+    let old = TestDb::new(Some(minimum - 1)).await;
     let before = old.snapshot().await;
     let (code, log) = indexer(&old.url, &[], &[]);
-    assert!(code == 1 && log.contains(&format!("database schema version Some({}) < {SCHEMA}", SCHEMA - 1)), "{log}");
+    assert!(code == 1 && log.contains(&format!("database schema version Some({}) < {minimum}", minimum - 1)), "{log}");
     assert_eq!(old.snapshot().await, before);
     old.drop().await;
 

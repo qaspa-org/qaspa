@@ -31,10 +31,11 @@ def create_all(drop=False):
 
 
 # version of services/api/db/migrations the indexer writes against
-REQUIRED_SCHEMA_VERSION = 5  # migration 005 lifts the 128-character limit of the address columns
+REQUIRED_SCHEMA_VERSION = 5  # migration 005 lifts the address length limit
+MAX_SCHEMA_VERSION = 6  # migration 006 tracks exact block counts in database triggers
 
 
-def require_schema(min_version=REQUIRED_SCHEMA_VERSION, max_version=REQUIRED_SCHEMA_VERSION):
+def require_schema(min_version=REQUIRED_SCHEMA_VERSION, max_version=MAX_SCHEMA_VERSION):
     """
     The schema is owned by the API goose migrations (`api migrate`). Creating tables from these models instead would
     produce a schema the API cannot read and the migrations cannot later apply to, so refuse to start without it.

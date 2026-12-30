@@ -547,18 +547,28 @@ test ! -e "$QASPA_HOME/bundle.next" && [ -z "$(find "$QASPA_HOME/upgrades" -mind
 phase upgrade-check-read-only
 
 echo "== services upgrade across a schema change, real services (PILOT.md upgrade-prepare/apply/recover/cleanup, literally)"
-echo "   candidate C = B plus a synthetic migration 006, re-sealed here; B's binaries refuse schema 6, so C never reaches"
+base_schema=$(python3.11 -I -B - "$QASPA_HOME/bundle/release-manifest.json" <<'PY_SCHEMA'
+import json, sys
+schema = json.load(open(sys.argv[1]))["db_schema"]
+version = schema["version"]
+if any(schema[key] != version for key in ("indexer_writer_max", "api_reader_max")):
+    raise SystemExit("rehearsal requires installed binaries whose maximum supported schema is the installed version")
+print(version)
+PY_SCHEMA
+)
+candidate_schema=$((base_schema + 1))
+echo "   candidate C = B plus synthetic migration $candidate_schema; B's binaries refuse that schema, so C never reaches"
 echo "   DONE: the rehearsal covers S0-S5, a kill and its recover, and S6 failing into the automatic return"
 cdir=$(mktemp -d)
 cp -a "$QASPA_HOME/bundle" "$cdir/tree"
 chmod -R u+w "$cdir/tree"
-python3.11 -I -B - "$cdir/tree" "$QASPA_EXPECT_COMMIT" <<'PY'
+python3.11 -I -B - "$cdir/tree" "$QASPA_EXPECT_COMMIT" "$candidate_schema" <<'PY'
 import json, re, sys
 from pathlib import Path
-tree, commit = Path(sys.argv[1]), sys.argv[2]
+tree, commit, next_schema = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
 sys.path.insert(0, str(tree / "services/release-bundle"))
 import release
-name = "006_upgrade_rehearsal.sql"
+name = f"{next_schema:03d}_upgrade_rehearsal.sql"
 (tree / "services/migrations" / name).write_text(
     '-- qaspa-migration: {"rebuilds": [], "changes": [], "measured": null}\n'
     "-- +goose Up\nCREATE TABLE upgrade_rehearsal (id integer);\n-- +goose Down\nDROP TABLE upgrade_rehearsal;\n")
@@ -568,8 +578,9 @@ inputs[f"{release.MIGRATIONS}/{name}"] = release.sha256(tree / "services/migrati
 manifest = json.loads((tree / release.MANIFEST).read_text())
 schema = manifest["db_schema"]
 texts = {int(re.match(r"(\d+)_", p.name)[1]): p.read_text() for p in (tree / "services/migrations").glob("*.sql")}
-# synthetic: the declared ranges admit 6 so that the bundle verifies; the binaries still accept only 5
-schema.update(version=6, migrations=len(texts), indexer_writer_max=6, api_reader_max=6, **release.migrations_metadata(texts))
+# Synthetic metadata admits the candidate schema; the unchanged binaries still accept only the installed version.
+schema.update(version=next_schema, migrations=len(texts), indexer_writer_max=next_schema, api_reader_max=next_schema,
+              **release.migrations_metadata(texts))
 for c in manifest["components"]:
     if c["path"] == "services/migrations":
         c["files"] = sorted(c["files"] + [f"services/migrations/{name}"])
@@ -579,7 +590,7 @@ release.verify(tree, expect_commit=commit)
 PY
 tar -C "$cdir/tree" --sort=name --owner=0 --group=0 --numeric-owner -cf "$cdir/c.tar" .
 c_seal=$(sha256sum <"$cdir/tree/artifact-inputs.sha256" | cut -d' ' -f1)
-echo "   candidate C: seal $c_seal, schema 6, the same commit and Genesis as B"
+echo "   candidate C: seal $c_seal, schema $candidate_schema, the same commit and Genesis as B"
 printf '{"readers": []}\n' >"$QASPA_HOME/upgrade.readers"
 printf 'UPGRADE_PG_DATA_FS=/\nUPGRADE_PG_WAL_FS=/\n' >>"$QASPA_HOME/pilot.env"   # the postgres service's data is on /
 live_db=${MAIN_URL##*/}
@@ -602,13 +613,13 @@ upgrade_step() { # name [VAR=value...]: a literal PILOT.md upgrade step; prints 
 op_state() { python3.11 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["state"])' "$QASPA_HOME/upgrades/$1/state.json"; }
 the_op() { find "$QASPA_HOME/upgrades" -mindepth 1 -maxdepth 1 -name '2*' -newer "$1" -printf '%f\n'; }
 db_exists() { [ "$(sql "SELECT count(*) FROM pg_database WHERE datname = '$1'")" = 1 ]; }
-previous_release() { # op: B, schema 5 and the indexed chain back; the migrated database kept as __failed_<op>
+previous_release() { # op: B, its original schema and the indexed chain back; the migrated database kept as __failed_<op>
     test "$(op_state "$1")" = RESTORED
     grep -qx "seal=$QASPA_EXPECT_SEAL" "$QASPA_HOME/bundle.installed"
     test "$(sha256sum <"$QASPA_HOME/bundle/artifact-inputs.sha256" | cut -d' ' -f1)" = "$QASPA_EXPECT_SEAL"
     test ! -e "$QASPA_HOME/bundle.next"
     test ! -e "$QASPA_HOME/explorer.next"
-    test "$(sql 'SELECT max(version_id) FROM goose_db_version WHERE is_applied')" = 5
+    test "$(sql 'SELECT max(version_id) FROM goose_db_version WHERE is_applied')" = "$base_schema"
     test "$(sql "SELECT to_regclass('public.upgrade_rehearsal') IS NULL")" = t
     test "$(sql "SELECT string_agg(key || '=' || value, ' ' ORDER BY key) FROM vars
         WHERE key IN ('network_name', 'history_start_hash', 'history_from_genesis')")" = "$identity_before"
@@ -674,14 +685,14 @@ marker_refuses "$op1" "another pilot.sh .* is running"   # the operation's lock 
 test "$(upgrade_step recover UPGRADE_OP="$op1")" = 0
 previous_release "$op1"
 grep -F "upgrade $op1 RESTORED: __failed_" "$ev/status.txt" >/dev/null   # pilot.sh status notes what it keeps
-echo "   RESTORED after kill -9 in S5: B, schema 5, the same chain identity, ready"
+echo "   RESTORED after kill -9 in S5: B, schema $base_schema, the same chain identity, ready"
 test "$(upgrade_step cleanup UPGRADE_OP="$op1")" = 0
 if db_exists "${live_db}__failed_$op1"; then echo "cleanup left ${live_db}__failed_$op1" >&2; exit 1; fi
 test ! -e "$QASPA_HOME/bundle.failed-$op1"
 test ! -e "$QASPA_HOME/upgrades/$op1/wheels"
 status_clean >"$ev/status-after-cleanup.txt"
 if grep -F "upgrade $op1" "$ev/status-after-cleanup.txt"; then echo "status still notes $op1" >&2; exit 1; fi
-echo "-- operation 2: apply fails in S6 (B's indexer refuses schema 6) and returns by itself"
+echo "-- operation 2: apply fails in S6 (B's indexer refuses schema $candidate_schema) and returns by itself"
 P stop
 touch "$cdir/t2"
 test "$(upgrade_step prepare)" = 0
