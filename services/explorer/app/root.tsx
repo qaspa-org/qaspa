@@ -51,6 +51,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
         <meta property="og:site_name" content="Qaspa Explorer" />
         <meta property="og:type" content="website" />
+        <meta property="og:image" content="https://testnet-explorer.qaspa.tech/social-explorer-v2.jpg" />
+        <meta property="og:image:width" content="1200" />
+        <meta property="og:image:height" content="630" />
+        <meta property="og:image:alt" content="Qaspa Explorer: Follow the live BlockDAG" />
+        <meta name="twitter:card" content="summary_large_image" />
+        <meta name="twitter:image" content="https://testnet-explorer.qaspa.tech/social-explorer-v2.jpg" />
         <meta name="theme-color" content="#0b1a24" />
         <Meta />
         <Links />

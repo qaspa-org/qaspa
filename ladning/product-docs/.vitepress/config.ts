@@ -33,7 +33,12 @@ export default defineConfig({
       ["meta", { property: "og:title", content: page.title }],
       ["meta", { property: "og:description", content: page.description }],
       ["meta", { property: "og:site_name", content: "Qaspa Docs" }],
-      ["meta", { property: "og:image", content: origin + "/quantum-guard.webp" }]
+      ["meta", { property: "og:image", content: origin + "/social-docs-v2.jpg" }],
+      ["meta", { property: "og:image:width", content: "1200" }],
+      ["meta", { property: "og:image:height", content: "630" }],
+      ["meta", { property: "og:image:alt", content: "Qaspa Docs: Build on the testnet" }],
+      ["meta", { name: "twitter:card", content: "summary_large_image" }],
+      ["meta", { name: "twitter:image", content: origin + "/social-docs-v2.jpg" }]
     );
   },
   transformHead({ page }) {

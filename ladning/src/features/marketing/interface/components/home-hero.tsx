@@ -22,7 +22,7 @@ export function HomeHero(): React.ReactElement {
             </strong>
           </h1>
           <p className="rr-home-hero__lead">
-            Digital cash designed to stay secure when quantum computers arrive. No old coins to move, no deadlines.
+            Own your money on your terms. Qaspa starts with post-quantum protection from the first block, so there are no legacy coins to migrate or wallet deadlines to beat.
           </p>
           <div className="rr-home-hero__actions">
             <HomeCtaCluster className="rr-home-hero__install" />
