@@ -6,7 +6,6 @@ This guide prepares a node for `pq-testnet-2` using Docker, without compiling so
 
 > **This is a test network.** Its coins have no value. The network can be reset at any time, and balances are then lost. Nothing carries over to Mainnet.
 
-> **The testnet is in a closed rehearsal.** For public access, wait until [JOIN.md](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md) publishes real peer addresses before starting step 1. The placeholders below cannot connect you to the network.
 
 > **Do not use release `pq-testnet-2-0.1.0`.** It is for the retired chain with another genesis. The commands below use release `0.1.3`. Check in JOIN.md that it is still the current one.
 
@@ -23,10 +22,12 @@ If `docker` says "permission denied", put `sudo` in front of the commands below.
 
 ## 1. Start the node
 
-On the Linux host, replace `NODE1_IP` and `NODE2_IP` with the published addresses from [JOIN.md](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md). Create the Docker network once:
+Resolve the [published P2P names](../../testnet/deploy/pq-testnet-2/JOIN.md) on the Linux host. The 0.1.3 `--addpeer` flag requires IP literals.
 
 ```sh
-docker network create qaspa
+NODE1_IP=$(getent ahostsv4 testnet.qaspa.tech | awk 'NR == 1 { print $1 }')
+NODE2_IP=$(getent ahostsv4 testnet-02.qaspa.tech | awk 'NR == 1 { print $1 }')
+test -n "$NODE1_IP" && test -n "$NODE2_IP" && docker network create qaspa
 ```
 
 Then start the node:
@@ -41,7 +42,7 @@ docker run -d --name qaspa-node --network qaspa \
   --listen=0.0.0.0:16411 --rpclisten=0.0.0.0:16210 \
   --rpclisten-borsh=0.0.0.0:17210 \
   --nodnsseed --disable-upnp \
-  --addpeer=NODE1_IP:16411 --addpeer=NODE2_IP:16411
+  --addpeer="$NODE1_IP:16411" --addpeer="$NODE2_IP:16411"
 ```
 
 The node runs in the background and restarts when Docker starts. Its data is stored in the Docker volume `qaspa-data`. This command starts only the node.
