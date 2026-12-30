@@ -15,6 +15,23 @@ import (
 	"go.uber.org/zap"
 )
 
+func TestLandingFeedKeepsIndexedPaymentsAmongMiningRewards(t *testing.T) {
+	payment := landingTransaction{ID: "payment", Kind: "transaction", Accepted: true}
+	rows := []landingTransaction{{ID: "fresh", Kind: "mining_reward"}, {ID: "payment", Kind: "transaction"}}
+	for i := 0; i < 8; i++ {
+		rows = append(rows, landingTransaction{ID: string(rune('a' + i)), Kind: "mining_reward"})
+	}
+	feed := withLandingPayments(rows, []landingTransaction{payment})
+	if len(feed) != 8 || feed[0] != payment || feed[1].ID != "fresh" {
+		t.Fatalf("unexpected activity feed: %+v", feed)
+	}
+	for _, duplicate := range feed[1:] {
+		if duplicate.ID == payment.ID {
+			t.Fatal("payment is shown twice")
+		}
+	}
+}
+
 func TestLandingDAGCacheSharesSuccessAndFailure(t *testing.T) {
 	now := time.Unix(100,0)
 	var calls atomic.Int32

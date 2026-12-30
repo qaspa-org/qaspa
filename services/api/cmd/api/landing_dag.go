@@ -65,6 +65,8 @@ type landingSnapshot struct {
 	MetricsObservedAt *time.Time `json:"metricsObservedAt,omitempty"`
 	SupplyObservedAt *time.Time `json:"supplyObservedAt,omitempty"`
 	supplyTriedAt time.Time
+	paymentsTriedAt time.Time
+	recentPayments []landingTransaction
 }
 
 // A snapshot is replaced in full, never assembled from partial streaming updates.
@@ -220,6 +222,7 @@ func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessPro
 			logger.Warn("landing snapshot unavailable", zap.Error(err))
 			return nil, err
 		}
+		refreshLandingPayments(ctx, pool, snapshot, previous)
 		// Sample monetary and node metrics independently of the faster block count.
 		// Reserve time for the final identity/readiness check; optional metrics
 		// must not consume the entire graph request budget.
@@ -272,6 +275,70 @@ func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessPro
 
 // This narrow projection intentionally avoids the legacy full-block DTO, which
 // flattens parent levels. The indexer stores level zero first and deduplicates.
+// Keep a few indexed payments in the same activity feed across bursts of mining rewards.
+// The partial index bounds lookups independently of the rate of mining rewards.
+func refreshLandingPayments(ctx context.Context, pool *pgxpool.Pool, snapshot, previous *landingSnapshot) {
+	now := snapshot.ObservedAt
+	if previous != nil && previous.Genesis == snapshot.Genesis && previous.Network == snapshot.Network {
+		snapshot.paymentsTriedAt = previous.paymentsTriedAt
+		if now.Sub(previous.paymentsTriedAt) <= 30*time.Second {
+			snapshot.recentPayments = previous.recentPayments
+		}
+	}
+	if now.Sub(snapshot.paymentsTriedAt) >= 10*time.Second && metricBudgetAvailable(ctx) {
+		snapshot.paymentsTriedAt = now
+		snapshot.recentPayments = nil
+		queryCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+		defer cancel()
+		rows, err := pool.Query(queryCtx, `
+			SELECT t.transaction_id, t.block_time::text,
+				(SELECT CASE WHEN min(amount) >= 0 THEN sum(amount)::text ELSE NULL END
+				 FROM tx_outputs WHERE tx_outputs.transaction_id = t.transaction_id)
+			FROM transactions t
+			WHERE t.is_accepted = TRUE AND t.block_time >= $1
+				AND t.subnetwork_id <> '0100000000000000000000000000000000000000'
+			ORDER BY t.block_time DESC, t.transaction_id DESC LIMIT 2`, now.Add(-20*time.Minute).UnixMilli())
+		if err == nil {
+			defer rows.Close()
+			var payments []landingTransaction
+			for rows.Next() {
+				payment := landingTransaction{Kind: "transaction", Accepted: true}
+				if err := rows.Scan(&payment.ID, &payment.TimestampMS, &payment.OutputTotalSompi); err != nil {
+					break
+				}
+				if !validDAGHash(payment.ID) {
+					continue
+				}
+				payments = append(payments, payment)
+			}
+			if rows.Err() == nil {
+				snapshot.recentPayments = payments
+			}
+		}
+	}
+	snapshot.Transactions = withLandingPayments(snapshot.Transactions, snapshot.recentPayments)
+}
+
+func withLandingPayments(rows, payments []landingTransaction) []landingTransaction {
+	if len(payments) == 0 {
+		return rows
+	}
+	activity := make([]landingTransaction, 0, 8)
+	seen := make(map[string]bool, 8)
+	for _, list := range [][]landingTransaction{payments, rows} {
+		for _, row := range list {
+			if !seen[row.ID] {
+				seen[row.ID] = true
+				activity = append(activity, row)
+				if len(activity) == 8 {
+					return activity
+				}
+			}
+		}
+	}
+	return activity
+}
+
 func readLandingSnapshot(ctx context.Context, pool *pgxpool.Pool, genesis, network string, previous *landingSnapshot, now time.Time) (*landingSnapshot, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil { return nil, err }

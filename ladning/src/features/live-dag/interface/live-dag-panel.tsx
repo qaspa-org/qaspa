@@ -5,6 +5,7 @@ import { useDag } from "../application/use-dag";
 import type { DagSource } from "../domain/snapshot";
 import { LiveDagPreview } from "../../../../shared/live-ui/interface/live-dag-view";
 import { LiveDagFull } from "../../../../shared/live-ui/interface/live-dag-full";
+import { landingTransactionRows } from "../domain/landing-transaction-rows";
 import { LatestTransactions } from "../../../../shared/live-ui/interface/latest-transactions";
 import { fetchDagSnapshot } from "../infrastructure/http-source";
 import { createSocketHints } from "../../../../shared/live-ui/kgi/src/socket-hints";
@@ -33,7 +34,7 @@ export function LiveDagPanel({source=fetchDagSnapshot}:{source?:DagSource}={}) {
   } : undefined;
   return <section className="rr-home-section qaspa-dag" id="live-blockdag" aria-labelledby="qaspa-dag-title">
     <LiveDagPreview heading={<><h2 id="qaspa-dag-title">Live BlockDAG</h2>{state.status === "live" && state.snapshot?.network === "qaspa-testnet-2" && <span className="qaspa-dag__running"><strong>Testnet</strong><time dateTime="2026-12-29">launched 29 December 2026</time></span>}</>} state={state} Graph={KgiGraph} href={dagUrl ?? "/dag/"} onBlockClick={openBlock} actionBelow/>
-    <LatestTransactions rows={(state.transactions ?? state.snapshot?.transactions)?.slice(0,7)} renderLink={explorerTransactionLink} status={state.status==="live"?"Live observations · indexed when confirmed":state.snapshot?"Last observed · updating":"Connecting"}/>
+    <LatestTransactions rows={landingTransactionRows(state.transactions, state.snapshot?.transactions)} renderLink={explorerTransactionLink} status={state.status==="live"?"Live observations · indexed when confirmed":state.snapshot?"Last observed · updating":"Connecting"}/>
   </section>;
 }
 function LocalDagPage({source}:{source:DagSource}) {
