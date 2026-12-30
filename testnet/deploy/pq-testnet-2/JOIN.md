@@ -27,11 +27,7 @@ You need Linux x86_64 and Docker. Nothing has to be compiled.
 
 Version 0.1.3 accepts IPv4 literals in `--addpeer`. The node guide resolves both DNS names before passing their addresses to kaspad. The public wallet endpoint works without a local node.
 
-## Team rehearsal
-
-Use a clean node data directory and the release from the table above. Ask the team for the authorized peer addresses or private route. Verify the genesis and Chain ID before beginning initial sync. Confirm that the node reaches the live chain, then disconnect only its first peer route and verify that it continues to receive blocks through the other peer without restarting. Keep RPC and the administrative interfaces private.
-
-Record the platform, release and observed result. Have a teammate who did not write the instructions follow them from scratch. This rehearsal covers the instructions and private connectivity. The public discovery route and independently operated nodes are tracked separately in the [launch checklist](../../../docs/product/LAUNCH_READINESS_CHECKLIST.md#2-before-a-public-testnet).
+## Good to know
 
 If the network is reset, we announce a new release and genesis here. Old blocks and coins do not carry over.
 

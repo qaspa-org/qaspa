@@ -2,7 +2,6 @@
 
 The wallet holds the keys that control your test coins. Use it to receive and send payments, or to create a payout address for mining. A wallet is optional if you only want to run a node.
 
-
 > **Keys and addresses made with release `pq-testnet-2-0.1.0` do not work on this network.** Its addresses look the same and a miner accepts them, but coins sent to them can never be spent. Create a new wallet with the current release. Wallets created with release `0.1.2` remain valid on `0.1.3`.
 
 > **Test coins have no value.** The network can reset, and nothing carries over to Mainnet. Use a new password for this wallet.
@@ -150,6 +149,7 @@ A backup contains the keys and operations saved when it was made. It cannot reco
 |---|---|
 | `GLIBC_2.39 not found` | Your Linux is too old. Use Ubuntu 24.04 or newer |
 | Cannot connect | Check the endpoint in JOIN.md. For a local node, check `docker ps` and use `ws://127.0.0.1:17210`. |
+| `Too many coins for the public wallet address` | The public endpoint does not serve addresses that hold more than 5,000,000 coins in total. Connect to your own node |
 | `Insufficient funds` after mining | A reward can be spent only after 1,000 DAA, about 100 seconds at full speed. Wait and try again |
 | No covered key available | Finish step 4 for the new batch; after a restore, generate and back up a fresh batch |
 

@@ -6,7 +6,6 @@ This guide prepares a node for `pq-testnet-2` using Docker, without compiling so
 
 > **This is a test network.** Its coins have no value. The network can be reset at any time, and balances are then lost. Nothing carries over to Mainnet.
 
-
 > **Do not use release `pq-testnet-2-0.1.0`.** It is for the retired chain with another genesis. The commands below use release `0.1.3`. Check in JOIN.md that it is still the current one.
 
 ## What you need
@@ -22,17 +21,20 @@ If `docker` says "permission denied", put `sudo` in front of the commands below.
 
 ## 1. Start the node
 
-Resolve the [published P2P names](../../testnet/deploy/pq-testnet-2/JOIN.md) on the Linux host. The 0.1.3 `--addpeer` flag requires IP literals.
+Create the Docker network once:
+
+```sh
+docker network create qaspa
+```
+
+Then start the node. The commands first look up the IP addresses of the [published peers](../../testnet/deploy/pq-testnet-2/JOIN.md), because `--addpeer` in release 0.1.3 does not accept names. Copy the whole block, also when you run it again later:
 
 ```sh
 NODE1_IP=$(getent ahostsv4 testnet.qaspa.tech | awk 'NR == 1 { print $1 }')
 NODE2_IP=$(getent ahostsv4 testnet-02.qaspa.tech | awk 'NR == 1 { print $1 }')
-test -n "$NODE1_IP" && test -n "$NODE2_IP" && docker network create qaspa
-```
-
-Then start the node:
-
-```sh
+if [ -z "$NODE1_IP" ] || [ -z "$NODE2_IP" ]; then
+  echo "Peer addresses not found: check DNS on this computer and try again"
+else
 docker run -d --name qaspa-node --network qaspa \
   --restart unless-stopped --stop-timeout 180 \
   -p 16411:16411 -p 127.0.0.1:17210:17210 \
@@ -43,6 +45,7 @@ docker run -d --name qaspa-node --network qaspa \
   --rpclisten-borsh=0.0.0.0:17210 \
   --nodnsseed --disable-upnp \
   --addpeer="$NODE1_IP:16411" --addpeer="$NODE2_IP:16411"
+fi
 ```
 
 The node runs in the background and restarts when Docker starts. Its data is stored in the Docker volume `qaspa-data`. This command starts only the node.
@@ -84,7 +87,7 @@ The genesis hash in the output must be `9e08ec30413cac116da00cce1d4eacc1c2fb27f8
 
 ## Options
 
-To change an option, remove the container and run the command from step 1 again with the new option at the end. The blockchain stays in the volume.
+To change an option, remove the container and run the block from step 1 again with the new option after the last `--addpeer`. The blockchain stays in the volume.
 
 ```sh
 docker stop qaspa-node && docker rm qaspa-node
@@ -108,7 +111,7 @@ Let the node stop by itself; it can take up to three minutes to close its databa
 
 | What you see | What to do |
 |---|---|
-| No `P2P Connected` line | First check that JOIN.md announces an active network. Then check `--addpeer` addresses and outgoing TCP 16411 |
+| No `P2P Connected` line | Check outgoing TCP 16411. If the addresses of the peers in JOIN.md have changed, remove the container and run step 1 again |
 | `network ... already exists` | If it is the `qaspa` network you created earlier, continue with `docker run` |
 | `port is already allocated` | Another program or an old container uses the port. `docker ps` shows the containers |
 | The container keeps restarting | Read the end of `docker logs qaspa-node`. The usual causes are a mistyped option and a full disk |

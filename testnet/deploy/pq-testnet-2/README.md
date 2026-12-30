@@ -2,7 +2,7 @@
 
 To join the network with your own node, read [JOIN.md](JOIN.md). This page is for the project's own hosts.
 
-Run Qaspa `pq-testnet-2` nodes and a solo miner on our own servers. This is for the closed Testnet rehearsal and the first archive nodes. It is not the public release package and does not make a launch decision. Public seeds, the release bundle, Services and the checks in [the launch checklist](../../../docs/product/LAUNCH_READINESS_CHECKLIST.md#2-before-a-public-testnet) are still separate.
+Run Qaspa `pq-testnet-2` nodes and a solo miner on our own servers. Services and the checks in [the launch checklist](../../../docs/product/LAUNCH_READINESS_CHECKLIST.md#2-before-a-public-testnet) are separate.
 
 ## What runs where
 
@@ -20,7 +20,7 @@ Every host runs a complete node. The miner talks only to the node on its host.
 
 | Port | Published on | Use |
 |---|---|---|
-| 16411 | all interfaces | P2P. Open it in the host firewall for the other hosts. During the closed rehearsal allow only our hosts. |
+| 16411 | all interfaces | P2P. Open it to everyone in the host firewall: these are the peers published in JOIN.md. |
 | 16210 | 127.0.0.1 | gRPC. Never public. |
 | 17210 | 127.0.0.1 | wRPC Borsh for Services later. Never public. |
 | 18210 | 127.0.0.1 | wRPC JSON, only if `rpclisten-json` is set. Never public directly. |

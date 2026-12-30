@@ -6,7 +6,7 @@ next: false
 
 # Operate a node
 
-Use this checklist after [starting your Docker node](/pq-testnet-2/run-a-node). If [public peers](/guide/network) are still pending, wait for their addresses before troubleshooting sync.
+Use this checklist after [starting your Docker node](/pq-testnet-2/run-a-node). The current peers are in the [joining instructions](https://github.com/qaspa-org/qaspa/blob/master/testnet/deploy/pq-testnet-2/JOIN.md).
 
 ## Node connections
 

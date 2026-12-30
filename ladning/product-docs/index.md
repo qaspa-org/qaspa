@@ -2,11 +2,11 @@
 layout: home
 title: Qaspa documentation
 titleTemplate: false
-description: Discover Qaspa's approach to post-quantum digital cash. Prepare a testnet node, create a wallet or set up solo CPU mining on pq-testnet-2.
+description: Discover Qaspa's approach to post-quantum digital cash. Run a testnet node, create a wallet or set up solo CPU mining on pq-testnet-2.
 hero:
   name: Qaspa Docs
   text: Digital cash you control
-  tagline: Qaspa is building an independent payment network with post-quantum signatures from the first block. Learn how it works or prepare for the testnet.
+  tagline: Qaspa is building an independent payment network with post-quantum signatures from the first block. Learn how it works or join the testnet.
   actions:
     - theme: brand
       text: Start here
