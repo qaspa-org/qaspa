@@ -122,13 +122,15 @@ impl Wallet {
     /// The address of the node belongs to the network that was selected: after a change nothing may connect to it any
     /// more, and an attempt that is under way must not leave a connection behind.
     pub(super) fn forget_node(&self) {
-        let (request, wanted) = self.inner.node_connection.begin(false);
+        let (_, wanted) = self.inner.node_connection.begin(false);
         if wanted {
             let wallet = self.clone();
             spawn(async move {
                 let connection = &wallet.inner.node_connection;
                 let _guard = connection.guard.lock().await;
-                if connection.is_last(request)
+                // Not only for the last request: a second change right after this one starts no task of its own. A newer
+                // request to connect replaces the connection itself.
+                if !wallet.keeps_connection()
                     && let Some(client) = wallet.try_wrpc_client()
                     && let Err(err) = client.disconnect().await
                 {
@@ -374,6 +376,30 @@ mod tests {
         assert!(!client.rpc_client().is_connected());
         assert!(!connected_within(&client, 8).await);
         assert_eq!(node.accepted(), 1);
+    }
+
+    /// Two changes at once: on one thread the task of the first one cannot run before the second one is made. The old
+    /// connection must go all the same, and a `connect` right after the changes must not suffer from it.
+    #[tokio::test]
+    async fn two_quick_changes_of_the_network_close_the_old_connection() {
+        for connect_after in [false, true] {
+            let (old, new) = (server(), server());
+            let (wallet, client) = wallet();
+            wallet.set_network_id(&NetworkId::with_suffix(NetworkType::Testnet, 2)).unwrap();
+            wallet.connect_node(old.url.clone()).await.unwrap();
+            assert!(client.rpc_client().is_connected());
+            wallet.set_network_id(&NetworkId::with_suffix(NetworkType::Testnet, 3)).unwrap();
+            wallet.set_network_id(&NetworkId::with_suffix(NetworkType::Testnet, 4)).unwrap();
+            if connect_after {
+                wallet.connect_node(new.url.clone()).await.unwrap();
+            }
+            sleep(Duration::from_secs(1)).await;
+            assert_eq!(client.rpc_client().is_connected(), connect_after);
+            sleep(Duration::from_secs(7)).await;
+            assert_eq!(client.rpc_client().is_connected(), connect_after);
+            assert_eq!((old.accepted(), new.accepted()), (1, connect_after as usize));
+            wallet.disconnect_node().await.unwrap();
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
