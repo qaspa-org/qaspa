@@ -92,7 +92,8 @@ impl WalletApi for super::Wallet {
                 .map(|url| wrpc_client.parse_url_with_network_type(url, network_id.into()).map_err(|e| e.to_string()))
                 .transpose()?;
             let options = ConnectOptions { block_async_connect, strategy, url, ..Default::default() };
-            wrpc_client.disconnect().await?;
+            // also ends what `connect_node` keeps up
+            self.disconnect_node().await?;
 
             self.set_network_id(&network_id)?;
 
@@ -116,12 +117,8 @@ impl WalletApi for super::Wallet {
     }
 
     async fn disconnect_call(self: Arc<Self>, _request: DisconnectRequest) -> Result<DisconnectResponse> {
-        if let Some(wrpc_client) = self.try_wrpc_client() {
-            wrpc_client.disconnect().await?;
-            Ok(DisconnectResponse {})
-        } else {
-            Err(Error::NotWrpcClient)
-        }
+        self.disconnect_node().await?;
+        Ok(DisconnectResponse {})
     }
 
     async fn change_network_id_call(self: Arc<Self>, request: ChangeNetworkIdRequest) -> Result<ChangeNetworkIdResponse> {

@@ -1360,6 +1360,9 @@ impl Wallet {
         if self.is_connected() {
             return Err(Error::NetworkTypeConnected);
         }
+        if self.network_id().ok().as_ref() != Some(network_id) {
+            self.forget_node();
+        }
         self.utxo_processor().set_network_id(network_id);
 
         if let Some(wrpc_client) = self.try_wrpc_client() {

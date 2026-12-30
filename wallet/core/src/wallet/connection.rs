@@ -3,7 +3,7 @@
 //!
 //! After a lost connection the WebSocket client tries only once more by itself (`ConnectStrategy::Fallback`). Its other
 //! strategy, `Retry`, never ends when a new `connect` comes during its pause: the client would then have two
-//! connections. So the attempts are made here, one at a time, and a newer request ends them.
+//! connections. So the attempts are made here, one at a time, and a newer request of the user ends them.
 //!
 
 use crate::imports::*;
@@ -26,24 +26,34 @@ const PING_EVERY: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 15 
 /// Long, because the answer waits behind a large list of coins on a slow line.
 const PING_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
 
+/// A node that was just started needs a moment until it takes connections
+const START_ATTEMPTS: usize = 5;
+const START_PAUSE: Duration = Duration::from_secs(1);
+
+/// What the user asked for last. Everything older ends as soon as it sees a newer request.
 #[derive(Default)]
 pub(super) struct NodeConnection {
-    /// Counts the requests to connect and to disconnect: an older one ends when it is no longer the last
-    request: AtomicU64,
-    /// Whether the last request was to be connected
-    kept: AtomicBool,
+    /// The number of the last request, times two, plus one while that request wants a connection
+    state: AtomicU64,
     /// One request or attempt at a time
     guard: AsyncMutex<()>,
 }
 
 impl NodeConnection {
-    fn begin(&self) -> u64 {
-        self.kept.store(false, Ordering::SeqCst);
-        self.request.fetch_add(1, Ordering::SeqCst) + 1
+    /// A new request, to connect or to stay away. Returns its number and whether the one before wanted a connection.
+    fn begin(&self, connect: bool) -> (u64, bool) {
+        let next = |state: u64| (state / 2 + 1) * 2 + connect as u64;
+        let before = self.state.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |state| Some(next(state))).unwrap();
+        (next(before) / 2, before % 2 == 1)
     }
 
     fn is_last(&self, request: u64) -> bool {
-        self.request.load(Ordering::SeqCst) == request
+        self.state.load(Ordering::SeqCst) / 2 == request
+    }
+
+    /// The request ends without a connection, unless a newer one has taken over.
+    fn give_up(&self, request: u64) {
+        let _ = self.state.compare_exchange(request * 2 + 1, request * 2, Ordering::SeqCst, Ordering::SeqCst);
     }
 }
 
@@ -53,20 +63,48 @@ fn options(url: &str) -> ConnectOptions {
 
 impl Wallet {
     /// Connects to `url`. An error of this first attempt is returned and nothing goes on in the background. Once
-    /// connected, a lost connection is made again, with pauses of up to 30 seconds, until `disconnect_node` or the next
-    /// `connect_node`.
+    /// connected, a lost connection is made again, with pauses of up to 30 seconds, until `disconnect_node`, the next
+    /// `connect_node` or another network.
     pub async fn connect_node(&self, url: String) -> Result<()> {
+        let (request, _) = self.inner.node_connection.begin(true);
+        self.first_attempt(&url, request).await.inspect_err(|_| self.inner.node_connection.give_up(request))?;
+        spawn(keep(Arc::downgrade(&self.inner), url, request));
+        Ok(())
+    }
+
+    /// `connect_node` for a node that is just starting: a few attempts in the background. They are one request, so
+    /// whatever the user asks for meanwhile ends them.
+    pub fn connect_starting_node(&self, url: String) {
+        let (request, _) = self.inner.node_connection.begin(true);
+        let inner = Arc::downgrade(&self.inner);
+        spawn(async move {
+            for _ in 0..START_ATTEMPTS {
+                sleep(START_PAUSE).await;
+                let Some(wallet) = inner.upgrade().map(|inner| Wallet { inner }) else { return };
+                if !wallet.inner.node_connection.is_last(request) {
+                    return;
+                }
+                if wallet.first_attempt(&url, request).await.is_ok() {
+                    drop(wallet);
+                    return keep(inner, url, request).await;
+                }
+            }
+            if let Some(inner) = inner.upgrade() {
+                inner.node_connection.give_up(request);
+            }
+        });
+    }
+
+    async fn first_attempt(&self, url: &str, request: u64) -> Result<()> {
         let client = self.try_wrpc_client().ok_or(Error::NotWrpcClient)?;
         let connection = &self.inner.node_connection;
-        let request = connection.begin();
         let _guard = connection.guard.lock().await;
+        if connection.is_last(request) {
+            client.connect(Some(options(url))).await.map_err(|err| Error::custom(err.to_string()))?;
+        }
+        // whoever replaced this request waits for the guard, and disconnects or connects anew
         if !connection.is_last(request) {
             return Err(Error::custom("replaced by a newer request to connect or disconnect"));
-        }
-        client.connect(Some(options(&url))).await.map_err(|err| Error::custom(err.to_string()))?;
-        if connection.is_last(request) {
-            connection.kept.store(true, Ordering::SeqCst);
-            spawn(keep(Arc::downgrade(&self.inner), url, request));
         }
         Ok(())
     }
@@ -75,15 +113,34 @@ impl Wallet {
     pub async fn disconnect_node(&self) -> Result<()> {
         let client = self.try_wrpc_client().ok_or(Error::NotWrpcClient)?;
         let connection = &self.inner.node_connection;
-        connection.begin();
+        connection.begin(false);
         let _guard = connection.guard.lock().await;
         client.disconnect().await?;
         Ok(())
     }
 
-    /// Whether a lost connection is made again without anyone asking.
+    /// The address of the node belongs to the network that was selected: after a change nothing may connect to it any
+    /// more, and an attempt that is under way must not leave a connection behind.
+    pub(super) fn forget_node(&self) {
+        let (request, wanted) = self.inner.node_connection.begin(false);
+        if wanted {
+            let wallet = self.clone();
+            spawn(async move {
+                let connection = &wallet.inner.node_connection;
+                let _guard = connection.guard.lock().await;
+                if connection.is_last(request)
+                    && let Some(client) = wallet.try_wrpc_client()
+                    && let Err(err) = client.disconnect().await
+                {
+                    log_error!("Unable to disconnect from the node of the previous network: {err}");
+                }
+            });
+        }
+    }
+
+    /// Whether the wallet makes a lost connection again without anyone asking.
     pub(super) fn keeps_connection(&self) -> bool {
-        self.inner.node_connection.kept.load(Ordering::SeqCst)
+        self.inner.node_connection.state.load(Ordering::SeqCst) % 2 == 1
     }
 }
 
@@ -282,6 +339,93 @@ mod tests {
         assert!(client.rpc_client().is_connected());
         assert_eq!((away.accepted(), other.accepted()), (before, 1));
         wallet.disconnect_node().await.unwrap();
+    }
+
+    /// The network is changed while the node is away, in the middle of the attempts: the old address gets nothing more.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn another_network_ends_the_attempts() {
+        let node = server();
+        let (wallet, client) = wallet();
+        wallet.set_network_id(&NetworkId::with_suffix(NetworkType::Testnet, 2)).unwrap();
+        wallet.connect_node(node.url.clone()).await.unwrap();
+        node.go_down();
+        sleep(Duration::from_secs(1)).await;
+        wallet.set_network_id(&NetworkId::with_suffix(NetworkType::Testnet, 2)).unwrap();
+        assert!(wallet.keeps_connection(), "the same network changes nothing");
+        wallet.set_network_id(&NetworkId::with_suffix(NetworkType::Testnet, 3)).unwrap();
+        assert!(!wallet.keeps_connection());
+        node.up.store(true, Ordering::SeqCst);
+        let before = node.accepted();
+        assert!(!connected_within(&client, 9).await);
+        assert_eq!(node.accepted(), before);
+    }
+
+    /// The connection is made and the node has not answered yet, so the wallet does not count as connected and lets
+    /// the network change: the connection to the node of the old network must go.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn another_network_closes_a_connection_that_is_not_ready() {
+        let node = server();
+        let (wallet, client) = wallet();
+        wallet.set_network_id(&NetworkId::with_suffix(NetworkType::Testnet, 2)).unwrap();
+        wallet.connect_node(node.url.clone()).await.unwrap();
+        assert!(client.rpc_client().is_connected() && !wallet.is_connected());
+        wallet.set_network_id(&NetworkId::with_suffix(NetworkType::Testnet, 3)).unwrap();
+        sleep(Duration::from_secs(1)).await;
+        assert!(!client.rpc_client().is_connected());
+        assert!(!connected_within(&client, 8).await);
+        assert_eq!(node.accepted(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_starting_node_is_connected_and_kept() {
+        let node = server();
+        node.go_down();
+        let (wallet, client) = wallet();
+        wallet.connect_starting_node(node.url.clone());
+        sleep(Duration::from_millis(1500)).await;
+        assert_eq!(node.accepted(), 1);
+        node.up.store(true, Ordering::SeqCst);
+        assert!(connected_within(&client, 3).await);
+        node.go_down();
+        sleep(Duration::from_secs(1)).await;
+        node.up.store(true, Ordering::SeqCst);
+        assert!(connected_within(&client, 9).await);
+        wallet.disconnect_node().await.unwrap();
+    }
+
+    /// `disconnect` or another node while the attempts for a starting node go on: none of them comes after that.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_newer_request_ends_the_attempts_for_a_starting_node() {
+        for connect_elsewhere in [false, true] {
+            let (starting, other) = (server(), server());
+            starting.go_down();
+            let (wallet, client) = wallet();
+            wallet.connect_starting_node(starting.url.clone());
+            sleep(Duration::from_millis(1500)).await;
+            if connect_elsewhere {
+                wallet.connect_node(other.url.clone()).await.unwrap();
+            } else {
+                wallet.disconnect_node().await.unwrap();
+            }
+            starting.up.store(true, Ordering::SeqCst);
+            let before = starting.accepted();
+            sleep(Duration::from_secs(6)).await;
+            assert_eq!(starting.accepted(), before);
+            assert_eq!(client.rpc_client().is_connected(), connect_elsewhere);
+            wallet.disconnect_node().await.unwrap();
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_starting_node_that_never_answers_is_given_up() {
+        let node = server();
+        node.go_down();
+        let (wallet, _) = wallet();
+        wallet.connect_starting_node(node.url.clone());
+        assert!(wallet.keeps_connection());
+        sleep(Duration::from_secs(8)).await;
+        assert!(!wallet.keeps_connection());
+        assert_eq!(node.accepted(), START_ATTEMPTS);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
