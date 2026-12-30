@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/qaspa-org/qaspa/services/api/internal/db/blockcount"
 	sqlcdb "github.com/qaspa-org/qaspa/services/api/internal/db/sqlc"
+	dbsupply "github.com/qaspa-org/qaspa/services/api/internal/db/supply"
 	"github.com/qaspa-org/qaspa/services/api/internal/features/info/app"
 	"github.com/qaspa-org/qaspa/services/api/internal/features/info/domain"
 	"github.com/qaspa-org/qaspa/services/api/internal/shared/types"
@@ -91,7 +92,7 @@ func (r *Repository) GetBlockDAGInfo(ctx context.Context) (*domain.BlockDAGInfo,
 func (r *Repository) GetCoinSupply(ctx context.Context) (*domain.CoinSupply, error) {
 	supply := &domain.CoinSupply{}
 
-	circulating, err := r.q.GetCirculatingSompi(ctx)
+	circulating, err := dbsupply.Read(ctx, r.db)
 	if err != nil {
 		return nil, err
 	}

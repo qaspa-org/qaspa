@@ -17,7 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/qaspa-org/qaspa/services/api/internal/db/blockcount"
-	sqlcdb "github.com/qaspa-org/qaspa/services/api/internal/db/sqlc"
+	"github.com/qaspa-org/qaspa/services/api/internal/db/supply"
 	"github.com/qaspa-org/qaspa/services/api/internal/platform/httpserver"
 )
 
@@ -363,7 +363,7 @@ func readVerifiedLandingSupply(ctx context.Context, pool *pgxpool.Pool, genesis 
     if !valid || json.Unmarshal([]byte(raw),&capability)!=nil || !reflect.DeepEqual(capability,expected) {
         return 0, errors.New("funds checkpoint changed")
     }
-    amount, err := sqlcdb.New(tx).GetCirculatingSompi(ctx)
+    amount, err := supply.Read(ctx, tx)
     if err != nil { return 0,err }
     if amount<0 { return 0,errors.New("negative indexed supply") }
     if err:=tx.Commit(ctx);err!=nil{return 0,err}
