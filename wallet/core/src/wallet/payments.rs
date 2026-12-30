@@ -17,8 +17,8 @@ use crate::tx::{Fees, Generator, GeneratorSettings, PaymentDestination, PaymentO
 use kaspa_consensus_core::config::params::PqProfile;
 use kaspa_consensus_core::mass::pq_standard_max_inputs;
 use kaspa_consensus_core::tx::Transaction;
-use kaspa_rpc_core::RpcUtxosByAddressesEntry;
 use kaspa_rpc_core::api::rpc::RpcApi;
+use kaspa_rpc_core::{RpcScriptVersionCursor, RpcUtxosByAddressesEntry};
 use kaspa_txscript::extract_pq_commitment;
 use kaspa_wallet_keys::pq_payment_derivation::{PQ_ROOT_DERIVATION_VERSION, PqRootContext};
 use kaspa_wrpc_client::KaspaRpcClient;
@@ -568,6 +568,59 @@ impl Wallet {
         let rpc = self.rpc_api();
         verify_pq_server_info(&rpc.get_server_info().await?, profile)?;
         let entries = rpc.get_utxos_by_addresses(owned.keys().cloned().collect()).await?;
+        self.pq_scan_entries(owned, reserved, entries).await
+    }
+
+    /// Page once at the exact script's first possible outpoint. Neighbor scripts returned after the
+    /// end of that address's entries are discarded. This never falls back to an unbounded query.
+    async fn pq_scan_source(
+        &self,
+        inventory: &PaymentKeyInventory,
+        source: &Address,
+    ) -> Result<(PqBalance, Vec<RpcUtxosByAddressesEntry>)> {
+        const SOURCE_PAGE_LIMIT: u32 = 32;
+        let profile = self.pq_profile()?;
+        check_pq_destination(source, profile)?;
+        let commitment = inventory
+            .addresses()?
+            .into_iter()
+            .find_map(|(address, record)| (&address == source).then_some(record.commitment))
+            .ok_or_else(|| Error::custom("the requested source is not owned by this wallet"))?;
+        let script = kaspa_txscript::pay_to_address_script(source).map_err(|e| Error::custom(e.to_string()))?;
+        let first_outpoint = TransactionId::from_bytes([0; 32]);
+        let mut key = script.version().to_le_bytes().to_vec();
+        key.extend_from_slice(&(script.script().len() as u64).to_le_bytes());
+        key.extend_from_slice(script.script());
+        key.extend_from_slice(&[0; 36]);
+        let cursor = RpcScriptVersionCursor::new(first_outpoint, 0, key);
+        let rpc = self.rpc_api();
+        verify_pq_server_info(&rpc.get_server_info().await?, profile)?;
+        let page = rpc.get_utxos_by_script_version(script.version(), Some(cursor), Some(SOURCE_PAGE_LIMIT)).await?;
+        if page.entries.len() > SOURCE_PAGE_LIMIT as usize {
+            return Err(Error::custom("the node exceeded the source UTXO page limit"));
+        }
+        let entries = page
+            .entries
+            .into_iter()
+            .filter(|entry| entry.utxo_entry.script_public_key == script)
+            .map(|entry| RpcUtxosByAddressesEntry {
+                address: Some(source.clone()),
+                outpoint: entry.outpoint,
+                utxo_entry: entry.utxo_entry,
+            })
+            .collect();
+        let owned = AHashMap::from_iter([(source.clone(), commitment)]);
+        self.pq_scan_entries(&owned, &inventory.reserved_outpoints(None), entries).await
+    }
+
+    async fn pq_scan_entries(
+        &self,
+        owned: &AHashMap<Address, [u8; 32]>,
+        reserved: &std::collections::HashSet<([u8; 32], u32)>,
+        entries: Vec<RpcUtxosByAddressesEntry>,
+    ) -> Result<(PqBalance, Vec<RpcUtxosByAddressesEntry>)> {
+        let profile = self.pq_profile()?;
+        let rpc = self.rpc_api();
         let virtual_daa_score = rpc.get_block_dag_info().await?.virtual_daa_score;
         let maturity = profile.params().coinbase_maturity();
         let mut seen = AHashMap::new();
@@ -1023,6 +1076,31 @@ impl Wallet {
         separate: bool,
         from: Option<&[(TransactionId, u32)]>,
     ) -> Result<PqPaymentStatus> {
+        self.pq_send_scoped(secret, destination, amount, max_fee, separate, from, None).await
+    }
+
+    pub async fn pq_send_from_address(
+        &self,
+        secret: &Secret,
+        source: &Address,
+        destination: &Address,
+        amount: u64,
+        max_fee: u64,
+    ) -> Result<PqPaymentStatus> {
+        self.pq_send_scoped(secret, destination, amount, max_fee, false, None, Some(source)).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn pq_send_scoped(
+        &self,
+        secret: &Secret,
+        destination: &Address,
+        amount: u64,
+        max_fee: u64,
+        separate: bool,
+        from: Option<&[(TransactionId, u32)]>,
+        source: Option<&Address>,
+    ) -> Result<PqPaymentStatus> {
         check_pq_destination(destination, self.pq_profile()?)?;
         // before any balance answer, as in pq_send_all
         self.pq_inventory(secret).await?.check_recovery_acknowledged()?;
@@ -1043,7 +1121,10 @@ impl Wallet {
                 return Err(Error::custom("coin control requires a nonempty set of distinct outputs"));
             }
         }
-        let balance = self.pq_balance(secret).await?;
+        let balance = match source {
+            Some(source) => self.pq_scan_source(&self.pq_inventory(secret).await?, source).await?.0,
+            None => self.pq_balance(secret).await?,
+        };
         if let Some(only) = &only {
             // every requested output must be ours, mature and unreserved: nothing is silently dropped
             for outpoint in only {
@@ -1086,11 +1167,13 @@ impl Wallet {
                 Ok((id, change))
             })
             .await?;
-        if let Err(err) = self.pq_prepare_from(secret, &operation, destination, amount, Some(change_address), only.as_ref()).await {
+        if let Err(err) =
+            self.pq_prepare_from(secret, &operation, destination, amount, Some(change_address), only.as_ref(), source).await
+        {
             self.pq_cancel_unsigned(secret, &operation).await;
             return Err(err);
         }
-        self.pq_submit(secret, &operation, false).await
+        self.pq_submit_scoped(secret, &operation, false, source.is_some()).await
     }
 
     /// Sends every mature unreserved output to `destination` in one transaction without change; the recipient's output
@@ -1173,10 +1256,11 @@ impl Wallet {
         amount: u64,
         change_address: Option<Address>,
     ) -> Result<()> {
-        self.pq_prepare_from(secret, operation, destination, amount, change_address, None).await
+        self.pq_prepare_from(secret, operation, destination, amount, change_address, None, None).await
     }
 
     /// `only` restricts the inputs to those outputs (coin control), e.g. to spend one particular reward.
+    #[allow(clippy::too_many_arguments)]
     async fn pq_prepare_from(
         &self,
         secret: &Secret,
@@ -1185,6 +1269,7 @@ impl Wallet {
         amount: u64,
         change_address: Option<Address>,
         only: Option<&AHashSet<(TransactionId, u32)>>,
+        source: Option<&Address>,
     ) -> Result<()> {
         let profile = self.pq_profile()?;
         check_pq_destination(destination, profile)?;
@@ -1193,7 +1278,10 @@ impl Wallet {
         if intent.state != OperationState::Preparing || intent.chain != profile.chain_id() {
             return Err(Error::custom("payment is no longer preparing on the selected profile"));
         }
-        let (balance, entries) = self.pq_scan(&inventory).await?;
+        let (balance, entries) = match source {
+            Some(source) => self.pq_scan_source(&inventory, source).await?,
+            None => self.pq_scan(&inventory).await?,
+        };
         let eligible: AHashSet<(TransactionId, u32)> = balance
             .utxos
             .iter()
@@ -1319,6 +1407,16 @@ impl Wallet {
 
     /// Submits the operation's original signed bytes after durably marking it possibly submitted.
     async fn pq_submit(&self, secret: &Secret, operation: &str, allow_restored: bool) -> Result<PqPaymentStatus> {
+        self.pq_submit_scoped(secret, operation, allow_restored, false).await
+    }
+
+    async fn pq_submit_scoped(
+        &self,
+        secret: &Secret,
+        operation: &str,
+        allow_restored: bool,
+        chain_only: bool,
+    ) -> Result<PqPaymentStatus> {
         self.pq_verify_node().await?;
         // the selected chain from here on is where an acceptance of this transaction can appear; committed with the
         // possibly-submitted marker, before the first submission (a resubmission keeps the first anchor)
@@ -1339,7 +1437,12 @@ impl Wallet {
             Err(err) => {
                 // A refusal from this node does not prove that an earlier attempt never propagated: the operation
                 // stays possibly submitted. Reconciliation may still find it accepted.
-                if let Ok(reconciled) = self.pq_status(secret, operation).await
+                let status = if chain_only {
+                    self.pq_status_from_chain(secret, operation).await
+                } else {
+                    self.pq_status(secret, operation).await
+                };
+                if let Ok(reconciled) = status
                     && reconciled.accepted_now
                 {
                     return Ok(reconciled);
@@ -1388,7 +1491,7 @@ impl Wallet {
                 }
                 let only: Option<AHashSet<(TransactionId, u32)>> =
                     (!op.from.is_empty()).then(|| op.from.iter().map(|(t, i)| (TransactionId::from_bytes(*t), *i)).collect());
-                self.pq_prepare_from(secret, operation, &destination, op.amount, Some(change), only.as_ref()).await?;
+                self.pq_prepare_from(secret, operation, &destination, op.amount, Some(change), only.as_ref(), None).await?;
                 self.pq_submit(secret, operation, false).await
             }
             _ => self.pq_submit(secret, operation, allow_restored).await,
@@ -1407,6 +1510,35 @@ impl Wallet {
     /// Update the journal and return its last known state. Use `pq_status` for current confirmation.
     pub async fn pq_reconcile(&self, secret: &Secret, operation: &str) -> Result<PaymentOperation> {
         Ok(self.pq_status(secret, operation).await?.operation)
+    }
+
+    /// Retries only signed bytes from a bounded-source operation. An interrupted unsigned
+    /// preparation must be cancelled and started again with an explicit source address.
+    pub async fn pq_resume_from_chain(&self, secret: &Secret, operation: &str, allow_restored: bool) -> Result<PqPaymentStatus> {
+        let status = self.pq_status_from_chain(secret, operation).await?;
+        match status.operation.state {
+            OperationState::Accepted | OperationState::Cancelled | OperationState::Abandoned => Ok(status),
+            OperationState::Preparing => Err(Error::custom("the operation is unsigned; cancel it before selecting a source again")),
+            _ => self.pq_submit_scoped(secret, operation, allow_restored, true).await,
+        }
+    }
+
+    /// Reconciles a bounded-source payment without loading any address UTXO set.
+    pub async fn pq_status_from_chain(&self, secret: &Secret, operation: &str) -> Result<PqPaymentStatus> {
+        let inventory = self.pq_inventory(secret).await?;
+        let stored = inventory.operation(operation)?.clone();
+        if !matches!(stored.state, OperationState::Submitting | OperationState::Submitted | OperationState::Accepted) {
+            return Ok(PqPaymentStatus { operation: stored, accepted_now: false });
+        }
+        let chain = match (stored.txid(), inventory.operation_chain(operation)) {
+            (Some(txid), Some(chain)) => self.pq_read_operation_chain(txid, chain).await?,
+            _ => None,
+        };
+        self.pq_update(secret, |inventory| {
+            let accepted_now = inventory.reconcile_observed(operation, &NodeEvidence { chain, ..Default::default() })?;
+            Ok(PqPaymentStatus { operation: inventory.operation(operation)?.clone(), accepted_now })
+        })
+        .await
     }
 
     /// Reads the node's current view of a submitted, possibly submitted or accepted operation. Require exact
@@ -2629,6 +2761,29 @@ mod tests {
             .filter(|(m, _)| m == "getVirtualChainFromBlock")
             .map(|(_, p)| p["startHash"].as_str().unwrap().to_string())
             .collect()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn bounded_source_send_never_falls_back_to_reading_all_wallet_utxos() {
+        let empty = kaspa_rpc_core::GetUtxosByScriptVersionResponse::new(vec![], None);
+        let peer = peer::start(vec![node(vec![("getUtxosByScriptVersion", serde_json::to_value(empty).unwrap())])]);
+        let dir = tempfile::tempdir().unwrap();
+        watch_runtime().block_on(async {
+            let (wallet, secret, client) = wallet_on_node(dir.path(), &peer.url).await;
+            let owned = wallet.pq_inventory(&secret).await.unwrap().addresses().unwrap()[0].0.clone();
+            let error = wallet.pq_send_from_address(&secret, &owned, &owned, 1, 100_000).await.unwrap_err();
+            assert!(error.to_string().contains("0 spendable"), "{error}");
+            {
+                let log = peer.log.lock().unwrap();
+                let reads: Vec<_> = log.requests.iter().filter(|(method, _)| method.starts_with("getUtxos")).collect();
+                assert_eq!(reads.len(), 1);
+                assert_eq!(reads[0].0, "getUtxosByScriptVersion");
+                assert_eq!(reads[0].1["limit"], 32);
+                assert!(!reads[0].1["cursor"]["cursorKey"].is_null());
+            }
+            client.disconnect().await.unwrap();
+        });
     }
 
     #[cfg(not(target_arch = "wasm32"))]
