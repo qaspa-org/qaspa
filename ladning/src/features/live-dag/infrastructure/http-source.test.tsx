@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fetchDagSnapshot } from "./http-source";
+import { parseDagSnapshot } from "../domain/snapshot";
 
 const hash = "a".repeat(64);
 const now = new Date().toISOString();
@@ -41,6 +42,16 @@ afterAll(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
 });
 describe("DAG HTTP adapter over actual loopback HTTP", () => {
+  it("keeps the time of the supply apart from the time of the hashrate", async () => {
+    const at = (seconds: number) => new Date(Date.parse(now) - seconds * 1000).toISOString();
+    const parse = (metrics: object) => parseDagSnapshot({...snapshot, ...metrics});
+    expect(parse({hashrateHps:"5", indexedSupplySompi:"7", metricsObservedAt:at(1), supplyObservedAt:at(9)}))
+      .toMatchObject({metricsObservedAt:at(1), supplyObservedAt:at(9)});
+    // An API from before this field has one time for both
+    expect(parse({indexedSupplySompi:"7", metricsObservedAt:at(1)}).supplyObservedAt).toBe(at(1));
+    expect(parse({hashrateHps:"5", metricsObservedAt:at(1)}).supplyObservedAt).toBeUndefined();
+    expect(() => parse({indexedSupplySompi:"7", metricsObservedAt:at(1), supplyObservedAt:at(-60)})).toThrow();
+  });
   it("accepts valid data, rejects all unsupported responses, and recovers", async () => {
     mode = "good";
     expect(await fetchDagSnapshot(new AbortController().signal)).toEqual(snapshot);
