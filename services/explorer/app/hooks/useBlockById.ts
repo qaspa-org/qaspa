@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/http";
+import { isNotIndexedYet, NOT_INDEXED_RETRY_MS } from "../api/not-indexed-yet";
 
-export const useBlockById = (blockId: string) =>
+/** `fresh`: the page of one block, which may be newer than the index. The search asks once, to answer at once. */
+export const useBlockById = (blockId: string, { fresh = false } = {}) =>
   useQuery({
     queryKey: ["block", { blockId }],
     queryFn: async () => {
@@ -9,7 +11,8 @@ export const useBlockById = (blockId: string) =>
       return data as BlockData;
     },
     enabled: !!blockId,
-    retry: false,
+    retry: (failureCount, error) => fresh && isNotIndexedYet(failureCount, error),
+    retryDelay: NOT_INDEXED_RETRY_MS,
   });
 
 export interface BlockData {

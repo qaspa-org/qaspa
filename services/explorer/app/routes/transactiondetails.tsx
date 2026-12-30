@@ -32,7 +32,7 @@ export function meta({ params }: Route.LoaderArgs) {
 }
 
 export default function TransactionDetails({ loaderData }: Route.ComponentProps) {
-  const { data: transaction, isLoading, isError } = useTransactionById(loaderData.transactionId);
+  const { data: transaction, isLoading, isError } = useTransactionById(loaderData.transactionId, { fresh: true });
   const { ready } = useIndexState();
   const coinbase = !!transaction && isCoinbaseTx(transaction);
   // a reward matures relative to the DAA score of the chain block that accepted it (its UTXO's block DAA score)

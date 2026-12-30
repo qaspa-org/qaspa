@@ -1,8 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { AxiosError } from "axios";
 import { api } from "../api/http";
+import { isNotIndexedYet, NOT_INDEXED_RETRY_MS } from "../api/not-indexed-yet";
 
-export const useTransactionById = (transactionId: string) =>
+/** `fresh`: the page of one transaction, which may be newer than the index. The search asks once, to answer at once. */
+export const useTransactionById = (transactionId: string, { fresh = false } = {}) =>
   useQuery({
     queryKey: ["transaction", { transactionId }],
     queryFn: async () => {
@@ -13,6 +15,7 @@ export const useTransactionById = (transactionId: string) =>
     },
     enabled: !!transactionId,
     retry: (failureCount, error) => {
+      if (fresh && isNotIndexedYet(failureCount, error)) return true;
       // Don't retry on 4xx client errors (not found, bad request, etc.)
       if (error instanceof AxiosError && error.response?.status) {
         const status = error.response.status;
@@ -22,7 +25,8 @@ export const useTransactionById = (transactionId: string) =>
       }
       return failureCount < 3;
     },
-    retryDelay: (attemptIndex) => Math.min(1000 * 2 ** attemptIndex, 10000),
+    retryDelay: (attemptIndex, error) =>
+      isNotIndexedYet(0, error) ? NOT_INDEXED_RETRY_MS : Math.min(1000 * 2 ** attemptIndex, 10000),
   });
 
 export interface TransactionData {
