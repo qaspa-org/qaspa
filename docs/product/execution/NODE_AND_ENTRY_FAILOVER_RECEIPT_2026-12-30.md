@@ -1,0 +1,79 @@
+# Receipt: loss of a node or of the wallet entry on pq-testnet-2 (30 December 2026)
+
+A record of tests that were actually run. All times are UTC. Durations have an error of about 2 seconds.
+
+## What was tested
+
+| Part | Version |
+|---|---|
+| Nodes and wallet nodes | `kaspad` `pq-testnet-2-0.1.3` |
+| Released wallet | `kaspa-cli` `pq-testnet-2-0.1.3` |
+| Fixed wallet | built from #377 at `beec01db8`. For the loss of the entry also with the reconnect loop that comes with this record (`wallet/core/src/wallet/connection.rs`) |
+| Services on the stand | API, Explorer and landing of #376 at `701cafa75`; indexer and Socket.IO of `3b94189f9`, which #376 does not change |
+| Wallet entry and node switch | private infrastructure repository, `5986596` and `8905463` |
+
+Wallets use one address, `wss://testnet-rpc.qaspa.tech`. nginx and HAProxy behind it are on a server without a node. HAProxy sends a wallet to the wallet node next to `testnet-02.qaspa.tech` (node 2), or to the one next to `testnet.qaspa.tech` (node 1).
+
+## Wallet: loss of a node
+
+Real wallets on the public network, from a computer outside of the servers. "Silent" means that packets to one node were dropped without closing the connections, as when a server loses power.
+
+| Failure | Connected again after | Balance | Payment | Incoming payment reported |
+|---|---|---|---|---|
+| Wallet node 2 stopped | under 1 s | right | accepted | yes |
+| Wallet node 1 stopped | under 1 s | right | accepted | yes |
+| Silent loss of node 2 | 11 s | right | accepted | fixed wallet yes, 0.1.3 no |
+| Silent loss of node 1 | 11 s | right | accepted | fixed wallet yes, 0.1.3 no |
+
+A wallet node that has just started answers "synced" while its height still lags. The entry gave it no wallets until it was within 100 blocks of the other one.
+
+## Wallet: the connection breaks while a payment is sent
+
+One open wallet, the fixed build. A small program between the wallet and the public address dropped exactly one message and cut the connection.
+
+| Lost message | State in the wallet | `pq resume` | Result |
+|---|---|---|---|
+| The node's answer to `SubmitTransaction` | `possibly submitted`, then `accepted` from the node's view | sent nothing | one payment, the same transaction ID |
+| `SubmitTransaction` itself | `possibly submitted` | sent the saved bytes again | one payment, the same transaction ID |
+
+The receiver had each payment once: its balance was the exact sum of the payments minus its own two payments and their fees.
+
+## Wallet: loss of the entry itself
+
+Port 443 of the entry was closed for the test computer only.
+
+| Failure | 0.1.3 | Fixed wallet |
+|---|---|---|
+| Entry refuses connections for 40 s | stays disconnected until `connect` | back by itself 28 s after the entry returned |
+| Entry silent for 65 to 75 s | shows "connected" for 4 minutes | noticed after 37 s, back 2 s after the entry returned |
+
+The wallet asks its node for a sign of life every 15 seconds and gives up on it after 30 seconds of silence, so it notices a silent loss within about 45 seconds. Between attempts it waits 6, 2, 4, 8, 16 and then 30 seconds.
+
+`pq watch` during a silent loss of 50 s: it subscribed again when the entry was back and reported the payment sent after that.
+
+**The entry is still a single point of failure.** While it is away, no wallet without a node of its own can work. The fixed wallet only returns by itself afterwards. A second entry is not built.
+
+## Services: a node that answers but stands still
+
+A private stand with its own chain from the pq-testnet-2 genesis, about 9 blocks per second, and the node switch with its production settings: 600 blocks of lag, three checks in a row, 5 minutes before the return.
+
+| Time | Event |
+|---|---|
+| 13:54:00 | node 1 loses its link to the miner: it answers "synced" and stays at height 3314 |
+| 13:55:36 | the switch moves the Services to node 2, 96 s after the failure |
+| 13:55:55 | index, API, Socket.IO, Explorer and the graph on the landing are fresh, 19 s after the switch |
+| 13:56:10 | node 1 gets its link back and catches up |
+| 14:01:34 | the Services are back on node 1 |
+
+- No Service was restarted.
+- At the end, with the miner stopped: 9736 blocks in the index and the same 9736 hashes on both nodes, none missing, none twice. The block counter and the supply counter equalled the real count and sum.
+- Below the limit nothing switches: with fake nodes a lag of 500 blocks caused no switch.
+- A node that does not answer at all (process paused): on node 2 after 30 s, index level again after 34 s.
+
+## Not run
+
+- Power-off of a whole server. Only links and single programs were stopped.
+- Loss of the entry's server for all wallets.
+- Loss of the server with the database: the Explorer has no replica.
+- The node switch with the Services of the public network, at the time of these tests.
+- More than three wallets at once during a failure.
