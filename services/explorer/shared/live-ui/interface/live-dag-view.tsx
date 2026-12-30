@@ -1,5 +1,5 @@
 "use client";
-import type { ComponentType, ReactNode } from "react";
+import { useEffect, useState, type ComponentType, type ReactNode } from "react";
 import type { DagState } from "../application/use-dag";
 import type { KgiGraphProps } from "./kgi-graph";
 import { formatUnsigned, formatIndexedSupply, formatHashrate, networkLabel } from "../domain/snapshot";
@@ -13,11 +13,27 @@ export function DagStatus({ status, snapshot }:DagState) {
     {network&&<span>{network}</span>}
   </div>;
 }
-function LiveMetric({label,value,detail,testId}:{label:string;value:string;detail:string;testId:string}) {
+function LiveMetric({label,value,detail,testId,children}:{label:string;value:string;detail:string;testId:string;children?:ReactNode}) {
   return <div className="qaspa-dag__metric"><dt>{label}</dt>
-    <dd data-testid={testId} data-value={value} title={detail}><RollingValue value={value}/></dd>
+    <dd data-testid={testId} data-value={value} title={detail}>{children ?? <RollingValue value={value}/>}</dd>
     {detail.startsWith("Last")&&<small>{detail.startsWith("Last verified")?"Updating":"Last observed"}</small>}
   </div>;
+}
+// Step through confirmed count increases. Never predict blocks between samples.
+function IndexedCounter({count, live}: {count: string; live: boolean}) {
+  const target = BigInt(count);
+  const [displayed, setDisplayed] = useState(target);
+  const animate = live && target > displayed && target - displayed <= 40n;
+  useEffect(() => {
+    if (target === displayed) return;
+    if (!animate || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setDisplayed(target);
+      return;
+    }
+    const timer = window.setTimeout(() => setDisplayed(displayed + 1n), 80);
+    return () => window.clearTimeout(timer);
+  }, [animate, displayed, target]);
+  return <RollingValue value={formatUnsigned((animate ? displayed : target).toString())}/>;
 }
 export function DagMetrics({snapshot,status,lastSupply}:DagState) {
   const countTime = snapshot ? timeLabel(snapshot.countObservedAt) : "";
@@ -32,11 +48,13 @@ export function DagMetrics({snapshot,status,lastSupply}:DagState) {
     <LiveMetric label="Hashrate" value={snapshot?.hashrateHps === undefined ? "—" : formatHashrate(snapshot.hashrateHps)}
       detail={snapshot?.hashrateHps === undefined ? "Node estimate unavailable" : prefix + "Node estimate · " + metricTime} testId="dag-hashrate"/>
     <LiveMetric label="Indexed blocks" value={snapshot ? formatUnsigned(snapshot.indexedBlocks) : "—"}
-      detail={snapshot ? prefix + "Count at " + countTime : "Awaiting source"} testId="dag-count"/>
+      detail={snapshot ? prefix + "Count at " + countTime : "Awaiting source"} testId="dag-count">
+      {snapshot && <IndexedCounter key={snapshot.genesis} count={snapshot.indexedBlocks} live={status === "live"}/>}
+    </LiveMetric>
     <LiveMetric label="Indexed supply" value={supplyValue === undefined ? "—" : formatIndexedSupply(supplyValue).replace(/ QASPA$/, "")}
       detail={supplyDetail} testId="dag-supply"/>
     <LiveMetric label="Indexed BPS" value={snapshot?.indexedBps === undefined ? "—" : snapshot.indexedBps.toFixed(2)}
-      detail={snapshot?.indexedBps === undefined ? "Awaiting two count samples" : prefix + "Rolling indexed blocks/s · " + countTime} testId="dag-bps"/>
+      detail={snapshot?.indexedBps === undefined ? "Awaiting two count samples" : prefix + "Blocks written to the index per second. Catch-up and batch writes can exceed the 10 BPS network target. · " + countTime} testId="dag-bps"/>
   </dl>;
 }
 

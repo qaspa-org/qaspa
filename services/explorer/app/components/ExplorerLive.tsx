@@ -99,5 +99,5 @@ export function ExplorerFullDag() {
   const { ready, state: index } = useIndexState();
   const genesis = ready?.checks.chain === "ok" && knownProfile(ready.coverage) ? ready.coverage.history_start_hash : undefined;
   const state = useExplorerDag(genesis, index === "loading");
-  return <div className="qaspa-explorer-live w-full"><LiveDagFull state={state} Graph={Graph} themeControl={<ThemeToggle/>}/></div>;
+  return <div className="qaspa-explorer-live w-full"><LiveDagFull state={state} Graph={Graph} themeControl={<ThemeToggle/>} blockHref={hash=>`/blocks/${encodeURIComponent(hash)}`}/></div>;
 }

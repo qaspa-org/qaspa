@@ -113,3 +113,5 @@
 .qaspa-dag-full__logo { width:100%; height:100%; }
 .qaspa-block-new > td { animation:qaspa-tx-highlight 1s ease-out; }
 @media(prefers-reduced-motion:reduce) { .qaspa-block-new > td { animation:none; } }
+
+[data-testid="dag-count"] :is(.qaspa-roll__motion,.qaspa-roll__out) { animation-duration:.08s; }

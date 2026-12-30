@@ -6,7 +6,7 @@ This guide prepares a node for `pq-testnet-2` using Docker, without compiling so
 
 > **This is a test network.** Its coins have no value. The network can be reset at any time, and balances are then lost. Nothing carries over to Mainnet.
 
-> **Do not use release `pq-testnet-2-0.1.0`.** It is for the retired chain with another genesis. The commands below use release `0.1.3`. Check in JOIN.md that it is still the current one.
+The commands below use release `0.1.3`. Check [JOIN](../../testnet/deploy/pq-testnet-2/JOIN.md) for the current release before starting.
 
 ## What you need
 
@@ -68,6 +68,12 @@ Press Ctrl+C to stop reading the log; the node keeps running. Look for these che
 2. `IBD started with peer`, then `completed successfully`, means it downloaded the chain. IBD is the first download. It is skipped when there is little to download.
 3. `Accepted ... blocks ... via relay`, repeating, shows that your node is receiving new blocks.
 
+**Your node setup is complete** once it connects, finishes any initial sync and receives new blocks. You can leave it running on its own.
+
+Optional next steps: [create a wallet](create-a-wallet.md) to receive and send test coins, or follow [Mine](mine.md) to add a CPU miner and its payout wallet.
+
+## Options
+
 To check which network your node is running:
 
 ```sh
@@ -84,8 +90,6 @@ docker run --rm ghcr.io/qaspa-org/kaspad:pq-testnet-2-0.1.3 \
 ```
 
 The genesis hash in the output must be `9e08ec30413cac116da00cce1d4eacc1c2fb27f8273efc64a1d0b887ee0646c0`.
-
-## Options
 
 To change an option, remove the container and run the block from step 1 again with the new option after the last `--addpeer`. The blockchain stays in the volume.
 
@@ -116,7 +120,3 @@ Let the node stop by itself; it can take up to three minutes to close its databa
 | `port is already allocated` | Another program or an old container uses the port. `docker ps` shows the containers |
 | The container keeps restarting | Read the end of `docker logs qaspa-node`. The usual causes are a mistyped option and a full disk |
 | The disk is filling up | `docker system df -v` shows the size of `qaspa-data`. A node with `--archival` never shrinks |
-
-**Your node setup is complete** once it connects, finishes any initial sync and receives new blocks. You can leave it running on its own.
-
-Optional next steps: [create a wallet](create-a-wallet.md) to receive and send test coins, or follow [Mine](mine.md) to add a CPU miner and its payout wallet.
