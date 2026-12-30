@@ -19,6 +19,7 @@ You need Linux x86_64 and Docker. Nothing has to be compiled.
 | Network | `pq-testnet-2`, `testnet-2` in the wallet |
 | P2P peers | `testnet.qaspa.tech:16411`, `testnet-02.qaspa.tech:16411` |
 | Wallet wRPC | `wss://testnet-rpc.qaspa.tech` |
+| Explorer | [testnet-explorer.qaspa.tech](https://testnet-explorer.qaspa.tech/) |
 | Release | [`pq-testnet-2-0.1.3`](https://github.com/qaspa-org/qaspa/releases/tag/pq-testnet-2-0.1.3), source commit `bee8bfc2b2c0b3e78496acad6e7db74ec333256f` |
 | Genesis | `9e08ec30413cac116da00cce1d4eacc1c2fb27f8273efc64a1d0b887ee0646c0` |
 | Addresses | `qaspa-test2...` |
