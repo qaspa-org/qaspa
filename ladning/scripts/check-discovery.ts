@@ -19,4 +19,8 @@ const urls = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(match => match[1]
 assert.deepEqual(urls, pages.map(page => page.url).sort(), "sitemap must list the canonical pages");
 const robots = await readFile(new URL("robots.txt", root), "utf8");
 assert.match(robots, /^Sitemap:\s*https:\/\/qaspa\.tech\/sitemap\.xml\s*$/im);
+assert.match(robots, /^Disallow:\s*\/api\/\s*$/im);
+assert.match(robots, /^Disallow:\s*\/ws\/\s*$/im);
+const favicon = await readFile(new URL("favicon.ico", root));
+assert.deepEqual([...favicon.subarray(0, 4)], [0, 0, 1, 0], "favicon must be an ICO image");
 console.log("Landing discovery checks passed");
