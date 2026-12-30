@@ -116,16 +116,11 @@ impl Node {
                 {
                     // log_info!("connecting to url: {}", url);
                     if url.contains("127.0.0.1") || url.contains("localhost") {
+                        let wallet = ctx.wallet();
                         spawn(async move {
-                            let options = ConnectOptions {
-                                block_async_connect: true,
-                                strategy: ConnectStrategy::Fallback,
-                                url: Some(url),
-                                ..Default::default()
-                            };
                             for _ in 0..5 {
                                 sleep(Duration::from_millis(1000)).await;
-                                if wrpc_client.connect(Some(options.clone())).await.is_ok() {
+                                if wallet.connect_node(url.clone()).await.is_ok() {
                                     break;
                                 }
                             }

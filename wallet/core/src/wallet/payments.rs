@@ -716,7 +716,7 @@ impl Wallet {
     async fn pq_reconnect(&self, deadline: u64) -> Result<()> {
         let client = self.try_wrpc_client().ok_or_else(|| Error::custom("the wallet has no wRPC client to reconnect"))?;
         let url = client.url();
-        if !self.is_connected() && !client.rpc_client().is_connected() {
+        if !self.keeps_connection() && !self.is_connected() && !client.rpc_client().is_connected() {
             // The CLI's initial connection uses Fallback. After the first transport loss its
             // WebSocket task may stop retrying, so merely waiting for a Connected event can
             // never recover. Reuse the live RPC control services and start a retrying transport
