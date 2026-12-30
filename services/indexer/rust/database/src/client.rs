@@ -11,7 +11,7 @@ use crate::failure::Failure;
 
 /// The Goose migrations (services/api/db/migrations) this writer is written against. Goose owns the schema: the
 /// writer only reads its version and refuses anything outside this range (F02; Python dbsession.require_schema).
-pub const SCHEMA_VERSIONS: std::ops::RangeInclusive<i64> = 5..=5;
+pub const SCHEMA_VERSIONS: std::ops::RangeInclusive<i64> = 5..=6;
 
 /// host, port and database of a PostgreSQL URL, never its user or password (F01, review X5/A5)
 pub fn describe_url(url: &str) -> String {
