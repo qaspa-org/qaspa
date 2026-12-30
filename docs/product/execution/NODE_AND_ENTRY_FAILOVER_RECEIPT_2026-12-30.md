@@ -62,7 +62,8 @@ Two open wallets, one paying and one in `pq watch`. For the test the name was ch
 | Main to reserve | 18 s | both after 18 s | balance right, payment accepted and reported by `pq watch` |
 | Reserve to main | 14 s | 9 s and 30 s | payment submitted and reported by `pq watch` |
 
-- With the real record the time until every resolver forgets the old address comes on top: up to 300 s now, about 60 s after its TTL is lowered.
+- The real DNS record was tried separately, by the owner of the zone: its TTL is now 60 s, it was pointed to the reserve and back, and public DNS and a new `wss://` connection were right in both directions. That check had no open wallet, subscription or payment.
+- With the real record an open wallet also has to wait until its resolver forgets the old address, about 60 s.
 - A payment started 1 s after the loss ended with an error before anything was sent: the wallet could not read its coins. No operation was left behind, and a new payment worked.
 - An open wallet stays on the entry it is connected to. After the record is changed back it moves only when that connection ends.
 - A payment that arrived just before the loss was in the balance but `pq watch` printed no line for it. Fixed in this change and tried again: a payment made 9 s after the receiver had lost its entry was reported once, right after it was connected through the other entry. The balance was the exact sum of all payments.
@@ -115,7 +116,8 @@ After the rollout of #376 (`e4c9acc8e`) the Services of the public testnet use t
 ## Not run
 
 - Power-off of a whole server. Only links and single programs were stopped.
-- Loss of the entry's server for all wallets, and a switch of the real DNS record.
+- Loss of the entry's server for all wallets.
+- An open wallet with a subscription and a payment during a change of the real DNS record. The two halves were tested apart.
 - Large lists of coins under load: the simulated wallets asked for the state of the node only.
 - Loss of the server with the database: the Explorer has no replica.
 - A node that answers but stands still, with the Services of the public network. There only a node that does not answer was tried.
