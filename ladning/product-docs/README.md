@@ -16,3 +16,5 @@ Install with `npm ci` and run `npm run build` from a Git checkout. The build rea
 The build checks sidebar coverage against the sitemap, unique titles and descriptions, canonical links and indexing directives. The three legacy guide URLs redirect to the public guides. Those aliases and the error page stay out of the sitemap.
 
 Publish the entire `.vitepress/dist/` from the accepted revision. Serve clean paths from the corresponding HTML files and return HTTP 404 for unknown paths. Check the live `/robots.txt`, `/sitemap.xml` and a guide with `curl -I`. A hosting-level `X-Robots-Tag: noindex` can override the page settings.
+
+The production workflow publishes changes from protected `master` using the shared site map in `scripts/web/sites.json`. The public `/deployment-sha.txt` identifies the published commit and is served without caching. A permitted maintainer can also select `docs` in the Qaspa web production workflow; rollback uses the separate rollback workflow and an existing release.
