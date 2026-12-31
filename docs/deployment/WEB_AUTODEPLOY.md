@@ -27,6 +27,12 @@ from replacing a newer deployment. If a connection fails, first inspect the
 restricted server status, host journal and public `/deployment-sha.txt`; do not
 assume the operation failed or replay it blindly.
 
+A rollback does not stop a later publish from restoring a change still present
+on master. Before rolling back, set `QASPA_WEB_AUTODEPLOY_ENABLED` to `false`,
+let active publications finish, cancel any queued publications and inspect the
+restricted status. The rollback workflow remains available with the flag off.
+After rollback, revert or fix master before enabling automatic publication again.
+
 The Hetzner installation, initial legacy roots, strict SSH preflight, Caddy
 migration and recovery procedures are maintained in the private platform
 infrastructure runbook `docs/runbooks/qaspa-static-autodeploy.md`. After a

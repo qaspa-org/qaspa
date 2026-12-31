@@ -18,6 +18,8 @@ jobs:
     if: github.repository == 'qaspa-org/qaspa' && github.ref == 'refs/heads/master' && (inputs.site == 'docs' || inputs.site == 'landing')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    outputs:
+      artifact_attempt: ${{ steps.identity.outputs.attempt }}
     env:
       NEXT_TELEMETRY_DISABLED: '1'
       NEXT_PUBLIC_EXPLORER_URL: https://testnet-explorer.qaspa.tech
@@ -45,6 +47,9 @@ jobs:
         if: inputs.site == 'landing'
         working-directory: ladning
         run: pnpm e2e
+      - name: Record producing attempt
+        id: identity
+        run: echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - name: Package exact build
         env:
           SITE: ${{ inputs.site }}
@@ -64,6 +69,7 @@ jobs:
     concurrency:
       group: qaspa-production-${{ inputs.site }}
       cancel-in-progress: false
+      queue: max
     steps:
       - name: Require protected master
         env:
@@ -76,12 +82,13 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: qaspa-${{ inputs.site }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: qaspa-${{ inputs.site }}-${{ github.run_id }}-${{ needs.build.outputs.artifact_attempt }}
           path: ${{ runner.temp }}/web-artifact
       - name: Verify and publish
         env:
           SITE: ${{ inputs.site }}
           FORCE: ${{ inputs.force }}
+          ARTIFACT_BUILD_ATTEMPT: ${{ needs.build.outputs.artifact_attempt }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
           DEPLOY_HOST_FINGERPRINT: ${{ vars.DEPLOY_HOST_FINGERPRINT }}

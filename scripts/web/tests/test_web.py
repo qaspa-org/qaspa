@@ -42,8 +42,11 @@ class ArtifactTests(unittest.TestCase):
         with tarfile.open(self.output / 'site.tar.gz', 'r:gz') as tar:
             self.assertEqual(tar.extractfile('site/index.html').read(), b'hello')
             self.assertEqual(tar.extractfile('site/deployment-sha.txt').read(), b'a' * 40 + b'\n')
-        with mock.patch.dict(os.environ, {'GITHUB_RUN_ATTEMPT': '3'}), self.assertRaisesRegex(ValueError, 'identity'):
-            artifact.verify('docs', self.output)
+        with mock.patch.dict(os.environ, {'GITHUB_RUN_ATTEMPT': '3'}):
+            with self.assertRaisesRegex(ValueError, 'identity'):
+                artifact.verify('docs', self.output)
+            with mock.patch.dict(os.environ, {'ARTIFACT_BUILD_ATTEMPT': '2'}):
+                self.assertEqual(artifact.verify('docs', self.output)['attempt'], '2')
         with (self.output / 'site.tar.gz').open('ab') as out:
             out.write(b'bad')
         with self.assertRaisesRegex(ValueError, 'digest'):

@@ -23,13 +23,13 @@ def sha256(path):
     return h.hexdigest()
 
 
-def identity(site):
+def identity(site, attempt=None):
     sites = json.loads((ROOT / 'scripts/web/sites.json').read_text())
     if site not in sites:
         raise ValueError('unknown site')
     sha = os.environ['GITHUB_SHA']
     run = os.environ['GITHUB_RUN_ID']
-    attempt = os.environ['GITHUB_RUN_ATTEMPT']
+    attempt = attempt or os.environ['GITHUB_RUN_ATTEMPT']
     if not SHA.fullmatch(sha) or not run.isdecimal() or not attempt.isdecimal():
         raise ValueError('invalid workflow identity')
     return sites[site], {'site': site, 'sha': sha, 'run_id': run, 'attempt': attempt}
@@ -70,7 +70,7 @@ def create(site, dest):
 
 
 def verify(site, dest):
-    _, expected = identity(site)
+    _, expected = identity(site, os.environ.get('ARTIFACT_BUILD_ATTEMPT'))
     manifest = json.loads((dest / 'manifest.json').read_text())
     if set(manifest) != set(expected) | {'digest'} or any(manifest.get(k) != v for k, v in expected.items()):
         raise ValueError('artifact identity mismatch')

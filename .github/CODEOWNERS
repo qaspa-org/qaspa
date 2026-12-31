@@ -1,4 +1,5 @@
 # Deployment code and production workflows require owner review.
+/.github/CODEOWNERS @777genius
 /scripts/web/ @777genius
 /.github/workflows/qaspa-web-*.yml @777genius
 /.github/workflows/qaspa-product-docs.yml @777genius
