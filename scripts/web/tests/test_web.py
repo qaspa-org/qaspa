@@ -32,6 +32,9 @@ class ArtifactTests(unittest.TestCase):
         self.patch.start()
         self.addCleanup(self.patch.stop)
         self.output = self.root / 'artifact'
+        self.head = mock.patch.object(artifact.subprocess, 'check_output', return_value='a' * 40 + '\n')
+        self.head.start()
+        self.addCleanup(self.head.stop)
 
     def test_identity_integrity_and_expected_payload(self):
         artifact.create('docs', self.output)
@@ -45,6 +48,11 @@ class ArtifactTests(unittest.TestCase):
             out.write(b'bad')
         with self.assertRaisesRegex(ValueError, 'digest'):
             artifact.verify('docs', self.output)
+
+    def test_reject_checkout_mismatch(self):
+        self.head.stop()
+        with mock.patch.object(artifact.subprocess, 'check_output', return_value='b' * 40 + '\n'), self.assertRaisesRegex(ValueError, 'checkout'):
+            artifact.create('docs', self.output)
 
     def test_reject_symlink_and_marker_collision(self):
         (self.root / 'out/link').symlink_to('/etc/passwd')

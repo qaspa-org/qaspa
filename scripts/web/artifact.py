@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,6 +37,9 @@ def identity(site):
 
 def create(site, dest):
     spec, manifest = identity(site)
+    head = subprocess.check_output(['git', 'rev-parse', '--verify', 'HEAD'], cwd=ROOT, text=True).strip()
+    if head != manifest['sha']:
+        raise ValueError('artifact SHA does not match checkout')
     source = ROOT / spec['output']
     if not (source / 'index.html').is_file():
         raise ValueError('site has no index.html')
