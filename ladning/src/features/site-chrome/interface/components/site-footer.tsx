@@ -12,7 +12,7 @@ const footerResourceLinks = [
 const footerDocsLinks = [
   { href: docsSiteUrl, label: "Overview" },
   { href: `${docsSiteUrl}guide/network`, label: "Join the Testnet" },
-  { href: `${docsSiteUrl}guide/node-operations`, label: "Run a node" },
+  { href: `${docsSiteUrl}pq-testnet-2/run-a-node`, label: "Run a node" },
   { href: `${docsSiteUrl}guide/post-quantum-payments`, label: "Wallet and payments" },
   { href: `${docsSiteUrl}guide/mining-rewards`, label: "Mining and rewards" },
   { href: researchUrl, label: "Research library" },
