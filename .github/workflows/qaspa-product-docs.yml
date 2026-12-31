@@ -19,6 +19,7 @@ on:
       - 'docs/product/STATUS.md'
       - 'docs/product/QASPA_MVP.md'
       - 'docs/product/LAUNCH_READINESS_CHECKLIST.md'
+      - 'scripts/web/**'
       - '.github/workflows/qaspa-product-docs.yml'
   workflow_dispatch:
 
@@ -38,7 +39,4 @@ jobs:
         with:
           node-version: '26.11.1'
       - name: Build documentation
-        working-directory: ladning/product-docs
-        run: |
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm run build
+        run: python3 scripts/web/build.py docs

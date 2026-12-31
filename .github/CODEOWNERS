@@ -1,0 +1,14 @@
+# Deployment code and production workflows require owner review.
+/.github/CODEOWNERS @777genius
+/scripts/web/ @777genius
+/.github/workflows/qaspa-web-*.yml @777genius
+/.github/workflows/qaspa-product-docs.yml @777genius
+/.github/workflows/qaspa-landing-visual-qa.yml @777genius
+/ladning/package.json @777genius
+/ladning/pnpm-lock.yaml @777genius
+/ladning/next.config.ts @777genius
+/ladning/scripts/ @777genius
+/ladning/product-docs/package.json @777genius
+/ladning/product-docs/package-lock.json @777genius
+/ladning/product-docs/scripts/ @777genius
+/ladning/product-docs/.vitepress/ @777genius

@@ -10,6 +10,9 @@ import { dagFixture } from "./dag-fixture.mjs";
 const { url, close } = await startServer({dagSource: async () => ({status:200,body:dagFixture()})});
 const out = await evidenceDirectory("landing");
 const evidence = [];
+const expectedDag = process.env.NEXT_PUBLIC_EXPLORER_URL
+  ? new URL("/dag/", process.env.NEXT_PUBLIC_EXPLORER_URL).href
+  : "/dag/";
 const browser = await chromium.launch({ headless: true, args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 
 async function inspect(page, label) {
@@ -32,7 +35,7 @@ async function inspect(page, label) {
   const expected=dagFixture();
   assert.deepEqual(data.hashes,expected.blocks.map(b=>b.hash).sort());
   assert.deepEqual(data.edges,expected.blocks.flatMap(b=>b.parents.map(p=>p+":"+b.hash)).sort());
-  assert.equal(await page.getByRole("link",{name:"Explore BlockDAG"}).getAttribute("href"),"/dag/");
+  assert.equal(await page.getByRole("link",{name:"Explore BlockDAG"}).getAttribute("href"),expectedDag);
   assert.match(await page.locator("h1").innerText(), /quantum era/);
   const broken = await page.evaluate(() => [...document.querySelectorAll('a[href^="#"]')].map(a => a.getAttribute("href")).filter(href => href !== "#" && !document.getElementById(href.slice(1))));
   assert.deepEqual(broken, [], label + ": broken anchors");
