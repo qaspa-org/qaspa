@@ -24,7 +24,7 @@ If a value differs, stop and [verify your node and image](/pq-testnet-2/run-a-no
 
 ## Which instructions apply?
 
-- **Testnet** is for testing software with coins that have no monetary value. Start with the [Docker node](/pq-testnet-2/run-a-node). A reset can erase blocks and balances.
+- **Testnet** is for testing software with coins that have no monetary value. Start with the [Docker node](/pq-testnet-2/run-a-node), then follow the [wallet](/pq-testnet-2/create-a-wallet) or [solo mining](/pq-testnet-2/mine) guide. A reset can erase blocks and balances.
 - **DevNet** is a controlled development environment. [Operator and service runbooks](/guide/development#controlled-environments) use separate configuration and data.
 - **Mainnet** is the planned monetary network. It will start independently. Test keys and balances do not carry over. Follow the [roadmap](/guide/roadmap) for the remaining work.
 
