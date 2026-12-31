@@ -26,7 +26,7 @@ def sites_for(path):
 
 def read_baseline(site):
     try:
-        req = urllib.request.Request(URLS[site], headers={'Cache-Control': 'no-cache'})
+        req = urllib.request.Request(URLS[site], headers={'Cache-Control': 'no-cache', 'User-Agent': 'qaspa-static-publisher/1'})
         with urllib.request.urlopen(req, timeout=5) as response:
             value = response.read(128).decode('ascii').strip()
         return value if SHA.fullmatch(value) else None

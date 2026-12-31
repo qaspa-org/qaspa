@@ -101,6 +101,14 @@ class AffectedTests(unittest.TestCase):
         self.assertTrue(affected.affected('docs', unknown, 'f' * 40))
         self.assertTrue(affected.affected('docs', unknown, 'invalid'))
 
+    def test_baseline_request_uses_an_explicit_user_agent(self):
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = b'a' * 40 + b'\n'
+        with mock.patch.object(affected.urllib.request, 'urlopen', return_value=response) as opened:
+            self.assertEqual(affected.read_baseline('docs'), 'a' * 40)
+            request = opened.call_args.args[0]
+            self.assertEqual(request.get_header('User-agent'), 'qaspa-static-publisher/1')
+
     def test_renaming_out_of_docs_affects_both(self):
         first = self.commit('ladning/product-docs/a', 'a')
         (self.root / 'ladning/src').mkdir(parents=True)
