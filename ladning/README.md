@@ -25,7 +25,7 @@ pnpm e2e
 
 The E2E runner serves the actual exported `out/` directory on a loopback port and records desktop/mobile screenshots into `visual-qa/`. `pnpm preview` serves the static export for manual inspection. No deployment occurs.
 
-Production builds run through the Qaspa web production workflow from protected `master`, with `NEXT_PUBLIC_EXPLORER_URL=https://testnet-explorer.qaspa.tech` and the same-origin Socket.IO fallback. In that build, the BlockDAG link and `/dag/` route lead to the Testnet Explorer. The published commit is available at `/deployment-sha.txt` without caching. A permitted maintainer can select `landing` in the production workflow; rollback uses the separate rollback workflow and an existing release.
+Production builds run through the Qaspa web production workflow from protected `master`, with `NEXT_PUBLIC_EXPLORER_URL=https://testnet-explorer.qaspa.tech` and the same-origin Socket.IO fallback. In that build, the BlockDAG link and `/dag/` route lead to the Testnet Explorer. Publication requires `QASPA_WEB_AUTODEPLOY_ENABLED=true` and the configured production environment; otherwise the workflow only builds. The published commit is available at `/deployment-sha.txt` without caching. A permitted maintainer can select `landing` in the production workflow. Follow the [deployment and rollback runbook](../docs/deployment/WEB_AUTODEPLOY.md), including its publication freeze, before restoring an existing release.
 
 ## Content and artwork
 
