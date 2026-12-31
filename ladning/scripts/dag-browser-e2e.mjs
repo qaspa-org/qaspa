@@ -122,6 +122,12 @@ try {
   browser=await chromium.launch({headless:true,args:["--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"]});
   const profiles=live?[["real-devnet",{width:1440,height:1000}]]:[["desktop",{width:1440,height:1000}],["mobile",{width:390,height:844}]];
   for(const [name,viewport] of profiles){
+    let phase="preview";
+    const watchdog=setTimeout(()=>{
+      console.error(`KGI browser ${name} timed out during ${phase}`);
+      process.exit(1);
+    },live?300_000:240_000);
+    watchdog.unref();
     step=0;outage=false;invalid=false;missingSupply=false;measureSinglePage=false;firstStepOneRequest=0;
     const context=await browser.newContext({viewport,deviceScaleFactor:1,colorScheme:"dark",reducedMotion:"no-preference",isMobile:name==="mobile",hasTouch:name==="mobile"});
     const preview=await context.newPage();
@@ -222,6 +228,7 @@ try {
       assert.equal(await redirect.locator("h1").innerText(),"Explorer fixture");
       assert.deepEqual(errors,[]);
       await context.close();
+      clearTimeout(watchdog);
       evidence.push({profile:name,engine:initialPreview.engine,source:"deterministic test fixture",explorerRedirect:true});
       console.log("KGI production browser PASS",name,evidence.at(-1));
       continue;
@@ -273,6 +280,7 @@ try {
     await settled(page);
     await verifyGraph(page);
     await page.screenshot({path:new URL(name+"-kgi-full-light.png",output).pathname,animations:"disabled",timeout:30_000});
+    phase="theme reset and socket wake";
     await page.getByRole("button",{name:"Light theme"}).click();
     await page.waitForFunction(()=>document.documentElement.dataset.theme==="dark");
     await settled(page);
@@ -331,6 +339,7 @@ try {
     }
     assert(next.hashes.some(h=>!initial.hashes.includes(h)));
     const retained=await readGraph(page);
+    phase="outage and recovery";
     outage=true;
     await status(page,"delayed").waitFor({timeout:30_000});
     if(!live)assert.deepEqual(await readGraph(page),retained);
@@ -339,6 +348,7 @@ try {
     await status(page,"live").waitFor({timeout:40_000});
     await verifyGraph(page);
     if(!live) {
+      phase="invalid response and visibility recovery";
       invalid=true;
       await status(page,"delayed").waitFor({timeout:30_000});
       await verifyGraph(page);
@@ -364,6 +374,7 @@ try {
       assert.notEqual(await graph.getAttribute("data-timeline-x"),resumedX,"KGI tween driver resumes after hidden-page pause");
       await verifyGraph(page);
       await page.emulateMedia({reducedMotion:"reduce"});
+      phase="reduced motion";
       await settled(page);
       if(name==="desktop"){
         const bounds=await graph.boundingBox();
@@ -389,7 +400,9 @@ try {
       await page.waitForFunction(old=>BigInt(document.querySelector('[data-testid="dag-count"]')?.getAttribute("data-value")?.replaceAll(",","")||"0")>BigInt(old),String(initialCount),{timeout:100_000});
       await verifyGraph(page);
     }
+    phase="context shutdown";
     await context.close();
+    clearTimeout(watchdog);
     evidence.push({profile:name,engine:initial.engine,initialBlocks:initial.hashes.length,initialEdges:initial.edges.length,initialCount:String(initialCount),source:live?"real loopback DevNet API":"deterministic test fixture",originalMotion:true,separateRoute:true});
     console.log("KGI browser PASS",name,evidence.at(-1));
   }
