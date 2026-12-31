@@ -282,7 +282,9 @@ try {
     await page.screenshot({path:new URL(name+"-kgi-full-light.png",output).pathname,animations:"disabled",timeout:30_000});
     phase="theme reset and socket wake";
     await page.getByRole("button",{name:"Light theme"}).click();
+    phase="waiting for dark theme";
     await page.waitForFunction(()=>document.documentElement.dataset.theme==="dark");
+    phase="settling dark theme";
     await settled(page);
     const beforeMotion=Number(await graph.getAttribute("data-motion-count"));
     const initialX=await graph.getAttribute("data-timeline-x");
@@ -297,18 +299,22 @@ try {
       outage=true; // prove the graph moves without a fresh REST snapshot
       await writeFile(process.env.LIVE_DAG_START_MINING,"ready\n");
     }else {
+      phase="waiting for fullscreen socket";
       // This is a new document: no earlier fixture hints have been sent to
       // its socket. Start directly after a completed step-zero REST poll,
       // so neither pending retries nor a nearly due fallback can pass.
       for(let i=0;i<100&&joinedCount()!==1;i++)await page.waitForTimeout(30);
       assert.equal(joinedCount(),1,"only the fullscreen fixture socket is subscribed");
+      phase="waiting for REST response";
       const response=await page.waitForResponse(r=>r.url()===url+"/api/landing-dag"&&r.ok(),{timeout:10_000});
+      phase="waiting for REST response to finish";
       assert.equal(await response.finished(),null);
       assert.equal(inFlight,0);
       firstStepOneRequest=0;
       step=1;
       const started=Date.now();
       wake(dagFixture(step).blocks.at(-1).hash);
+      phase="waiting for socket-driven graph update";
       await page.waitForFunction(({s,old})=>{
         const raw=document.querySelector(s)?.dataset.renderedGraph;
         return raw&&JSON.parse(raw).hashes.some(h=>!old.includes(h));
