@@ -15,3 +15,9 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest discover -s scripts/web/tests -v
+  validate-production-workflow:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/qaspa-web-release-site.yml
+    with:
+      site: docs
+      force: false
