@@ -145,11 +145,25 @@ class DeployTests(unittest.TestCase):
                  mock.patch.object(deploy, 'latest_master', return_value=sha), \
                  mock.patch.object(deploy, 'status', return_value={'current': other}), \
                  mock.patch.object(deploy.affected, 'read_baseline', return_value=sha), \
+                 mock.patch.object(deploy.affected, 'is_ancestor', return_value=True), \
                  mock.patch.object(deploy.affected, 'affected') as classify, \
                  mock.patch.object(deploy, 'run_ssh', return_value=completed) as ssh:
                 deploy.publish('docs', directory)
                 classify.assert_not_called()
                 self.assertEqual(ssh.call_count, 1)
+
+    def test_newer_active_release_cannot_be_overwritten(self):
+        sha, digest, newer = 'a' * 40, 'b' * 64, 'c' * 40 + '-' + 'd' * 64
+        with mock.patch.object(deploy.artifact, 'verify', return_value={'sha': sha, 'digest': digest}), \
+             mock.patch.object(deploy, 'ssh_options', return_value=['ssh']), \
+             mock.patch.object(deploy, 'latest_master', return_value=sha), \
+             mock.patch.object(deploy, 'status', return_value={'current': newer}), \
+             mock.patch.object(deploy.affected, 'read_baseline', return_value=None), \
+             mock.patch.object(deploy.affected, 'is_ancestor', return_value=False), \
+             mock.patch.object(deploy, 'run_ssh') as ssh:
+            with self.assertRaisesRegex(RuntimeError, 'not an ancestor'):
+                deploy.publish('docs', Path('/unused'), force=True)
+            ssh.assert_not_called()
 
     def test_stale_candidate_is_never_published(self):
         with mock.patch.object(deploy.artifact, 'verify', return_value={'sha': 'a' * 40, 'digest': 'b' * 64}), \

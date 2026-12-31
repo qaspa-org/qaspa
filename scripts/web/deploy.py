@@ -74,6 +74,8 @@ def publish(site, directory, force=False):
             before = status(ssh, site)
             public = affected.read_baseline(site)
             active_sha = before['current'].split('-', 1)[0]
+            if artifact.SHA.fullmatch(active_sha) and not affected.is_ancestor(active_sha, sha):
+                raise RuntimeError('active release is not an ancestor of the candidate')
             if not force and public is not None and public == active_sha and not affected.affected(site, sha, public):
                 print('No changes since the published site revision')
                 return

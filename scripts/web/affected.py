@@ -34,6 +34,14 @@ def read_baseline(site):
         return None
 
 
+def is_ancestor(baseline, candidate):
+    try:
+        result = subprocess.run(['git', 'merge-base', '--is-ancestor', baseline, candidate], cwd=ROOT, stderr=subprocess.DEVNULL)
+        return result.returncode == 0
+    except OSError:
+        return False
+
+
 def affected(site, candidate, baseline=None):
     if not SHA.fullmatch(candidate):
         raise ValueError('invalid candidate')
@@ -43,8 +51,7 @@ def affected(site, candidate, baseline=None):
         return True
     if not SHA.fullmatch(baseline):
         return True
-    ancestor = subprocess.run(['git', 'merge-base', '--is-ancestor', baseline, candidate], cwd=ROOT, stderr=subprocess.DEVNULL)
-    if ancestor.returncode != 0:
+    if not is_ancestor(baseline, candidate):
         return True
     try:
         result = subprocess.run(['git', 'diff', '--no-renames', '--name-only', '-z', baseline, candidate], cwd=ROOT, check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)

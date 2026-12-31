@@ -20,7 +20,7 @@ for builds or PR checks.
 
 A manual run of **Qaspa web production** selects `docs`, `landing` or `both`
 from current master. It cannot publish an older branch or rerun an obsolete
-master revision. **Roll back Qaspa web site** takes the exact retained verified
+master revision; a known active release must also be an ancestor of the candidate. **Roll back Qaspa web site** takes the exact retained verified
 release ID and the expected currently active release ID, as recorded in the
 publish receipt. This compare-and-swap check prevents a stale rollback rerun
 from replacing a newer deployment. If a connection fails, first inspect the
