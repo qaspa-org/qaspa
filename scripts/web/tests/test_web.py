@@ -104,6 +104,50 @@ class AffectedTests(unittest.TestCase):
         self.assertTrue(affected.affected('docs', unknown, 'f' * 40))
         self.assertTrue(affected.affected('docs', unknown, 'invalid'))
 
+    def test_publication_selection_tracks_each_sites_published_sha(self):
+        digest = 'd' * 64
+        active = {'docs': self.base, 'landing': self.base}
+        published = []
+        artifact_temp = tempfile.TemporaryDirectory(prefix='qaspa-artifact-fixture-')
+        self.addCleanup(artifact_temp.cleanup)
+        directory = Path(artifact_temp.name)
+        (directory / 'site.tar.gz').write_bytes(b'fixture archive')
+
+        def status(_ssh, site):
+            return {'site': site, 'current': active[site] + '-' + digest, 'digest': digest, 'verified': True}
+
+        def send(ssh, operation, data=None):
+            site = ssh[0]
+            command, sha, actual_digest, previous = operation.split()
+            self.assertEqual(command, 'publish')
+            self.assertEqual(previous, active[site] + '-' + digest)
+            self.assertEqual(data.read(), b'fixture archive')
+            active[site] = sha
+            published.append(site)
+            receipt = {'site': site, 'sha': sha, 'digest': actual_digest,
+                       'release': sha + '-' + actual_digest, 'previous': previous}
+            return subprocess.CompletedProcess([], 0, json.dumps(receipt), '')
+
+        def run(candidate):
+            published.clear()
+            with mock.patch.object(deploy.artifact, 'verify', return_value={'sha': candidate, 'digest': digest}), \
+                 mock.patch.object(deploy, 'latest_master', return_value=candidate), \
+                 mock.patch.object(deploy, 'ssh_options', side_effect=lambda site, _temp: [site]), \
+                 mock.patch.object(deploy, 'status', side_effect=status), \
+                 mock.patch.object(deploy.affected, 'read_baseline', side_effect=lambda site: active[site]), \
+                 mock.patch.object(deploy, 'run_ssh', side_effect=send):
+                deploy.publish('docs', directory)
+                deploy.publish('landing', directory)
+            return list(published)
+
+        docs = self.commit('ladning/product-docs/index.md', 'docs-only')
+        self.assertEqual(run(docs), ['docs'])
+        landing = self.commit('ladning/src/example.ts', 'landing-only')
+        self.assertEqual(run(landing), ['landing'])
+        shared = self.commit('ladning/src/features/site-analytics/a.ts', 'shared')
+        self.assertEqual(run(shared), ['docs', 'landing'])
+        self.assertEqual(active, {'docs': shared, 'landing': shared})
+
     def test_baseline_request_uses_an_explicit_user_agent(self):
         response = mock.MagicMock()
         response.__enter__.return_value.read.return_value = b'a' * 40 + b'\n'
