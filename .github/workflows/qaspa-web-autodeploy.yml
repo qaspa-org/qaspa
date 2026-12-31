@@ -1,0 +1,30 @@
+name: Qaspa web production
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      site:
+        description: Site to publish from the current master
+        type: choice
+        required: true
+        default: both
+        options: [both, docs, landing]
+
+permissions:
+  contents: read
+
+jobs:
+  docs:
+    if: github.repository == 'qaspa-org/qaspa' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || inputs.site == 'both' || inputs.site == 'docs')
+    uses: ./.github/workflows/qaspa-web-release-site.yml
+    with:
+      site: docs
+      force: ${{ github.event_name == 'workflow_dispatch' }}
+  landing:
+    if: github.repository == 'qaspa-org/qaspa' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || inputs.site == 'both' || inputs.site == 'landing')
+    uses: ./.github/workflows/qaspa-web-release-site.yml
+    with:
+      site: landing
+      force: ${{ github.event_name == 'workflow_dispatch' }}

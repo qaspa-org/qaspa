@@ -1,0 +1,93 @@
+name: Qaspa site build and publish
+
+on:
+  workflow_call:
+    inputs:
+      site:
+        type: string
+        required: true
+      force:
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'qaspa-org/qaspa' && github.ref == 'refs/heads/master' && (inputs.site == 'docs' || inputs.site == 'landing')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+      NEXT_PUBLIC_EXPLORER_URL: https://testnet-explorer.qaspa.tech
+      NEXT_PUBLIC_DAG_SOCKET_URL: ''
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '26.11.1'
+      - name: Install pnpm
+        if: inputs.site == 'landing'
+        run: npm install --global pnpm@11.28.7
+      - name: Build and check site
+        env:
+          SITE: ${{ inputs.site }}
+        run: python3 scripts/web/build.py "$SITE"
+      - name: Install Chromium
+        if: inputs.site == 'landing'
+        working-directory: ladning
+        run: pnpm exec playwright-core install --with-deps chromium
+      - name: Browser E2E
+        if: inputs.site == 'landing'
+        working-directory: ladning
+        run: pnpm e2e
+      - name: Package exact build
+        env:
+          SITE: ${{ inputs.site }}
+        run: python3 scripts/web/artifact.py create "$SITE" "$RUNNER_TEMP/web-artifact"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qaspa-${{ inputs.site }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/web-artifact/
+          if-no-files-found: error
+          retention-days: 14
+  publish:
+    if: vars.QASPA_WEB_AUTODEPLOY_ENABLED == 'true'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: ${{ format('{0}-production', inputs.site) }}
+    concurrency:
+      group: qaspa-production-${{ inputs.site }}
+      cancel-in-progress: false
+    steps:
+      - name: Require protected master
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api repos/qaspa-org/qaspa/branches/master --jq .protected)" = true
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: qaspa-${{ inputs.site }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/web-artifact
+      - name: Verify and publish
+        env:
+          SITE: ${{ inputs.site }}
+          FORCE: ${{ inputs.force }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST_FINGERPRINT: ${{ vars.DEPLOY_HOST_FINGERPRINT }}
+        run: |
+          if [ "$FORCE" = true ]; then
+            python3 scripts/web/deploy.py publish "$SITE" "$RUNNER_TEMP/web-artifact" --force
+          else
+            python3 scripts/web/deploy.py publish "$SITE" "$RUNNER_TEMP/web-artifact"
+          fi

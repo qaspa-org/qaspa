@@ -1,0 +1,83 @@
+{
+  "docs": {
+    "directory": "ladning/product-docs",
+    "output": "ladning/product-docs/.vitepress/dist",
+    "commands": [
+      [
+        "npm",
+        "ci",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund"
+      ],
+      [
+        "npm",
+        "run",
+        "build"
+      ]
+    ],
+    "input_files": [
+      "operator/README.md",
+      "operator/RUNBOOK.md",
+      "bridge/docs/README.md",
+      "services/release-bundle/RUNBOOK.md",
+      "docs/guides/run-a-node.md",
+      "docs/guides/create-a-wallet.md",
+      "docs/guides/mine.md",
+      "docs/protocol/PQ_PAYMENT_V1.md",
+      "docs/explorer/05_go_rest_api_endpoints_contract.md",
+      "docs/DEVELOPMENT.md",
+      "docs/product/STATUS.md",
+      "docs/product/QASPA_MVP.md",
+      "docs/product/LAUNCH_READINESS_CHECKLIST.md",
+      "testnet/deploy/pq-testnet-2/JOIN.md"
+    ],
+    "input_prefixes": [
+      "ladning/product-docs/",
+      "ladning/src/features/site-analytics/",
+      "scripts/web/",
+      ".github/workflows/qaspa-web-"
+    ]
+  },
+  "landing": {
+    "directory": "ladning",
+    "output": "ladning/out",
+    "commands": [
+      [
+        "pnpm",
+        "install",
+        "--frozen-lockfile"
+      ],
+      [
+        "pnpm",
+        "kgi:install"
+      ],
+      [
+        "pnpm",
+        "typecheck"
+      ],
+      [
+        "pnpm",
+        "test"
+      ],
+      [
+        "pnpm",
+        "build"
+      ],
+      [
+        "pnpm",
+        "check:discovery"
+      ]
+    ],
+    "input_files": [],
+    "input_prefixes": [
+      "ladning/",
+      "services/explorer/shared/live-ui/",
+      "scripts/web/",
+      ".github/workflows/qaspa-web-"
+    ],
+    "exclude_prefixes": [
+      "ladning/product-docs/"
+    ]
+  }
+}

@@ -6,6 +6,7 @@ on:
     paths:
       - 'ladning/**'
       - 'services/explorer/shared/live-ui/**'
+      - 'scripts/web/**'
       - '.github/workflows/qaspa-landing-visual-qa.yml'
   workflow_dispatch:
 
@@ -33,19 +34,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '26.11.1'
-      - name: Install exact dependencies
-        run: |
-          npm install --global pnpm@11.28.7
-          pnpm install --frozen-lockfile
-          pnpm kgi:install
-      - name: Typecheck
-        run: pnpm typecheck
-      - name: Component tests
-        run: pnpm test
-      - name: Static production build
-        run: pnpm build
-      - name: Check search discovery
-        run: pnpm check:discovery
+      - name: Install pnpm
+        run: npm install --global pnpm@11.28.7
+      - name: Build and check landing
+        working-directory: .
+        run: python3 scripts/web/build.py landing
       - name: Install Chromium
         run: pnpm exec playwright-core install --with-deps chromium
       - name: Browser E2E and screenshots

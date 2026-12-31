@@ -1,0 +1,45 @@
+name: Roll back Qaspa web site
+
+on:
+  workflow_dispatch:
+    inputs:
+      site:
+        description: Site to roll back
+        type: choice
+        required: true
+        options: [docs, landing]
+      expected_current:
+        description: Current release ID from the latest deployment receipt
+        type: string
+        required: true
+      target_release:
+        description: Previously verified release ID from a deployment receipt
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  rollback:
+    if: github.repository == 'qaspa-org/qaspa' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: ${{ format('{0}-production', inputs.site) }}
+    concurrency:
+      group: qaspa-production-${{ inputs.site }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Restore a retained verified release
+        env:
+          SITE: ${{ inputs.site }}
+          TARGET: ${{ inputs.target_release }}
+          EXPECTED: ${{ inputs.expected_current }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST_FINGERPRINT: ${{ vars.DEPLOY_HOST_FINGERPRINT }}
+        run: python3 scripts/web/deploy.py rollback "$SITE" "$TARGET" --expected-current "$EXPECTED"
