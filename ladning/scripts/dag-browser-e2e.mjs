@@ -305,10 +305,16 @@ try {
       // so neither pending retries nor a nearly due fallback can pass.
       for(let i=0;i<100&&joinedCount()!==1;i++)await page.waitForTimeout(30);
       assert.equal(joinedCount(),1,"only the fullscreen fixture socket is subscribed");
-      phase="waiting for REST response";
-      const response=await page.waitForResponse(r=>r.url()===url+"/api/landing-dag"&&r.ok(),{timeout:10_000});
-      phase="waiting for REST response to finish";
-      assert.equal(await response.finished(),null);
+      // A response may be aborted after its headers arrive. Playwright's
+      // response.finished() can then remain pending, so wait for a completed
+      // request instead and verify its response. Failed requests are excluded.
+      phase="waiting for completed REST poll";
+      const request=await page.waitForEvent("requestfinished",{
+        predicate:r=>r.url()===url+"/api/landing-dag"&&r.method()==="GET",
+        timeout:10_000,
+      });
+      const response=await request.response();
+      assert(response?.ok(),"completed fixture poll must succeed");
       assert.equal(inFlight,0);
       firstStepOneRequest=0;
       step=1;
