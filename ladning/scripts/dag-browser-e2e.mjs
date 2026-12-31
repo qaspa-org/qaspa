@@ -7,6 +7,10 @@ import { startServer } from "./serve-export.mjs";
 import { dagFixture } from "./dag-fixture.mjs";
 
 const live = process.env.LIVE_DAG_API;
+const explorerDag = process.env.NEXT_PUBLIC_EXPLORER_URL
+  ? new URL("/dag/", process.env.NEXT_PUBLIC_EXPLORER_URL).href
+  : null;
+if (live && explorerDag) throw new Error("Live local DAG qualification requires the local DAG build");
 if (live && (!/^http:\/\/127\.0\.0\.1:\d+$/.test(live)||!/^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.LIVE_DAG_SOCKET??""))) throw new Error("Live qualification requires the local disposable API and Socket.IO server");
 const output = await evidenceDirectory(live?"dag-live":"dag-fixture");
 let step=0, outage=false, invalid=false, missingSupply=false, requests=0, inFlight=0, maxInFlight=0;
@@ -132,7 +136,8 @@ try {
       const canvas=preview.locator(canvasSelector);
       await canvas.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
       await preview.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
-      assert.equal(await canvas.evaluate(el=>getComputedStyle(el).pointerEvents),"none");
+      assert.equal(await canvas.evaluate(el=>getComputedStyle(el).pointerEvents),explorerDag ? "auto" : "none");
+      assert.equal(await canvas.evaluate(el=>getComputedStyle(el).touchAction),"pan-y");
       const bounds=await canvas.boundingBox();
       assert(bounds&&bounds.height>100);
       const x=bounds.x+bounds.width*.35;
@@ -201,8 +206,26 @@ try {
     await settled(preview);
     await section.screenshot({path:new URL(name+"-kgi-preview.png",output).pathname,animations:"disabled",timeout:30_000});
     const link=section.getByRole("link",{name:"Explore BlockDAG"});
-    assert.equal(await link.getAttribute("href"),"/dag/");
+    assert.equal(await link.getAttribute("href"),explorerDag ?? "/dag/");
     assert.equal(await link.getAttribute("target"),"_blank");
+    if (explorerDag) {
+      // Intercept the external origin so PR QA never leaves the loopback fixture.
+      await context.route(explorerDag, route => route.fulfill({status:200,contentType:"text/html",body:"<h1>Explorer fixture</h1>"}));
+      const opened=preview.waitForEvent("popup",{timeout:30_000});
+      await link.click();
+      const explorer=await opened;
+      await explorer.waitForURL(explorerDag);
+      assert.equal(await explorer.locator("h1").innerText(),"Explorer fixture");
+      const redirect=await context.newPage();
+      await redirect.goto(url+"/dag/",{waitUntil:"domcontentloaded"});
+      await redirect.waitForURL(explorerDag);
+      assert.equal(await redirect.locator("h1").innerText(),"Explorer fixture");
+      assert.deepEqual(errors,[]);
+      await context.close();
+      evidence.push({profile:name,engine:initialPreview.engine,source:"deterministic test fixture",explorerRedirect:true});
+      console.log("KGI production browser PASS",name,evidence.at(-1));
+      continue;
+    }
     const opened=preview.waitForEvent("popup",{timeout:30_000});
     await link.click();
     const page=await opened;
@@ -370,7 +393,7 @@ try {
     evidence.push({profile:name,engine:initial.engine,initialBlocks:initial.hashes.length,initialEdges:initial.edges.length,initialCount:String(initialCount),source:live?"real loopback DevNet API":"deterministic test fixture",originalMotion:true,separateRoute:true});
     console.log("KGI browser PASS",name,evidence.at(-1));
   }
-  assert.equal(maxInFlight,1,"one non-overlapping poller in a single document");
+  if (!explorerDag) assert.equal(maxInFlight,1,"one non-overlapping poller in a single document");
   await writeFile(new URL(live?"dag-live-result.json":"dag-result.json",output),JSON.stringify({result:"PASS",evidence,requests,maxInFlight,socketEvents:socketEvents()},null,2));
 } finally {
   await closeBrowserFixture(browser, close);

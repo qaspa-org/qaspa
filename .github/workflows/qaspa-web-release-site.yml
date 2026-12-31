@@ -2,6 +2,9 @@ name: Qaspa site build and publish
 
 on:
   workflow_call:
+    secrets:
+      DEPLOY_SSH_KEY:
+        required: false
     inputs:
       site:
         type: string

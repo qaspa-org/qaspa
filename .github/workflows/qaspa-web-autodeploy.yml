@@ -19,12 +19,16 @@ jobs:
   docs:
     if: github.repository == 'qaspa-org/qaspa' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || inputs.site == 'both' || inputs.site == 'docs')
     uses: ./.github/workflows/qaspa-web-release-site.yml
+    secrets:
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
     with:
       site: docs
       force: ${{ github.event_name == 'workflow_dispatch' }}
   landing:
     if: github.repository == 'qaspa-org/qaspa' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || inputs.site == 'both' || inputs.site == 'landing')
     uses: ./.github/workflows/qaspa-web-release-site.yml
+    secrets:
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
     with:
       site: landing
       force: ${{ github.event_name == 'workflow_dispatch' }}

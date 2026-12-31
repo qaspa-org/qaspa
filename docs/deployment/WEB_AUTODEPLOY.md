@@ -2,8 +2,8 @@
 
 The production workflow builds docs and landing independently from an exact
 `master` commit. Pull requests use the same `scripts/web/build.py` commands
-without production credentials; the landing PR check also runs the fixture
-browser suite. The site map is `scripts/web/sites.json`. Unclassified changes,
+without production credentials; landing PR checks exercise both the local DAG
+fixture and the production Explorer configuration with intercepted navigation. The site map is `scripts/web/sites.json`. Unclassified changes,
 missing version markers and non-ancestor baselines conservatively trigger a
 publication. A public baseline is used to skip a site only when it agrees with
 the active server release; an obsolete master run is skipped after it obtains
