@@ -22,9 +22,11 @@ impl Payload {
     const STORAGE_MAGIC: u32 = 0x41544144;
     /// Current writer and maximum readable payload version. Unsigned versions 0 through this value are readable;
     /// older legacy payloads below FIRST_PAYMENT_KEYS_VERSION contain no PQ inventory.
-    pub const STORAGE_VERSION: u32 = 4;
+    pub const STORAGE_VERSION: u32 = 5;
     /// the last payload version without the optional PQ root
     pub const LAST_ROOTLESS_VERSION: u32 = 3;
+    /// the last payload version before the operation's bounded source address
+    pub const LAST_PRE_SOURCE_VERSION: u32 = 4;
     pub const FIRST_PAYMENT_KEYS_VERSION: u32 = 2;
 
     pub fn new(prv_key_data: Vec<PrvKeyData>, accounts: Vec<AccountStorage>, address_book: Vec<AddressBookEntry>) -> Self {
@@ -93,6 +95,7 @@ impl BorshDeserialize for Payload {
                 crate::storage::payment_keys::PaymentKeyInventoryV2::deserialize_reader(reader)?.into()
             }
             Self::LAST_ROOTLESS_VERSION => crate::storage::payment_keys::PaymentKeyInventoryV3::deserialize_reader(reader)?.into(),
+            Self::LAST_PRE_SOURCE_VERSION => crate::storage::payment_keys::PaymentKeyInventoryV4::deserialize_reader(reader)?.into(),
             _ => BorshDeserialize::deserialize_reader(reader)?,
         };
 
@@ -121,14 +124,21 @@ mod tests {
                 BorshSerialize::serialize(&payload.encrypt_transactions, &mut bytes)?;
             }
             let inv = &payload.payment_keys;
+            let operations: Vec<crate::storage::payment_keys::PaymentOperationV4> =
+                inv.operations.iter().map(Into::into).collect();
             if version == Payload::FIRST_PAYMENT_KEYS_VERSION {
-                borsh::to_writer(&mut bytes, &(&inv.batches, &inv.keys, &inv.operations, inv.retry_scope, inv.next_operation))?;
+                borsh::to_writer(&mut bytes, &(&inv.batches, &inv.keys, &operations, inv.retry_scope, inv.next_operation))?;
             } else if version == Payload::LAST_ROOTLESS_VERSION {
                 borsh::to_writer(
                     &mut bytes,
-                    &(&inv.batches, &inv.keys, &inv.operations, inv.retry_scope, inv.next_operation, &inv.chain),
+                    &(&inv.batches, &inv.keys, &operations, inv.retry_scope, inv.next_operation, &inv.chain),
                 )?;
-            } else if version > Payload::LAST_ROOTLESS_VERSION {
+            } else if version == Payload::LAST_PRE_SOURCE_VERSION {
+                borsh::to_writer(
+                    &mut bytes,
+                    &(&inv.batches, &inv.keys, &operations, inv.retry_scope, inv.next_operation, &inv.chain, &inv.root),
+                )?;
+            } else if version > Payload::LAST_PRE_SOURCE_VERSION {
                 BorshSerialize::serialize(&payload.payment_keys, &mut bytes)?;
             }
             let decoded = Payload::try_from_slice(&bytes)?;
@@ -170,7 +180,7 @@ mod tests {
     #[test]
     fn version_1_payload_reads_with_no_payment_keys() -> Result<()> {
         let mut bytes = borsh::to_vec(&Payload::new(vec![], vec![], vec![]))?;
-        assert_eq!(bytes[4..8], 4u32.to_le_bytes());
+        assert_eq!(bytes[4..8], Payload::STORAGE_VERSION.to_le_bytes());
         bytes[4..8].copy_from_slice(&1u32.to_le_bytes());
         // an empty inventory (three empty vectors and two u64 counters), its empty chain records and no root
         bytes.truncate(bytes.len() - 28 - 4 - 1);

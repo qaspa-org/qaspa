@@ -28,7 +28,7 @@ The Rust helper (`wallet/keys/src/pq_payment_derivation.rs`) must equal every in
 
 ## Storage (candidate, root wallet plan A3)
 
-The root lives in the existing encrypted payment inventory, never in a separate file or account. Wallet payload version 4 appends one optional root record to the version-3 inventory. Versions 0–3 stay readable; a version-3 file reads with no root. A binary whose highest readable payload is 3 refuses a version-4 file before reading it, so an upgraded wallet cannot be reopened by an older release, even without a root.
+The root lives in the existing encrypted payment inventory, never in a separate file or account. Wallet payload version 4 appends one optional root record to the version-3 inventory; version 5 appends the bounded source address to each operation record. Versions 0–4 stay readable; a version-3 or version-4 file reads with no operation source. A binary whose highest readable payload is 4 refuses a version-5 file before reading it, so an upgraded wallet cannot be reopened by an older release.
 
 The record holds:
 - the 32 bytes of entropy (encrypted with the inventory, never in Debug output);
