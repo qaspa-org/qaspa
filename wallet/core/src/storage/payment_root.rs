@@ -288,8 +288,14 @@ mod tests {
         let mut payload = Payload::new(vec![], vec![], vec![]);
         payload.payment_keys = inventory.clone();
         let mut bytes = borsh::to_vec(&payload).unwrap();
-        assert_eq!(bytes[4..8], 4u32.to_le_bytes());
-        // the same payload as version 3 wrote it: the inventory without its trailing optional root
+        assert_eq!(bytes[4..8], Payload::STORAGE_VERSION.to_le_bytes());
+        // the same inventory as version 4 wrote it: operations carry no source field, the root is still present
+        let mut v4 = bytes.clone();
+        v4[4..8].copy_from_slice(&Payload::LAST_PRE_SOURCE_VERSION.to_le_bytes());
+        let previous = Payload::try_from_slice(&v4).unwrap().payment_keys.clone();
+        assert!(previous.root().is_some());
+        assert_eq!(previous.keys().len(), 5);
+        // and as version 3 wrote it: the inventory without its trailing optional root
         let root_bytes = borsh::to_vec(&inventory.root).unwrap().len();
         let mut v3 = bytes.clone();
         v3[4..8].copy_from_slice(&3u32.to_le_bytes());
@@ -297,7 +303,7 @@ mod tests {
         let old = Payload::try_from_slice(&v3).unwrap().payment_keys.clone();
         assert!(old.root().is_none());
         assert_eq!(old.keys().len(), 5);
-        bytes[4..8].copy_from_slice(&5u32.to_le_bytes());
+        bytes[4..8].copy_from_slice(&(Payload::STORAGE_VERSION + 1).to_le_bytes());
         assert!(Payload::try_from_slice(&bytes).is_err(), "a future payload is refused, never read partially");
     }
 

@@ -35,6 +35,10 @@ pq watch <seconds>                    follow the node's notifications for every 
 pq send <address> <amount-sompi> <max-fee-sompi> [separate] [from=<txid:index>,...]
                                       a new payment; prints its operation id. Refused while an unresolved
                                       payment has the same destination and amount, unless `separate`
+pq send-from <source> <address> <amount-sompi> <max-fee-sompi>
+                                      a new payment from one bounded source page
+pq status-chain <operation>           reconcile without scanning address UTXOs
+pq resume-chain <operation> [restored] retry signed bytes without scanning address UTXOs
 pq send-all <address> <max-fee-sompi> [separate]
                                       every mature unreserved output within the profile limit, no change;
                                       the recipient's output pays the fee
@@ -356,6 +360,24 @@ impl Pq {
                         balance.utxos.len()
                     );
                 }
+            }
+            "send-from" => {
+                let source = Address::try_from(arg(0)?.as_str())?;
+                let destination = Address::try_from(arg(1)?.as_str())?;
+                let secret = self.secret(&ctx).await?;
+                let status = wallet.pq_send_from_address(&secret, &source, &destination, int(2)?, int(3)?).await?;
+                self.print(&ctx, &status.operation, status.accepted_now);
+            }
+            "resume-chain" => {
+                let secret = self.secret(&ctx).await?;
+                let restored = argv.get(1).is_some_and(|arg| arg == "restored");
+                let status = wallet.pq_resume_from_chain(&secret, &arg(0)?, restored).await?;
+                self.print(&ctx, &status.operation, status.accepted_now);
+            }
+            "status-chain" => {
+                let secret = self.secret(&ctx).await?;
+                let status = wallet.pq_status_from_chain(&secret, &arg(0)?).await?;
+                self.print(&ctx, &status.operation, status.accepted_now);
             }
             "send" => {
                 let (address, amount, max_fee) = (Address::try_from(arg(0)?.as_str())?, int(1)?, int(2)?);

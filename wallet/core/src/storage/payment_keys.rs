@@ -254,12 +254,117 @@ pub struct PaymentKeyInventory {
     pub(crate) root: Option<PaymentRoot>,
 }
 
+/// The operation as payload versions 2 to 4 stored it, before the bounded source address.
+#[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
+pub(crate) struct PaymentOperationV4 {
+    pub id: String,
+    pub chain: [u8; 32],
+    pub destination: String,
+    pub amount: u64,
+    pub sweep: bool,
+    pub from: Vec<([u8; 32], u32)>,
+    pub max_fee: u64,
+    pub state: OperationState,
+    pub inputs: Vec<ReservedInput>,
+    pub change: Option<([u8; 32], u64)>,
+    pub fee: u64,
+    pub transaction: Option<kaspa_consensus_core::tx::Transaction>,
+    pub attempts: u32,
+    pub restored: bool,
+}
+
+impl From<PaymentOperationV4> for PaymentOperation {
+    fn from(v4: PaymentOperationV4) -> Self {
+        let PaymentOperationV4 {
+            id,
+            chain,
+            destination,
+            amount,
+            sweep,
+            from,
+            max_fee,
+            state,
+            inputs,
+            change,
+            fee,
+            transaction,
+            attempts,
+            restored,
+        } = v4;
+        Self {
+            id,
+            chain,
+            destination,
+            amount,
+            sweep,
+            from,
+            max_fee,
+            state,
+            inputs,
+            change,
+            fee,
+            transaction,
+            attempts,
+            restored,
+            source: None,
+        }
+    }
+}
+
+impl From<&PaymentOperation> for PaymentOperationV4 {
+    fn from(op: &PaymentOperation) -> Self {
+        Self {
+            id: op.id.clone(),
+            chain: op.chain,
+            destination: op.destination.clone(),
+            amount: op.amount,
+            sweep: op.sweep,
+            from: op.from.clone(),
+            max_fee: op.max_fee,
+            state: op.state.clone(),
+            inputs: op.inputs.clone(),
+            change: op.change,
+            fee: op.fee,
+            transaction: op.transaction.clone(),
+            attempts: op.attempts,
+            restored: op.restored,
+        }
+    }
+}
+
+/// The inventory as payload version 4 stored it, before operation source addresses.
+#[derive(BorshDeserialize)]
+pub(crate) struct PaymentKeyInventoryV4 {
+    batches: Vec<KeyBatch>,
+    keys: Vec<PaymentKeyRecord>,
+    operations: Vec<PaymentOperationV4>,
+    retry_scope: u64,
+    next_operation: u64,
+    chain: Vec<OperationChain>,
+    root: Option<PaymentRoot>,
+}
+
+impl From<PaymentKeyInventoryV4> for PaymentKeyInventory {
+    fn from(v4: PaymentKeyInventoryV4) -> Self {
+        let PaymentKeyInventoryV4 { batches, keys, operations, retry_scope, next_operation, chain, root } = v4;
+        Self {
+            batches,
+            keys,
+            operations: operations.into_iter().map(PaymentOperation::from).collect(),
+            retry_scope,
+            next_operation,
+            chain,
+            root,
+        }
+    }
+}
+
 /// The inventory as payload version 3 stored it, before the optional root.
 #[derive(BorshDeserialize)]
 pub(crate) struct PaymentKeyInventoryV3 {
     batches: Vec<KeyBatch>,
     keys: Vec<PaymentKeyRecord>,
-    operations: Vec<PaymentOperation>,
+    operations: Vec<PaymentOperationV4>,
     retry_scope: u64,
     next_operation: u64,
     chain: Vec<OperationChain>,
@@ -268,7 +373,15 @@ pub(crate) struct PaymentKeyInventoryV3 {
 impl From<PaymentKeyInventoryV3> for PaymentKeyInventory {
     fn from(v3: PaymentKeyInventoryV3) -> Self {
         let PaymentKeyInventoryV3 { batches, keys, operations, retry_scope, next_operation, chain } = v3;
-        Self { batches, keys, operations, retry_scope, next_operation, chain, root: None }
+        Self {
+            batches,
+            keys,
+            operations: operations.into_iter().map(PaymentOperation::from).collect(),
+            retry_scope,
+            next_operation,
+            chain,
+            root: None,
+        }
     }
 }
 
@@ -277,29 +390,31 @@ impl From<PaymentKeyInventoryV3> for PaymentKeyInventory {
 pub(crate) struct PaymentKeyInventoryV2 {
     batches: Vec<KeyBatch>,
     keys: Vec<PaymentKeyRecord>,
-    operations: Vec<PaymentOperation>,
+    operations: Vec<PaymentOperationV4>,
     retry_scope: u64,
     next_operation: u64,
 }
 
 impl From<PaymentKeyInventoryV2> for PaymentKeyInventory {
     fn from(v2: PaymentKeyInventoryV2) -> Self {
-        let PaymentKeyInventoryV2 { batches, keys, mut operations, retry_scope, next_operation } = v2;
+        let PaymentKeyInventoryV2 { batches, keys, operations, retry_scope, next_operation } = v2;
         // V2 has no selected-chain anchors. Never trust its cached Accepted state as current payment proof:
         // retain the exact signed transaction and reservations, but require reconciliation before it is treated as paid.
         // Every operation that may have reached a node gets a chain record with neither an anchor nor an accepting
         // block (none is invented, and a later resubmission adds none): from then on only a selected-chain block that
         // accepts it makes it Accepted, never UTXO evidence alone.
         let mut chain = vec![];
-        for operation in &mut operations {
+        let mut converted = Vec::with_capacity(operations.len());
+        for mut operation in operations {
             if operation.state == OperationState::Accepted {
                 operation.state = OperationState::Submitted;
             }
             if matches!(operation.state, OperationState::Submitting | OperationState::Submitted) {
                 chain.push(OperationChain { id: operation.id.clone(), anchor: None, accepting_block: None });
             }
+            converted.push(PaymentOperation::from(operation));
         }
-        Self { batches, keys, operations, retry_scope, next_operation, chain, root: None }
+        Self { batches, keys, operations: converted, retry_scope, next_operation, chain, root: None }
     }
 }
 
@@ -950,6 +1065,7 @@ pub(crate) fn capacity_fixture_for_profile(profile: PqProfile, key_count: usize,
             transaction: Some(transaction),
             attempts: 0,
             restored: false,
+            source: None,
         });
     }
     inventory
@@ -1296,6 +1412,25 @@ mod tests {
     }
 
     #[test]
+    fn a_bounded_operation_keeps_its_source_through_the_payload() {
+        use crate::storage::local::Payload;
+        let mut inv = with_change_keys(2);
+        inv.begin_operation("p1", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        let addresses = inv.addresses().unwrap();
+        let (source, other) = (addresses[0].0.clone(), addresses[1].0.clone());
+        inv.set_operation_source("p1", &source).unwrap();
+        inv.set_operation_source("p1", &source).unwrap();
+        assert!(inv.set_operation_source("p1", &other).is_err(), "a source is fixed with the intent");
+        inv.begin_operation("p2", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
+        let mut payload = Payload::new(vec![], vec![], vec![]);
+        payload.payment_keys = inv.clone();
+        let back = Payload::try_from_slice(&borsh::to_vec(&payload).unwrap()).unwrap().payment_keys.clone();
+        back.validate().unwrap();
+        assert_eq!(back.operation("p1").unwrap().source.as_deref(), Some(source.to_string().as_str()));
+        assert_eq!(back.operation("p2").unwrap().source, None);
+    }
+
+    #[test]
     fn concurrent_operations_cannot_share_inputs_or_change() {
         let mut inv = with_change_keys(2);
         inv.begin_operation("a", &devnet(), "qaspa-dev1x", 100, 50).unwrap();
@@ -1575,7 +1710,8 @@ mod tests {
         borsh::to_writer(&mut bytes, &(Vec::<PrvKeyData>::new(), Vec::<AccountStorage>::new(), Vec::<AddressBookEntry>::new()))
             .unwrap();
         borsh::to_writer(&mut bytes, &Option::<EncryptionKind>::None).unwrap();
-        borsh::to_writer(&mut bytes, &(&inv.batches, &inv.keys, &inv.operations, inv.retry_scope, inv.next_operation)).unwrap();
+        let operations: Vec<PaymentOperationV4> = inv.operations.iter().map(PaymentOperationV4::from).collect();
+        borsh::to_writer(&mut bytes, &(&inv.batches, &inv.keys, &operations, inv.retry_scope, inv.next_operation)).unwrap();
         bytes
     }
 
@@ -1783,6 +1919,7 @@ mod tests {
                 attempts: 1,
                 restored: false,
                 from: vec![],
+                source: None,
             });
         }
         assert!(inv.begin_operation("over", &devnet(), "qaspa-dev1x", 1, 1).is_err(), "operation limit");
@@ -1916,6 +2053,9 @@ pub struct PaymentOperation {
     /// restored from a backup: the record may be stale. A restored signed operation is resubmitted only on an explicit
     /// request, since it may have been cancelled or superseded after the backup.
     pub restored: bool,
+    /// the single source address of a bounded `send-from` payment (payload version 5); a preparation interrupted before
+    /// signing is resumed only against this source, never from the whole wallet
+    pub source: Option<String>,
 }
 
 impl PaymentOperation {
@@ -2054,6 +2194,7 @@ impl PaymentKeyInventory {
                     restored: false,
                     sweep: false,
                     from: vec![],
+                    source: None,
                 });
             }
         }
@@ -2073,6 +2214,16 @@ impl PaymentKeyInventory {
             return Err(Error::custom(format!("payment operation {id} already has its inputs confirmed")));
         }
         op.from = from;
+        Ok(())
+    }
+
+    /// Records the single source address a bounded payment `id` draws from (set once, before it is prepared).
+    pub fn set_operation_source(&mut self, id: &str, source: &Address) -> Result<()> {
+        let op = self.operation_mut(id)?;
+        if op.state != OperationState::Preparing || op.source.as_deref().is_some_and(|stored| stored != source.to_string()) {
+            return Err(Error::custom(format!("payment operation {id} already has its source fixed")));
+        }
+        op.source = Some(source.to_string());
         Ok(())
     }
 
@@ -2109,6 +2260,7 @@ impl PaymentKeyInventory {
                     attempts: 0,
                     restored: false,
                     from: vec![],
+                    source: None,
                 });
                 Ok(())
             }
