@@ -45,13 +45,8 @@ impl Connect {
                 }
             }
 
-            let options = ConnectOptions {
-                block_async_connect: true,
-                strategy: ConnectStrategy::Fallback,
-                url: Some(url),
-                ..Default::default()
-            };
-            wrpc_client.connect(Some(options)).await.map_err(|e| e.to_string())?;
+            // stays connected: a lost connection is made again until `disconnect`
+            ctx.wallet().connect_node(url).await?;
         } else {
             terrorln!(ctx, "Unable to connect with non-wRPC client");
         }

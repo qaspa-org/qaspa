@@ -6,6 +6,7 @@ on:
     paths:
       - 'ladning/**'
       - 'services/explorer/shared/live-ui/**'
+      - 'scripts/web/**'
       - '.github/workflows/qaspa-landing-visual-qa.yml'
   workflow_dispatch:
 
@@ -33,19 +34,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '26.11.1'
-      - name: Install exact dependencies
-        run: |
-          npm install --global pnpm@11.28.7
-          pnpm install --frozen-lockfile
-          pnpm kgi:install
-      - name: Typecheck
-        run: pnpm typecheck
-      - name: Component tests
-        run: pnpm test
-      - name: Static production build
-        run: pnpm build
-      - name: Check search discovery
-        run: pnpm check:discovery
+      - name: Install pnpm
+        run: npm install --global pnpm@11.28.7
+      - name: Build and check landing
+        working-directory: .
+        run: python3 scripts/web/build.py landing
       - name: Install Chromium
         run: pnpm exec playwright-core install --with-deps chromium
       - name: Browser E2E and screenshots
@@ -55,6 +48,39 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: qaspa-landing-visual-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ladning/visual-qa/
+          if-no-files-found: warn
+          retention-days: 14
+  production-qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+      NEXT_PUBLIC_EXPLORER_URL: https://testnet-explorer.qaspa.tech
+      NEXT_PUBLIC_DAG_SOCKET_URL: ''
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '26.11.1'
+      - name: Install pnpm
+        run: npm install --global pnpm@11.28.7
+      - name: Build and check production configuration
+        run: python3 scripts/web/build.py landing
+      - name: Install Chromium
+        working-directory: ladning
+        run: pnpm exec playwright-core install --with-deps chromium
+      - name: Browser E2E and screenshots
+        working-directory: ladning
+        run: pnpm e2e
+      - name: Upload production visual QA
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qaspa-landing-production-visual-${{ github.event.pull_request.head.sha || github.sha }}
           path: ladning/visual-qa/
           if-no-files-found: warn
           retention-days: 14

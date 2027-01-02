@@ -1,0 +1,7 @@
+# Qaspa web release tools
+
+`sites.json` defines the build commands, output directories and input paths for docs and landing. PR checks and the production workflow call `build.py` with `docs` or `landing`; run `python3 -m unittest discover -s scripts/web/tests` to check the publication protocol and change selection.
+
+On a push to protected `master`, each site is built and the publisher compares the candidate with that site's last published SHA. Unknown paths or an unavailable, invalid or non-ancestor baseline are treated conservatively as affecting the site. Shared inputs such as this directory affect both sites. A deployment receipt records the site, commit, artifact digest, release ID and previous release; the site's `/deployment-sha.txt` exposes its currently published commit without caching.
+
+Maintainers can run **Qaspa web production** on `master` for `docs`, `landing` or both. With `QASPA_WEB_AUTODEPLOY_ENABLED=true` and the production environment configured, this forces publication of the selected current build; otherwise it only builds. To restore a retained release without rebuilding it, run **Roll back Qaspa web site** with the site, exact current release ID and verified target release ID from the receipts. Follow the [deployment and rollback runbook](../../docs/deployment/WEB_AUTODEPLOY.md), including its publication freeze; the next eligible publication can otherwise restore the newer site. Server configuration and host recovery are maintained in the private infrastructure runbook.

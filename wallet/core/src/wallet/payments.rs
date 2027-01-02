@@ -335,6 +335,24 @@ pub fn utxo_view_differences(a: &UtxoView, b: &UtxoView) -> usize {
     a.iter().filter(|(k, v)| b.get(k) != Some(v)).count() + b.keys().filter(|k| !a.contains_key(k)).count()
 }
 
+/// Reports what `view` has and `shown` has not, and the other way round, and makes them equal.
+fn announce_utxo_changes(shown: &mut UtxoView, view: &UtxoView, on_change: &mut impl FnMut(String)) {
+    for (key, amount) in view {
+        if shown.insert(*key, *amount) != Some(*amount) {
+            on_change(format!("added {}:{} {amount}", key.0, key.1));
+        }
+    }
+    if shown.len() > view.len() {
+        shown.retain(|key, _| {
+            let kept = view.contains_key(key);
+            if !kept {
+                on_change(format!("removed {}:{}", key.0, key.1));
+            }
+            kept
+        });
+    }
+}
+
 enum WatchEnd {
     Deadline,
     Disconnected,
@@ -633,6 +651,8 @@ impl Wallet {
         let deadline = now_ms().saturating_add(seconds.saturating_mul(1000));
         let mut report = PqWatchReport::default();
         let mut view = UtxoView::new();
+        // what the caller knows of: kept over a lost connection, so that a payment that came meanwhile is reported too
+        let mut shown = None;
         let scope = || kaspa_notify::scope::UtxosChangedScope::new(owned.keys().cloned().collect());
         loop {
             // (re)subscribe: the wallet's connection must be back (re-established here: the client may not retry by
@@ -671,6 +691,7 @@ impl Wallet {
                     &channel,
                     listener,
                     &mut view,
+                    &mut shown,
                     &mut report,
                     deadline,
                     &mut on_change,
@@ -716,7 +737,7 @@ impl Wallet {
     async fn pq_reconnect(&self, deadline: u64) -> Result<()> {
         let client = self.try_wrpc_client().ok_or_else(|| Error::custom("the wallet has no wRPC client to reconnect"))?;
         let url = client.url();
-        if !self.is_connected() && !client.rpc_client().is_connected() {
+        if !self.keeps_connection() && !self.is_connected() && !client.rpc_client().is_connected() {
             // The CLI's initial connection uses Fallback. After the first transport loss its
             // WebSocket task may stop retrying, so merely waiting for a Connected event can
             // never recover. Reuse the live RPC control services and start a retrying transport
@@ -744,13 +765,23 @@ impl Wallet {
     }
 
     /// A UTXO query that ends the subscription as `Disconnected` when the connection is (about to be reported) lost:
-    /// the wallet's connection flag is updated asynchronously, so a transport error waits briefly for it.
+    /// the wallet's connection flag is updated asynchronously, so a transport error waits briefly for it. The client may
+    /// be connected again before the flag is looked at, so its disconnect events count as well. No answer at all is a
+    /// lost connection too: when the node's server is gone without closing it, the transport notices much later.
     async fn pq_watch_scan(&self, owned: &AHashMap<Address, [u8; 32]>) -> Result<Option<UtxoView>> {
-        match bounded(self.pq_scan_owned(owned), u64::MAX, "UTXO query").await {
+        let transport = self.try_wrpc_client().map(|client| WatchTransport::new(&client));
+        let mut answered = false;
+        let scan = async {
+            let result = self.pq_scan_owned(owned).await;
+            answered = true;
+            result
+        };
+        match bounded(scan, u64::MAX, "UTXO query").await {
             Ok(balance) => Ok(Some(balance.utxos.iter().map(|u| ((u.transaction_id, u.index), u.amount)).collect())),
+            Err(_) if !answered => Ok(None),
             Err(err) => {
                 for _ in 0..8 {
-                    if !self.is_connected() {
+                    if !self.is_connected() || transport.as_ref().is_some_and(|transport| transport.lost()) {
                         return Ok(None);
                     }
                     workflow_core::task::sleep(std::time::Duration::from_millis(250)).await;
@@ -769,6 +800,7 @@ impl Wallet {
         channel: &workflow_core::channel::Channel<kaspa_rpc_core::Notification>,
         listener: kaspa_notify::listener::ListenerId,
         view: &mut UtxoView,
+        shown: &mut Option<UtxoView>,
         report: &mut PqWatchReport,
         deadline: u64,
         on_change: &mut impl FnMut(String),
@@ -846,6 +878,8 @@ impl Wallet {
 
         let Some(snapshot) = self.pq_watch_scan(owned).await? else { return Ok(WatchEnd::Disconnected) };
         *view = snapshot;
+        let shown = shown.get_or_insert_with(|| view.clone());
+        announce_utxo_changes(shown, view, on_change);
         report.notifications_last_subscription = 0;
         if report.subscriptions == 1 {
             report.initial = view.len();
@@ -857,6 +891,7 @@ impl Wallet {
                 // replaces it, so a missed or extra notification shows as converged = false
                 for attempt in 0..3 {
                     let Some(candidate) = settle(view, report, &mut drain).await? else { return Ok(WatchEnd::Disconnected) };
+                    announce_utxo_changes(shown, &candidate, on_change);
                     report.final_differences = utxo_view_differences(view, &candidate);
                     if report.final_differences == 0 {
                         report.converged = true;
@@ -881,6 +916,8 @@ impl Wallet {
                     report.resnapshots += 1;
                     *view = candidate;
                 }
+                // also the notifications that were taken while the query ran
+                announce_utxo_changes(shown, view, on_change);
             }
             select_biased! {
                 notification = channel.receiver.recv().fuse() => {
@@ -896,12 +933,7 @@ impl Wallet {
                         report.added += added;
                         report.removed += removed;
                         report.duplicates += duplicates;
-                        for (key, amount) in &change.added {
-                            on_change(format!("added {}:{} {amount}", key.0, key.1));
-                        }
-                        for key in &change.removed {
-                            on_change(format!("removed {}:{}", key.0, key.1));
-                        }
+                        announce_utxo_changes(shown, view, on_change);
                     }
                 }
                 _ = workflow_core::task::sleep(std::time::Duration::from_millis(500)).fuse() => {}
@@ -1752,12 +1784,16 @@ mod tests {
         #[derive(Default)]
         pub struct Node {
             pub replies: Vec<(&'static str, serde_json::Value)>,
+            /// given instead of `replies` once a test puts them here
+            pub later: Mutex<Vec<(&'static str, serde_json::Value)>>,
             /// sent right after the WebSocket handshake
             pub on_open: Mutex<Vec<String>>,
             /// sent right after the reply to `subscribe`
             pub on_subscribe: Mutex<Vec<String>>,
             /// drop the socket this long after the reply to `subscribe`
             pub drop_after_subscribe_ms: Option<u64>,
+            /// drop the socket instead of answering this method
+            pub drop_on: Option<&'static str>,
         }
 
         #[derive(Default)]
@@ -1847,11 +1883,20 @@ mod tests {
                         let method = request["method"].to_string().trim_matches('"').to_string();
                         log.lock().unwrap().methods.push(method.clone());
                         log.lock().unwrap().requests.push((method.clone(), request["params"].clone()));
+                        if let Answer::Node(node) = &answer
+                            && node.drop_on == Some(method.as_str())
+                        {
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
+                            return;
+                        }
                         let params = match (&answer, method.to_ascii_lowercase().contains("serverinfo")) {
                             (Answer::StallRpc, _) => continue,
                             (Answer::Node(node), _) => node
-                                .replies
+                                .later
+                                .lock()
+                                .unwrap()
                                 .iter()
+                                .chain(&node.replies)
                                 .find(|(m, _)| *m == method)
                                 .map(|(_, v)| v.clone())
                                 .unwrap_or(serde_json::json!({})),
@@ -2741,6 +2786,42 @@ mod tests {
         });
     }
 
+    /// A node that is gone without closing the connection: the query gets no answer, and the watch has to subscribe
+    /// again instead of ending with an error.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_query_without_an_answer_is_a_lost_connection() {
+        let peer = peer::start(vec![peer::Answer::StallRpc]);
+        let dir = tempfile::tempdir().unwrap();
+        watch_runtime().block_on(async {
+            let (wallet, secret, client) = wallet_on_node(dir.path(), &peer.url).await;
+            let inventory = wallet.pq_inventory(&secret).await.unwrap();
+            let owned = inventory.addresses().unwrap().into_iter().map(|(address, key)| (address, key.commitment)).collect();
+            assert!(wallet.is_connected());
+            assert!(matches!(wallet.pq_watch_scan(&owned).await, Ok(None)));
+            client.disconnect().await.unwrap();
+        });
+    }
+
+    /// The connection drops under a query and the client is connected again before the flag shows it (here it never
+    /// does): still a lost connection, not an error that ends the watch.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_query_cut_off_by_a_quick_reconnect_is_a_lost_connection() {
+        let dropping =
+            Arc::new(peer::Node { replies: node_replies(vec![]), drop_on: Some("getUtxosByAddresses"), ..Default::default() });
+        let peer = peer::start(vec![peer::Answer::Node(dropping), node(vec![])]);
+        let dir = tempfile::tempdir().unwrap();
+        watch_runtime().block_on(async {
+            let (wallet, secret, client) = wallet_on_node(dir.path(), &peer.url).await;
+            let inventory = wallet.pq_inventory(&secret).await.unwrap();
+            let owned = inventory.addresses().unwrap().into_iter().map(|(address, key)| (address, key.commitment)).collect();
+            assert!(matches!(wallet.pq_watch_scan(&owned).await, Ok(None)));
+            assert!(wallet.is_connected());
+            client.disconnect().await.unwrap();
+        });
+    }
+
     /// The whole pq_watch over the wallet's own client: the first watch connection delivers one valid notification,
     /// then drops mid-stream. The WebSocket client reconnects by itself and the peer it reaches sends another
     /// notification at once: it is never applied. The watch resubscribes over a new, checked connection.
@@ -2783,5 +2864,55 @@ mod tests {
             assert!(report.converged, "{report:?}");
             client.disconnect().await.unwrap();
         });
+    }
+
+    /// A payment that comes while the watch has no connection is in no notification: the first query afterwards finds
+    /// it, and it is reported then, once.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_payment_during_a_lost_connection_is_reported_once() {
+        let main = Arc::new(peer::Node { replies: node_replies(vec![]), ..Default::default() });
+        let first_watch =
+            Arc::new(peer::Node { replies: node_replies(vec![]), drop_after_subscribe_ms: Some(1000), ..Default::default() });
+        let peer = peer::start(vec![peer::Answer::Node(main.clone()), peer::Answer::Node(first_watch), node(vec![])]);
+        let dir = tempfile::tempdir().unwrap();
+        watch_runtime().block_on(async {
+            let (wallet, secret, client) = wallet_on_node(dir.path(), &peer.url).await;
+            let owned = wallet.pq_inventory(&secret).await.unwrap().addresses().unwrap()[0].0.clone();
+            let entry = kaspa_rpc_core::RpcUtxosByAddressesEntry {
+                address: Some(owned.clone()),
+                outpoint: kaspa_rpc_core::RpcTransactionOutpoint { transaction_id: TransactionId::from_bytes([0xC3; 32]), index: 0 },
+                utxo_entry: kaspa_rpc_core::RpcUtxoEntry::new(5, kaspa_txscript::pay_to_address_script(&owned).unwrap(), 1, false),
+            };
+            let paid = serde_json::to_value(kaspa_rpc_core::GetUtxosByAddressesResponse::new(vec![entry])).unwrap();
+            let mut lines = vec![];
+            // the check against a fresh query after five seconds must not report it again
+            let report = wallet
+                .pq_watch(&secret, 8, |line| {
+                    if line.starts_with("connection lost") {
+                        main.later.lock().unwrap().push(("getUtxosByAddresses", paid.clone()));
+                    }
+                    lines.push(line);
+                })
+                .await
+                .unwrap();
+            let added = format!("added {}:0 5", TransactionId::from_bytes([0xC3; 32]));
+            assert_eq!(lines, ["connection lost; resubscribing".to_string(), added], "{report:?}");
+            assert_eq!(report.initial, 0);
+            assert!(report.converged, "{report:?}");
+            client.disconnect().await.unwrap();
+        });
+    }
+
+    #[test]
+    fn every_change_of_the_coins_is_announced_once() {
+        let key = |n: u8| (TransactionId::from_bytes([n; 32]), 0);
+        let (mut shown, mut lines) = (UtxoView::from([(key(1), 10), (key(2), 20)]), vec![]);
+        let view = UtxoView::from([(key(2), 20), (key(3), 30)]);
+        for _ in 0..2 {
+            announce_utxo_changes(&mut shown, &view, &mut |line| lines.push(line));
+        }
+        assert_eq!(lines, [format!("added {}:0 30", key(3).0), format!("removed {}:0", key(1).0)]);
+        assert_eq!(shown, view);
     }
 }
