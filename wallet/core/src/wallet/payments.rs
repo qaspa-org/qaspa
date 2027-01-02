@@ -2875,7 +2875,7 @@ mod tests {
                 .await
                 .unwrap();
             let error = wallet.pq_resume(&secret, &id, false).await.unwrap_err();
-            assert!(error.to_string().contains("spendable"), "{error}");
+            assert!(error.to_string().contains("Insufficient funds"), "the empty source cannot fund the resumed payment: {error}");
             {
                 let log = peer.log.lock().unwrap();
                 let reads: Vec<_> = log.requests.iter().filter(|(method, _)| method.starts_with("getUtxos")).collect();
