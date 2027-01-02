@@ -276,7 +276,7 @@ func newLandingDAGHandler(pool *pgxpool.Pool, genesis string, ready readinessPro
 // This narrow projection intentionally avoids the legacy full-block DTO, which
 // flattens parent levels. The indexer stores level zero first and deduplicates.
 // Keep a few indexed payments in the same activity feed across bursts of mining rewards.
-// The partial index bounds lookups independently of the rate of mining rewards.
+// The time window and the accepted block-time index bound the lookup independently of the rate of mining rewards.
 func refreshLandingPayments(ctx context.Context, pool *pgxpool.Pool, snapshot, previous *landingSnapshot) {
 	now := snapshot.ObservedAt
 	if previous != nil && previous.Genesis == snapshot.Genesis && previous.Network == snapshot.Network {
