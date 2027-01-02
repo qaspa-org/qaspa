@@ -7,6 +7,10 @@ import { startServer } from "./serve-export.mjs";
 import { dagFixture } from "./dag-fixture.mjs";
 
 const live = process.env.LIVE_DAG_API;
+const explorerDag = process.env.NEXT_PUBLIC_EXPLORER_URL
+  ? new URL("/dag/", process.env.NEXT_PUBLIC_EXPLORER_URL).href
+  : null;
+if (live && explorerDag) throw new Error("Live local DAG qualification requires the local DAG build");
 if (live && (!/^http:\/\/127\.0\.0\.1:\d+$/.test(live)||!/^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.LIVE_DAG_SOCKET??""))) throw new Error("Live qualification requires the local disposable API and Socket.IO server");
 const output = await evidenceDirectory(live?"dag-live":"dag-fixture");
 let step=0, outage=false, invalid=false, missingSupply=false, requests=0, inFlight=0, maxInFlight=0;
@@ -118,6 +122,12 @@ try {
   browser=await chromium.launch({headless:true,args:["--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"]});
   const profiles=live?[["real-devnet",{width:1440,height:1000}]]:[["desktop",{width:1440,height:1000}],["mobile",{width:390,height:844}]];
   for(const [name,viewport] of profiles){
+    let phase="preview";
+    const watchdog=setTimeout(()=>{
+      console.error(`KGI browser ${name} timed out during ${phase}`);
+      process.exit(1);
+    },live?300_000:240_000);
+    watchdog.unref();
     step=0;outage=false;invalid=false;missingSupply=false;measureSinglePage=false;firstStepOneRequest=0;
     const context=await browser.newContext({viewport,deviceScaleFactor:1,colorScheme:"dark",reducedMotion:"no-preference",isMobile:name==="mobile",hasTouch:name==="mobile"});
     const preview=await context.newPage();
@@ -132,7 +142,8 @@ try {
       const canvas=preview.locator(canvasSelector);
       await canvas.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
       await preview.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
-      assert.equal(await canvas.evaluate(el=>getComputedStyle(el).pointerEvents),"none");
+      assert.equal(await canvas.evaluate(el=>getComputedStyle(el).pointerEvents),explorerDag ? "auto" : "none");
+      assert.equal(await canvas.evaluate(el=>getComputedStyle(el).touchAction),"pan-y");
       const bounds=await canvas.boundingBox();
       assert(bounds&&bounds.height>100);
       const x=bounds.x+bounds.width*.35;
@@ -201,8 +212,27 @@ try {
     await settled(preview);
     await section.screenshot({path:new URL(name+"-kgi-preview.png",output).pathname,animations:"disabled",timeout:30_000});
     const link=section.getByRole("link",{name:"Explore BlockDAG"});
-    assert.equal(await link.getAttribute("href"),"/dag/");
+    assert.equal(await link.getAttribute("href"),explorerDag ?? "/dag/");
     assert.equal(await link.getAttribute("target"),"_blank");
+    if (explorerDag) {
+      // Intercept the external origin so PR QA never leaves the loopback fixture.
+      await context.route(explorerDag, route => route.fulfill({status:200,contentType:"text/html",body:"<h1>Explorer fixture</h1>"}));
+      const opened=preview.waitForEvent("popup",{timeout:30_000});
+      await link.click();
+      const explorer=await opened;
+      await explorer.waitForURL(explorerDag);
+      assert.equal(await explorer.locator("h1").innerText(),"Explorer fixture");
+      const redirect=await context.newPage();
+      await redirect.goto(url+"/dag/",{waitUntil:"domcontentloaded"});
+      await redirect.waitForURL(explorerDag);
+      assert.equal(await redirect.locator("h1").innerText(),"Explorer fixture");
+      assert.deepEqual(errors,[]);
+      await context.close();
+      clearTimeout(watchdog);
+      evidence.push({profile:name,engine:initialPreview.engine,source:"deterministic test fixture",explorerRedirect:true});
+      console.log("KGI production browser PASS",name,evidence.at(-1));
+      continue;
+    }
     const opened=preview.waitForEvent("popup",{timeout:30_000});
     await link.click();
     const page=await opened;
@@ -250,8 +280,11 @@ try {
     await settled(page);
     await verifyGraph(page);
     await page.screenshot({path:new URL(name+"-kgi-full-light.png",output).pathname,animations:"disabled",timeout:30_000});
+    phase="theme reset and socket wake";
     await page.getByRole("button",{name:"Light theme"}).click();
+    phase="waiting for dark theme";
     await page.waitForFunction(()=>document.documentElement.dataset.theme==="dark");
+    phase="settling dark theme";
     await settled(page);
     const beforeMotion=Number(await graph.getAttribute("data-motion-count"));
     const initialX=await graph.getAttribute("data-timeline-x");
@@ -266,18 +299,28 @@ try {
       outage=true; // prove the graph moves without a fresh REST snapshot
       await writeFile(process.env.LIVE_DAG_START_MINING,"ready\n");
     }else {
+      phase="waiting for fullscreen socket";
       // This is a new document: no earlier fixture hints have been sent to
       // its socket. Start directly after a completed step-zero REST poll,
       // so neither pending retries nor a nearly due fallback can pass.
       for(let i=0;i<100&&joinedCount()!==1;i++)await page.waitForTimeout(30);
       assert.equal(joinedCount(),1,"only the fullscreen fixture socket is subscribed");
-      const response=await page.waitForResponse(r=>r.url()===url+"/api/landing-dag"&&r.ok(),{timeout:10_000});
-      assert.equal(await response.finished(),null);
+      // A response may be aborted after its headers arrive. Playwright's
+      // response.finished() can then remain pending, so wait for a completed
+      // request instead and verify its response. Failed requests are excluded.
+      phase="waiting for completed REST poll";
+      const request=await page.waitForEvent("requestfinished",{
+        predicate:r=>r.url()===url+"/api/landing-dag"&&r.method()==="GET",
+        timeout:10_000,
+      });
+      const response=await request.response();
+      assert(response?.ok(),"completed fixture poll must succeed");
       assert.equal(inFlight,0);
       firstStepOneRequest=0;
       step=1;
       const started=Date.now();
       wake(dagFixture(step).blocks.at(-1).hash);
+      phase="waiting for socket-driven graph update";
       await page.waitForFunction(({s,old})=>{
         const raw=document.querySelector(s)?.dataset.renderedGraph;
         return raw&&JSON.parse(raw).hashes.some(h=>!old.includes(h));
@@ -308,6 +351,7 @@ try {
     }
     assert(next.hashes.some(h=>!initial.hashes.includes(h)));
     const retained=await readGraph(page);
+    phase="outage and recovery";
     outage=true;
     await status(page,"delayed").waitFor({timeout:30_000});
     if(!live)assert.deepEqual(await readGraph(page),retained);
@@ -316,6 +360,7 @@ try {
     await status(page,"live").waitFor({timeout:40_000});
     await verifyGraph(page);
     if(!live) {
+      phase="invalid response and visibility recovery";
       invalid=true;
       await status(page,"delayed").waitFor({timeout:30_000});
       await verifyGraph(page);
@@ -341,6 +386,7 @@ try {
       assert.notEqual(await graph.getAttribute("data-timeline-x"),resumedX,"KGI tween driver resumes after hidden-page pause");
       await verifyGraph(page);
       await page.emulateMedia({reducedMotion:"reduce"});
+      phase="reduced motion";
       await settled(page);
       if(name==="desktop"){
         const bounds=await graph.boundingBox();
@@ -366,11 +412,13 @@ try {
       await page.waitForFunction(old=>BigInt(document.querySelector('[data-testid="dag-count"]')?.getAttribute("data-value")?.replaceAll(",","")||"0")>BigInt(old),String(initialCount),{timeout:100_000});
       await verifyGraph(page);
     }
+    phase="context shutdown";
     await context.close();
+    clearTimeout(watchdog);
     evidence.push({profile:name,engine:initial.engine,initialBlocks:initial.hashes.length,initialEdges:initial.edges.length,initialCount:String(initialCount),source:live?"real loopback DevNet API":"deterministic test fixture",originalMotion:true,separateRoute:true});
     console.log("KGI browser PASS",name,evidence.at(-1));
   }
-  assert.equal(maxInFlight,1,"one non-overlapping poller in a single document");
+  if (!explorerDag) assert.equal(maxInFlight,1,"one non-overlapping poller in a single document");
   await writeFile(new URL(live?"dag-live-result.json":"dag-result.json",output),JSON.stringify({result:"PASS",evidence,requests,maxInFlight,socketEvents:socketEvents()},null,2));
 } finally {
   await closeBrowserFixture(browser, close);

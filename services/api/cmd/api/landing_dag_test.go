@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"sync/atomic"
+	"strconv"
 	"testing"
 	"time"
 
@@ -178,4 +179,56 @@ func TestLandingSupplyMatchesVerifiedCheckpoint_Integration(t *testing.T) {
     observation.Coverage["cursor"]=genesis
     if _,err:=db.Pool.Exec(ctx,"UPDATE vars SET value=$1 WHERE key='history_capabilities'",`{"current_funds":"indexed","history_from_genesis":false}`);err!=nil{t.Fatal(err)}
     if _,err:=readVerifiedLandingSupply(ctx,db.Pool,genesis,observation);err==nil{t.Fatal("changed capability accepted")}
+}
+
+func TestHashrateAndSupplyKeepTheirOwnTimes(t *testing.T) {
+	start := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	at := func(seconds float64) time.Time { return start.Add(time.Duration(seconds * float64(time.Second))) }
+	var previous *landingSnapshot
+	hashrates, supplies, supplyWorks := 0, 0, true
+	step := func(seconds float64) *landingSnapshot {
+		snapshot := &landingSnapshot{ObservedAt: at(seconds)}
+		refreshMetrics(snapshot, previous, func() *string {
+			hashrates++
+			value := strconv.Itoa(hashrates)
+			return &value
+		}, func() (*string, string) {
+			supplies++
+			if !supplyWorks { return nil, "" }
+			value := strconv.Itoa(supplies)
+			return &value, "checkpoint " + value
+		})
+		previous = snapshot
+		return snapshot
+	}
+	check := func(got *landingSnapshot, hashrateAt float64, supply, checkpoint string, supplyAt float64, reads ...int) {
+		t.Helper()
+		if !got.MetricsObservedAt.Equal(at(hashrateAt)) { t.Fatalf("hashrate time %v", got.MetricsObservedAt) }
+		if hashrates != reads[0] || supplies != reads[1] { t.Fatalf("reads: hashrate %d, supply %d, expected %v", hashrates, supplies, reads) }
+		if supply == "" {
+			if got.IndexedSupplySompi != nil || got.SupplyCheckpoint != "" || got.SupplyObservedAt != nil { t.Fatalf("supply must be unknown: %+v", got) }
+			return
+		}
+		if got.IndexedSupplySompi == nil || *got.IndexedSupplySompi != supply || got.SupplyCheckpoint != checkpoint || !got.SupplyObservedAt.Equal(at(supplyAt)) {
+			t.Fatalf("supply: %+v", got)
+		}
+	}
+
+	check(step(0), 0, "1", "checkpoint 1", 0, 1, 1)
+	check(step(4.8), 0, "1", "checkpoint 1", 0, 1, 1)
+	supplyWorks = false
+	// The supply cannot be read: it keeps its time, the new hashrate has the new one
+	check(step(5), 5, "1", "checkpoint 1", 0, 2, 2)
+	// Neither is read again with every snapshot, 200 ms apart
+	for _, seconds := range []float64{5.2, 5.4, 5.6, 5.8} { check(step(seconds), 5, "1", "checkpoint 1", 0, 2, 2) }
+	check(step(6), 5, "1", "checkpoint 1", 0, 2, 3)
+	supplyWorks = true
+	check(step(7), 5, "4", "checkpoint 4", 7, 2, 4)
+	check(step(10), 10, "4", "checkpoint 4", 7, 3, 4)
+	supplyWorks = false
+	check(step(37), 37, "4", "checkpoint 4", 7, 4, 5)
+	check(step(38), 37, "", "", 0, 4, 6)
+	check(step(38.2), 37, "", "", 0, 4, 6)
+	supplyWorks = true
+	check(step(39), 37, "7", "checkpoint 7", 39, 4, 7)
 }

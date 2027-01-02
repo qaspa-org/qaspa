@@ -13,7 +13,9 @@ export type DagSnapshot = {
   indexedBps?: number;
   hashrateHps?: string;
   indexedSupplySompi?: string;
+  /** Time of the hashrate, and of the supply when the source has no supplyObservedAt */
   metricsObservedAt?: string;
+  supplyObservedAt?: string;
   transactions?: readonly ActivityTransaction[];
 };
 export type DagGraph = Pick<DagSnapshot,"genesis"|"blocks">;
@@ -68,11 +70,12 @@ export function parseDagSnapshot(value: unknown): DagSnapshot {
     return block;
   });
   windowHeights(blocks);
-  const {indexedBps, hashrateHps, indexedSupplySompi, metricsObservedAt} = value;
+  const {indexedBps, hashrateHps, indexedSupplySompi, metricsObservedAt, supplyObservedAt} = value;
   if ((indexedBps !== undefined && (typeof indexedBps !== "number" || !Number.isFinite(indexedBps) || indexedBps < 0)) ||
       (hashrateHps !== undefined && !uint(hashrateHps)) ||
       (indexedSupplySompi !== undefined && !uint(indexedSupplySompi)) ||
       (metricsObservedAt !== undefined && (!instant(metricsObservedAt) || Date.parse(metricsObservedAt) > Date.parse(value.observedAt))) ||
+      (supplyObservedAt !== undefined && (!instant(supplyObservedAt) || Date.parse(supplyObservedAt) > Date.parse(value.observedAt))) ||
       ((hashrateHps !== undefined || indexedSupplySompi !== undefined) && metricsObservedAt === undefined))
     throw new Error("Invalid live metrics");
   let transactions: ActivityTransaction[] | undefined;
@@ -92,7 +95,8 @@ export function parseDagSnapshot(value: unknown): DagSnapshot {
   return { network: value.network, genesis: value.genesis, observedAt: value.observedAt,
     indexedBlocks: value.indexedBlocks, countObservedAt: value.countObservedAt, blocks,
     indexedBps: indexedBps as number | undefined, hashrateHps: hashrateHps as string | undefined,
-    indexedSupplySompi: indexedSupplySompi as string | undefined, metricsObservedAt: metricsObservedAt as string | undefined, transactions };
+    indexedSupplySompi: indexedSupplySompi as string | undefined, metricsObservedAt: metricsObservedAt as string | undefined,
+    supplyObservedAt: (supplyObservedAt ?? (indexedSupplySompi === undefined ? undefined : metricsObservedAt)) as string | undefined, transactions };
 }
 export function formatUnsigned(value: string): string {
   return value.replace(/\B(?=(\d{3})+(?!\d))/g, ",");

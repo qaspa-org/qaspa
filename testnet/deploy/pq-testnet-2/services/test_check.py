@@ -13,10 +13,11 @@ HERE = Path(__file__).resolve().parent
 PASSWORD = "0123456789abcdef0123"
 
 
-def render():
+def render(**settings):
     env = {**os.environ, "QASPA_SERVICES_SHA": "a" * 40, "QASPA_PG_DIR": "/srv/qaspa/test", "PG_PASSWORD": PASSWORD}
-    for name in ("PG_PORT", "API_URL", "SOCKET_URL", "EXPLORER_ORIGIN"):
+    for name in ("NODE_RPC", "PG_PORT", "API_URL", "SOCKET_URL", "EXPLORER_ORIGIN"):
         env.pop(name, None)
+    env.update(settings)
     command = ["docker", "compose", "--env-file", "/dev/null", "-f", str(HERE / "docker-compose.yml"),
                "config", "--format", "json"]
     return json.loads(subprocess.run(command, env=env, check=True, capture_output=True, text=True).stdout)
@@ -50,6 +51,14 @@ class CheckTest(unittest.TestCase):
             for name in ("indexer", "socket"):
                 services[name]["environment"]["KASPAD_HOST_2"] = "127.0.0.1:26210"
         self.assertEqual(self.errors(standby), [])
+
+    def test_one_setting_moves_every_service_to_another_local_port(self):
+        services = render(NODE_RPC="127.0.0.1:16310")["services"]
+        self.assertEqual(check.check({"services": services}), [])
+        used = [services["api"]["environment"]["KASPAD_RPC_ADDRESS"]]
+        used += [services[name]["environment"]["KASPAD_HOST_1"] for name in ("indexer", "socket")]
+        self.assertEqual(used, ["127.0.0.1:16310"] * 3)
+        self.assertTrue(check.check(render(NODE_RPC="10.0.0.1:16210")))
 
     def test_database_parameters_cannot_redirect_the_connection(self):
         for service in ("migrate", "indexer", "api"):

@@ -2,7 +2,7 @@
 
 PostgreSQL, the indexer, the REST API, the Socket.IO server and the Explorer, on the same host as an archival node started from [the parent directory](../README.md). This is a separate Compose project with its own database: it does not touch the node, the devnet Compose project (`services/docker-compose.yml`) or a pilot.
 
-Everything listens on `127.0.0.1`. The indexer, the API and the Socket.IO server run on the host network, because the node's gRPC (`127.0.0.1:16210`) is reachable only there, and Socket.IO refuses a plaintext node connection that is not loopback.
+Everything listens on `127.0.0.1`. The indexer, the API and the Socket.IO server run on the host network, because the node's gRPC (`127.0.0.1:16210`, `NODE_RPC` in `.env`) is reachable only there, and Socket.IO refuses a plaintext node connection that is not loopback.
 
 | Port on 127.0.0.1 | Service |
 |---|---|
