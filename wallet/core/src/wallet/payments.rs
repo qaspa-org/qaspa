@@ -1508,8 +1508,7 @@ impl Wallet {
                 }
                 let only: Option<AHashSet<(TransactionId, u32)>> =
                     (!op.from.is_empty()).then(|| op.from.iter().map(|(t, i)| (TransactionId::from_bytes(*t), *i)).collect());
-                self.pq_prepare_from(secret, operation, &destination, op.amount, Some(change), only.as_ref(), source.as_ref())
-                    .await?;
+                self.pq_prepare_from(secret, operation, &destination, op.amount, Some(change), only.as_ref(), source.as_ref()).await?;
                 self.pq_submit_scoped(secret, operation, false, source.is_some()).await
             }
             _ => self.pq_submit(secret, operation, allow_restored).await,

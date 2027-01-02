@@ -124,8 +124,7 @@ mod tests {
                 BorshSerialize::serialize(&payload.encrypt_transactions, &mut bytes)?;
             }
             let inv = &payload.payment_keys;
-            let operations: Vec<crate::storage::payment_keys::PaymentOperationV4> =
-                inv.operations.iter().map(Into::into).collect();
+            let operations: Vec<crate::storage::payment_keys::PaymentOperationV4> = inv.operations.iter().map(Into::into).collect();
             if version == Payload::FIRST_PAYMENT_KEYS_VERSION {
                 borsh::to_writer(&mut bytes, &(&inv.batches, &inv.keys, &operations, inv.retry_scope, inv.next_operation))?;
             } else if version == Payload::LAST_ROOTLESS_VERSION {
