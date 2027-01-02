@@ -67,9 +67,9 @@ export function HomeFeatures(): React.ReactElement {
             <h3 id="quantum-qaspa-title">Qaspa: ready from the first block</h3>
             <div className="quantum-scene__visual" aria-label="Illustration of a hypothetical future quantum attack deflected by a post-quantum shield" role="img">
               <div className="quantum-scene__figures" aria-hidden="true">
-              <img className="quantum-scene__art quantum-scene__reaper" src="/quantum-reaper.webp" width="1536" height="1024" alt="" />
+              <img className="quantum-scene__art quantum-scene__reaper" src="/quantum-reaper.webp" width="1536" height="1024" alt="" loading="lazy" decoding="async" fetchPriority="low" />
               <div className="quantum-scene__shield">
-                <img className="quantum-scene__art quantum-scene__shield-art" src="/quantum-guard.webp" width="1218" height="1291" alt="" />
+                <img className="quantum-scene__art quantum-scene__shield-art" src="/quantum-guard.webp" width="1218" height="1291" alt="" loading="lazy" decoding="async" fetchPriority="low" />
                 <LogoMark className="quantum-scene__logo" />
               </div>
               <span className="quantum-scene__impact" aria-hidden="true" />
