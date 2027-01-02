@@ -16,7 +16,14 @@ export const metadata: Metadata = {
   twitter: { card: "summary", title: "Qaspa | The new era of quantum-resistant money", description: homeSeoDescription },
   icons: { icon: "/icon.svg" },
 };
-export const viewport: Viewport = { width: "device-width", initialScale: 1 };
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  themeColor: [
+    { media: "(prefers-color-scheme: dark)", color: "#0a0a0f" },
+    { media: "(prefers-color-scheme: light)", color: "#f7fbff" },
+  ],
+};
 const bricolage = localFont({
   src: "../src/features/site-identity/interface/fonts/bricolage-grotesque-latin-variable.woff2",
   weight: "200 800", style: "normal", variable: "--font-sans", display: "swap",

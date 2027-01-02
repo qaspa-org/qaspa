@@ -1,17 +1,24 @@
-import { io } from "socket.io-client";
 import type { SubscribeDagHints } from "../../application/use-dag";
+import type { Socket } from "socket.io-client";
 
 /** Landing owns one connection while visible; Explorer injects its existing connection. */
 export function createSocketHints(origin?:string):SubscribeDagHints {
   return wake=>{
-    const socket=io(origin || window.location.origin,{
-      path:"/ws/socket.io",autoConnect:false,transports:["websocket"],
-      reconnection:true,reconnectionDelay:500,reconnectionDelayMax:5000,
-    });
-    const connected=()=>{socket.emit("join-room","blocks");wake();};
-    const added=(event:unknown)=>wake(event);
-    const reset=()=>wake();
-    socket.on("connect",connected);socket.on("disconnect",reset);socket.on("dag-reset",reset);socket.on("new-block",added);socket.connect();
-    return()=>{socket.off("connect",connected);socket.off("disconnect",reset);socket.off("dag-reset",reset);socket.off("new-block",added);socket.disconnect();};
+    let disposed=false;
+    let socket:Socket|undefined;
+    // Load the client only when the live section actually becomes visible.
+    void import("socket.io-client").then(({io})=>{
+      if(disposed)return;
+      const active=io(origin || window.location.origin,{
+        path:"/ws/socket.io",autoConnect:false,transports:["websocket"],
+        reconnection:true,reconnectionDelay:500,reconnectionDelayMax:5000,
+      });
+      socket=active;
+      const connected=()=>{active.emit("join-room","blocks");wake();};
+      const added=(event:unknown)=>wake(event);
+      const reset=()=>wake();
+      active.on("connect",connected);active.on("disconnect",reset);active.on("dag-reset",reset);active.on("new-block",added);active.connect();
+    }).catch(()=>{});
+    return ()=>{disposed=true;socket?.off();socket?.disconnect();socket=undefined;};
   };
 }

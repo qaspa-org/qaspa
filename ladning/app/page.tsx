@@ -9,6 +9,35 @@ export const metadata: Metadata = {
   twitter: { card: "summary_large_image", title: "Qaspa | The new era of quantum-resistant money", description: homeSeoDescription, images: ["https://qaspa.tech/social-qaspa-v2.jpg"] },
 };
 
+const structuredData = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://qaspa.tech/#organization",
+      name: "Qaspa",
+      url: "https://qaspa.tech/",
+      logo: "https://qaspa.tech/icon.svg",
+      sameAs: ["https://github.com/qaspa-org/qaspa"],
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://qaspa.tech/#website",
+      name: "Qaspa",
+      url: "https://qaspa.tech/",
+      description: homeSeoDescription,
+      publisher: { "@id": "https://qaspa.tech/#organization" },
+    },
+  ],
+};
+
 export default function Page(): React.ReactElement {
-  return <><SiteHeader/><HomePage/><SiteFooter/></>;
+  return (
+    <>
+      <SiteHeader/>
+      <HomePage/>
+      <SiteFooter/>
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData) }} />
+    </>
+  );
 }

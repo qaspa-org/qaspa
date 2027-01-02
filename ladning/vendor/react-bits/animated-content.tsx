@@ -10,10 +10,6 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useRef, type CSSProperties, type HTMLAttributes, type ReactNode } from 'react';
-import { gsap } from 'gsap';
-import { ScrollTrigger } from 'gsap/ScrollTrigger';
-
-gsap.registerPlugin(ScrollTrigger);
 
 export type AnimatedContentWipe = 'none' | 'up' | 'down' | 'left' | 'right' | 'center';
 export type AnimatedContentStaggerFrom = 'start' | 'end' | 'center' | 'edges' | 'random';
@@ -108,6 +104,13 @@ const AnimatedContent = ({
 
     const motion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
     const reduce = motion?.matches ?? false;
+    let disposed = false;
+    let revert: (() => void) | null = null;
+
+    const run = async () => {
+    const [{ gsap }, { ScrollTrigger }] = await Promise.all([import('gsap'), import('gsap/ScrollTrigger')]);
+    if (disposed) return;
+    gsap.registerPlugin(ScrollTrigger);
 
     const ctx = gsap.context(() => {
       const targets: Element[] = stagger > 0 && el.children.length ? Array.from(el.children) : [el];
@@ -223,10 +226,13 @@ const AnimatedContent = ({
             }
       });
     }, el);
+    revert = () => ctx.revert();
+    };
 
-    const stopMotion = () => { if (motion?.matches) ctx.revert(); };
+    void run();
+    const stopMotion = () => { if (motion?.matches) revert?.(); };
     motion?.addEventListener?.('change', stopMotion);
-    return () => { motion?.removeEventListener?.('change', stopMotion); ctx.revert(); };
+    return () => { disposed = true; motion?.removeEventListener?.('change', stopMotion); revert?.(); };
   }, [
     container,
     distance,

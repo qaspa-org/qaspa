@@ -11,11 +11,8 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactNode } from 'react';
 import { gsap } from 'gsap';
-import { ScrollTrigger } from 'gsap/ScrollTrigger';
 
 import './fold-text.css';
-
-gsap.registerPlugin(ScrollTrigger);
 
 type SplitBy = 'char' | 'word' | 'line';
 type Hinge = 'top' | 'bottom' | 'left' | 'right';
@@ -250,7 +247,8 @@ const FoldText = ({
     };
 
     let timeline: gsap.core.Timeline | null = null;
-    let scrollTrigger: ScrollTrigger | null = null;
+    let scrollTrigger: { kill: () => void } | null = null;
+    let stopped = false;
 
     const play = (loop: boolean) => {
       timeline?.kill();
@@ -273,11 +271,16 @@ const FoldText = ({
       root.addEventListener('mouseenter', handleEnter);
     } else if (trigger === 'scroll') {
       render();
-      scrollTrigger = ScrollTrigger.create({
-        trigger: root,
-        start: 'top 82%',
-        once: true,
-        onEnter: handleEnter
+      // ScrollTrigger is only needed for this trigger; keep it out of the initial bundle.
+      void import('gsap/ScrollTrigger').then(({ ScrollTrigger }) => {
+        if (stopped) return;
+        gsap.registerPlugin(ScrollTrigger);
+        scrollTrigger = ScrollTrigger.create({
+          trigger: root,
+          start: 'top 82%',
+          once: true,
+          onEnter: handleEnter
+        });
       });
     } else {
       play(trigger === 'loop');
@@ -364,6 +367,7 @@ const FoldText = ({
     }
 
     const stop = () => {
+      stopped = true;
       root.removeEventListener('mouseenter', handleEnter);
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('scroll', handleScroll, { capture: true });
