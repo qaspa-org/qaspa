@@ -2868,7 +2868,7 @@ mod tests {
             let id = wallet
                 .pq_update(&secret, |inv| {
                     let id = inv.new_operation_id();
-                    inv.begin_operation(&id, &chain, &source.to_string(), 1, 100_000)?;
+                    inv.begin_operation(&id, &chain, &source.to_string(), 100_000, 100_000)?;
                     inv.set_operation_source(&id, &source)?;
                     Ok(id)
                 })
